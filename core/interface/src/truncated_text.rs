@@ -1,0 +1,491 @@
+//! Generic hover tooltip completion for ellipsized read-only `CTextBox`
+//! controls (`instantTextBoxType` with `fixedsize = yes`), including
+//! `alwaystransparent = yes` overlays such as mercenary company leaders,
+//! leader skills, and outliner labels.
+//!
+//! When `0x15f42c0` fits text through `0x159f510` and appends `"..."`, the
+//! engine records `was_truncated = 1` at `text_renderer::TRUNCATED` (`+0x281`)
+//! while keeping the full un-truncated string at `text_box::TEXT` (`+0x170`).
+//! Non-transparent text boxes arrive directly as the scene hit target from
+//! `0x14debe0`; `alwaystransparent = yes` text boxes pass clicks through to
+//! the underlying button or background, yet still sit in `scene::DRAW_LIST`
+//! (`+0x298`) above that hit target in Z-order. Scanning `DRAW_LIST` from top
+//! to bottom until the native hit target locates only overlays drawn *above*
+//! the hit element, never peeking through an occluding dialog or panel.
+
+use eu4_harmony_core_native::{
+    containers, game_string, game_text,
+    memory::Memory,
+    objects::gui::{classes, element, scene, text_box, text_renderer},
+};
+
+/// Upper bound on scene draw-list length read in a single hover scan, matching
+/// the native tooltip filter cap.
+const MAX_DRAW_NODES: usize = 16384;
+
+/// Maximum un-truncated byte length merged into a tooltip so unexpectedly long
+/// multiline fixedsize boxes cannot flood the screen.
+const MAX_TOOLTIP_TEXT_BYTES: usize = 512;
+
+/// Maximum embedded newline count allowed when merging truncated read-only
+/// text into a tooltip.
+const MAX_TOOLTIP_NEWLINES: usize = 3;
+
+/// Cursor coordinates in client pixels as passed to `0x14debe0`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ClientCursor {
+    pub x: i32,
+    pub y: i32,
+}
+
+/// Cursor coordinates scaled into GUI units (`client * scene.cursor_scale`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct GuiCursor {
+    x: f32,
+    y: f32,
+}
+
+/// Two-axis scale factor (client -> GUI or GUI -> clip pixels).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct GuiScale {
+    x: f32,
+    y: f32,
+}
+
+/// Scissor clip rectangle in clip pixels (`text_renderer::CLIP_RECT`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ClipRect {
+    left: i16,
+    top: i16,
+    right: i16,
+    bottom: i16,
+}
+
+/// Resolved hit-test bounds of a text renderer in GUI units (`0x15f44e0`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TextBoxBounds {
+    left: i32,
+    top: i32,
+    width: i32,
+    height: i32,
+}
+
+/// Pure orientation resolution matching `0x152dce0`.
+fn resolve_orientation(orientation: u32, parent: [i32; 2], pos: [i32; 2]) -> [i32; 2] {
+    match orientation {
+        0 => pos,
+        1 => [parent[0].wrapping_add(pos[0]), pos[1]],
+        2 => [pos[0], parent[1].wrapping_add(pos[1])],
+        3 => [parent[0].wrapping_add(pos[0]), parent[1].wrapping_add(pos[1])],
+        4 => [pos[0], (parent[1] / 2).wrapping_add(pos[1])],
+        5 => [parent[0].wrapping_add(pos[0]), (parent[1] / 2).wrapping_add(pos[1])],
+        6 => [(parent[0] / 2).wrapping_add(pos[0]), (parent[1] / 2).wrapping_add(pos[1])],
+        7 => [(parent[0] / 2).wrapping_add(pos[0]), pos[1]],
+        8 => [(parent[0] / 2).wrapping_add(pos[0]), parent[1].wrapping_add(pos[1])],
+        _ => [0, 0],
+    }
+}
+
+/// Computes `CText`'s screen-space GUI hit rectangle as in `0x15f44e0`.
+fn resolve_bounds(orientation: u32, parent: [i32; 2], pos: [i32; 2], world_tx: f32, world_ty: f32, width: i32, height: i32) -> Option<TextBoxBounds> {
+    if !world_tx.is_finite() || !world_ty.is_finite() || width <= 0 || height <= 0 {
+        return None;
+    }
+    let resolved = resolve_orientation(orientation, parent, pos);
+    Some(TextBoxBounds { left: (world_tx as i32).wrapping_add(resolved[0]), top: resolved[1].wrapping_sub(world_ty as i32), width, height })
+}
+
+/// Checks whether `cursor` lies inside a node's scissor clip rectangle,
+/// matching `0x14dda50` (`0x14ddadd`..`0x14ddb4f`).
+fn clip_contains(clip: ClipRect, cursor: GuiCursor, clip_scale: GuiScale) -> bool {
+    let sx = cursor.x * clip_scale.x;
+    let sy = cursor.y * clip_scale.y;
+    (clip.left as f32) <= sx && sx <= (clip.right as f32) && (clip.top as f32) <= sy && sy <= (clip.bottom as f32)
+}
+
+/// Checks whether `cursor` lies strictly inside `bounds`, matching `0x15f44e0`
+/// (`0x15f4549`..`0x15f4571`).
+fn bounds_contain(bounds: TextBoxBounds, cursor: GuiCursor) -> bool {
+    if !cursor.x.is_finite() || !cursor.y.is_finite() || cursor.x < 0.0 || cursor.y < 0.0 {
+        return false;
+    }
+    let cx = (cursor.x as i32 as u16) as i32;
+    let cy = (cursor.y as i32 as u16) as i32;
+    bounds.left < cx && cx < bounds.left.saturating_add(bounds.width) && bounds.top < cy && cy < bounds.top.saturating_add(bounds.height)
+}
+
+/// Trims leading and trailing ASCII whitespace (`' '`, `'\t'`, `'\r'`, `'\n'`)
+/// without disturbing multibyte UTF-8 or game formatting bytes.
+fn trim_ascii(bytes: &[u8]) -> &[u8] {
+    let start = bytes.iter().position(|b| !b.is_ascii_whitespace()).unwrap_or(bytes.len());
+    let end = bytes.iter().rposition(|b| !b.is_ascii_whitespace()).map_or(start, |i| i + 1);
+    &bytes[start..end]
+}
+
+/// Filters `full_text` for read-only tooltip merging (trimming surrounding
+/// ASCII whitespace and rejecting empty or overly long multiline text).
+fn mergeable_text(full_text: &[u8]) -> Option<&[u8]> {
+    let trimmed = trim_ascii(full_text);
+    if trimmed.is_empty() || trimmed.len() > MAX_TOOLTIP_TEXT_BYTES {
+        return None;
+    }
+    if trimmed.iter().filter(|&&b| b == b'\n').count() > MAX_TOOLTIP_NEWLINES {
+        return None;
+    }
+    Some(trimmed)
+}
+
+/// Merges a truncated read-only text box's un-truncated text into the native
+/// tooltip's existing main string without touching native delayed text.
+/// Returns `None` when no change is needed (empty, color-only, oversized, or
+/// already present in `existing_main`).
+#[cfg(test)]
+fn merge_tooltip(full_text: &[u8], existing_main: &[u8]) -> Option<Vec<u8>> {
+    let trimmed = mergeable_text(full_text)?;
+    game_text::merge_tooltip(trimmed, existing_main)
+}
+
+/// Returns whether `text_box` is a live, visible, non-scrolling `CTextBox`
+/// whose renderer is `expected_renderer` (when `Some`) and currently marked
+/// truncated (`text_renderer::TRUNCATED != 0`).
+fn is_truncated_text_box(m: &Memory, text_box: usize, expected_renderer: Option<usize>) -> bool {
+    let check = || -> eu4_harmony_core_base::Result<bool> {
+        if text_box == 0
+            || m.ptr(text_box)? != m.at(classes::TEXT_BOX)
+            || m.u8(text_box + element::VISIBLE)? == 0
+            || m.u8(text_box + element::DEAD)? != 0
+            || m.ptr(text_box + text_box::SCROLLBAR)? != 0
+        {
+            return Ok(false);
+        }
+        let renderer = m.ptr(text_box + text_box::RENDERER)?;
+        if renderer == 0 || expected_renderer.is_some_and(|want| want != renderer) || m.ptr(renderer)? != m.at(classes::TEXT_RENDERER) {
+            return Ok(false);
+        }
+        Ok(m.u8(renderer + text_renderer::TRUNCATED)? != 0)
+    };
+    check().unwrap_or(false)
+}
+
+/// Checks whether a `TEXT_RENDERER` node at `node` is hit by `cursor` (respecting
+/// any active scissor clip rectangle).
+fn renderer_hit(m: &Memory, node: usize, cursor: GuiCursor, clip_scale: GuiScale) -> bool {
+    let check = || -> eu4_harmony_core_base::Result<bool> {
+        if m.u8(node + text_renderer::CLIP_ENABLED)? != 0 {
+            let clip = ClipRect {
+                left: m.u16(node + text_renderer::CLIP_RECT)? as i16,
+                top: m.u16(node + text_renderer::CLIP_RECT + 2)? as i16,
+                right: m.u16(node + text_renderer::CLIP_RECT + 4)? as i16,
+                bottom: m.u16(node + text_renderer::CLIP_RECT + 6)? as i16,
+            };
+            if !clip_contains(clip, cursor, clip_scale) {
+                return Ok(false);
+            }
+        }
+        let orientation = m.u32(node + text_renderer::ORIENTATION)?;
+        let pos = [m.i32(node + text_renderer::POS)?, m.i32(node + text_renderer::POS + 4)?];
+        let parent = [m.i32(node + text_renderer::PARENT_SIZE)?, m.i32(node + text_renderer::PARENT_SIZE + 4)?];
+        let width = m.i32(node + text_renderer::WIDTH)?;
+        let height = m.i32(node + text_renderer::HEIGHT)?;
+        let world_tx = f32::from_bits(m.u32(node + text_renderer::WORLD_TX)?);
+        let world_ty = f32::from_bits(m.u32(node + text_renderer::WORLD_TY)?);
+        let Some(bounds) = resolve_bounds(orientation, parent, pos, world_tx, world_ty, width, height) else {
+            return Ok(false);
+        };
+        Ok(bounds_contain(bounds, cursor))
+    };
+    check().unwrap_or(false)
+}
+
+/// Finds the topmost truncated read-only `CTextBox` under `client_cursor`:
+/// first checking `alwaystransparent = yes` text boxes drawn above `hit_element`
+/// in `scene::DRAW_LIST`, then falling back to `hit_element` itself.
+pub(crate) fn find_at(m: &Memory, scene_ptr: usize, client_cursor: ClientCursor, hit_element: usize) -> Option<usize> {
+    if scene_ptr != 0 {
+        let scan = || -> eu4_harmony_core_base::Result<Option<usize>> {
+            let cursor_scale =
+                GuiScale { x: f32::from_bits(m.u32(scene_ptr + scene::CURSOR_SCALE_X)?), y: f32::from_bits(m.u32(scene_ptr + scene::CURSOR_SCALE_Y)?) };
+            let clip_scale =
+                GuiScale { x: f32::from_bits(m.u32(scene_ptr + scene::CLIP_SCALE_X)?), y: f32::from_bits(m.u32(scene_ptr + scene::CLIP_SCALE_Y)?) };
+            let cursor = GuiCursor { x: client_cursor.x as f32 * cursor_scale.x, y: client_cursor.y as f32 * cursor_scale.y };
+            let text_renderer_class = m.at(classes::TEXT_RENDERER);
+            let nodes = containers::pointers(m, scene_ptr + scene::DRAW_LIST, MAX_DRAW_NODES)?;
+            for &node in nodes.iter().rev() {
+                if node == 0 {
+                    continue;
+                }
+                let owner = m.ptr(node + text_renderer::OWNER)?;
+                if hit_element != 0 && owner == hit_element {
+                    break;
+                }
+                if m.ptr(node)? != text_renderer_class || m.u8(node + text_renderer::TRUNCATED)? == 0 || m.u8(node + text_renderer::TRANSPARENT)? == 0 {
+                    continue;
+                }
+                if is_truncated_text_box(m, owner, Some(node)) && renderer_hit(m, node, cursor, clip_scale) {
+                    return Ok(Some(owner));
+                }
+            }
+            Ok(None)
+        };
+        if let Ok(Some(found)) = scan() {
+            return Some(found);
+        }
+    }
+    if hit_element != 0 && is_truncated_text_box(m, hit_element, None) {
+        return Some(hit_element);
+    }
+    None
+}
+
+/// Resolves the merged main tooltip string for a truncated read-only `CTextBox`
+/// located during the current tooltip presentation call. Returns `None` if the
+/// text box is no longer truncated, the native main tooltip cannot be read, or
+/// no change is needed.
+pub(crate) fn resolve_tooltip(m: &Memory, text_box: usize, existing: &mut dyn FnMut() -> Option<Vec<u8>>) -> Option<Vec<u8>> {
+    if !is_truncated_text_box(m, text_box, None) {
+        return None;
+    }
+    let full = game_string::read(m, text_box + text_box::TEXT).ok()?;
+    let trimmed = mergeable_text(&full)?;
+    let existing_main = existing()?;
+    game_text::merge_tooltip(trimmed, &existing_main)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn orientation_resolution_matches_all_native_anchors() {
+        let parent = [325, 117];
+        assert_eq!(resolve_orientation(0, parent, [20, 61]), [20, 61]);
+        assert_eq!(resolve_orientation(1, parent, [-100, 33]), [225, 33]);
+        assert_eq!(resolve_orientation(2, parent, [10, -20]), [10, 97]);
+        assert_eq!(resolve_orientation(3, parent, [-2, -30]), [323, 87]);
+        assert_eq!(resolve_orientation(4, parent, [5, -10]), [5, 48]);
+        assert_eq!(resolve_orientation(5, parent, [-5, 10]), [320, 68]);
+        assert_eq!(resolve_orientation(6, parent, [-10, -5]), [152, 53]);
+        assert_eq!(resolve_orientation(7, parent, [0, 12]), [162, 12]);
+        assert_eq!(resolve_orientation(8, parent, [0, -12]), [162, 105]);
+        assert_eq!(resolve_orientation(99, parent, [20, 61]), [0, 0]);
+    }
+
+    #[test]
+    fn bounds_and_scissor_clip_match_native_hit_rules() {
+        // Mercenary company_leader_skill at (20, 61) size 170x18 inside an entry translated to (25, 150).
+        // Note 0x15f44e0 adds world_tx and subtracts world_ty (parent screen transform uses negative Y).
+        let bounds = resolve_bounds(0, [325, 117], [20, 61], 25.0, -150.0, 170, 18).unwrap();
+        assert_eq!(bounds, TextBoxBounds { left: 45, top: 211, width: 170, height: 18 });
+
+        assert!(bounds_contain(bounds, GuiCursor { x: 46.0, y: 212.0 }));
+        assert!(bounds_contain(bounds, GuiCursor { x: 214.0, y: 228.0 }));
+        // Strict inequalities on edges, matching 0x15f44e0.
+        assert!(!bounds_contain(bounds, GuiCursor { x: 45.0, y: 220.0 }));
+        assert!(!bounds_contain(bounds, GuiCursor { x: 215.0, y: 220.0 }));
+        assert!(!bounds_contain(bounds, GuiCursor { x: 100.0, y: 211.0 }));
+        assert!(!bounds_contain(bounds, GuiCursor { x: 100.0, y: 229.0 }));
+        assert!(!bounds_contain(bounds, GuiCursor { x: -1.0, y: 220.0 }));
+
+        // Scissor clip for a scrolled list box.
+        let clip = ClipRect { left: 20, top: 150, right: 400, bottom: 500 };
+        let scale = GuiScale { x: 1.5, y: 1.5 };
+        assert!(clip_contains(clip, GuiCursor { x: 100.0, y: 220.0 }, scale));
+        assert!(!clip_contains(clip, GuiCursor { x: 100.0, y: 400.0 }, scale));
+    }
+
+    #[test]
+    fn merge_tooltip_prepends_non_destructively_and_respects_color_boundaries() {
+        let skill =
+            game_text::from_str(" ( 4£military_view_icon_fire£ / 3£military_view_icon_shock£ / 2£military_view_icon_maneuver£ / 1£military_view_icon_siege£)");
+        let existing = game_text::from_str("自由佣兵团可供雇佣。");
+
+        // Plain text without color codes gets §Y...§! header above existing main text.
+        let merged = merge_tooltip(&skill, &existing).unwrap();
+        assert_eq!(
+            merged,
+            game_text::from_str(
+                "§Y( 4£military_view_icon_fire£ / 3£military_view_icon_shock£ / 2£military_view_icon_maneuver£ / 1£military_view_icon_siege£)§!\n自由佣兵团可供雇佣。"
+            )
+        );
+
+        // Full text already present in the native tooltip is left untouched.
+        let company = game_text::from_str("自由佣兵团");
+        assert_eq!(merge_tooltip(&company, &existing), None);
+
+        // Empty native tooltip gets the trimmed full text directly without §Y or trailing newline.
+        let only = merge_tooltip(&skill, b"").unwrap();
+        assert_eq!(
+            only,
+            game_text::from_str("( 4£military_view_icon_fire£ / 3£military_view_icon_shock£ / 2£military_view_icon_maneuver£ / 1£military_view_icon_siege£)")
+        );
+
+        // UTF-8 characters containing byte 0xA7 (e.g. `大` = E5 A4 A7) still get §Y...§!.
+        let cjk_0xa7 = game_text::from_str("大明皇家佣兵团");
+        assert!(cjk_0xa7.contains(&0xa7));
+        assert_eq!(merge_tooltip(&cjk_0xa7, &existing).unwrap(), game_text::from_str("§Y大明皇家佣兵团§!\n自由佣兵团可供雇佣。"));
+
+        // Mixed-color text keeps its own formatting without extra §Y.
+        let mixed = game_text::from_str("士气 §G+10%§!");
+        assert_eq!(merge_tooltip(&mixed, &existing).unwrap(), game_text::from_str("士气 §G+10%§!\n自由佣兵团可供雇佣。"));
+
+        // Already formatted with closed color keeps its color without extra §Y.
+        let leader = game_text::from_str("§G克里斯托弗·冯·华伦斯坦§!");
+        assert_eq!(merge_tooltip(&leader, &existing).unwrap(), game_text::from_str("§G克里斯托弗·冯·华伦斯坦§!\n自由佣兵团可供雇佣。"));
+
+        // Unclosed color is automatically closed before both existing text and any delayed text.
+        let unclosed = game_text::from_str("§R赤字");
+        assert_eq!(merge_tooltip(&unclosed, &existing).unwrap(), game_text::from_str("§R赤字§!\n自由佣兵团可供雇佣。"));
+        assert_eq!(merge_tooltip(&unclosed, b"").unwrap(), game_text::from_str("§R赤字§!"));
+
+        // Whitespace-only, color-only, or overly long multiline text is skipped.
+        assert_eq!(merge_tooltip(b"   \t\n ", &existing), None);
+        assert_eq!(merge_tooltip(b"\xa7G  \xa7!", &existing), None);
+        assert_eq!(merge_tooltip(b"a\nb\nc\nd\ne", &existing), None);
+        assert_eq!(merge_tooltip(&vec![b'a'; MAX_TOOLTIP_TEXT_BYTES + 1], &existing), None);
+    }
+
+    struct FakeTextBox {
+        tb: Box<[u8; 0x220]>,
+        renderer: Box<[u8; 0x290]>,
+    }
+
+    impl FakeTextBox {
+        fn new(pos: [i32; 2], size: [i32; 2], transparent: bool, truncated: bool, text: &[u8]) -> Self {
+            let mut tb = Box::new([0u8; 0x220]);
+            let mut renderer = Box::new([0u8; 0x290]);
+            let tb_ptr = tb.as_mut_ptr() as usize;
+            let r_ptr = renderer.as_mut_ptr() as usize;
+            let write_usize = |buf: &mut [u8], off: usize, v: usize| buf[off..off + 8].copy_from_slice(&v.to_le_bytes());
+            let write_i32 = |buf: &mut [u8], off: usize, v: i32| buf[off..off + 4].copy_from_slice(&v.to_le_bytes());
+
+            write_usize(&mut tb[..], 0, classes::TEXT_BOX);
+            tb[element::VISIBLE] = 1;
+            tb[element::DEAD] = 0;
+            write_usize(&mut tb[..], text_box::RENDERER, r_ptr);
+            write_usize(&mut tb[..], text_box::SCROLLBAR, 0);
+            // Inline std::string (SSO, len <= 15) for small test strings.
+            assert!(text.len() <= 15);
+            tb[text_box::TEXT..text_box::TEXT + text.len()].copy_from_slice(text);
+            write_usize(&mut tb[..], text_box::TEXT + 0x10, text.len());
+            write_usize(&mut tb[..], text_box::TEXT + 0x18, 15);
+
+            write_usize(&mut renderer[..], 0, classes::TEXT_RENDERER);
+            write_usize(&mut renderer[..], text_renderer::OWNER, tb_ptr);
+            write_i32(&mut renderer[..], text_renderer::POS, pos[0]);
+            write_i32(&mut renderer[..], text_renderer::POS + 4, pos[1]);
+            write_i32(&mut renderer[..], text_renderer::WIDTH, size[0]);
+            write_i32(&mut renderer[..], text_renderer::HEIGHT, size[1]);
+            renderer[text_renderer::TRANSPARENT] = transparent as u8;
+            renderer[text_renderer::TRUNCATED] = truncated as u8;
+
+            Self { tb, renderer }
+        }
+
+        fn tb_ptr(&self) -> usize {
+            self.tb.as_ptr() as usize
+        }
+
+        fn renderer_ptr(&self) -> usize {
+            self.renderer.as_ptr() as usize
+        }
+
+        fn set_clip(&mut self, clip: ClipRect) {
+            self.renderer[text_renderer::CLIP_ENABLED] = 1;
+            self.renderer[text_renderer::CLIP_RECT..text_renderer::CLIP_RECT + 2].copy_from_slice(&clip.left.to_le_bytes());
+            self.renderer[text_renderer::CLIP_RECT + 2..text_renderer::CLIP_RECT + 4].copy_from_slice(&clip.top.to_le_bytes());
+            self.renderer[text_renderer::CLIP_RECT + 4..text_renderer::CLIP_RECT + 6].copy_from_slice(&clip.right.to_le_bytes());
+            self.renderer[text_renderer::CLIP_RECT + 6..text_renderer::CLIP_RECT + 8].copy_from_slice(&clip.bottom.to_le_bytes());
+        }
+
+        fn set_scrollbar(&mut self, scrollbar: usize) {
+            self.tb[text_box::SCROLLBAR..text_box::SCROLLBAR + 8].copy_from_slice(&scrollbar.to_le_bytes());
+        }
+    }
+
+    struct FakeNode {
+        buf: Box<[u8; 0x140]>,
+    }
+
+    impl FakeNode {
+        fn new(owner: usize) -> Self {
+            let mut buf = Box::new([0u8; 0x140]);
+            buf[text_renderer::OWNER..text_renderer::OWNER + 8].copy_from_slice(&owner.to_le_bytes());
+            Self { buf }
+        }
+
+        fn ptr(&self) -> usize {
+            self.buf.as_ptr() as usize
+        }
+    }
+
+    struct FakeScene {
+        buf: Box<[u8; 0x500]>,
+        _nodes: Vec<usize>,
+    }
+
+    impl FakeScene {
+        fn new(nodes: Vec<usize>) -> Self {
+            let mut buf = Box::new([0u8; 0x500]);
+            let begin = nodes.as_ptr() as usize;
+            let end = begin + nodes.len() * size_of::<usize>();
+            buf[scene::DRAW_LIST..scene::DRAW_LIST + 8].copy_from_slice(&begin.to_le_bytes());
+            buf[scene::DRAW_LIST + 8..scene::DRAW_LIST + 16].copy_from_slice(&end.to_le_bytes());
+            buf[scene::DRAW_LIST + 16..scene::DRAW_LIST + 24].copy_from_slice(&end.to_le_bytes());
+            for off in [scene::CURSOR_SCALE_X, scene::CURSOR_SCALE_Y, scene::CLIP_SCALE_X, scene::CLIP_SCALE_Y] {
+                buf[off..off + 4].copy_from_slice(&1.0f32.to_bits().to_le_bytes());
+            }
+            Self { buf, _nodes: nodes }
+        }
+
+        fn ptr(&self) -> usize {
+            self.buf.as_ptr() as usize
+        }
+    }
+
+    #[test]
+    fn find_at_respects_z_order_clip_and_truncation_flags() {
+        let m = Memory { base: 0 };
+        let button_elem = 0xdead_beefusize;
+        let dialog_elem = 0xfeed_faceusize;
+
+        let button_node = FakeNode::new(button_elem);
+        let overlay_truncated = FakeTextBox::new([20, 60], [170, 18], true, true, b"4 / 3 / 2 / 1");
+        let overlay_clean = FakeTextBox::new([20, 40], [170, 18], true, false, b"Short");
+        let mut overlay_clipped = FakeTextBox::new([20, 60], [170, 18], true, true, b"Clipped");
+        overlay_clipped.set_clip(ClipRect { left: 0, top: 0, right: 10, bottom: 10 });
+        let mut overlay_scrolling = FakeTextBox::new([20, 60], [170, 18], true, true, b"Scrolling");
+        overlay_scrolling.set_scrollbar(0x1234);
+        let dialog_node = FakeNode::new(dialog_elem);
+
+        // Transparent truncated overlay above the hovered button is found; clipped/scrolling/clean overlays are skipped.
+        let scene = FakeScene::new(vec![
+            button_node.ptr(),
+            overlay_clean.renderer_ptr(),
+            overlay_truncated.renderer_ptr(),
+            overlay_clipped.renderer_ptr(),
+            overlay_scrolling.renderer_ptr(),
+        ]);
+        let hit = find_at(&m, scene.ptr(), ClientCursor { x: 50, y: 70 }, button_elem);
+        assert_eq!(hit, Some(overlay_truncated.tb_ptr()));
+        let merged = resolve_tooltip(&m, hit.unwrap(), &mut || Some(b"Mercenary".to_vec())).unwrap();
+        assert_eq!(merged, b"\xa7Y4 / 3 / 2 / 1\xa7!\nMercenary".to_vec());
+
+        // A failed read of the native main tooltip aborts merging cleanly.
+        assert_eq!(resolve_tooltip(&m, hit.unwrap(), &mut || None), None);
+
+        // Moving onto the non-truncated area of the same button yields None.
+        assert_eq!(find_at(&m, scene.ptr(), ClientCursor { x: 50, y: 45 }, button_elem), None);
+
+        // An occluding dialog drawn above the overlay blocks peeking through to the lower layer.
+        let occluded_scene = FakeScene::new(vec![button_node.ptr(), overlay_truncated.renderer_ptr(), dialog_node.ptr()]);
+        assert_eq!(find_at(&m, occluded_scene.ptr(), ClientCursor { x: 50, y: 70 }, dialog_elem), None);
+
+        // A directly hovered non-transparent truncated text box is also found and merges with its own tooltip.
+        let clickable = FakeTextBox::new([10, 10], [80, 18], false, true, b"Direct");
+        let direct_scene = FakeScene::new(vec![clickable.renderer_ptr()]);
+        let direct_hit = find_at(&m, direct_scene.ptr(), ClientCursor { x: 20, y: 20 }, clickable.tb_ptr());
+        assert_eq!(direct_hit, Some(clickable.tb_ptr()));
+        let direct_merged = resolve_tooltip(&m, direct_hit.unwrap(), &mut || Some(b"Own details".to_vec())).unwrap();
+        assert_eq!(direct_merged, b"\xa7YDirect\xa7!\nOwn details".to_vec());
+    }
+}

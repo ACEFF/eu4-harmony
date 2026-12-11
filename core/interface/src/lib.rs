@@ -8,6 +8,7 @@ pub(crate) mod bound_element;
 mod native_gui;
 mod tooltip_state;
 pub mod tooltips;
+mod truncated_text;
 pub mod ui;
 pub mod window_ordering;
 pub mod windows;

@@ -5705,7 +5705,7 @@
 "0x14dd742" = { kind = "code", name = "second ordinary GUI draw-list return", notes = ["game/interface/message-button-drawing.md", "game/interface/panel-entry-text.md"] }
 "0x14dd7a0" = { kind = "function", name = "walk GUI nodes into the draw list", notes = ["game/interface/gui-drawing.md", "game/interface/message-button-drawing.md", "game/interface/panel-entry-text.md", "game/interface/window-input-refresh.md", "game/interface/window-ordering.md", "game/interface/window-visibility.md"] }
 "0x14dda40" = { kind = "code", notes = ["game/interface/window-input-refresh.md"] }
-"0x14dda50" = { kind = "function", name = "collect GUI node hits in draw order", notes = ["game/interface/extension-windows.md", "game/interface/gui-drawing.md", "game/interface/window-activation.md", "game/interface/window-construction.md", "game/interface/window-input-refresh.md", "game/interface/window-ordering.md"] }
+"0x14dda50" = { kind = "function", name = "collect GUI node hits in draw order", notes = ["game/interface/extension-windows.md", "game/interface/gui-drawing.md", "game/interface/panel-entry-text.md", "game/interface/window-activation.md", "game/interface/window-construction.md", "game/interface/window-input-refresh.md", "game/interface/window-ordering.md"] }
 "0x14ddc10" = { kind = "function", notes = ["game/interface/map-drawing-reads.md"] }
 "0x14ddc40" = { kind = "function", notes = ["game/interface/frame-lifecycle.md", "game/program/headless.md"] }
 "0x14ddc70" = { kind = "function", notes = ["game/interface/rendering-architecture.md", "game/program/load-preparation.md", "game/program/loading.md"] }
@@ -6260,7 +6260,7 @@
 "0x159e510" = { kind = "function", notes = ["game/interface/unicode-text.md"] }
 "0x159e761" = { kind = "code", notes = ["game/interface/unicode-text.md"] }
 "0x159ec30" = { kind = "function", notes = ["game/interface/unicode-text.md"] }
-"0x159f510" = { kind = "function", notes = ["game/interface/unicode-text.md"] }
+"0x159f510" = { kind = "function", name = "wrap and ellipsize text into a box", notes = ["game/interface/panel-entry-text.md", "game/interface/unicode-text.md"] }
 "0x15a0390" = { kind = "function", notes = ["game/interface/unicode-text.md"] }
 "0x15a04f0" = { kind = "function", notes = ["game/interface/text-input.md"] }
 "0x15a0890" = { kind = "function", name = "font kerning map emplace", notes = ["game/program/loading.md"] }
@@ -6349,8 +6349,9 @@
 "0x15f3f20" = { kind = "function", notes = ["game/day/frame-scheduling.md", "game/interface/gui-drawing.md"] }
 "0x15f41b9" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x15f4240" = { kind = "function", name = "resolve the text renderer position", notes = ["game/interface/panel-entry-text.md"] }
-"0x15f42c0" = { kind = "function", notes = ["game/interface/extension-windows.md", "game/interface/frame-lifecycle.md", "game/interface/interface-bindings.md"] }
+"0x15f42c0" = { kind = "function", name = "set text renderer text and truncate", notes = ["game/interface/extension-windows.md", "game/interface/frame-lifecycle.md", "game/interface/interface-bindings.md", "game/interface/panel-entry-text.md"] }
 "0x15f440f" = { kind = "code", notes = ["game/interface/unicode-text.md"] }
+"0x15f44e0" = { kind = "function", name = "test a cursor hit on a text renderer", notes = ["game/interface/panel-entry-text.md"] }
 "0x15f45d0" = { kind = "leaf", name = "store the text renderer position", notes = ["game/interface/panel-entry-text.md"] }
 "0x15f5e50" = { kind = "leaf", notes = ["game/interface/window-visibility.md"] }
 "0x15f5e60" = { kind = "leaf", name = "show the supplied gui element", notes = ["game/interface/message-button-drawing.md", "game/interface/message-pop-up-actions.md", "game/interface/window-visibility.md"] }

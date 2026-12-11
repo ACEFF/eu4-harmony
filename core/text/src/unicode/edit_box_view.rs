@@ -345,38 +345,7 @@ fn compute_click_column(state: Option<BoxState>, full_text: &[u8], rel_x: i32, m
 /// Merges `full_text` into a tooltip's existing main text without duplicating
 /// it. Returns `None` when no change is needed.
 fn merge_tooltip(full_text: &[u8], existing_main: &[u8]) -> Option<Vec<u8>> {
-    let color = game_text::color_state(full_text);
-    let body = &full_text[..color.complete_len];
-    let plain_full = game_text::plain(body);
-    if plain_full.is_empty() {
-        return None;
-    }
-    if existing_main.is_empty() {
-        let mut out = Vec::with_capacity(body.len() + if color.unclosed { 2 } else { 0 });
-        out.extend_from_slice(body);
-        if color.unclosed {
-            out.extend_from_slice(b"\xa7!");
-        }
-        return Some(out);
-    }
-    let plain_existing = game_text::plain(existing_main);
-    if plain_existing.contains(&plain_full) {
-        return None;
-    }
-    let mut out = Vec::with_capacity(body.len() + existing_main.len() + 6);
-    if !color.has_color {
-        out.extend_from_slice(b"\xa7Y");
-        out.extend_from_slice(body);
-        out.extend_from_slice(b"\xa7!\n");
-    } else {
-        out.extend_from_slice(body);
-        if color.unclosed {
-            out.extend_from_slice(b"\xa7!");
-        }
-        out.push(b'\n');
-    }
-    out.extend_from_slice(existing_main);
-    Some(out)
+    game_text::merge_tooltip(full_text, existing_main)
 }
 
 // Game-object adapters and hooks.
