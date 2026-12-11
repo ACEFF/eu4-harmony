@@ -2683,6 +2683,7 @@
 "0x863420" = { kind = "function", notes = ["game/military/leaders.md"] }
 "0x8650f0" = { kind = "leaf", notes = ["game/interface/window-elements.md"] }
 "0x865100" = { kind = "function", notes = ["game/military/leaders.md"] }
+"0x865df0" = { kind = "function", name = "format a leader's skill pips", notes = ["game/interface/panel-entry-text.md"] }
 "0x8664e0" = { kind = "function", notes = ["game/military/leaders.md"] }
 "0x866900" = { kind = "function", notes = ["game/military/drill.md", "game/military/sieges.md"] }
 "0x8685a0" = { kind = "function", notes = ["game/military/discipline.md"] }
@@ -4988,7 +4989,10 @@
 "0x12339d0" = { kind = "function", notes = ["game/interface/gui-drawing.md"] }
 "0x1233de0" = { kind = "function", notes = ["game/interface/gui-drawing.md"] }
 "0x1234090" = { kind = "function", notes = ["game/interface/gui-drawing.md"] }
-"0x1235060" = { kind = "function", notes = ["game/military/leaders.md"] }
+"0x1235060" = { kind = "function", name = "update a mercenary company entry", notes = ["game/interface/panel-entry-text.md", "game/military/leaders.md"] }
+"0x1235885" = { kind = "code", notes = ["game/interface/panel-entry-text.md"] }
+"0x12358d7" = { kind = "code", notes = ["game/interface/panel-entry-text.md"] }
+"0x12358dc" = { kind = "code", notes = ["game/interface/panel-entry-text.md"] }
 "0x1235e50" = { kind = "function", notes = ["game/military/leaders.md"] }
 "0x123f800" = { kind = "function", name = "an item of the message list", notes = ["game/interface/frame-lifecycle.md", "game/interface/main-menu.md", "game/interface/window-visibility.md"] }
 "0x123f9e1" = { kind = "code", name = "message window keeps its popup", notes = ["game/interface/main-menu.md"] }
@@ -5849,7 +5853,7 @@
 "0x152b2f0" = { kind = "leaf", notes = ["game/interface/panel-entry-text.md"] }
 "0x152b300" = { kind = "leaf", notes = ["game/interface/panel-entry-text.md"] }
 "0x152b390" = { kind = "function", name = "set the text scroll offset", notes = ["game/interface/panel-entry-text.md"] }
-"0x152b3f0" = { kind = "function", notes = ["game/interface/frame-lifecycle.md", "game/interface/interface-bindings.md"] }
+"0x152b3f0" = { kind = "function", name = "update a text box's scrollbar", notes = ["game/interface/frame-lifecycle.md", "game/interface/interface-bindings.md", "game/interface/panel-entry-text.md"] }
 "0x152b6f0" = { kind = "leaf", notes = ["game/interface/panel-entry-text.md"] }
 "0x152b7d0" = { kind = "function", name = "handle the text-box scrollbar callback", notes = ["game/interface/panel-entry-text.md"] }
 "0x152b8c8" = { kind = "leaf", notes = ["game/interface/panel-entry-text.md"] }

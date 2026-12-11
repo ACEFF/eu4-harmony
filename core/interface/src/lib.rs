@@ -260,6 +260,7 @@ pub fn points() -> Vec<Point> {
     all.extend(windows::points());
     all.extend(window_ordering::points());
     all.extend(tooltips::points());
+    all.extend(truncated_text::points());
     all
 }
 

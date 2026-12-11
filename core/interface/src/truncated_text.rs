@@ -15,9 +15,20 @@
 
 use eu4_harmony_core_native::{
     containers, game_string, game_text,
+    hooks::Call,
     memory::Memory,
     objects::gui::{classes, element, scene, text_box, text_renderer},
+    points::{GameFunction, Point},
 };
+
+/// `CText::SetText(renderer, const std::string* text, bool resize_height)`:
+/// copies `text` into `renderer + 0x1b0`, clears `renderer + 0x281`, and lays
+/// out / ellipsizes via `0x159f510` when `fixedsize = yes` or `resize_height`.
+const SET_TEXT_RENDERER: GameFunction<3> = GameFunction::at(0x15f42c0);
+
+/// Return address of the `0x15f42c0` call in `0x1235060` that lays out a
+/// mercenary company entry's `company_leader_skill` text box.
+const COMPANY_LEADER_SKILL_SET_TEXT_RETURN: usize = 0x12358dc;
 
 /// Upper bound on scene draw-list length read in a single hover scan, matching
 /// the native tooltip filter cap.
@@ -249,6 +260,114 @@ pub(crate) fn resolve_tooltip(m: &Memory, text_box: usize, existing: &mut dyn Fn
     let trimmed = mergeable_text(&full)?;
     let existing_main = existing()?;
     game_text::merge_tooltip(trimmed, &existing_main)
+}
+
+/// Compacts decorative ASCII spaces around `(`, `/`, and `)` (as well as
+/// surrounding ASCII whitespace) in a mercenary general's skill string, e.g.
+/// `" ( 4£...£ / 3£...£ / 2£...£ / 1£...£)"` -> `"(4£...£/3£...£/2£...£/1£...£)"`.
+/// Returns `None` when the text is empty, oversized, or already compact.
+fn compact_leader_skill(bytes: &[u8]) -> Option<Vec<u8>> {
+    if bytes.is_empty() || bytes.len() > MAX_TOOLTIP_TEXT_BYTES {
+        return None;
+    }
+    let trimmed = trim_ascii(bytes);
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(trimmed.len());
+    let mut i = 0;
+    while i < trimmed.len() {
+        let b = trimmed[i];
+        if b == b' ' {
+            let prev = out.last().copied();
+            let mut next = i;
+            while next < trimmed.len() && trimmed[next] == b' ' {
+                next += 1;
+            }
+            let after = trimmed.get(next).copied();
+            if matches!(prev, Some(b'(' | b'/')) || matches!(after, Some(b'/' | b')')) {
+                i = next;
+                continue;
+            }
+        }
+        out.push(b);
+        i += 1;
+    }
+    (out != bytes).then_some(out)
+}
+
+/// After `0x1235060` lays out `company_leader_skill` through `0x15f42c0`,
+/// retry with a whitespace-compacted temporary string only if the native
+/// layout ellipsized (`text_renderer::TRUNCATED != 0`). Vanilla fonts and UI
+/// mods with a wider box stay pixel-identical; the full original string stays
+/// in `CTextBox + 0x170` so the generic tooltip fallback still applies if even
+/// the compacted text overflows (or if an external re-layout rebuilds from
+/// `+0x170` before the next mercenary list refresh).
+fn set_text_after(call: &mut Call) {
+    if call.faulted() || eu4_harmony_core_base::thread_id() != eu4_harmony_core_base::main_thread() {
+        return;
+    }
+    let m = call.memory();
+    if call.caller() != m.at(COMPANY_LEADER_SKILL_SET_TEXT_RETURN) {
+        return;
+    }
+    let renderer = call.arg(0);
+    let text_ptr = call.arg(1);
+    let resize_height = call.arg(2);
+    if renderer == 0 || text_ptr == 0 {
+        return;
+    }
+    let truncated = match m.u8(renderer + text_renderer::TRUNCATED) {
+        Ok(v) => v != 0,
+        Err(e) => {
+            log_once!("mercenary leader skill: cannot read truncation flag: {e}");
+            return;
+        }
+    };
+    if !truncated {
+        return;
+    }
+    let full = match game_string::read(&m, text_ptr) {
+        Ok(s) => s,
+        Err(e) => {
+            log_once!("mercenary leader skill: cannot read skill text: {e}");
+            return;
+        }
+    };
+    let Some(compact) = compact_leader_skill(&full) else {
+        return;
+    };
+    let mut temp = game_string::empty();
+    let temp_ptr = temp.as_mut_ptr() as usize;
+    if let Err(e) = game_string::append_checked(&m, temp_ptr, &compact) {
+        log_once!("mercenary leader skill: cannot build compact string: {e}");
+        return;
+    }
+    // Nested call's return address lies in Harmony rather than 0x12358dc,
+    // so set_text_after exits immediately without recursing.
+    let result = SET_TEXT_RENDERER.call(&m, [renderer, temp_ptr, resize_height]);
+    if let Err(e) = game_string::destroy_checked(&m, temp_ptr) {
+        log_once!("mercenary leader skill: cannot free compact string: {e}");
+    }
+    if let Err(e) = result {
+        log_once!("mercenary leader skill: compact re-layout failed: {e}");
+    }
+}
+
+pub(crate) fn points() -> Vec<Point> {
+    vec![
+        Point::observe(
+            SET_TEXT_RENDERER,
+            "48 89 5c 24 18 48 89 6c 24 20 56 57 41 56 48 81 ec 80 00 00 00",
+            "text renderer text layout",
+            3,
+            None,
+            Some(set_text_after),
+        ),
+        Point::keep(0x1235885usize, "48 8d 15 14 57 b3 00 ff 90 98 00 00 00", "mercenary entry looks up company_leader_skill"),
+        Point::keep(0x12358c6usize, "45 33 c0 48 8d 96 70 01 00 00 48 8b 8e 18 01 00 00 e8 e4 e9 3b 00", "mercenary entry lays out company_leader_skill")
+            .uses(&[text_box::TEXT, text_box::RENDERER]),
+    ]
 }
 
 #[cfg(test)]
@@ -487,5 +606,29 @@ mod tests {
         assert_eq!(direct_hit, Some(clickable.tb_ptr()));
         let direct_merged = resolve_tooltip(&m, direct_hit.unwrap(), &mut || Some(b"Own details".to_vec())).unwrap();
         assert_eq!(direct_merged, b"\xa7YDirect\xa7!\nOwn details".to_vec());
+    }
+
+    #[test]
+    fn compact_leader_skill_removes_only_padding_around_delimiters() {
+        let vanilla =
+            game_text::from_str(" ( 4£military_view_icon_fire£ / 3£military_view_icon_shock£ / 2£military_view_icon_maneuver£ / 1£military_view_icon_siege£)");
+        let compact = compact_leader_skill(&vanilla).unwrap();
+        assert_eq!(
+            compact,
+            game_text::from_str("(4£military_view_icon_fire£/3£military_view_icon_shock£/2£military_view_icon_maneuver£/1£military_view_icon_siege£)")
+        );
+
+        // Already compact returns None so no redundant re-layout runs.
+        assert_eq!(compact_leader_skill(&compact), None);
+
+        // Trailing spaces before `)` and multiple spaces around `/` are also removed,
+        // while word-separating spaces outside delimiters stay intact.
+        let with_label = game_text::from_str("将领 (  4  /  3 )");
+        assert_eq!(compact_leader_skill(&with_label).unwrap(), game_text::from_str("将领 (4/3)"));
+
+        // Empty, whitespace-only, or oversized strings are skipped.
+        assert_eq!(compact_leader_skill(b""), None);
+        assert_eq!(compact_leader_skill(b"   "), None);
+        assert_eq!(compact_leader_skill(&vec![b' '; MAX_TOOLTIP_TEXT_BYTES + 1]), None);
     }
 }
