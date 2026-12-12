@@ -10,7 +10,7 @@
 //! nothing changed. Done anywhere else, each would be a crossing, which holds
 //! the frame prepared back to the next update: from the commands' step before
 //! a day, through the whole day.
-use super::{drawing_on, on_sim, APP, APP_IDLER, APP_MAP};
+use super::{drawing_on, on_sim_work, APP, APP_IDLER, APP_MAP};
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
@@ -459,24 +459,27 @@ pub(super) fn logged() -> u64 {
     DEFERRED.logged()
 }
 
-/// Whether simulation-thread deferrals are active. Only simulation-thread calls
-/// (`on_sim()`) enter the queue, so this stays active throughout a running day
-/// even if a mid-day L2 yield falls back to an inline draw and clears `FRAMES`.
+/// Whether simulation-side deferrals are active. Both the simulation thread and
+/// game worker threads running a parallel stage (`on_sim_work()`) enter the
+/// queue, so this stays active throughout a running day even if a mid-day L2
+/// yield falls back to an inline draw and clears `FRAMES`.
 fn defer_active() -> bool {
     drawing_on()
 }
 
-/// Whether a call from the simulation thread waits for the OS main thread's
-/// next full frame turn.
+/// Whether a call from the simulation side waits for the OS main thread's next
+/// full frame turn. `on_sim_work()` already checks `drawing_on()`.
 fn deferring() -> bool {
-    DEFERRED.decide(on_sim(), defer_active(), DeferPolicy::DeferOnly) == DeferredAction::Defer
+    let active = on_sim_work();
+    DEFERRED.decide(active, active, DeferPolicy::DeferOnly) == DeferredAction::Defer
 }
 
 /// Decides a call that may either be deferred to the OS main thread's next
 /// full frame turn or cross immediately when called from another site on the
-/// simulation thread.
+/// simulation side. `on_sim_work()` already checks `drawing_on()`.
 fn defer_or_cross(caller_matches: bool, crossing_at: usize) -> bool {
-    match DEFERRED.decide(on_sim(), defer_active(), DeferPolicy::DeferOrCross { caller_matches }) {
+    let active = on_sim_work();
+    match DEFERRED.decide(active, active, DeferPolicy::DeferOrCross { caller_matches }) {
         DeferredAction::Defer => true,
         DeferredAction::RunWithCrossing => {
             super::crossings::crossing(eu4_harmony_core_native::hooked_memory().at(crossing_at));
@@ -628,7 +631,7 @@ replace_hook! {
 /// simulation thread and when freed during [`done`] replay before `0x10a6d00`).
 #[called_by_game]
 unsafe extern "C" fn mesh_let_go(mesh: usize, free: u32) -> usize {
-    if free & 1 != 0 && defer_active() && (on_sim() || DEFERRED.is_doing()) {
+    if free & 1 != 0 && (on_sim_work() || (defer_active() && DEFERRED.is_doing())) {
         MESH_FREES.lock().unwrap_or_else(|e| e.into_inner()).push((mesh, free));
         return mesh;
     }

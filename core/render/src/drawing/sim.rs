@@ -155,6 +155,17 @@ impl Drop for PresentationGuard<'_> {
     }
 }
 
+/// Outcome of a simulation-side presentation crossing attempt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SimCrossing {
+    /// Presentation lock was newly acquired for this simulation stretch.
+    Acquired,
+    /// Simulation side already held the presentation lock.
+    AlreadyHeld,
+    /// Simulation is not actively executing a job (`Idle`, `Yielded`, or `Stopped`).
+    NotInJob,
+}
+
 /// Coordinates exclusive world ownership, cooperative mid-day yielding, and
 /// the fair presentation lock between the OS main thread and the dedicated
 /// simulation thread.
@@ -175,6 +186,7 @@ pub(super) struct TwoThreadGate {
     sim_pres: Mutex<SimPresentation>,
     main_pres: Mutex<MainPresentation>,
     sim_holds: AtomicBool,
+    sim_running: AtomicBool,
     main_holds: AtomicBool,
     sim_waited_us: AtomicU64,
     draw_waited_us: AtomicU64,
@@ -192,6 +204,7 @@ impl TwoThreadGate {
             sim_pres: Mutex::new(SimPresentation::new()),
             main_pres: Mutex::new(MainPresentation::new()),
             sim_holds: AtomicBool::new(false),
+            sim_running: AtomicBool::new(false),
             main_holds: AtomicBool::new(false),
             sim_waited_us: AtomicU64::new(0),
             draw_waited_us: AtomicU64::new(0),
@@ -410,6 +423,7 @@ impl TwoThreadGate {
                 let mut sp = self.sim_pres.lock().unwrap_or_else(|e| e.into_inner());
                 sp.in_job = true;
                 sp.crossing = false;
+                self.sim_running.store(true, Ordering::Release);
                 return Some(job);
             }
             if g.phase == SimPhase::Stopped {
@@ -425,6 +439,7 @@ impl TwoThreadGate {
     pub(super) fn sim_finish_job(&self) {
         {
             let mut sp = self.sim_pres.lock().unwrap_or_else(|e| e.into_inner());
+            self.sim_running.store(false, Ordering::Release);
             sp.in_job = false;
             sp.crossing = false;
             if sp.holds {
@@ -444,22 +459,37 @@ impl TwoThreadGate {
     /// discrete L2 input requested a yield, parks in `Yielded` until the OS
     /// main thread finishes its `is_normal = 0` turn.
     pub(super) fn sim_frame_check(&self) {
-        self.sim_release_crossing();
         if !self.yield_requested.load(Ordering::Acquire) {
+            self.sim_release_crossing();
             return;
         }
-        // Release again before parking so `WorldLock -> PresentationLock` is
-        // never inverted if a crossing ran concurrently.
-        self.sim_release_crossing();
-        let mut g = self.world.lock().unwrap_or_else(|e| e.into_inner());
-        if g.quiescing || g.phase != SimPhase::Running || !self.yield_requested.load(Ordering::Acquire) {
-            return;
+        // Disarm simulation crossings and release any presentation lock in one
+        // lock acquisition before parking so `WorldLock -> PresentationLock` is
+        // never inverted and no simulation-side crossing can acquire a lock
+        // while yielded.
+        {
+            let mut sp = self.sim_pres.lock().unwrap_or_else(|e| e.into_inner());
+            self.sim_running.store(false, Ordering::Release);
+            sp.in_job = false;
+            sp.crossing = false;
+            if sp.holds {
+                sp.holds = false;
+                self.give_sim_ticket();
+            }
         }
-        g.phase = SimPhase::Yielded;
-        self.world_cv.notify_all();
-        while g.phase == SimPhase::Yielded {
-            g = self.world_cv.wait(g).unwrap_or_else(|e| e.into_inner());
+        {
+            let mut g = self.world.lock().unwrap_or_else(|e| e.into_inner());
+            if !g.quiescing && g.phase == SimPhase::Running && self.yield_requested.load(Ordering::Acquire) {
+                g.phase = SimPhase::Yielded;
+                self.world_cv.notify_all();
+                while g.phase == SimPhase::Yielded {
+                    g = self.world_cv.wait(g).unwrap_or_else(|e| e.into_inner());
+                }
+            }
         }
+        let mut sp = self.sim_pres.lock().unwrap_or_else(|e| e.into_inner());
+        sp.in_job = true;
+        self.sim_running.store(true, Ordering::Release);
     }
 
     // -------------------------------------------------------------------------
@@ -488,18 +518,22 @@ impl TwoThreadGate {
         self.tickets.give();
     }
 
-    /// Simulation thread: takes the presentation lock for a crossing or
-    /// ordered game lock until the next `sim_frame_check` / `sim_release_crossing`
-    /// or `sim_finish_job`. Returns `true` if newly acquired here.
-    pub(super) fn sim_cross_presentation(&self) -> bool {
+    /// Simulation side (the simulation thread or an active fork-join parallel
+    /// worker): takes the presentation lock for a crossing or ordered game lock
+    /// until the next `sim_frame_check` / `sim_release_crossing` or
+    /// `sim_finish_job`.
+    pub(super) fn sim_cross_presentation(&self) -> SimCrossing {
         let mut sp = self.sim_pres.lock().unwrap_or_else(|e| e.into_inner());
-        if sp.in_job && !sp.holds {
-            self.take_sim_ticket();
-            sp.holds = true;
-            sp.crossing = true;
-            return true;
+        if !sp.in_job {
+            return SimCrossing::NotInJob;
         }
-        false
+        if sp.holds {
+            return SimCrossing::AlreadyHeld;
+        }
+        self.take_sim_ticket();
+        sp.holds = true;
+        sp.crossing = true;
+        SimCrossing::Acquired
     }
 
     /// Simulation thread: releases any held crossing presentation lock without
@@ -517,6 +551,14 @@ impl TwoThreadGate {
                 self.give_sim_ticket();
             }
         }
+    }
+
+    /// Lock-free check of whether the simulation thread is actively executing
+    /// a `SimJob` (not `Idle`, `Yielded`, or `Stopped`), covering both the
+    /// simulation thread itself and any game worker threads running a
+    /// fork-join parallel stage (`0x179e90`) dispatched from it.
+    pub(super) fn is_sim_running(&self) -> bool {
+        self.sim_running.load(Ordering::Acquire)
     }
 
     /// Lock-free check of whether the simulation thread holds the presentation
@@ -696,8 +738,8 @@ mod tests {
         let step2 = Arc::clone(&sim_step);
         let sim = std::thread::spawn(move || {
             let _ = g2.sim_take_job().expect("job");
-            assert!(g2.sim_cross_presentation(), "first crossing acquires presentation lock");
-            assert!(!g2.sim_cross_presentation(), "second crossing reuses held lock");
+            assert_eq!(g2.sim_cross_presentation(), SimCrossing::Acquired, "first crossing acquires presentation lock");
+            assert_eq!(g2.sim_cross_presentation(), SimCrossing::AlreadyHeld, "second crossing reuses held lock");
             assert!(g2.sim_holds_presentation());
             s2.wait();
             while step2.load(Ordering::Acquire) == 0 {
@@ -705,7 +747,7 @@ mod tests {
                 assert!(!g2.sim_holds_presentation(), "sim_frame_check must release crossing lock");
                 std::thread::yield_now();
             }
-            assert!(g2.sim_cross_presentation());
+            assert_eq!(g2.sim_cross_presentation(), SimCrossing::Acquired);
             g2.sim_finish_job();
             assert!(!g2.sim_holds_presentation(), "sim_finish_job must release crossing lock");
         });
@@ -746,7 +788,7 @@ mod tests {
             let _ = g2.sim_take_job().expect("job");
             b2.wait();
             // Blocks until main's `quiesce(true)` suspends its presentation lock.
-            assert!(g2.sim_cross_presentation());
+            assert_eq!(g2.sim_cross_presentation(), SimCrossing::Acquired);
             crossed2.store(true, Ordering::Release);
             g2.sim_finish_job();
         });
@@ -789,7 +831,7 @@ mod tests {
         let sim = std::thread::spawn(move || {
             let _ = g2.sim_take_job().expect("job");
             ready2.wait();
-            assert!(g2.sim_cross_presentation());
+            assert_eq!(g2.sim_cross_presentation(), SimCrossing::Acquired);
             crossed2.store(true, Ordering::Release);
             g2.sim_finish_job();
         });
@@ -902,5 +944,134 @@ mod tests {
         gate.end_main_turn(MainWorldTurn::Idle, Some(SimJob { app: 7, session: 8, run_autosave: false, run_session_update: true }));
         assert!(!gate.is_sim_busy());
         sim.join().unwrap();
+    }
+
+    #[test]
+    fn worker_thread_crossing_serializes_disarms_on_yield_and_rearms_after_resume() {
+        let gate = Arc::new(TwoThreadGate::new());
+        assert!(!gate.is_sim_running());
+        assert_eq!(gate.sim_cross_presentation(), SimCrossing::NotInJob);
+        let workers_ready = Arc::new(Barrier::new(3));
+        let worker_done = Arc::new(AtomicBool::new(false));
+        let allow_finish = Arc::new(AtomicBool::new(false));
+        let post_yield_acquired = Arc::new(AtomicBool::new(false));
+
+        let g_sim = Arc::clone(&gate);
+        let ready_sim = Arc::clone(&workers_ready);
+        let done_sim = Arc::clone(&worker_done);
+        let finish_sim = Arc::clone(&allow_finish);
+        let resumed_sim = Arc::clone(&post_yield_acquired);
+        let sim = std::thread::spawn(move || {
+            let _ = g_sim.sim_take_job().expect("job");
+            assert!(g_sim.is_sim_running());
+
+            // Fork-join parallel stage: two worker threads deterministically
+            // reach the barrier together while main holds the presentation lock,
+            // then contend on `sim_cross_presentation()` without deadlocking
+            // each other or the simulation thread.
+            let g_w1 = Arc::clone(&g_sim);
+            let b_w1 = Arc::clone(&ready_sim);
+            let g_w2 = Arc::clone(&g_sim);
+            let b_w2 = Arc::clone(&ready_sim);
+            let w1 = std::thread::spawn(move || {
+                assert!(g_w1.is_sim_running());
+                b_w1.wait();
+                g_w1.sim_cross_presentation()
+            });
+            let w2 = std::thread::spawn(move || {
+                assert!(g_w2.is_sim_running());
+                b_w2.wait();
+                g_w2.sim_cross_presentation()
+            });
+            let r1 = w1.join().unwrap();
+            let r2 = w2.join().unwrap();
+            assert!(
+                matches!((r1, r2), (SimCrossing::Acquired, SimCrossing::AlreadyHeld) | (SimCrossing::AlreadyHeld, SimCrossing::Acquired)),
+                "exactly one concurrent worker must acquire and the other must reuse, got ({r1:?}, {r2:?})"
+            );
+            assert!(g_sim.sim_holds_presentation());
+            assert_eq!(g_sim.sim_cross_presentation(), SimCrossing::AlreadyHeld, "sim thread reuses worker-acquired ticket without deadlocking");
+            done_sim.store(true, Ordering::Release);
+
+            while !finish_sim.load(Ordering::Acquire) {
+                g_sim.sim_frame_check();
+                std::thread::yield_now();
+            }
+
+            // After resuming from yield, `is_sim_running()` and crossings must
+            // be re-armed for subsequent parallel stages in the same day.
+            assert!(g_sim.is_sim_running());
+            let g_w3 = Arc::clone(&g_sim);
+            let r3 = std::thread::spawn(move || {
+                assert!(g_w3.is_sim_running());
+                g_w3.sim_cross_presentation()
+            })
+            .join()
+            .unwrap();
+            assert_eq!(r3, SimCrossing::Acquired);
+            resumed_sim.store(true, Ordering::Release);
+
+            g_sim.sim_finish_job();
+            assert!(!g_sim.is_sim_running());
+            assert!(!g_sim.sim_holds_presentation());
+            assert_eq!(g_sim.sim_cross_presentation(), SimCrossing::NotInJob);
+        });
+
+        assert_eq!(gate.begin_main_turn(true, None), MainWorldTurn::Idle);
+        gate.end_main_turn(MainWorldTurn::Idle, Some(SimJob { app: 1, session: 1, run_autosave: false, run_session_update: true }));
+
+        // Hold presentation on main while both workers synchronize at the
+        // barrier and enter `sim_cross_presentation()`.
+        {
+            let _pres = gate.acquire_presentation();
+            workers_ready.wait();
+            std::thread::sleep(Duration::from_millis(10));
+            assert!(!worker_done.load(Ordering::Acquire), "worker crossing must not proceed while main holds presentation lock");
+        }
+
+        // Now yield the simulation thread and verify `is_sim_running()` and
+        // `sim_cross_presentation()` are both disarmed while yielded.
+        let turn = gate.begin_main_turn(true, None);
+        assert_eq!(turn, MainWorldTurn::YieldedInDay);
+        assert!(worker_done.load(Ordering::Acquire));
+        assert!(!gate.is_sim_running());
+        assert!(!gate.sim_holds_presentation());
+        assert_eq!(gate.sim_cross_presentation(), SimCrossing::NotInJob, "crossing must be a no-op while yielded");
+
+        allow_finish.store(true, Ordering::Release);
+        gate.end_main_turn(turn, None);
+        gate.quiesce(true);
+        sim.join().unwrap();
+        assert!(post_yield_acquired.load(Ordering::Acquire), "post-yield worker crossing must re-arm and acquire");
+        assert!(!gate.is_sim_running());
+    }
+
+    #[test]
+    fn sim_frame_check_rearms_when_yield_request_is_cancelled_by_quiesce() {
+        let gate = Arc::new(TwoThreadGate::new());
+        assert_eq!(gate.begin_main_turn(true, None), MainWorldTurn::Idle);
+        gate.end_main_turn(MainWorldTurn::Idle, Some(SimJob { app: 1, session: 1, run_autosave: false, run_session_update: true }));
+        let _ = gate.sim_take_job().expect("job");
+
+        // Request an L2 yield, then simulate a quiesce / fallback clearing it
+        // (or setting `quiescing`) before `sim_frame_check()` parks: the
+        // non-yielding return path must still re-arm `sim_running` and `in_job`.
+        assert_eq!(gate.sim_cross_presentation(), SimCrossing::Acquired);
+        gate.request_l2_input();
+        {
+            let mut g = gate.world.lock().unwrap_or_else(|e| e.into_inner());
+            g.quiescing = true;
+        }
+        gate.sim_frame_check();
+        assert!(!gate.sim_holds_presentation(), "crossing lock must be released on check");
+        assert!(gate.is_sim_running(), "sim_running must be re-armed when sim_frame_check does not park");
+        assert_eq!(gate.sim_cross_presentation(), SimCrossing::Acquired, "crossings must still work after non-parking check");
+
+        {
+            let mut g = gate.world.lock().unwrap_or_else(|e| e.into_inner());
+            g.quiescing = false;
+        }
+        gate.sim_finish_job();
+        assert!(!gate.is_sim_running());
     }
 }
