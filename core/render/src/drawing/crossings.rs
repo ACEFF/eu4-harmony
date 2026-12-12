@@ -6,7 +6,8 @@
 //! not deferred): in a day the simulation thread takes the presentation lock
 //! there, and the prepared frame is marked changed so L1 drawing holds back
 //! until the next full update finishes what the crossing began.
-use super::{drawing_on, on_sim, sim_holds, GATE};
+use super::sim::SimCrossing;
+use super::{drawing_on, on_sim, on_sim_work, sim_holds, GATE};
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::hooks::Call;
 use eu4_harmony_core_native::points::Point;
@@ -117,7 +118,11 @@ impl CrossingsTracker {
         if !on_sim || !drawing_on {
             return false;
         }
-        let took = gate.sim_cross_presentation();
+        let took = match gate.sim_cross_presentation() {
+            SimCrossing::Acquired => true,
+            SimCrossing::AlreadyHeld => false,
+            SimCrossing::NotInJob => return false,
+        };
         self.record_crossing(into, now, took);
         true
     }
@@ -346,7 +351,7 @@ use eu4_harmony_core_native::objects::text::renderer::SCENE_BEGINS;
 const RENDERER_DECLARATION: usize = 0x108;
 
 fn scene_begins(call: &mut Call) {
-    if on_sim() {
+    if on_sim_work() {
         renderer_crossing(call.observed().unwrap_or(0));
     } else if drawing_on() && super::staged::is_active() && !super::on_main() && !OTHER_SCENE_LOGGED.swap(true, Ordering::Relaxed) {
         log!("drawing: thread {} began a scene of the renderer while the main thread may be drawing", eu4_harmony_core_base::thread_id());
@@ -397,14 +402,14 @@ const RENDERER_ENTRY_LEN: usize = 16;
 /// drawing"): held back each time, the frame was never drawn.
 #[called_by_game]
 extern "C" fn renderer_called(slot: usize) {
-    if !drawing_on() || sim_holds() {
+    if !on_sim_work() || sim_holds() {
         return;
     }
     renderer_crossing(eu4_harmony_core_native::hooked_memory().at(RENDERER_TABLE[slot]));
 }
 
 pub(super) fn renderer_crossing(into: usize) {
-    if !drawing_on() || !on_sim() {
+    if !on_sim_work() {
         return;
     }
     if TRACKER.renderer_call(true, true, into, Instant::now(), &GATE) {
@@ -483,23 +488,24 @@ macro_rules! renderer_entries {
 
 /// One entry for each slot of the table, [`RENDERER_ENTRY_LEN`] bytes apart:
 /// the slot's number in `eax`, in which a call through a pointer passes
-/// nothing, then what every entry does: on the simulation thread (the thread's
-/// id at `gs:[0x48]`), tell [`renderer_called`], keeping every register an
-/// argument may be in; then go on to the slot's function as if the game had
-/// called it.
+/// nothing, then what every entry does: on any non-main thread (the thread's
+/// id at `gs:[0x48]` compared against `MAIN_THREAD`), tell [`renderer_called`]
+/// so both the simulation thread and game worker threads in parallel stages
+/// (`0x179e90`) take the presentation lock, keeping every register an argument
+/// may be in; then go on to the slot's function as if the game had called it.
 #[unsafe(naked)]
 extern "C" fn renderer_entries() {
     std::arch::naked_asm!(
         renderer_entries!(0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39
             40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80),
         "mov r11d, dword ptr gs:[0x48]",
-        "cmp r11d, dword ptr [rip + {sim}]",
-        "jne 4f",
+        "cmp r11d, dword ptr [rip + {main}]",
+        "je 4f",
         call_rust!(called, "mov ecx, eax", call renderer_called),
         "4:",
         "lea r11, [rip + {originals}]",
         "jmp qword ptr [r11 + rax * 8]",
-        sim = sym eu4_harmony_core_base::SIM_THREAD,
+        main = sym eu4_harmony_core_base::MAIN_THREAD,
         renderer_called = sym renderer_called,
         originals = sym RENDERER_ORIGINALS,
     );
@@ -587,7 +593,7 @@ fn lock_taken(lock: usize, by: usize) {
         return;
     }
     let on_drawing = super::is_learning_presentation_locks();
-    let on_sim_unheld = !on_drawing && on_sim() && !sim_holds();
+    let on_sim_unheld = !on_drawing && on_sim_work() && !sim_holds();
     if !on_drawing && !on_sim_unheld {
         return;
     }
@@ -595,10 +601,11 @@ fn lock_taken(lock: usize, by: usize) {
         LockAction::WarnOverflow => {
             log!("drawing: concurrent drawing took more than {LOCK_ORDER_CAPACITY} of the game's locks; the rest are not kept in order");
         }
-        LockAction::TakePresentationFirst => {
-            let took = GATE.sim_cross_presentation();
-            TRACKER.record_lock_order(eu4_harmony_core_native::hooked_memory().at(by), took);
-        }
+        LockAction::TakePresentationFirst => match GATE.sim_cross_presentation() {
+            SimCrossing::Acquired => TRACKER.record_lock_order(eu4_harmony_core_native::hooked_memory().at(by), true),
+            SimCrossing::AlreadyHeld => TRACKER.record_lock_order(eu4_harmony_core_native::hooked_memory().at(by), false),
+            SimCrossing::NotInJob => {}
+        },
         LockAction::None => {}
     }
 }
@@ -616,7 +623,7 @@ pub(super) fn mesh_let_go(into: usize) {
     if super::on_main() {
         return;
     }
-    let held = if on_sim() {
+    let held = if on_sim_work() {
         crossing(into);
         sim_holds()
     } else {
@@ -674,7 +681,7 @@ static TRACKER: CrossingsTracker = CrossingsTracker::new();
 /// `into`: the lock first, kept until the next check for a frame inside the
 /// day.
 pub(super) fn crossing(into: usize) {
-    if !drawing_on() || !on_sim() {
+    if !on_sim_work() {
         return;
     }
     if TRACKER.record_sim_crossing(true, true, into, Instant::now(), &GATE) {
@@ -736,7 +743,7 @@ mod tests {
         assert_eq!(order.observe(0xdd, true, false), LockAction::None, "overflow warns only once");
         assert_eq!(order.observe(0xaa, false, true), LockAction::TakePresentationFirst);
         assert_eq!(order.observe(0xaa, false, false), LockAction::None, "main already holds presentation lock");
-        assert_eq!(order.observe(0xcc, false, false), LockAction::None, "worker threads bypass lock-order scan");
+        assert_eq!(order.observe(0xcc, false, false), LockAction::None, "non-simulation threads bypass lock-order scan");
         assert_eq!(order.observe(0xcc, false, true), LockAction::None, "unknown lock untouched");
     }
 
@@ -781,6 +788,12 @@ mod tests {
         gate.sim_frame_check();
         assert!(!gate.sim_holds_presentation());
         gate.sim_finish_job();
+
+        // Once the job ends (`NotInJob`), a crossing attempt must neither hold
+        // back frames nor record a crossing.
+        tracker.clear();
+        assert!(!tracker.record_sim_crossing(true, true, 0x4000, now, &gate));
+        assert_eq!(tracker.holding_back(), None);
     }
 
     #[test]

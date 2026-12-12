@@ -7,7 +7,7 @@ No thread name reaches Windows (no `SetThreadDescription`, no `0x406D1388` excep
 | --- | --- | --- |
 | Main | the process | Everything in the frame: input, commands, the game state, the interface, drawing; above normal priority, pinned to one CPU (not with the framework) |
 | LoadingThread | `0x878043`, entry `0x874010` | The startup load; it registers itself as "Main Thread" too |
-| "Short Task" ×max(cores − 1, 1) | `0x1712f50`, entry `0x1712d40` | The engine's parallel work: the daily update's parallel stages (`0x1798a0`), database loading |
+| "Short Task" ×max(cores − 1, 1) | `0x1712f50`, entry `0x1712d40` | The engine's parallel work: fork-join parallel stages (`0x1798a0` allocates a work-set implementation via `0x17a070`, stores it at `work_set+0x10`, pushes `0x17a200(&impl)` tasks onto the pool, and joins in `0x179e90`), database loading, and some map/frame work (`0xe0fe50`, `0x10a74c0`, `0x169bd80`) |
 | "Long Task" ×max(cores − 1, 1) | the same | Longer jobs at below normal priority: parts of InitGame, out-of-sync saves |
 | AudioUpdateThread | `0x16a6a8a` | Refills the sounds' buffers |
 | SDL's audio device thread | inside SDL | Mixes (the callback is `0x16a6c20`) |

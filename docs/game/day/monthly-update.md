@@ -15,6 +15,10 @@
 | Loops over `0x3c2750`, `0x9c0a0` and others | `0x75de20`..`0x75e05f` | about 4 |
 | `0x763470` → `0x3bc640` → `0xd54600`, sets of modifiers added (S10) | `0x75e07a` | about 18 |
 
+### Parallel country monthly stage (`0x77e9e0` → `0x2f2f20`)
+
+The first of the three mid-month parallel stages (`0x77e9e0`) dispatches task vtable `0x1caf930` (`+0x10` = `0x789390`, also reached via `0x789220` / `0x1caf9c0` → `0x789300`) through a fork-join work set (`0x1798a0` → `0x179e90`) across the engine's `"Short Task"` worker pool (`0x17a200`) to run `0x2f2f20(country, random_table)` for every country. Inside `0x2f2f20`, the loop over the country's government mechanics (`country+0x1420`) adds each mechanic power's monthly growth (`0x7b51a0`) through `0x7b9a60`. When a power crosses its `min` or `max` bound, `0x7b9a60` immediately executes `on_min_reached` (`+0xd8`) or `on_max_reached` (`+0xa0`) on that pool worker thread. Scripts there (both vanilla mechanics such as `parliament_vs_monarchy` / `cultural_disunity` and modded mechanics) can fire `country_event` → `0x6f4f40` → `0x828c00` (`CEventWindow` `0x10b9a50` → `0x10ba1a0`) and thus reach `0x1596660` (`SetRenderTarget` / `BeginScene`) from a `"Short Task"` pool worker rather than the thread that called `0x758430`.
+
 ## A country's month
 
 `0x2f36c0` (18 KB, `0x2f36c0`..`0x2f7e81`), about 152 ms over the countries of `[world+0x1ce8]`..`+0x1cf0` (all 1,380 tag slots in vanilla 1.37.5, starting from index 1; 118 of them living in the sampled 1780 save, [country-knowledge.md](../countries/country-knowledge.md)); a long row of the country's monthly business, each step small. Dead countries still enter `0x2f36c0` and run early modifier/diplomacy maintenance before exiting. By its sampled cost, a month a game day over the run:
