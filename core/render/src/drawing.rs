@@ -30,6 +30,7 @@ mod deferred;
 mod icons;
 mod marks;
 mod pacing;
+mod parallel;
 mod prepare;
 mod sim;
 mod slides;
@@ -330,6 +331,7 @@ fn points() -> Vec<Point> {
     .chain(prepare::points())
     .chain(marks::points())
     .chain(crossings::points())
+    .chain(parallel::points())
     .chain(deferred::points())
     .chain(tooltip::points())
     .chain(icons::points())
@@ -575,6 +577,22 @@ fn on_sim() -> bool {
     eu4_harmony_core_base::is_sim_thread()
 }
 
+/// Whether the current thread is executing simulation work off the OS main
+/// thread: either the dedicated simulation thread itself or a `"Short Task"`
+/// worker thread currently running `0x17a200` for an active fork-join parallel
+/// work set (`0x1798a0` -> `0x179e90`) allocated on the simulation side while
+/// the simulation thread owns the world (`SimPhase::Running`).
+///
+/// Unrelated asynchronous background threads (`AudioUpdateThread`, SDL audio
+/// mixer, `CGotoBoxSearchList::Search`, `"Long Task"`, network) and main-thread
+/// parallel workers return `false` on a single thread-local check.
+fn on_sim_work() -> bool {
+    if !drawing_on() {
+        return false;
+    }
+    (on_sim() || parallel::is_current_sim_worker()) && GATE.is_sim_running()
+}
+
 /// Whether the current thread is executing an already-prepared (`0x8183b0`)
 /// draw pass (either right after releasing `WorldGate` on a full/L2 frame, or
 /// on an L1 presentation-only frame).
@@ -683,6 +701,7 @@ fn run_sim() {
         if job.run_session_update {
             run_session_update_on_sim(&m, job);
         }
+        parallel::clear();
         GATE.sim_finish_job();
     }
 
@@ -1447,7 +1466,7 @@ fn wait_for_l1_deadline(until: Instant, wake_mode: MsgWakeMode) -> DeadlineWake 
 /// called inside a yielded mid-day L2 frame, restores the simulation thread's
 /// live world flags before waking it to finish the day cleanly.
 fn quiesce_simulation(drain_deferred: bool) {
-    if on_sim() {
+    if on_sim() || on_sim_work() {
         return;
     }
     let m = eu4_harmony_core_native::hooked_memory();
@@ -1511,6 +1530,7 @@ pub fn stop() {
     if let Some(handle) = handle {
         let _ = handle.join();
     }
+    parallel::clear();
     PACING.stop();
     let m = eu4_harmony_core_native::hooked_memory();
     let mut host = LiveHost { m: &m, orig: None };
