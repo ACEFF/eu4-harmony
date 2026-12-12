@@ -74,6 +74,7 @@ struct Stack {
     frames: [u64; FRAMES],
     count: u64,
     thread: u32,
+    role: eu4_harmony_core_base::ThreadRole,
     date: i32,
 }
 
@@ -215,18 +216,23 @@ impl CrossingsSession {
     }
 
     /// Enters a scanned world operation (`DAILY_UPDATE` or `DO_AUTOSAVE`).
-    fn enter_scan(&self, guard: &impl PageGuard, is_world_thread: bool, is_sim_thread: bool, date: Option<i32>) -> ScanBeginOutcome {
-        if !is_world_thread {
-            return ScanBeginOutcome::Ignored;
-        }
-        if is_sim_thread {
-            // Process-wide PAGE_READONLY would fault the OS main thread during
-            // concurrent L1 drawing and hide real simulation-thread crossings.
-            return if !self.sim_conflict_logged.swap(true, Ordering::Relaxed) {
-                ScanBeginOutcome::DisabledForSimThreadFirstTime
-            } else {
-                ScanBeginOutcome::Ignored
-            };
+    fn enter_scan(&self, guard: &impl PageGuard, role: eu4_harmony_core_base::ThreadRole, date: Option<i32>) -> ScanBeginOutcome {
+        match role {
+            eu4_harmony_core_base::ThreadRole::Main => {}
+            eu4_harmony_core_base::ThreadRole::Simulation => {
+                // Process-wide PAGE_READONLY would fault the OS main thread during
+                // concurrent L1 drawing and hide real simulation-thread crossings.
+                return if !self.sim_conflict_logged.swap(true, Ordering::Relaxed) {
+                    ScanBeginOutcome::DisabledForSimThreadFirstTime
+                } else {
+                    ScanBeginOutcome::Ignored
+                };
+            }
+            eu4_harmony_core_base::ThreadRole::MainParallelWorker
+            | eu4_harmony_core_base::ThreadRole::SimParallelWorker
+            | eu4_harmony_core_base::ThreadRole::Background => {
+                return ScanBeginOutcome::Ignored;
+            }
         }
         if let Some(d) = date {
             self.date.store(d as u32, Ordering::Relaxed);
@@ -241,8 +247,8 @@ impl CrossingsSession {
     }
 
     /// Exits a scanned world operation (`DAILY_UPDATE` or `DO_AUTOSAVE`).
-    fn exit_scan(&self, guard: &impl PageGuard, is_world_thread: bool, is_sim_thread: bool, is_autosave: bool, report_every: usize) -> ScanExitOutcome {
-        if !is_world_thread || is_sim_thread {
+    fn exit_scan(&self, guard: &impl PageGuard, role: eu4_harmony_core_base::ThreadRole, is_autosave: bool, report_every: usize) -> ScanExitOutcome {
+        if !role.is_main() {
             return ScanExitOutcome::None;
         }
         let Some(was_on) = self.scan_stack.lock().unwrap_or_else(|e| e.into_inner()).pop() else {
@@ -264,14 +270,14 @@ impl CrossingsSession {
         }
     }
 
-    fn check_before(&self, guard: &impl PageGuard, is_world_thread: bool, is_sim_thread: bool) {
-        if is_world_thread && !is_sim_thread {
+    fn check_before(&self, guard: &impl PageGuard, role: eu4_harmony_core_base::ThreadRole) {
+        if role.is_main() {
             self.end_stretch(guard);
         }
     }
 
-    fn check_after(&self, guard: &impl PageGuard, is_world_thread: bool, is_sim_thread: bool) {
-        if is_world_thread && !is_sim_thread {
+    fn check_after(&self, guard: &impl PageGuard, role: eu4_harmony_core_base::ThreadRole) {
+        if role.is_main() {
             self.begin_stretch(guard);
         }
     }
@@ -286,6 +292,7 @@ impl CrossingsSession {
         lookup_game_fn_rva: impl FnOnce() -> Option<usize>,
         walk_frames: impl FnOnce() -> [u64; FRAMES],
         thread: u32,
+        role: eu4_harmony_core_base::ThreadRole,
     ) -> FaultAction {
         if !self.watched(address) {
             return FaultAction::NotWatched;
@@ -301,10 +308,10 @@ impl CrossingsSession {
         self.faults.fetch_add(1, Ordering::Relaxed);
         let frames = walk_frames();
         let mut stacks = self.stacks.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(s) = stacks.iter_mut().find(|s| s.frames == frames && s.thread == thread) {
+        if let Some(s) = stacks.iter_mut().find(|s| s.frames == frames && s.thread == thread && s.role == role) {
             s.count += 1;
         } else if stacks.len() < STACKS {
-            stacks.push(Stack { frames, count: 1, thread, date: self.date.load(Ordering::Relaxed) as i32 });
+            stacks.push(Stack { frames, count: 1, thread, role, date: self.date.load(Ordering::Relaxed) as i32 });
         }
         FaultAction::Recorded
     }
@@ -360,7 +367,7 @@ unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
         let entry = RtlLookupFunctionEntry(address as u64, &mut image, std::ptr::null_mut());
         (!entry.is_null() && image as usize == SESSION.base()).then(|| (*entry).BeginAddress as usize)
     };
-    match SESSION.on_exec_fault(&OsPageGuard, address, lookup_rva, || frames(context), GetCurrentThreadId()) {
+    match SESSION.on_exec_fault(&OsPageGuard, address, lookup_rva, || frames(context), GetCurrentThreadId(), eu4_harmony_core_base::current_thread_role()) {
         FaultAction::NotWatched => CONTINUE_SEARCH,
         FaultAction::Ignored | FaultAction::Recorded => CONTINUE_EXECUTION,
     }
@@ -369,16 +376,13 @@ unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
 fn enter_scan(call: &mut Call) {
     let m = call.memory();
     let date = eu4_harmony_core_world::world_context_any(&m).ok().map(|w| w.date);
-    if matches!(
-        SESSION.enter_scan(&OsPageGuard, eu4_harmony_core_base::is_world_thread(), eu4_harmony_core_base::is_sim_thread(), date),
-        ScanBeginOutcome::DisabledForSimThreadFirstTime
-    ) {
+    if matches!(SESSION.enter_scan(&OsPageGuard, eu4_harmony_core_base::current_thread_role(), date), ScanBeginOutcome::DisabledForSimThreadFirstTime) {
         log!("crossings: disabled while the simulation thread runs concurrently; add \"drawing-thread\" to dev.toml [game-paths] to count day crossings");
     }
 }
 
 fn exit_scan(is_autosave: bool) {
-    match SESSION.exit_scan(&OsPageGuard, eu4_harmony_core_base::is_world_thread(), eu4_harmony_core_base::is_sim_thread(), is_autosave, report_every()) {
+    match SESSION.exit_scan(&OsPageGuard, eu4_harmony_core_base::current_thread_role(), is_autosave, report_every()) {
         ScanExitOutcome::Autosave(n) => log!("crossings: scanned autosave #{n}"),
         ScanExitOutcome::DayReport(report) => log_report(&report),
         ScanExitOutcome::None => {}
@@ -407,17 +411,16 @@ fn autosave_after(_call: &mut Call) {
 
 /// The check for a frame inside a day begins (`drawing`, which hooks it).
 pub fn check_before() {
-    SESSION.check_before(&OsPageGuard, eu4_harmony_core_base::is_world_thread(), eu4_harmony_core_base::is_sim_thread());
+    SESSION.check_before(&OsPageGuard, eu4_harmony_core_base::current_thread_role());
 }
 
 /// The check for a frame inside a day returns.
 pub fn check_after() {
-    SESSION.check_after(&OsPageGuard, eu4_harmony_core_base::is_world_thread(), eu4_harmony_core_base::is_sim_thread());
+    SESSION.check_after(&OsPageGuard, eu4_harmony_core_base::current_thread_role());
 }
 
 fn log_report(report: &CrossingsReport) {
-    let main = eu4_harmony_core_base::main_thread();
-    let sim = eu4_harmony_core_base::sim_thread();
+    use eu4_harmony_core_base::ThreadRole;
     log!(
         "crossings after {} day(s): {} stacks, {} calls into the interface's or the graphics' code in {} stretches",
         report.days,
@@ -426,12 +429,12 @@ fn log_report(report: &CrossingsReport) {
         report.stretches
     );
     for s in &report.stacks {
-        let thread = if s.thread == main {
-            "main".to_string()
-        } else if sim != 0 && s.thread == sim {
-            "sim".to_string()
-        } else {
-            format!("thread {}", s.thread)
+        let thread = match s.role {
+            ThreadRole::Main => "main".to_string(),
+            ThreadRole::MainParallelWorker => format!("main-worker ({})", s.thread),
+            ThreadRole::Simulation => "sim".to_string(),
+            ThreadRole::SimParallelWorker => format!("sim-worker ({})", s.thread),
+            ThreadRole::Background => format!("thread {}", s.thread),
         };
         let date = eu4_harmony_remote::Date(s.date).to_string();
         log!("crossing: {} time(s), {thread}, first {date}: {}", s.count, eu4_harmony_core_base::stack::describe(&s.frames));
@@ -500,13 +503,14 @@ mod tests {
 
     #[test]
     fn brackets_stretches_across_frame_checks_and_emits_sorted_reports() {
+        use eu4_harmony_core_base::ThreadRole;
         let session = CrossingsSession::new();
         let base = 0x1000_0000;
         session.init_ranges(base, vec![(base + 0x1000, base + 0x5000)]);
         let guard = MockPageGuard::default();
 
         // Day 1 starts stretch 1.
-        assert_eq!(session.enter_scan(&guard, true, false, Some(100)), ScanBeginOutcome::Started);
+        assert_eq!(session.enter_scan(&guard, ThreadRole::Main, Some(100)), ScanBeginOutcome::Started);
         assert_eq!(guard.take(), vec![ProtectCall::Range(base + 0x1000, base + 0x5000, PAGE_READONLY)]);
 
         // Unwatched address is left alone without querying function table or walking stack.
@@ -520,7 +524,8 @@ mod tests {
                     None
                 },
                 || stack_with(1),
-                10
+                10,
+                ThreadRole::Main,
             ),
             FaultAction::NotWatched
         );
@@ -538,63 +543,73 @@ mod tests {
                     walked = true;
                     stack_with(99)
                 },
-                10
+                10,
+                ThreadRole::Main,
             ),
             FaultAction::Ignored
         );
         assert!(!walked);
         assert_eq!(guard.take(), vec![ProtectCall::Page(base + 0x1000, PAGE_EXECUTE_READ)]);
 
-        // Recorded faults deduplicate by (frames, thread) and keep first date.
-        assert_eq!(session.on_exec_fault(&guard, base + 0x2010, || Some(0x2000), || stack_with(0xA), 10), FaultAction::Recorded);
-        assert_eq!(session.on_exec_fault(&guard, base + 0x3020, || Some(0x3000), || stack_with(0xB), 10), FaultAction::Recorded);
-        assert_eq!(session.on_exec_fault(&guard, base + 0x3030, || Some(0x3000), || stack_with(0xB), 10), FaultAction::Recorded);
+        // Recorded faults deduplicate by (frames, thread, role) and keep first date.
+        assert_eq!(session.on_exec_fault(&guard, base + 0x2010, || Some(0x2000), || stack_with(0xA), 10, ThreadRole::Main), FaultAction::Recorded);
+        assert_eq!(
+            session.on_exec_fault(&guard, base + 0x3020, || Some(0x3000), || stack_with(0xB), 10, ThreadRole::MainParallelWorker),
+            FaultAction::Recorded
+        );
+        assert_eq!(
+            session.on_exec_fault(&guard, base + 0x3030, || Some(0x3000), || stack_with(0xB), 10, ThreadRole::MainParallelWorker),
+            FaultAction::Recorded
+        );
         let _ = guard.take();
 
         // Frame check pauses and resumes the stretch; a fault while paused only restores its page.
-        session.check_before(&guard, true, false);
+        session.check_before(&guard, ThreadRole::Main);
         assert_eq!(guard.take(), vec![ProtectCall::Range(base + 0x1000, base + 0x5000, PAGE_EXECUTE_READ)]);
-        assert_eq!(session.on_exec_fault(&guard, base + 0x2010, || Some(0x2000), || stack_with(0xC), 10), FaultAction::Ignored);
+        assert_eq!(session.on_exec_fault(&guard, base + 0x2010, || Some(0x2000), || stack_with(0xC), 10, ThreadRole::Main), FaultAction::Ignored);
         assert_eq!(guard.take(), vec![ProtectCall::Page(base + 0x2000, PAGE_EXECUTE_READ)]);
 
         // Nested autosave during a CheckFrame pause arms protection and restores pause on exit.
-        assert_eq!(session.enter_scan(&guard, true, false, Some(100)), ScanBeginOutcome::Started);
+        assert_eq!(session.enter_scan(&guard, ThreadRole::Main, Some(100)), ScanBeginOutcome::Started);
         assert_eq!(guard.take(), vec![ProtectCall::Range(base + 0x1000, base + 0x5000, PAGE_READONLY)]);
-        assert_eq!(session.exit_scan(&guard, true, false, true, 2), ScanExitOutcome::Autosave(1));
+        assert_eq!(session.exit_scan(&guard, ThreadRole::Main, true, 2), ScanExitOutcome::Autosave(1));
         assert_eq!(guard.take(), vec![ProtectCall::Range(base + 0x1000, base + 0x5000, PAGE_EXECUTE_READ)]);
 
-        session.check_after(&guard, true, false);
+        session.check_after(&guard, ThreadRole::Main);
         assert_eq!(guard.take(), vec![ProtectCall::Range(base + 0x1000, base + 0x5000, PAGE_READONLY)]);
 
         // Day 1 ends without report (report_every = 2).
-        assert_eq!(session.exit_scan(&guard, true, false, false, 2), ScanExitOutcome::None);
+        assert_eq!(session.exit_scan(&guard, ThreadRole::Main, false, 2), ScanExitOutcome::None);
         assert_eq!(guard.take(), vec![ProtectCall::Range(base + 0x1000, base + 0x5000, PAGE_EXECUTE_READ)]);
 
-        // Day 2 emits a sorted report with stack B (count 2) before stack A (count 1).
-        assert_eq!(session.enter_scan(&guard, true, false, Some(124)), ScanBeginOutcome::Started);
-        let ScanExitOutcome::DayReport(report) = session.exit_scan(&guard, true, false, false, 2) else {
+        // Day 2 emits a sorted report with stack B (count 2, MainParallelWorker) before stack A (count 1, Main).
+        assert_eq!(session.enter_scan(&guard, ThreadRole::Main, Some(124)), ScanBeginOutcome::Started);
+        let ScanExitOutcome::DayReport(report) = session.exit_scan(&guard, ThreadRole::Main, false, 2) else {
             panic!("expected report on day 2");
         };
         assert_eq!(report.days, 2);
         assert_eq!(report.faults, 3);
         assert_eq!(report.stretches, 4);
         assert_eq!(report.stacks.len(), 2);
-        assert_eq!((report.stacks[0].frames[0], report.stacks[0].count), (0xB, 2));
-        assert_eq!((report.stacks[1].frames[0], report.stacks[1].count), (0xA, 1));
+        assert_eq!((report.stacks[0].frames[0], report.stacks[0].count, report.stacks[0].role), (0xB, 2, ThreadRole::MainParallelWorker));
+        assert_eq!((report.stacks[1].frames[0], report.stacks[1].count, report.stacks[1].role), (0xA, 1, ThreadRole::Main));
     }
 
     #[test]
-    fn disables_once_when_running_on_sim_thread_and_ignores_non_world_threads() {
+    fn disables_once_when_running_on_sim_thread_and_ignores_non_main_roles() {
+        use eu4_harmony_core_base::ThreadRole;
         let session = CrossingsSession::new();
         session.init_ranges(0x1000, vec![(0x2000, 0x3000)]);
         let guard = MockPageGuard::default();
 
-        assert_eq!(session.enter_scan(&guard, false, false, Some(1)), ScanBeginOutcome::Ignored);
-        assert_eq!(session.enter_scan(&guard, true, true, Some(1)), ScanBeginOutcome::DisabledForSimThreadFirstTime);
-        assert_eq!(session.enter_scan(&guard, true, true, Some(2)), ScanBeginOutcome::Ignored);
-        assert_eq!(session.exit_scan(&guard, true, true, false, 1), ScanExitOutcome::None);
-        session.check_before(&guard, true, true);
-        session.check_after(&guard, true, true);
+        assert_eq!(session.enter_scan(&guard, ThreadRole::Background, Some(1)), ScanBeginOutcome::Ignored);
+        assert_eq!(session.enter_scan(&guard, ThreadRole::MainParallelWorker, Some(1)), ScanBeginOutcome::Ignored);
+        assert_eq!(session.enter_scan(&guard, ThreadRole::SimParallelWorker, Some(1)), ScanBeginOutcome::Ignored);
+        assert_eq!(session.enter_scan(&guard, ThreadRole::Simulation, Some(1)), ScanBeginOutcome::DisabledForSimThreadFirstTime);
+        assert_eq!(session.enter_scan(&guard, ThreadRole::Simulation, Some(2)), ScanBeginOutcome::Ignored);
+        assert_eq!(session.exit_scan(&guard, ThreadRole::Simulation, false, 1), ScanExitOutcome::None);
+        session.check_before(&guard, ThreadRole::Simulation);
+        session.check_after(&guard, ThreadRole::Simulation);
         assert!(guard.take().is_empty());
     }
 }

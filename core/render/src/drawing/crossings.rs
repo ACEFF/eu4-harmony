@@ -7,8 +7,8 @@
 //! there, and the prepared frame is marked changed so L1 drawing holds back
 //! until the next full update finishes what the crossing began.
 use super::sim::SimCrossing;
-use super::{drawing_on, on_sim, on_sim_work, sim_holds, GATE};
-use eu4_harmony_core_base::called_by_game;
+use super::{drawing_on, on_sim_work, sim_holds, GATE};
+use eu4_harmony_core_base::{called_by_game, current_thread_role, ThreadRole};
 use eu4_harmony_core_native::hooks::Call;
 use eu4_harmony_core_native::points::Point;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -367,10 +367,26 @@ use eu4_harmony_core_native::objects::text::renderer::SCENE_BEGINS;
 const RENDERER_DECLARATION: usize = 0x108;
 
 fn scene_begins(call: &mut Call) {
-    if on_sim_work() {
-        renderer_crossing(call.observed().unwrap_or(0));
-    } else if drawing_on() && super::staged::is_active() && !super::on_main() && !OTHER_SCENE_LOGGED.swap(true, Ordering::Relaxed) {
-        log!("drawing: thread {} began a scene of the renderer while the main thread may be drawing", eu4_harmony_core_base::thread_id());
+    match current_thread_role() {
+        ThreadRole::Main => {}
+        ThreadRole::Simulation | ThreadRole::SimParallelWorker => {
+            if drawing_on() && GATE.is_sim_running() {
+                renderer_crossing(call.observed().unwrap_or(0));
+            }
+        }
+        role @ (ThreadRole::MainParallelWorker | ThreadRole::Background) => {
+            if drawing_on() && super::staged::is_active() && !OTHER_SCENE_LOGGED.swap(true, Ordering::Relaxed) {
+                let ctx = eu4_harmony_core_base::stack::Context::capture();
+                let mut frames = [0u64; 16];
+                eu4_harmony_core_base::stack::walk(&ctx.0, &mut frames);
+                let stack = eu4_harmony_core_base::stack::describe(&frames);
+                log!(
+                    "drawing: {} (thread {}) began a scene of the renderer while the main thread may be drawing: {stack}",
+                    role.label(),
+                    eu4_harmony_core_base::thread_id()
+                );
+            }
+        }
     }
 }
 
@@ -647,10 +663,11 @@ pub(super) fn mesh_let_go(into: usize) {
     if !drawing_on() {
         return;
     }
-    if super::on_main() {
+    let role = current_thread_role();
+    if role.in_main_domain() {
         return;
     }
-    let held = if on_sim_work() {
+    let held = if role.in_simulation_domain() && GATE.is_sim_running() {
         crossing(into);
         sim_holds()
     } else {
@@ -667,7 +684,12 @@ pub(super) fn mesh_let_go(into: usize) {
             .map(|&f| f as usize)
             .map(|f| if f >= base && f < base + 0x3000000 { format!("{:#x}", f - base) } else { format!("!{f:#x}") })
             .collect();
-        let thread = if on_sim() { "the simulation thread" } else { "another thread" };
+        let thread = match role {
+            ThreadRole::Simulation => "the simulation thread",
+            ThreadRole::SimParallelWorker => "a simulation parallel worker",
+            ThreadRole::Background => "another thread",
+            ThreadRole::Main | ThreadRole::MainParallelWorker => unreachable!(),
+        };
         log!("drawing: {thread} let a mesh object go without the lock: {}", stack.join(" < "));
     }
 }

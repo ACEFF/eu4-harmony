@@ -890,24 +890,26 @@ fn record(a: &Arena, context: &CONTEXT, address: usize, thread: u32, kind: u8) {
         return;
     }
     let main = if who_wrote {
-        if eu4_harmony_core_base::is_sim_thread() {
-            if eu4_harmony_core_render::drawing::sim_holds_presentation() {
-                MAIN_LOCKED
-            } else {
-                MAIN_UNLOCKED
+        match eu4_harmony_core_base::current_thread_role() {
+            eu4_harmony_core_base::ThreadRole::Simulation | eu4_harmony_core_base::ThreadRole::SimParallelWorker => {
+                if eu4_harmony_core_render::drawing::sim_holds_presentation() {
+                    MAIN_LOCKED
+                } else {
+                    MAIN_UNLOCKED
+                }
             }
-        } else if thread == eu4_harmony_core_base::main_thread() {
-            if eu4_harmony_core_base::sim_thread() != 0 {
-                // Under the inverted two-thread model, the OS main thread is
-                // the presenting thread whose reads were captured.
-                DRAWING_THREAD
-            } else if eu4_harmony_core_render::drawing::main_holds() {
-                MAIN_LOCKED
-            } else {
-                MAIN_UNLOCKED
+            eu4_harmony_core_base::ThreadRole::Main | eu4_harmony_core_base::ThreadRole::MainParallelWorker => {
+                if eu4_harmony_core_base::sim_thread() != 0 {
+                    // Under the inverted two-thread model, the OS main-thread
+                    // domain is the presenting side whose reads were captured.
+                    DRAWING_THREAD
+                } else if eu4_harmony_core_render::drawing::main_holds() {
+                    MAIN_LOCKED
+                } else {
+                    MAIN_UNLOCKED
+                }
             }
-        } else {
-            OTHER_THREAD
+            eu4_harmony_core_base::ThreadRole::Background => OTHER_THREAD,
         }
     } else {
         (thread == ACTIVE_WATCH.main_thread.load(Ordering::Relaxed)) as u8
@@ -1293,7 +1295,7 @@ fn before(call: &mut Call) {
     let tid = eu4_harmony_core_base::thread_id();
     let m = call.memory();
     let EnterDecision::Start { index, reads, first_read } =
-        ROUND.enter(WATCHED.get(), tid, || call.observed(), eu4_harmony_core_base::is_world_thread(), |w| begun(w, &m))
+        ROUND.enter(WATCHED.get(), tid, || call.observed(), eu4_harmony_core_base::current_thread_role().is_sequential_world(), |w| begun(w, &m))
     else {
         return;
     };

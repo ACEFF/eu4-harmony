@@ -127,7 +127,7 @@ fn drawn_apart() -> Option<u32> {
             Some(n)
         }
         Some(None) => None,
-        None if eu4_harmony_core_base::is_world_thread() => None,
+        None if eu4_harmony_core_base::current_thread_role().is_sequential_world() => None,
         None => OWN
             .try_with(|own| {
                 let mut stream =
