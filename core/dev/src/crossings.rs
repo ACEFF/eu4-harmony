@@ -291,8 +291,7 @@ impl CrossingsSession {
         address: usize,
         lookup_game_fn_rva: impl FnOnce() -> Option<usize>,
         walk_frames: impl FnOnce() -> [u64; FRAMES],
-        thread: u32,
-        role: eu4_harmony_core_base::ThreadRole,
+        current_thread: impl FnOnce() -> (u32, eu4_harmony_core_base::ThreadRole),
     ) -> FaultAction {
         if !self.watched(address) {
             return FaultAction::NotWatched;
@@ -307,6 +306,7 @@ impl CrossingsSession {
         }
         self.faults.fetch_add(1, Ordering::Relaxed);
         let frames = walk_frames();
+        let (thread, role) = current_thread();
         let mut stacks = self.stacks.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(s) = stacks.iter_mut().find(|s| s.frames == frames && s.thread == thread && s.role == role) {
             s.count += 1;
@@ -367,7 +367,8 @@ unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
         let entry = RtlLookupFunctionEntry(address as u64, &mut image, std::ptr::null_mut());
         (!entry.is_null() && image as usize == SESSION.base()).then(|| (*entry).BeginAddress as usize)
     };
-    match SESSION.on_exec_fault(&OsPageGuard, address, lookup_rva, || frames(context), GetCurrentThreadId(), eu4_harmony_core_base::current_thread_role()) {
+    match SESSION.on_exec_fault(&OsPageGuard, address, lookup_rva, || frames(context), || (GetCurrentThreadId(), eu4_harmony_core_base::current_thread_role()))
+    {
         FaultAction::NotWatched => CONTINUE_SEARCH,
         FaultAction::Ignored | FaultAction::Recorded => CONTINUE_EXECUTION,
     }
@@ -513,7 +514,7 @@ mod tests {
         assert_eq!(session.enter_scan(&guard, ThreadRole::Main, Some(100)), ScanBeginOutcome::Started);
         assert_eq!(guard.take(), vec![ProtectCall::Range(base + 0x1000, base + 0x5000, PAGE_READONLY)]);
 
-        // Unwatched address is left alone without querying function table or walking stack.
+        // Unwatched address is left alone without querying function table, walking stack, or reading thread role.
         let mut looked_up = false;
         assert_eq!(
             session.on_exec_fault(
@@ -524,8 +525,7 @@ mod tests {
                     None
                 },
                 || stack_with(1),
-                10,
-                ThreadRole::Main,
+                || (10, ThreadRole::Main),
             ),
             FaultAction::NotWatched
         );
@@ -543,22 +543,25 @@ mod tests {
                     walked = true;
                     stack_with(99)
                 },
-                10,
-                ThreadRole::Main,
+                || (10, ThreadRole::Main),
             ),
             FaultAction::Ignored
         );
         assert!(!walked);
         assert_eq!(guard.take(), vec![ProtectCall::Page(base + 0x1000, PAGE_EXECUTE_READ)]);
 
-        // Recorded faults deduplicate by (frames, thread, role) and keep first date.
-        assert_eq!(session.on_exec_fault(&guard, base + 0x2010, || Some(0x2000), || stack_with(0xA), 10, ThreadRole::Main), FaultAction::Recorded);
+        // Recorded faults deduplicate by (frames, thread, role) and keep distinct roles on the same thread separate.
+        assert_eq!(session.on_exec_fault(&guard, base + 0x2010, || Some(0x2000), || stack_with(0xA), || (10, ThreadRole::Main)), FaultAction::Recorded);
         assert_eq!(
-            session.on_exec_fault(&guard, base + 0x3020, || Some(0x3000), || stack_with(0xB), 10, ThreadRole::MainParallelWorker),
+            session.on_exec_fault(&guard, base + 0x3020, || Some(0x3000), || stack_with(0xB), || (20, ThreadRole::MainParallelWorker)),
             FaultAction::Recorded
         );
         assert_eq!(
-            session.on_exec_fault(&guard, base + 0x3030, || Some(0x3000), || stack_with(0xB), 10, ThreadRole::MainParallelWorker),
+            session.on_exec_fault(&guard, base + 0x3030, || Some(0x3000), || stack_with(0xB), || (20, ThreadRole::MainParallelWorker)),
+            FaultAction::Recorded
+        );
+        assert_eq!(
+            session.on_exec_fault(&guard, base + 0x3040, || Some(0x3000), || stack_with(0xB), || (20, ThreadRole::SimParallelWorker)),
             FaultAction::Recorded
         );
         let _ = guard.take();
@@ -566,7 +569,7 @@ mod tests {
         // Frame check pauses and resumes the stretch; a fault while paused only restores its page.
         session.check_before(&guard, ThreadRole::Main);
         assert_eq!(guard.take(), vec![ProtectCall::Range(base + 0x1000, base + 0x5000, PAGE_EXECUTE_READ)]);
-        assert_eq!(session.on_exec_fault(&guard, base + 0x2010, || Some(0x2000), || stack_with(0xC), 10, ThreadRole::Main), FaultAction::Ignored);
+        assert_eq!(session.on_exec_fault(&guard, base + 0x2010, || Some(0x2000), || stack_with(0xC), || (10, ThreadRole::Main)), FaultAction::Ignored);
         assert_eq!(guard.take(), vec![ProtectCall::Page(base + 0x2000, PAGE_EXECUTE_READ)]);
 
         // Nested autosave during a CheckFrame pause arms protection and restores pause on exit.
@@ -582,17 +585,18 @@ mod tests {
         assert_eq!(session.exit_scan(&guard, ThreadRole::Main, false, 2), ScanExitOutcome::None);
         assert_eq!(guard.take(), vec![ProtectCall::Range(base + 0x1000, base + 0x5000, PAGE_EXECUTE_READ)]);
 
-        // Day 2 emits a sorted report with stack B (count 2, MainParallelWorker) before stack A (count 1, Main).
+        // Day 2 emits a sorted report with stack B (count 2, MainParallelWorker) before single-hit entries.
         assert_eq!(session.enter_scan(&guard, ThreadRole::Main, Some(124)), ScanBeginOutcome::Started);
         let ScanExitOutcome::DayReport(report) = session.exit_scan(&guard, ThreadRole::Main, false, 2) else {
             panic!("expected report on day 2");
         };
         assert_eq!(report.days, 2);
-        assert_eq!(report.faults, 3);
+        assert_eq!(report.faults, 4);
         assert_eq!(report.stretches, 4);
-        assert_eq!(report.stacks.len(), 2);
+        assert_eq!(report.stacks.len(), 3);
         assert_eq!((report.stacks[0].frames[0], report.stacks[0].count, report.stacks[0].role), (0xB, 2, ThreadRole::MainParallelWorker));
         assert_eq!((report.stacks[1].frames[0], report.stacks[1].count, report.stacks[1].role), (0xA, 1, ThreadRole::Main));
+        assert_eq!((report.stacks[2].frames[0], report.stacks[2].count, report.stacks[2].role), (0xB, 1, ThreadRole::SimParallelWorker));
     }
 
     #[test]

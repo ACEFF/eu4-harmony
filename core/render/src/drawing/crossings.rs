@@ -366,26 +366,32 @@ const UNIT_DESTROYED: usize = 0xd3b130;
 use eu4_harmony_core_native::objects::text::renderer::SCENE_BEGINS;
 const RENDERER_DECLARATION: usize = 0x108;
 
+fn log_unexpected_scene(role: ThreadRole) {
+    if drawing_on() && super::staged::is_active() && !OTHER_SCENE_LOGGED.swap(true, Ordering::Relaxed) {
+        let ctx = eu4_harmony_core_base::stack::Context::capture();
+        let mut frames = [0u64; 24];
+        eu4_harmony_core_base::stack::walk(&ctx.0, &mut frames);
+        let stack = eu4_harmony_core_base::stack::describe(&frames);
+        log!(
+            "drawing: {} (thread {}) began a scene of the renderer while the main thread may be drawing: {stack}",
+            role.label(),
+            eu4_harmony_core_base::thread_id()
+        );
+    }
+}
+
 fn scene_begins(call: &mut Call) {
     match current_thread_role() {
         ThreadRole::Main => {}
-        ThreadRole::Simulation | ThreadRole::SimParallelWorker => {
+        role @ (ThreadRole::Simulation | ThreadRole::SimParallelWorker) => {
             if drawing_on() && GATE.is_sim_running() {
                 renderer_crossing(call.observed().unwrap_or(0));
+            } else {
+                log_unexpected_scene(role);
             }
         }
         role @ (ThreadRole::MainParallelWorker | ThreadRole::Background) => {
-            if drawing_on() && super::staged::is_active() && !OTHER_SCENE_LOGGED.swap(true, Ordering::Relaxed) {
-                let ctx = eu4_harmony_core_base::stack::Context::capture();
-                let mut frames = [0u64; 16];
-                eu4_harmony_core_base::stack::walk(&ctx.0, &mut frames);
-                let stack = eu4_harmony_core_base::stack::describe(&frames);
-                log!(
-                    "drawing: {} (thread {}) began a scene of the renderer while the main thread may be drawing: {stack}",
-                    role.label(),
-                    eu4_harmony_core_base::thread_id()
-                );
-            }
+            log_unexpected_scene(role);
         }
     }
 }

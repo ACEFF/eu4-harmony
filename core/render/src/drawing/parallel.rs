@@ -11,7 +11,7 @@
 //! [`ThreadRole::SimParallelWorker`] while excluding unrelated asynchronous
 //! background threads (`AudioUpdateThread`, SDL audio, search, `"Long Task"`).
 use eu4_harmony_core_base::called_by_game;
-use eu4_harmony_core_base::threads::{current_thread_role, enter_work_set_worker, register_work_set, unregister_work_set, WorkSetDomain};
+use eu4_harmony_core_base::threads::{current_thread_role, enter_work_set_worker, register_work_set, unregister_work_set_any, WorkSetDomain};
 use eu4_harmony_core_native::points::{Function, Point};
 
 /// Allocates a parallel work-set implementation (`0x17a070`), called solely
@@ -76,23 +76,16 @@ unsafe extern "C" fn work_set_alloc_hook(out: *mut usize, mode: i32, num_tasks: 
 
 #[called_by_game]
 unsafe extern "C" fn work_set_wait_hook(work_set: usize) {
-    let tracked = if work_set != 0 {
-        WorkSetDomain::of_role(current_thread_role()).and_then(|domain| {
-            let impl_ptr = eu4_harmony_core_native::hooked_memory().ptr(work_set + WORK_SET_IMPL_OFF).unwrap_or(0);
-            (impl_ptr != 0).then_some((impl_ptr, domain))
-        })
-    } else {
-        None
-    };
-    struct Unregister(Option<(usize, WorkSetDomain)>);
+    let impl_ptr = if work_set != 0 { eu4_harmony_core_native::hooked_memory().ptr(work_set + WORK_SET_IMPL_OFF).unwrap_or(0) } else { 0 };
+    struct Unregister(usize);
     impl Drop for Unregister {
         fn drop(&mut self) {
-            if let Some((impl_ptr, domain)) = self.0 {
-                unregister_work_set(impl_ptr, domain);
+            if self.0 != 0 {
+                unregister_work_set_any(self.0);
             }
         }
     }
-    let _guard = Unregister(tracked);
+    let _guard = Unregister(impl_ptr);
     unsafe { ORIGINAL_WORK_SET_WAIT.get()(work_set) };
 }
 

@@ -106,6 +106,13 @@ impl WorkSetDomain {
         }
     }
 
+    const fn other(self) -> Self {
+        match self {
+            Self::Main => Self::Simulation,
+            Self::Simulation => Self::Main,
+        }
+    }
+
     /// Maps a caller's [`ThreadRole`] to the work-set domain it dispatches into,
     /// or `None` for unrelated [`ThreadRole::Background`] threads.
     #[inline]
@@ -198,13 +205,14 @@ impl<const N: usize> SlotTable<N> {
     }
 
     fn unregister(&self, impl_ptr: usize) {
-        if impl_ptr == 0 {
+        if impl_ptr == 0 || self.active.load(Ordering::Acquire) == 0 {
             return;
         }
+        // Scan every slot (using a cheap relaxed pre-check before RMW) so even
+        // a concurrent duplicate insertion is completely removed.
         for slot in &self.slots {
-            if slot.compare_exchange(impl_ptr, 0, Ordering::AcqRel, Ordering::Relaxed).is_ok() {
+            if slot.load(Ordering::Relaxed) == impl_ptr && slot.compare_exchange(impl_ptr, 0, Ordering::AcqRel, Ordering::Relaxed).is_ok() {
                 self.active.fetch_sub(1, Ordering::Release);
-                return;
             }
         }
     }
@@ -217,8 +225,11 @@ impl<const N: usize> SlotTable<N> {
     }
 
     fn clear(&self) {
+        if self.active.load(Ordering::Acquire) == 0 {
+            return;
+        }
         for slot in &self.slots {
-            if slot.swap(0, Ordering::AcqRel) != 0 {
+            if slot.load(Ordering::Relaxed) != 0 && slot.swap(0, Ordering::AcqRel) != 0 {
                 self.active.fetch_sub(1, Ordering::Release);
             }
         }
@@ -243,11 +254,23 @@ impl<const N: usize> WorkSetRegistry<N> {
     }
 
     fn register(&self, impl_ptr: usize, domain: WorkSetDomain) -> bool {
+        if impl_ptr == 0 {
+            return false;
+        }
+        // A fresh allocation from `0x17a070` proves any lingering entry for
+        // `impl_ptr` in the opposite domain is stale; evict it first so an
+        // allocator-reused address can never live in both domain tables at once.
+        self.table(domain.other()).unregister(impl_ptr);
         self.table(domain).register(impl_ptr)
     }
 
     fn unregister(&self, impl_ptr: usize, domain: WorkSetDomain) {
         self.table(domain).unregister(impl_ptr);
+    }
+
+    fn unregister_any(&self, impl_ptr: usize) {
+        self.sim.unregister(impl_ptr);
+        self.main.unregister(impl_ptr);
     }
 
     fn contains_in(&self, impl_ptr: usize, domain: WorkSetDomain) -> bool {
@@ -355,6 +378,12 @@ pub fn unregister_work_set(impl_ptr: usize, domain: WorkSetDomain) {
     WORK_SETS.unregister(impl_ptr, domain);
 }
 
+/// Unregisters a finished fork-join work-set implementation pointer regardless
+/// of which domain allocated it (both tables short-circuit when `active == 0`).
+pub fn unregister_work_set_any(impl_ptr: usize) {
+    WORK_SETS.unregister_any(impl_ptr);
+}
+
 /// Clears all tracked work sets belonging to `domain` without disturbing the
 /// other domain (safety belt at simulation job end).
 pub fn clear_work_sets(domain: WorkSetDomain) {
@@ -416,9 +445,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn classify_role_covers_all_five_roles_and_zero_main_in_tests() {
+    fn classify_role_covers_all_five_roles_priority_and_zero_main_in_tests() {
         assert_eq!(classify_role(10, 10, 20, None), ThreadRole::Main);
         assert_eq!(classify_role(20, 10, 20, None), ThreadRole::Simulation);
+        // Primary roles always take precedence even if a worker guard is active.
+        assert_eq!(classify_role(10, 10, 20, Some(WorkSetDomain::Simulation)), ThreadRole::Main);
+        assert_eq!(classify_role(20, 10, 20, Some(WorkSetDomain::Main)), ThreadRole::Simulation);
         assert_eq!(classify_role(30, 10, 20, Some(WorkSetDomain::Main)), ThreadRole::MainParallelWorker);
         assert_eq!(classify_role(31, 10, 20, Some(WorkSetDomain::Simulation)), ThreadRole::SimParallelWorker);
         assert_eq!(classify_role(40, 10, 20, None), ThreadRole::Background);
@@ -477,7 +509,16 @@ mod tests {
         assert_eq!(reg.domain_of(0x5000), Some(WorkSetDomain::Main));
         assert_eq!(reg.sim.active.load(Ordering::Acquire), 0);
 
-        reg.unregister(0x1000, WorkSetDomain::Main);
+        // Cross-domain register evicts any stale entry for a reused heap block
+        // from the opposite domain so it can never live in both tables at once.
+        assert!(reg.register(0x1000, WorkSetDomain::Simulation));
+        assert_eq!(reg.domain_of(0x1000), Some(WorkSetDomain::Simulation));
+        assert!(!reg.main.contains(0x1000));
+        assert!(reg.register(0x1000, WorkSetDomain::Main));
+        assert_eq!(reg.domain_of(0x1000), Some(WorkSetDomain::Main));
+        assert!(!reg.sim.contains(0x1000));
+
+        reg.unregister_any(0x1000);
         assert_eq!(reg.domain_of(0x1000), None);
         assert_eq!(reg.domain_of(0x5000), Some(WorkSetDomain::Main));
 
@@ -487,7 +528,39 @@ mod tests {
     }
 
     #[test]
+    fn worker_stack_preserves_push_pop_symmetry_past_max_nesting() {
+        let stack = WorkerStack::new();
+        assert_eq!(stack.top(), None);
+        for i in 1..=(MAX_NESTING + 3) {
+            stack.push(WorkerEntry { impl_ptr: i * 0x100, domain: WorkSetDomain::Simulation });
+            let expected = i.min(MAX_NESTING) * 0x100;
+            assert_eq!(stack.top().map(|e| e.impl_ptr), Some(expected));
+        }
+        // Popping overflowed levels preserves the MAX_NESTING-th entry until
+        // depth drops back into range.
+        for _ in 0..3 {
+            stack.pop();
+            assert_eq!(stack.top().map(|e| e.impl_ptr), Some(MAX_NESTING * 0x100));
+        }
+        for remaining in (1..MAX_NESTING).rev() {
+            stack.pop();
+            assert_eq!(stack.top().map(|e| e.impl_ptr), Some(remaining * 0x100));
+        }
+        stack.pop();
+        assert_eq!(stack.top(), None);
+    }
+
+    #[test]
     fn worker_guard_tracks_both_domains_nesting_and_epilogue_disarm() {
+        static GLOBAL_WORK_SETS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        struct ClearOnDrop;
+        impl Drop for ClearOnDrop {
+            fn drop(&mut self) {
+                clear_all_work_sets();
+            }
+        }
+        let _lock = GLOBAL_WORK_SETS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _cleanup = ClearOnDrop;
         clear_all_work_sets();
         let main_set = 0xaaaa_1000usize;
         let sim_set = 0xbbbb_2000usize;

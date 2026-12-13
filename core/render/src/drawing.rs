@@ -1383,6 +1383,7 @@ fn quiesce_simulation(drain_deferred: bool) {
 fn idler_switches() {
     let m = eu4_harmony_core_native::hooked_memory();
     quiesce_simulation(true);
+    eu4_harmony_core_base::threads::clear_work_sets(eu4_harmony_core_base::WorkSetDomain::Main);
     #[cfg(feature = "dev")]
     crossings::flush_seen_for_dev(m.at(0usize));
     crossings::reset_lock_order(&m);
