@@ -24,7 +24,7 @@ use windows::Win32::Graphics::DirectWrite::*;
 /// letters; Simplified Chinese; Traditional Chinese; Japanese; Korean; the
 /// rest of Unicode.
 const LETTERS: &[&str] = &["Segoe UI"];
-const SIMPLIFIED: &[&str] = &["Microsoft YaHei", "SimSun", "SimSun-ExtB", "SimSun-ExtG", "HarmonySerifSC-Body"];
+const SIMPLIFIED: &[&str] = &["Microsoft YaHei", "SimSun", "SimSun-ExtB", "SimSun-ExtG", "FZPingXianYaSongS-R-GB"];
 const TRADITIONAL: &[&str] = &["Microsoft JhengHei", "MingLiU", "MingLiU-ExtB"];
 const JAPANESE: &[&str] = &["Yu Gothic", "Meiryo", "Source Han Serif JP"];
 const KOREAN: &[&str] = &["Malgun Gothic", "Godo M"];
@@ -682,7 +682,7 @@ impl SystemFonts {
     /// primary-script ink center, and caching per face and script.
     ///
     /// Fonts whose `usWin` metrics already fit closely around their glyphs
-    /// (such as bundled HarmonySerifSC, Arial, Georgia, or Times New Roman)
+    /// (such as Arial, Georgia, or Times New Roman)
     /// keep their `em_per_line` unchanged while centering their glyphs cleanly
     /// inside the line box; heavily padded fonts (such as Microsoft YaHei,
     /// Source Han Serif, Meiryo, LXGW WenKai, or Segoe UI) also have excess
@@ -1080,8 +1080,8 @@ mod tests {
         let fonts = SystemFonts::open(Some(&dir), false).unwrap();
         let bundled = fonts.bundled.as_ref().expect("bundled font collection loaded from repo fonts/");
         let expected = [
-            (Role::Body, "HarmonySerifSC-Body", "HarmonySerifSC-Body"),
-            (Role::Heading, "HarmonySerifSC-Heading", "HarmonySerifSC-Heading"),
+            (Role::Body, "FZPingXianYaSongS-R-GB", "方正屏显雅宋简体"),
+            (Role::Heading, "FZYaSongS-B-GB", "方正粗雅宋简体"),
             (Role::Map, "FZShengShiKaiShuS-EB-GB", "方正盛世楷书简体_大"),
         ];
         let mut bundled_families = Vec::new();
@@ -1135,7 +1135,7 @@ mod tests {
         std::fs::copy(&real, scratch.join("simp_chinese_default_body.ttf")).unwrap();
         let mixed = SystemFonts::open(Some(&scratch), false).unwrap();
         let bundled = mixed.bundled.as_ref().expect("valid font loads beside a corrupt one");
-        assert!(load_from(bundled, "HarmonySerifSC-Body").is_some());
+        assert!(load_from(bundled, "FZPingXianYaSongS-R-GB").is_some());
         drop(mixed);
         let _ = std::fs::remove_dir_all(&scratch);
     }
@@ -1268,7 +1268,7 @@ mod tests {
         let fonts = SystemFonts::open(Some(&dir), false).unwrap();
 
         // Bundled Source Han Serif JP has large usWin padding (1.44); trimming excess padding
-        // lifts it near HarmonySerifSC's ~15.4 px em in an 18 px line without clipping.
+        // lifts it close to ~15.4 px em in an 18 px line without clipping.
         let jp_face = Face::regular("Source Han Serif JP");
         let jp_raw_m = fonts.line_metrics(&jp_face).expect("raw JP metrics");
         let jp_raw = scaled_metrics(Some(jp_raw_m), 18.0, 1.0).em;
@@ -1277,15 +1277,20 @@ mod tests {
         assert!(jp_opt.em > jp_raw + 2.0, "trimmed ({:.2}) should lift padded JP font above raw ({jp_raw:.2})", jp_opt.em);
         assert!(jp_opt_m.ascent < jp_raw_m.ascent && jp_opt.baseline > jp_opt.em * jp_opt_m.ascent);
 
-        // Bundled HarmonySerifSC defaults keep their exact `em_per_line`, `ascent`,
-        // and `descent` naturally while centering Hanzi ink around `0.5 * line`.
-        for family in ["HarmonySerifSC-Body", "HarmonySerifSC-Heading"] {
+        // Bundled Simplified Chinese defaults keep their calibrated em size close to
+        // their raw OS/2 metrics while centering Hanzi ink around `0.5 * line`.
+        for family in ["FZPingXianYaSongS-R-GB", "FZYaSongS-B-GB"] {
             let zh_face = Face::regular(family);
             let raw = fonts.line_metrics(&zh_face).expect("raw ZH metrics");
             let opt = fonts.optical_line_metrics(&zh_face, Language::SimpChinese).expect("optical ZH metrics");
-            assert_eq!((opt.em_per_line, opt.ascent, opt.descent), (raw.em_per_line, raw.ascent, raw.descent));
+            let raw_em = scaled_metrics(Some(raw), 18.0, 1.0).em;
+            let opt_em = scaled_metrics(Some(opt), 18.0, 1.0).em;
             assert!(
-                opt.optical_center > raw.optical_center + 0.04,
+                (opt_em - raw_em).abs() <= 1.0 && (14.5..=16.5).contains(&opt_em),
+                "{family}: optical em ({opt_em:.2}) should stay close to raw ({raw_em:.2}); opt={opt:?} raw={raw:?}"
+            );
+            assert!(
+                opt.optical_center > raw.optical_center + 0.03,
                 "{family}: optical_center ({:.3}) should exceed raw ({:.3}), shifting baseline down",
                 opt.optical_center,
                 raw.optical_center
@@ -1295,8 +1300,8 @@ mod tests {
         // Real rasterized ink center of CJK fonts sits within 0.85 px of `line / 2`
         // across line sizes and scale settings.
         for (family, language, sample) in [
-            ("HarmonySerifSC-Body", Language::SimpChinese, "永国中汉"),
-            ("HarmonySerifSC-Heading", Language::SimpChinese, "永国中汉"),
+            ("FZPingXianYaSongS-R-GB", Language::SimpChinese, "永国中汉"),
+            ("FZYaSongS-B-GB", Language::SimpChinese, "永国中汉"),
             ("Source Han Serif JP", Language::Japanese, "永国漢"),
             ("Godo M", Language::Korean, "한글가나"),
         ] {

@@ -778,8 +778,8 @@ impl Role {
 /// the top of its font list rather than under its real family name.
 pub fn bundled_default_family(role: Role) -> Option<&'static str> {
     match role {
-        Role::Body => Some("HarmonySerifSC-Body"),
-        Role::Heading => Some("HarmonySerifSC-Heading"),
+        Role::Body => Some("FZPingXianYaSongS-R-GB"),
+        Role::Heading => Some("FZYaSongS-B-GB"),
         Role::Map => Some("FZShengShiKaiShuS-EB-GB"),
         Role::Console => None,
     }
@@ -810,8 +810,8 @@ pub fn defaults(language: Language, role: Role) -> &'static [(&'static str, u16)
     use Language::*;
     match (role, language) {
         (Role::Console, _) => &[("Consolas", REGULAR)],
-        (Role::Body, SimpChinese) => &[("HarmonySerifSC-Body", REGULAR), ("Microsoft YaHei", REGULAR)],
-        (Role::Heading, SimpChinese) => &[("HarmonySerifSC-Heading", REGULAR), ("Microsoft YaHei", REGULAR)],
+        (Role::Body, SimpChinese) => &[("FZPingXianYaSongS-R-GB", REGULAR), ("Microsoft YaHei", REGULAR)],
+        (Role::Heading, SimpChinese) => &[("FZYaSongS-B-GB", REGULAR), ("Microsoft YaHei", REGULAR)],
         (Role::Map, SimpChinese) => &[("FZShengShiKaiShuS-EB-GB", REGULAR), ("KaiTi", REGULAR)],
         (Role::Body | Role::Heading, TradChinese) => &[("Microsoft JhengHei", REGULAR)],
         (Role::Map, TradChinese) => &[("DFKai-SB", REGULAR)],
@@ -1351,7 +1351,7 @@ mod tests {
         let installed = |f: &str| ["Microsoft YaHei", "KaiTi", "Segoe UI", "Georgia", "Consolas", "Yu Gothic UI"].contains(&f);
         let chinese = Settings { language: Some(Language::SimpChinese), ..Settings::default() };
         assert_eq!(chinese.font(Role::Body, installed), DrawnFont::System(Face::regular("Microsoft YaHei")));
-        assert_eq!(chinese.font(Role::Body, |_| true), DrawnFont::System(Face::regular("HarmonySerifSC-Body")));
+        assert_eq!(chinese.font(Role::Body, |_| true), DrawnFont::System(Face::regular("FZPingXianYaSongS-R-GB")));
         assert_eq!(chinese.font(Role::Map, installed), DrawnFont::System(Face::regular("KaiTi")));
         assert_eq!(chinese.ui_face(installed), Face::regular("Microsoft YaHei"));
         // Vanilla languages keep the game's original bitmap fonts for body,
