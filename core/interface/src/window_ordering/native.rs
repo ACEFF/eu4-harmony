@@ -14,19 +14,20 @@ const HITS: GameFunction<4> = GameFunction::at(0x14dda50);
 const INSERT: GameFunction<3> = GameFunction::at(0xcc220);
 const QUALIFY: GameFunction<1> = GameFunction::at(0x14defd0);
 const COUNT: usize = 0x23494d0;
+pub(super) use eu4_harmony_core_native::objects::gui::text_box::{RENDERER as TEXT_NODE, SCROLLBAR as TEXT_SCROLLBAR};
 use eu4_harmony_core_native::objects::{
     campaign::functions::YES,
-    gui::{element::VISIBLE, globals::OTHER_CAMERA, scene::FIRST_SCENE_WALK_START},
+    gui::{
+        element::{DEAD, VISIBLE},
+        globals::OTHER_CAMERA,
+        scene::{CURSOR_SCALE_X, CURSOR_SCALE_Y, DRAW_LIST, FIRST_SCENE_WALK_START},
+        text_renderer::OWNER,
+    },
 };
-const DRAW_LIST: usize = 0x298;
 const HIT_LIST: usize = 0x58;
 const OWNER_LIST: usize = 0x70;
 const CURSOR: usize = 0x48;
 const PREPARED_CURSOR: usize = 0x50;
-const CURSOR_SCALE_X: usize = 0x4d8;
-const CURSOR_SCALE_Y: usize = 0x4dc;
-const OWNER: usize = 0x118;
-const DEAD: usize = 0xc4;
 const HIT_STATE: usize = 0x8f;
 const CURRENT_HIT: usize = 0x130;
 pub(super) const ROOT: usize = 0x110;
@@ -43,8 +44,6 @@ pub(super) const ICON_PARENT: usize = 0x1586190;
 pub(super) const HANDLED: usize = 0x54;
 pub(super) const BUTTON_NODE: usize = 0x290;
 pub(super) const BUTTON_EXTRA: usize = 0x188;
-pub(super) const TEXT_NODE: usize = 0x118;
-pub(super) const TEXT_SCROLLBAR: usize = 0x1a0;
 pub(super) const SCROLLBAR_CONTAINER: usize = 0x528;
 pub(super) const ATTACHED_NODE: usize = 0x168;
 pub(super) use super::placement::PARENT;

@@ -30,7 +30,6 @@ const OWNER_HOLDER: usize = 8;
 const HOLDER_NODE: usize = 0xd0;
 const NODE_DIRTY: usize = 0x2db;
 const NODE_CLASS: usize = 0x1d933b0;
-const DEAD: usize = 0xc4;
 const GRAPHICS_RENDERER: usize = 0x88;
 
 static HANDOFF: Mutex<Handoff> = Mutex::new(Handoff::new());
@@ -61,7 +60,7 @@ fn ready(m: &Memory, display: &Display) -> Result<bool> {
         && m.ptr(display.owner + OWNER_HOLDER)? == display.holder
         && m.ptr(display.holder + HOLDER_NODE)? == display.node
         && m.u8(display.holder + element::VISIBLE)? != 0
-        && m.u8(display.holder + DEAD)? == 0
+        && m.u8(display.holder + element::DEAD)? == 0
         && m.ptr(display.node)? == m.at(NODE_CLASS)
         && m.u8(display.node + NODE_DIRTY)? == 0
         && m.ptr(display.node + text_texture::TEXTURE)? != 0)
@@ -193,7 +192,7 @@ pub(crate) fn points() -> Vec<Point> {
         Point::keep(0x1414f03usize, "48 8b 49 08", "native tooltip current holder").uses(&[OWNER_HOLDER]),
         Point::keep(0x15a10afusize, "48 89 86 d0 00 00 00", "native tooltip holder node").uses(&[HOLDER_NODE]),
         Point::keep(0x14dec9busize, "48 85 c0 74 16 80 b8 c5 00 00 00 00 74 0d 80 b8 c4 00 00 00 00", "native tooltip hit visibility and death")
-            .uses(&[element::VISIBLE, DEAD]),
+            .uses(&[element::VISIBLE, element::DEAD]),
         Point::keep(0x155096ausize, "80 b9 db 02 00 00 00", "native tooltip layout ready").uses(&[NODE_DIRTY]),
         Point::keep(0x15509b6usize, "48 83 bf 78 02 00 00 00", "native tooltip texture ready").uses(&[text_texture::TEXTURE]),
         Point::keep(0x14dd36ausize, "48 8b 89 88 00 00 00", "native tooltip graphics renderer").uses(&[GRAPHICS_RENDERER]),
@@ -218,9 +217,9 @@ mod tests {
         node.set(NODE_DIRTY, &[1]);
         assert_eq!(ready(&m, &display), Ok(false));
         node.set(NODE_DIRTY, &[0]);
-        holder.set(DEAD, &[1]);
+        holder.set(element::DEAD, &[1]);
         assert_eq!(ready(&m, &display), Ok(false));
-        holder.set(DEAD, &[0]);
+        holder.set(element::DEAD, &[0]);
         node.set(text_texture::TEXTURE, &0u64.to_le_bytes());
         assert_eq!(ready(&m, &display), Ok(false));
         node.set(text_texture::TEXTURE, &(texture.at() as u64).to_le_bytes());

@@ -269,6 +269,50 @@ pub fn color_state(text: &[u8]) -> ColorState {
     ColorState { has_color, unclosed, complete_len }
 }
 
+/// Prepends `full_text` to a tooltip's existing main text without duplicating
+/// it, preserving native main and delayed text intact. Plain text without color
+/// codes is highlighted with `§Y...§!` when followed by an existing tooltip;
+/// text that already contains `§` codes keeps its own colors and closes any
+/// unclosed code with `§!` before the newline (or at the end when the existing
+/// tooltip is empty, so delayed text cannot inherit an open color). Returns
+/// `None` when `full_text` has no visible text or is already present in
+/// `existing_main`.
+pub fn merge_tooltip(full_text: &[u8], existing_main: &[u8]) -> Option<Vec<u8>> {
+    let color = color_state(full_text);
+    let body = &full_text[..color.complete_len];
+    let plain_full = plain(body);
+    let plain_trimmed = plain_full.trim();
+    if plain_trimmed.is_empty() {
+        return None;
+    }
+    if existing_main.is_empty() {
+        let mut out = Vec::with_capacity(body.len() + if color.unclosed { 2 } else { 0 });
+        out.extend_from_slice(body);
+        if color.unclosed {
+            out.extend_from_slice(b"\xa7!");
+        }
+        return Some(out);
+    }
+    let plain_existing = plain(existing_main);
+    if plain_existing.contains(plain_trimmed) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(body.len() + existing_main.len() + 6);
+    if !color.has_color {
+        out.extend_from_slice(b"\xa7Y");
+        out.extend_from_slice(body);
+        out.extend_from_slice(b"\xa7!\n");
+    } else {
+        out.extend_from_slice(body);
+        if color.unclosed {
+            out.extend_from_slice(b"\xa7!");
+        }
+        out.push(b'\n');
+    }
+    out.extend_from_slice(existing_main);
+    Some(out)
+}
+
 /// Text the game keeps, as UTF-8 with its colors left out and its icons
 /// written as their names: a color (`§` and one character) is left out, and
 /// an icon (`£`, its name, and the character that ends it) becomes its name
