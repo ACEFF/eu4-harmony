@@ -1,14 +1,15 @@
 //! Process-wide runtime primitives shared across the core: error type,
-//! panic guard, thread identities, bootstrap timing, folders, window handle,
-//! unattended/hidden flags, and session counter mirror.
+//! panic guard, bootstrap timing, folders, window handle, unattended/hidden
+//! flags, and session counter mirror.
+use super::threads::thread_id;
 use super::{log, notice, report};
 use std::path::{Path, PathBuf};
 use std::sync::{
-    atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering},
     OnceLock,
 };
+use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
-use windows_sys::Win32::{Foundation::HWND, System::Threading::GetCurrentThreadId};
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -18,9 +19,6 @@ pub use eu4_harmony_core_macros::called_by_game;
 static GAME_DIR: OnceLock<PathBuf> = OnceLock::new();
 static API_VERSION: OnceLock<&'static str> = OnceLock::new();
 static PANIC_ON_BROKEN_INVARIANT: AtomicBool = AtomicBool::new(false);
-pub static MAIN_THREAD: AtomicU32 = AtomicU32::new(0);
-/// Thread ID of the framework's simulation thread, 0 while none is running.
-pub static SIM_THREAD: AtomicU32 = AtomicU32::new(0);
 /// When the proxy called the bootstrap, as the game's process began.
 static BOOTSTRAP: OnceLock<std::time::Instant> = OnceLock::new();
 /// The game's Win32 window handle, once attached.
@@ -51,42 +49,6 @@ pub fn mark_bootstrap() {
 /// game's loading count from.
 pub fn since_bootstrap() -> std::time::Duration {
     BOOTSTRAP.get_or_init(std::time::Instant::now).elapsed()
-}
-
-pub fn thread_id() -> u32 {
-    unsafe { GetCurrentThreadId() }
-}
-
-/// The thread that started the process, which runs the game's window, input,
-/// interface and drawing.
-pub fn main_thread() -> u32 {
-    MAIN_THREAD.load(Ordering::Relaxed)
-}
-
-/// Records the active simulation thread's OS thread ID (0 when stopped).
-pub fn set_sim_thread(id: u32) {
-    SIM_THREAD.store(id, Ordering::Release);
-}
-
-/// The active simulation thread's OS thread ID (0 when stopped).
-pub fn sim_thread() -> u32 {
-    SIM_THREAD.load(Ordering::Acquire)
-}
-
-/// Whether the current thread is the framework's simulation thread.
-pub fn is_sim_thread() -> bool {
-    let id = SIM_THREAD.load(Ordering::Acquire);
-    id != 0 && thread_id() == id
-}
-
-/// Whether the current thread is allowed to execute sequential world logic
-/// (either the OS main thread or the dedicated simulation thread).
-pub fn is_world_thread() -> bool {
-    let tid = thread_id();
-    tid == main_thread() || {
-        let sim = SIM_THREAD.load(Ordering::Acquire);
-        sim != 0 && tid == sim
-    }
 }
 
 /// Records the game's Win32 window handle once the window procedure attaches.

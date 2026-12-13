@@ -512,7 +512,7 @@ fn drawing_on() -> bool {
 }
 
 fn on_main() -> bool {
-    eu4_harmony_core_base::thread_id() == eu4_harmony_core_base::main_thread()
+    eu4_harmony_core_base::is_main_thread()
 }
 
 fn on_sim() -> bool {
@@ -520,19 +520,14 @@ fn on_sim() -> bool {
 }
 
 /// Whether the current thread is executing simulation work off the OS main
-/// thread: either the dedicated simulation thread itself or a `"Short Task"`
-/// worker thread currently running `0x17a200` for an active fork-join parallel
-/// work set (`0x1798a0` -> `0x179e90`) allocated on the simulation side while
+/// thread (`ThreadRole::Simulation` or `ThreadRole::SimParallelWorker`) while
 /// the simulation thread owns the world (`SimPhase::Running`).
 ///
-/// Unrelated asynchronous background threads (`AudioUpdateThread`, SDL audio
-/// mixer, `CGotoBoxSearchList::Search`, `"Long Task"`, network) and main-thread
-/// parallel workers return `false` on a single thread-local check.
+/// Main-thread parallel workers (`ThreadRole::MainParallelWorker`) and
+/// unrelated asynchronous background threads (`ThreadRole::Background`) return
+/// `false` without taking simulation crossings or presentation locks.
 fn on_sim_work() -> bool {
-    if !drawing_on() {
-        return false;
-    }
-    (on_sim() || parallel::is_current_sim_worker()) && GATE.is_sim_running()
+    drawing_on() && eu4_harmony_core_base::current_thread_role().in_simulation_domain() && GATE.is_sim_running()
 }
 
 /// Whether the current thread is executing an already-prepared (`0x8183b0`)
@@ -643,7 +638,7 @@ fn run_sim() {
         if job.run_session_update {
             run_session_update_on_sim(&m, job);
         }
-        parallel::clear();
+        eu4_harmony_core_base::threads::clear_work_sets(eu4_harmony_core_base::WorkSetDomain::Simulation);
         GATE.sim_finish_job();
     }
 
@@ -1388,6 +1383,7 @@ fn quiesce_simulation(drain_deferred: bool) {
 fn idler_switches() {
     let m = eu4_harmony_core_native::hooked_memory();
     quiesce_simulation(true);
+    eu4_harmony_core_base::threads::clear_work_sets(eu4_harmony_core_base::WorkSetDomain::Main);
     #[cfg(feature = "dev")]
     crossings::flush_seen_for_dev(m.at(0usize));
     crossings::reset_lock_order(&m);
@@ -1445,7 +1441,7 @@ pub fn stop() {
     if let Some(handle) = handle {
         let _ = handle.join();
     }
-    parallel::clear();
+    eu4_harmony_core_base::threads::clear_all_work_sets();
     PACING.stop();
     let m = eu4_harmony_core_native::hooked_memory();
     let mut host = LiveHost { m: &m, orig: None };

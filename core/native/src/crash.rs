@@ -75,13 +75,14 @@ fn exception(code: u32, parameters: &[u64]) -> String {
 
 /// The thread a crash is recorded on.
 fn thread() -> String {
+    use eu4_harmony_core_base::ThreadRole;
     let id = eu4_harmony_core_base::thread_id();
-    if id == eu4_harmony_core_base::main_thread() {
-        format!("the main thread ({id})")
-    } else if eu4_harmony_core_base::is_sim_thread() {
-        format!("the simulation thread ({id})")
-    } else {
-        format!("thread {id}")
+    match eu4_harmony_core_base::current_thread_role() {
+        ThreadRole::Main => format!("the main thread ({id})"),
+        ThreadRole::MainParallelWorker => format!("a main-thread parallel worker ({id})"),
+        ThreadRole::Simulation => format!("the simulation thread ({id})"),
+        ThreadRole::SimParallelWorker => format!("a simulation parallel worker ({id})"),
+        ThreadRole::Background => format!("thread {id}"),
     }
 }
 

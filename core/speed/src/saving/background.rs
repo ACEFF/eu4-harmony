@@ -100,7 +100,7 @@ pub fn set_folder(user_dir: &Path) {
 }
 
 fn save_before(_call: &mut Call) {
-    COMPACTOR.save_begins(eu4_harmony_core_base::is_world_thread());
+    COMPACTOR.save_begins(eu4_harmony_core_base::current_thread_role().is_sequential_world());
 }
 
 fn save_after(_call: &mut Call) {
@@ -108,7 +108,7 @@ fn save_after(_call: &mut Call) {
 }
 
 fn entry_before(call: &mut Call) {
-    if let Some(level) = COMPACTOR.copy_level(eu4_harmony_core_base::is_world_thread(), call.arg(3) as u32, call.arg(4) as u32) {
+    if let Some(level) = COMPACTOR.copy_level(eu4_harmony_core_base::current_thread_role().is_sequential_world(), call.arg(3) as u32, call.arg(4) as u32) {
         call.set_arg(4, level);
     }
 }

@@ -331,7 +331,7 @@ pub(super) fn wait_background_save() {
 /// Polls live Lua `save_data` handlers on the OS main thread right before
 /// dispatching an asynchronous local autosave to the simulation thread.
 pub fn poll_live() {
-    if eu4_harmony_core_base::thread_id() != eu4_harmony_core_base::main_thread() {
+    if !eu4_harmony_core_base::is_main_thread() {
         return;
     }
     if with_data(|d| d.should_poll_live(true)) {
@@ -349,11 +349,11 @@ fn write_entry(m: Memory, writer: usize) -> Result<()> {
     // thread, the authoritative `current` map is written without polling Lua.
     // For simulation-thread local autosaves, `poll_live()` was already called
     // on the OS main thread immediately before dispatching the save job.
-    let on_main = eu4_harmony_core_base::thread_id() == eu4_harmony_core_base::main_thread();
-    if !on_main && !eu4_harmony_core_base::is_sim_thread() {
-        log!("saves: the world is written off the main thread; the data from each extension's last save_data is written");
+    let role = eu4_harmony_core_base::current_thread_role();
+    if !role.is_sequential_world() {
+        log!("saves: the world is written off the main thread ({}); the data from each extension's last save_data is written", role.label());
     }
-    let data = if with_data(|d| d.should_poll_live(on_main)) {
+    let data = if with_data(|d| d.should_poll_live(role.is_main())) {
         let polled = SAVE_HOOKS.get().map_or_else(Vec::new, |h| (h.collect_save_data)());
         with_data(|d| d.apply_polled(polled))
     } else {

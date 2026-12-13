@@ -19,14 +19,18 @@ pub mod runtime;
 pub mod settings;
 pub mod stack;
 pub mod switches;
+pub mod threads;
 pub mod troubleshooting;
 pub mod zip;
 
 pub use eu4_harmony_manifest::{hosts, pdx};
 pub use runtime::{
-    api_version, broken_invariant, called_by_game, fatal, game_dir, game_window, guarded, is_hidden, is_sim_thread, is_world_thread, log_panics, main_thread,
-    mark_bootstrap, open_fallback_log, open_logs, reopen_log, set_api_version, set_game_dir, set_game_window, set_hidden, set_panic_on_broken_invariant,
-    set_session_number, set_sim_thread, set_unattended, sim_thread, since_bootstrap, swap_hidden, thread_id, unattended, Result, MAIN_THREAD, SIM_THREAD,
+    api_version, broken_invariant, called_by_game, fatal, game_dir, game_window, guarded, is_hidden, log_panics, mark_bootstrap, open_fallback_log, open_logs,
+    reopen_log, set_api_version, set_game_dir, set_game_window, set_hidden, set_panic_on_broken_invariant, set_session_number, set_unattended, since_bootstrap,
+    swap_hidden, unattended, Result,
+};
+pub use threads::{
+    current_thread_role, is_main_thread, is_sim_thread, main_thread, set_sim_thread, sim_thread, thread_id, ThreadRole, WorkSetDomain, MAIN_THREAD, SIM_THREAD,
 };
 
 /// Lock-free registry of live framework worker-pool OS thread IDs so
