@@ -6,7 +6,8 @@
 //! map text, and message-log row), the interface's daily and monthly refreshes,
 //! the map told of a province's new owner, the minimap drawn again, a mesh
 //! object let go; and, from the
-//! day's and the commands' code, the map mode set and a port's model. Until then the drawing thread draws on, as
+//! day's and the commands' code, the map mode set, a port's model, and a
+//! province's flag model. Until then the drawing thread draws on, as
 //! nothing changed. Done anywhere else, each would be a crossing, which holds
 //! the frame prepared back to the next update: from the commands' step before
 //! a day, through the whole day.
@@ -16,6 +17,7 @@ use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::campaign::globals::WORLD;
 use eu4_harmony_core_native::points::{Function, Point};
+use std::collections::HashMap;
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
     Mutex,
@@ -128,13 +130,16 @@ pub(super) fn points() -> Vec<Point> {
         Point::replace_hook(MINIMAP, "48 8b c4 48 89 58 10", "the minimap drawn again", &MINIMAP_HOOK),
         Point::replace_hook(MAP_MODE_SET, "48 89 5c 24 08 48 89 6c 24 10", "the map mode set", &MAP_MODE_HOOK),
         Point::replace_hook(PORT_MODEL, "48 8b c4 4c 89 40 18", "a port's model", &PORT_MODEL_HOOK),
-        // call MAP_MODE_SET; call PORT_MODEL: the deferred callers, known by
-        // where they return to.
+        Point::replace_hook(FLAG_MODEL, "48 89 5c 24 10 4c 89 4c 24 20 55 56 57 41 56 41 57", "a province's flag model", &FLAG_MODEL_HOOK),
+        // call MAP_MODE_SET; call PORT_MODEL; call FLAG_MODEL: the deferred
+        // callers, known by where they return to.
         Point::keep(MAP_MODE_FROM_CAPITAL - 5, "e8 5c 7e e0 ff", "a moved capital's map mode set"),
         Point::keep(PORT_MODEL_FROM_TRADE - 5, "e8 9a eb ea 00", "a center of trade's port model"),
         Point::keep(PORT_MODEL_FROM_MARKERS_A - 5, "e8 49 1e 00 00", "a port's model in the markers update, first"),
         Point::keep(PORT_MODEL_FROM_MARKERS_B - 5, "e8 13 1e 00 00", "a port's model in the markers update, second"),
         Point::keep(PORT_MODEL_FROM_MARKERS_C - 5, "e8 03 1d 00 00", "a port's model in the markers update, third"),
+        Point::keep(FLAG_MODEL_FROM_REFORM - 5, "e8 d8 11 b7 00", "a government reform's province flag model"),
+        Point::keep(FLAG_MODEL_FROM_MARKERS - 5, "e8 df 0d 00 00", "a province's flag model in the markers update"),
         Point::replace_hook(OWNER_TOLD, "4c 8b c9 83 fa ff", "the map told of a province's new owner", &OWNER_TOLD_HOOK),
         // mov rcx, [r13 + 0x1e00]; test rcx, rcx; je; mov rax, [rcx];
         // call [rax + 0x2a8]: the day's call of the interface's daily refresh.
@@ -211,6 +216,7 @@ pub(super) fn guarded_rvas() -> &'static [u32] {
         MINIMAP as u32,
         MAP_MODE_SET as u32,
         PORT_MODEL as u32,
+        FLAG_MODEL as u32,
         MESH_LET_GO as u32,
         SAVE_ERROR_POPUP as u32,
         MESSAGE_DISPATCH as u32,
@@ -284,6 +290,21 @@ const PORT_MODEL_FROM_TRADE: usize = 0x474d16;
 const PORT_MODEL_FROM_MARKERS_A: usize = 0x1321a67;
 const PORT_MODEL_FROM_MARKERS_B: usize = 0x1321a9d;
 const PORT_MODEL_FROM_MARKERS_C: usize = 0x1321bad;
+/// A province's animated 3D flag model on the map (`0x1323560`: the province's
+/// entry of the graphical map, the graphical map, owner index, packed 64-bit
+/// country tag), destroyed and recreated with `"idle"` animation. Only two
+/// call sites exist: the map's markers update (`0x132277c` in `0x1321880`, on
+/// the main thread under the presentation lock) and government reform changes
+/// (`0x7b2383` in `0x7b1e10`, which loops over every province of the reforming
+/// country during the day, reads nothing back from the entry, and sets
+/// `map+0x25a0 = 1` afterward). Only the reform call is deferred to frame
+/// preparation, known by where it returns to.
+const FLAG_MODEL: usize = 0x1323560;
+const FLAG_MODEL_FROM_REFORM: usize = 0x7b2388;
+/// Call to `FLAG_MODEL` inside the map's markers update (`0x1321880`), running
+/// inline on the main thread while already holding the presentation lock
+/// immediately before `frame_draws`.
+const FLAG_MODEL_FROM_MARKERS: usize = 0x1322781;
 /// A mesh object's scalar deleting destructor (`pdxmeshobject.cpp`, the slot
 /// 0 of its vtable `0x1d92408`, called through it only): the object and
 /// whether to free it (bit 0). It takes the object off its mesh's list of
@@ -440,6 +461,7 @@ enum Deferred {
     Minimap { idler: usize, minimap: usize, flag: u32 },
     MapMode { idler: usize, mode: u32, first: u32, second: u32 },
     PortModel { entry: usize, province: usize, map: usize, flag: u32 },
+    FlagModel { entry: usize, map: usize, owner_index: i32, country_tag: u64 },
     SaveErrorPopup { code: u32 },
     SavePostUi { interface: usize },
     MessageDispatch { interface: usize, handler: usize, message: DeferredMessage },
@@ -616,6 +638,45 @@ replace_hook! {
     }
 }
 
+/// Classifies a `FLAG_MODEL` (`0x1323560`) call by return RVA. Returns `None`
+/// for the main-thread markers update call site (`0x1321880`) so it runs
+/// inline without crossing; otherwise defers the government-reform site and
+/// crosses for any unexpected caller.
+fn flag_model_policy(rva: usize) -> Option<DeferPolicy> {
+    if rva == FLAG_MODEL_FROM_MARKERS {
+        return None;
+    }
+    Some(DeferPolicy::DeferOrCross { caller_matches: rva == FLAG_MODEL_FROM_REFORM })
+}
+
+/// Whether a province's flag model waits for the next frame: from a government
+/// reform change (`0x7b1e10`). Calls from the map's markers update
+/// (`0x1321880`) run inline without crossing since that update already owns
+/// the presentation lock immediately before `frame_draws`.
+fn flag_model(entry: usize, map: usize, owner_index: i32, country_tag: u64, from: usize) -> bool {
+    let base = eu4_harmony_core_native::hooked_memory().base;
+    let rva = from.wrapping_sub(base);
+    let Some(DeferPolicy::DeferOrCross { caller_matches }) = flag_model_policy(rva) else {
+        return false;
+    };
+    if !defer_or_cross(caller_matches, FLAG_MODEL) {
+        return false;
+    }
+    defer(Deferred::FlagModel { entry, map, owner_index, country_tag });
+    true
+}
+
+replace_hook! {
+    FLAG_MODEL_HOOK(ctx) => {
+        let from = unsafe { *(ctx.stack_addr(0) as *const usize) };
+        if flag_model(ctx.rcx, ctx.rdx, ctx.r8d() as i32, ctx.r9 as u64, from) {
+            Replace::Return
+        } else {
+            Replace::Original
+        }
+    }
+}
+
 replace_hook! {
     MINIMAP_HOOK(ctx) => {
         if minimap(ctx.rcx, ctx.edx()) {
@@ -748,6 +809,19 @@ pub(super) fn discard() {
     let _ = DEFERRED.take_for_execution();
 }
 
+/// Records the last queued index for each `(entry, map)` `FlagModel` item so
+/// `done()` skips superseded intermediate rebuilds on multi-reform days in
+/// O(N) time, allocating nothing when no `FlagModel` items are present.
+fn last_flag_model_indices(deferred: &[Deferred]) -> HashMap<(usize, usize), usize> {
+    let mut last = HashMap::new();
+    for (idx, item) in deferred.iter().enumerate() {
+        if let Deferred::FlagModel { entry, map, .. } = *item {
+            last.insert((entry, map), idx);
+        }
+    }
+    last
+}
+
 /// The calls deferred, done as the game would have done them, by the main
 /// thread holding the lock: as a frame is prepared, after its update, and
 /// before the idler is switched or the game quits. Those whose idler,
@@ -756,6 +830,7 @@ pub(super) fn done(m: &Memory) {
     let Some((deferred, _doing)) = DEFERRED.take_for_execution() else {
         return;
     };
+    let last_flag_models = last_flag_model_indices(&deferred);
     let idler = match m.ptr(m.at(APP)).and_then(|app| m.ptr(app + APP_IDLER)) {
         Ok(v) => v,
         Err(e) => {
@@ -777,7 +852,7 @@ pub(super) fn done(m: &Memory) {
             0
         }
     };
-    for d in deferred {
+    for (idx, d) in deferred.into_iter().enumerate() {
         match d {
             Deferred::MapText { idler: of, province, kind, text, number, last } if of == idler => unsafe {
                 // Made as the game makes them, for the call to destroy.
@@ -808,6 +883,10 @@ pub(super) fn done(m: &Memory) {
             Deferred::PortModel { entry, province, map: of, flag } if of == map => unsafe {
                 let model: unsafe extern "C" fn(usize, usize, usize, u32) = PORT_MODEL_HOOK.original();
                 model(entry, province, of, flag);
+            },
+            Deferred::FlagModel { entry, map: of, owner_index, country_tag } if of == map && last_flag_models.get(&(entry, of)) == Some(&idx) => unsafe {
+                let model: unsafe extern "C" fn(usize, usize, i32, u64) = FLAG_MODEL_HOOK.original();
+                model(entry, of, owner_index, country_tag);
             },
             Deferred::SaveErrorPopup { code } if interface != 0 => unsafe {
                 ORIGINAL_SAVE_ERROR_POPUP.get()(code);
@@ -944,6 +1023,39 @@ mod tests {
 
         let log = MSG_DROP_LOG.lock().unwrap_or_else(|e| e.into_inner()).clone();
         assert_eq!(log, vec![("action", a1_init), ("action", a2_init), ("msg", m2_init)]);
+    }
+
+    #[test]
+    fn flag_model_policy_defers_reform_skips_markers_and_crosses_unknown() {
+        let queue: DeferredQueue<u32> = DeferredQueue::new();
+        assert_eq!(flag_model_policy(FLAG_MODEL_FROM_MARKERS), None);
+
+        let reform = flag_model_policy(FLAG_MODEL_FROM_REFORM).expect("reform site must use DeferOrCross");
+        assert_eq!(queue.decide(true, true, reform), DeferredAction::Defer);
+        assert_eq!(queue.decide(false, true, reform), DeferredAction::RunNow);
+
+        let unknown = flag_model_policy(0x1234).expect("unknown site must use DeferOrCross");
+        assert_eq!(queue.decide(true, true, unknown), DeferredAction::RunWithCrossing);
+        assert_eq!(queue.decide(false, true, unknown), DeferredAction::RunNow);
+    }
+
+    #[test]
+    fn flag_model_replay_keeps_only_last_entry_per_province_and_map() {
+        let items = vec![
+            Deferred::FlagModel { entry: 0x100, map: 0x10, owner_index: 1, country_tag: 10 },
+            Deferred::OwnerTold { map: 0x10, province: 1 },
+            Deferred::FlagModel { entry: 0x200, map: 0x10, owner_index: 1, country_tag: 10 },
+            Deferred::FlagModel { entry: 0x100, map: 0x10, owner_index: 2, country_tag: 20 },
+            Deferred::FlagModel { entry: 0x100, map: 0x20, owner_index: 3, country_tag: 30 },
+        ];
+        let last = last_flag_model_indices(&items);
+        assert_eq!(last.get(&(0x100, 0x10)), Some(&3));
+        assert_eq!(last.get(&(0x200, 0x10)), Some(&2));
+        assert_eq!(last.get(&(0x100, 0x20)), Some(&4));
+        assert_eq!(last.len(), 3);
+
+        let no_flags = vec![Deferred::OwnerTold { map: 0x10, province: 1 }];
+        assert!(last_flag_model_indices(&no_flags).is_empty());
     }
 
     #[test]
