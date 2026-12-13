@@ -4,7 +4,7 @@ Date 2026-11-09. Subject: vanilla 1.37.5 `eu4.exe`, image base `0x140000000`. Al
 
 Method: static analysis only; the game was not started and no process was attached. Disassembly with capstone, `.pdata` function bounds, RIP-relative references, `E8`/`E9` calls and vtable slots scanned with scripts written for this study. What is marked **verified** was seen in the bytes; what is marked **inferred** is a judgement drawn from structure. All prototypes are tentative. The map manager (`campaign::world::MAP_MANAGER`, `[0x233fe78] + 0x1e00`, class `0x1cb8460`) is the object [extension-windows.md](extension-windows.md) and [notice-window.md](window-construction.md) call the idler.
 
-It is the research for the pop-ups of [plans/extension-windows.md](../../../cli/skills/ui/windows.md): a Go to that glides as the game's does, and shields that open the country's diplomacy view.
+It is the research for [extension windows and pop-ups](../../../cli/skills/ui/windows.md): a Go to that glides as the game's does, and shields that open the country's diplomacy view.
 
 ## Conclusion
 

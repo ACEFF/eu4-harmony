@@ -155,7 +155,7 @@ In observe mode (`menu start` without a tag), use `session view FRA` / `session 
 
 ### Documentation
 
-Start at [docs/README.md](docs/README.md) for game internals, development tools, ADRs and research evidence. See [GLOSSARY.md](GLOSSARY.md) for project terminology and [docs/plans/README.md](docs/plans/README.md) for open work.
+Start at [docs/README.md](docs/README.md) for game internals, development tools, ADRs and research evidence. See [GLOSSARY.md](GLOSSARY.md) for project terminology and [docs/roadmap.md](docs/roadmap.md) for the project roadmap.
 
 ### Building from source
 

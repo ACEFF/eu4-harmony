@@ -1,6 +1,6 @@
 //! Trigger optimization profile lookup, parallel `InitGame` batch pass, and
 //! background registry teardown (docs/game/program/localisation-loading.md,
-//! docs/game/program/loading.md, docs/plans/README.md, M2).
+//! docs/game/program/loading.md).
 //!
 //! At the start of `0x208620`, `0xb9b5a0` loads `trigger_profile.txt` (~6,593
 //! trigger trees with historical costs) into `[0x242be60] + 0x48`. At the end

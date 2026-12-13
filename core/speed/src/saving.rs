@@ -1,5 +1,4 @@
-//! A shorter stop for a save, the save the same (docs/plans/README.md#performance, S3 and
-//! S8).
+//! A shorter stop for a save, the save the same (docs/game/program/saves.md).
 //!
 //! - `background`: a local save's entries compressed by a thread of the
 //!   framework's after the game wrote them, instead of on the main thread.

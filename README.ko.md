@@ -155,7 +155,7 @@ eu4-harmony game menu return               # 메인 메뉴로 복귀
 
 ### 문서
 
-[docs/README.md](docs/README.md)에서 게임 내부 로직, 개발 도구, ADR 및 조사 근거를 확인할 수 있습니다. 용어집은 [GLOSSARY.md](GLOSSARY.md), 남은 작업은 [docs/plans/README.md](docs/plans/README.md)에 정리되어 있습니다.
+[docs/README.md](docs/README.md)에서 게임 내부 로직, 개발 도구, ADR 및 조사 근거를 확인할 수 있습니다. 용어집은 [GLOSSARY.md](GLOSSARY.md), 로드맵은 [docs/roadmap.md](docs/roadmap.md)에 정리되어 있습니다.
 
 ### 소스에서 빌드
 
