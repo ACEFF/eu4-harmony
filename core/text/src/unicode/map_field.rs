@@ -1,4 +1,5 @@
-//! The names on the map drawn from distance fields (plans/map-names-distance-fields.md).
+//! The names on the map drawn from distance fields
+//! (docs/game/interface/map-name-shader.md).
 //! The map draws its names with a shader of its own, `gfx/FX/mapname.shader`,
 //! which magnifies its font's page with a linear filter, so at the closest
 //! zoom each texel of the page is spread over three or four pixels and the

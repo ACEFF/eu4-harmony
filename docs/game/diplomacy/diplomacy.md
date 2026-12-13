@@ -163,7 +163,7 @@ The panel's click (`0xf0acd0`) opens, by the action's type, the declare war wind
 
 ## Opinion
 
-Read from `eu4.exe` on 2026-11-11 for part M5 of [mod-capabilities.md](../../plans/README.md#capabilities), and tried in the game the same day ([the run](../../research/mechanics-evidence.md)).
+Read from `eu4.exe` on 2026-11-11, and tried in the game the same day ([the run](../../research/mechanics-evidence.md)).
 
 - **A relation's record** (`[country + 0x1510]`, `0x48` bytes by the other country's index): its writer in saves is `0xa66900`(record, writer), which writes the `opinion` blocks (below), then `last_war_status` (the byte `+0x44`, unless 2), `cached_sum` (i16 `+0x1a`, unless 0), `trust_value` (u8 `+0x1e`, unless 50), `favors` (i32 `+0x20`, thousandths, unless 0), `player_attitude` (`+0x25`), the dates `last_send_diplomat` `+0x30`, `last_war` `+0x34`, `unconditional_surrender` `+0x38`, `last_offensive_call` `+0x3c`, `last_spy_discovery` `+0x40`, and `last_warscore` (`+0x24`). The tokens are the game's token table's (`0x1fd8660`): `cached_sum` `0x2e59`, `current_opinion` `0x2dca`, `trust_value` `0x32d5`, `favors` `0x32c9`.
 - **Whose they are**: country X's record of Y holds X's trust in Y and the favors X owes Y. Tried: Aq Qoyunlu's record of the Ottomans said trust 100 and favors 36.4, and the Ottomans' diplomacy panel let them trade favors with Aq Qoyunlu, the alliance's weighing counting "信任" from Aq Qoyunlu's trust; [the trade favors for trust window](#table) caps the favors by the recipient's record of the maker, the same way round.

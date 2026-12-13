@@ -430,8 +430,8 @@ fn destroy_game_action(action_ptr: usize) {
 }
 
 /// What the day asked of the interface and waits for nothing of: done at the
-/// next application frame, before its update (docs/plans/README.md#drawing,
-/// C2). Until then the drawing thread draws on, as nothing changed.
+/// next application frame, before its update. Until then the drawing thread
+/// draws on, as nothing changed.
 enum Deferred {
     MapText { idler: usize, province: u32, kind: Vec<u8>, text: Vec<u8>, number: usize, last: usize },
     DailyRefresh { interface: usize },

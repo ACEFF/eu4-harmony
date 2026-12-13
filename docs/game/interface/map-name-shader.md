@@ -1,6 +1,6 @@
 # The map names' shader
 
-What draws the names on the map once their meshes are built: how the game reads and compiles `gfx/FX/mapname.shader`, how it caches the result, what the names' draw binds and sets, and how it samples the font page. The plan for map names drawn from distance fields ([plans/map-names-distance-fields.md](map-name-shader.md)) rests on it: the framework changes the shader's text as the game reads it and fills the map font's page with distances.
+What draws the names on the map once their meshes are built: how the game reads and compiles `gfx/FX/mapname.shader`, how it caches the result, what the names' draw binds and sets, and how it samples the font page. The framework's distance-field map names (`core/text/src/unicode/map_field.rs`) rest on it: the framework changes the shader's text as the game reads it and fills the map font's page with distances.
 
 Baseline 1.37.5 (`9ad3efe1…`). All addresses are RVAs. What is marked [V] comes from eu4.exe's disassembly (capstone over the `.pdata` functions, with an index of `E8` calls and RIP-relative references) and has been checked; [I] is inferred. Read 2026-11-09, statically only: the game was not started. The shader cache was read from the user folder's `shadercache\dx9\` as the game left it.
 

@@ -2,7 +2,7 @@
 
 > Superseded by [ADR simulation-runs-off-the-main-thread](2026-12-01-simulation-runs-off-the-main-thread.md), which keeps single-world mutual exclusion while moving single-player simulation off the operating system's main thread so the window, message pump, interface and drawing stay on it.
 
-The end state of the drawing thread's work ([drawing-thread.md](../plans/README.md#drawing), "The end state") is one process: the simulation and the interface take turns on the main thread, the interface reading the world live between days, and the drawing alone runs on a thread of its own, reading only the layout the interface hands on and placing what follows the camera itself. The world is not double buffered, and phase 3, the world in a second process, is not built (the owner, 2026-11-10). The cost kept is the simulation waiting for the interface's update, about 4.7 ms of a 50 to 70 ms day late in a game.
+The end state of the drawing thread's work (from the historical drawing-thread plan, "The end state") is one process: the simulation and the interface take turns on the main thread, the interface reading the world live between days, and the drawing alone runs on a thread of its own, reading only the layout the interface hands on and placing what follows the camera itself. The world is not double buffered, and phase 3, the world in a second process, is not built (the owner, 2026-11-10). The cost kept is the simulation waiting for the interface's update, about 4.7 ms of a 50 to 70 ms day late in a game.
 
 ## Considered Options
 

@@ -1,6 +1,6 @@
 # Modifiers: their kinds, sets of them, and a country's
 
-What the game keeps of its modifiers and how it reads one: the kinds built into the code and their keys, a set of modifiers' values and its getter, and the sets a country's modifiers are made of, among them what legitimacy adds. The framework reads them for `country.get`'s legitimacy and named modifiers and for `country.modifiers` and `province.modifiers` ([plans/mod-capabilities.md](../../plans/README.md#capabilities), M3 and M4); `modifier_sums` speeds up the adding of sets ([late-game.md](modifiers.md)).
+What the game keeps of its modifiers and how it reads one: the kinds built into the code and their keys, a set of modifiers' values and its getter, and the sets a country's modifiers are made of, among them what legitimacy adds. The framework reads them for `country.get`'s legitimacy and named modifiers and for `country.modifiers` and `province.modifiers`; `modifier_sums` speeds up the adding of sets ([late-game.md](modifiers.md)).
 
 Baseline 1.37.5. All addresses are RVAs. Read from `eu4.exe` on 2026-11-11 with `cargo xtask disasm` and scripts over the PE file (the token table, call sites); what was read back in the game is marked "tested". What is marked _inferred_ was concluded from the shape of the code.
 

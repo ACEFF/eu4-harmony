@@ -1,6 +1,5 @@
 //! A parameterized scripted trigger's or effect's use given its arguments in
-//! one pass (docs/game/scripts/parameterized-script.md, docs/plans/README.md#performance,
-//! S12).
+//! one pass (docs/game/scripts/parameterized-script.md).
 //!
 //! `0xdb0860` makes the text of one use of a definition with parameters:
 //! the definition's text, its blocks resolved (`0xdb1410`), then each

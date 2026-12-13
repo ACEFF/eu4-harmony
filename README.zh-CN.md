@@ -155,7 +155,7 @@ eu4-harmony game menu return               # 返回主菜单
 
 ### 文档导航
 
-从 [docs/README.md](docs/README.md) 进入游戏内部逻辑、开发工具、ADR 和研究证据。[GLOSSARY.md](GLOSSARY.md) 定义项目统一术语，[docs/plans/README.md](docs/plans/README.md) 记录尚待完成的工作。
+从 [docs/README.md](docs/README.md) 进入游戏内部逻辑、开发工具、ADR 和研究证据。[GLOSSARY.md](GLOSSARY.md) 定义项目统一术语，[docs/roadmap.md](docs/roadmap.md) 记录项目路线图。
 
 ### 从源码构建
 
