@@ -1048,8 +1048,8 @@ pub mod tests {
     fn installed_with_bundled() -> Table {
         let mut table = installed().0;
         table.extend([
-            ("HarmonySerifSC-Body", &[400][..], Writes::Every),
-            ("HarmonySerifSC-Heading", &[400][..], Writes::Every),
+            ("FZPingXianYaSongS-R-GB", &[400][..], Writes::Every),
+            ("FZYaSongS-B-GB", &[400][..], Writes::Every),
             ("FZShengShiKaiShuS-EB-GB", &[400][..], Writes::Every),
         ]);
         Table(table)
@@ -1064,7 +1064,7 @@ pub mod tests {
 
     #[test]
     fn bundled_chinese_defaults_hide_real_names_and_offer_top_default_only_in_simplified_chinese() {
-        let real_names = ["HarmonySerifSC-Body", "HarmonySerifSC-Heading", "FZShengShiKaiShuS-EB-GB"];
+        let real_names = ["FZPingXianYaSongS-R-GB", "FZYaSongS-B-GB", "FZShengShiKaiShuS-EB-GB"];
         let chinese = Settings { language: Some(Language::SimpChinese), ..Settings::default() };
         let (page, window) = opened_with(installed_with_bundled(), &chinese);
         for id in ["body", "heading", "map", "console"] {
