@@ -7,11 +7,11 @@
 //!   ambient volume where the map's ambient sound is worked out;
 //! - the music is mixed by the framework instead of SDL: at the game's gain,
 //!   as a fraction rather than in SDL's 128 steps, with the loudness
-//!   normalization and the music leveling (GLOSSARY) the player chose. As a
-//!   track starts, its whole file is read through the game's file system and
-//!   measured on a thread of its own; the track waits where it is until
-//!   that is done, well within a second, and each file is measured once a
-//!   game.
+//!   normalization and the music leveling (GLOSSARY) the player chose. When
+//!   loudness normalization is enabled, a track's whole file is read through
+//!   the game's file system and measured on a thread of its own; the track
+//!   waits where it is until that is done, well within a second, and each
+//!   file is measured once a game.
 //!
 //! The game mixes on SDL's audio thread (`0x16a6c20`), voice by voice, each
 //! through `SDL_MixAudioFormat`; a voice whose sound streams is music, whose
@@ -262,8 +262,11 @@ type Analysis = Arc<OnceLock<Option<f64>>>;
 /// A track playing in one of the mixer's voices.
 struct Playing {
     sound: usize,
+    path: String,
     track: Track,
-    analysis: Analysis,
+    /// Cached loudness analysis for `path`, populated lazily only when
+    /// `music_loudness` normalization is enabled.
+    analysis: Option<Analysis>,
     /// The mixer calls it was held for, waiting for its analysis.
     held: u32,
     /// The mixer call it was last mixed in.
@@ -276,6 +279,55 @@ struct State {
     /// Every file analyzed in this game, by its path in the game's files.
     analyses: HashMap<String, Analysis>,
     calls: u64,
+}
+
+/// Per-call parameters for mixing a single music chunk.
+#[derive(Clone, Copy)]
+struct MixVoice {
+    voice: usize,
+    sound: usize,
+    gain: f64,
+    first: bool,
+    choices: Choices,
+}
+
+impl State {
+    fn mix_with(
+        &mut self,
+        call: MixVoice,
+        source: &[i16],
+        device: &mut [i16],
+        path_of: impl FnOnce() -> String,
+        mut analyze: impl FnMut(String) -> Analysis,
+    ) -> bool {
+        self.calls += 1;
+        let calls = self.calls;
+        self.playing.retain(|_, p| calls - p.last < STOPPED);
+        if self.playing.get(&call.voice).is_none_or(|p| p.sound != call.sound) {
+            let path = path_of();
+            log!("music: {path} plays; the game's gain {:.4}", call.gain);
+            self.playing.insert(call.voice, Playing { sound: call.sound, path, track: Track::default(), analysis: None, held: 0, last: calls });
+        }
+        let Some(playing) = self.playing.get_mut(&call.voice) else { return false };
+        playing.last = calls;
+        if call.choices.normalize && !playing.track.known() {
+            let analysis =
+                playing.analysis.get_or_insert_with(|| self.analyses.entry(playing.path.clone()).or_insert_with(|| analyze(playing.path.clone())).clone());
+            match analysis.get() {
+                Some(Some(loudness)) => playing.track.know(*loudness),
+                None if call.first && playing.held < HOLD && !playing.track.started() => {
+                    playing.held += 1;
+                    return true;
+                }
+                _ => {}
+            }
+            if playing.held > 0 && !playing.track.started() {
+                log!("music: held {} ms for its analysis", u64::from(playing.held) * 1024 * 1000 / 44100);
+            }
+        }
+        playing.track.mix(source, device, call.gain, call.choices);
+        false
+    }
 }
 
 static STATE: LazyLock<Mutex<State>> = LazyLock::new(Mutex::default);
@@ -291,33 +343,7 @@ const HOLD: u32 = 86;
 fn mix_music(voice: usize, sound: usize, source: &[i16], device: &mut [i16], gain: f64, first: bool) -> bool {
     let choices = Choices { normalize: NORMALIZE.load(Ordering::Relaxed), level: LEVEL.load(Ordering::Relaxed) };
     let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
-    let state = &mut *state;
-    state.calls += 1;
-    let calls = state.calls;
-    state.playing.retain(|_, p| calls - p.last < STOPPED);
-    if state.playing.get(&voice).is_none_or(|p| p.sound != sound) {
-        let path = path_of(sound);
-        log!("music: {path} plays; the game's gain {gain:.4}");
-        let analysis = state.analyses.entry(path.clone()).or_insert_with(|| analyze(path)).clone();
-        state.playing.insert(voice, Playing { sound, track: Track::default(), analysis, held: 0, last: calls });
-    }
-    let Some(playing) = state.playing.get_mut(&voice) else { return false };
-    playing.last = calls;
-    if !playing.track.known() {
-        match playing.analysis.get() {
-            Some(Some(loudness)) => playing.track.know(*loudness),
-            None if first && choices.normalize && playing.held < HOLD && !playing.track.started() => {
-                playing.held += 1;
-                return true;
-            }
-            _ => {}
-        }
-        if playing.held > 0 && !playing.track.started() {
-            log!("music: held {} ms for its analysis", u64::from(playing.held) * 1024 * 1000 / 44100);
-        }
-    }
-    playing.track.mix(source, device, gain, choices);
-    false
+    state.mix_with(MixVoice { voice, sound, gain, first, choices }, source, device, || path_of(sound), analyze)
 }
 
 /// The path of a sound's file in the game's files, as the sound keeps it.
@@ -413,5 +439,60 @@ mod tests {
         assert!((out[0] - 0.25).abs() < 1e-6 && out[1] == 1.0);
         assert!((out[2] * 0.01 - 0.25).abs() < 1e-6);
         assert!((f32::from_bits(ambient(50.0, 50.0)) - 0.0625).abs() < 1e-6);
+    }
+
+    #[test]
+    fn skips_background_loudness_analysis_when_normalization_is_disabled() {
+        let mut state = State::default();
+        let src = [1000i16; 64];
+        let mut dst = [0i16; 64];
+        let mut analyzed = Vec::new();
+        let disabled = Choices { normalize: false, level: false };
+
+        let held = state.mix_with(
+            MixVoice { voice: 1, sound: 100, gain: 0.5, first: true, choices: disabled },
+            &src,
+            &mut dst,
+            || "music/track_a.ogg".into(),
+            |path| {
+                analyzed.push(path);
+                Analysis::default()
+            },
+        );
+        assert!(!held);
+        assert!(analyzed.is_empty(), "must not spawn analysis when music_loudness is off");
+        assert!(state.analyses.is_empty());
+
+        // Enabling music_loudness mid-track starts analysis lazily once and caches it.
+        let enabled = Choices { normalize: true, level: false };
+        let cell = Analysis::default();
+        let _ = cell.set(Some(-14.0));
+        let held = state.mix_with(
+            MixVoice { voice: 1, sound: 100, gain: 0.5, first: true, choices: enabled },
+            &src,
+            &mut dst,
+            || unreachable!("same voice+sound must reuse stored path"),
+            |path| {
+                analyzed.push(path);
+                cell.clone()
+            },
+        );
+        assert!(!held);
+        assert_eq!(analyzed, vec!["music/track_a.ogg"]);
+        assert!(state.playing.get(&1).unwrap().track.known());
+
+        // Subsequent voice playing the same path reuses the cached analysis.
+        let held = state.mix_with(
+            MixVoice { voice: 2, sound: 200, gain: 0.5, first: true, choices: enabled },
+            &src,
+            &mut dst,
+            || "music/track_a.ogg".into(),
+            |path| {
+                analyzed.push(path);
+                Analysis::default()
+            },
+        );
+        assert!(!held);
+        assert_eq!(analyzed.len(), 1);
     }
 }
