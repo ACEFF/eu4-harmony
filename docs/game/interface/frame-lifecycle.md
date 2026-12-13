@@ -104,6 +104,21 @@ What was not read: the holder's other fields (`0x1223ee0` wrappers). The other t
 The compiler splits some functions into parts, each an entry of its own in the exception directory, the later ones chained to the one before (`UNW_FLAG_CHAININFO`) and beginning where it ends: `0x10a6d00`, the map's markers' update, has its prologue to `0x10a6d11` and its body from there. 20,028 of the 79,914 entries of the 1.37.5 `eu4.exe` are such parts. The framework's count of the arguments a function reads looked at the first part alone, and found none for `0x10a6d00`, which reads four (the write watch's observer of it then forwarded none, and the game crashed at `0x10a6d16`); it now takes in the parts that follow (`analysis::bounds`).
 
 
+## 3D skeletal animations and particles in `CApplication::Update` (read 2026-12-13)
+
+Right before drawing (`0x81591c`), `CInGameIdler::Update` passes the frame delta `[idler + 0x310]` (widened to `f64`) to `CApplication::Update` (`0x14c5810`, at `0x815914`). From the engine-services table at `[app + 0x348]`, `0x14c5810` runs:
+
+1. Audio update (`[services + 0x00]` → `0x16a3190`).
+2. **Skeletal animations** (`[services + 0x08]` → `0x169bd80`, gated by `byte [0x1fc23db] != 0`): `CAnimationManager` stores a `std::vector<AnimInstance*>` at `+0x00..+0x10` and a monotonic `f64` clock at `+0x18`. `0x169bd80(mgr, dt)` adds `dt` to `[mgr + 0x18]` and dispatches `0..count` on the `"Short Task"` parallel pool (`0x1798a0`) through `0x16a2f10`, which tail-jumps to the single-item worker `0x169bf90(rcx: &&mgr, edx: index, r8: unused)`. Each `AnimInstance` advances by `mgr->time - inst->last_mgr_time` (`+0x40`) scaled by its speed (`+0x58`), updates its current time (`+0x68`), bone matrices, and AABB using pure math (no heap allocation, locks, D3D9, world, or RNG calls).
+3. **Entity system** (`[services + 0x28]` → `0x14f8180` → `0x14f5c40`): compares each entity's `anim_inst + 0x68` against `entity + 0x68` (`prev_time`) to fire all animation events in `[prev_time, current_time]`, submits visible meshes, and marks visible particle objects via `0x15a75d0` (`*(u8*)(particle_inst + 0x55) = 1`).
+4. **Particle systems** (`[services + 0x18]` == `[0x23496e8]` → `0x16b57b0`, gated by `byte [0x1fc23da] != 0`): `CPdxParticleSystemManager` holds an accumulated `f64` clock at `+0x00`, a `std::vector<ParticleInstance*>` at `+0x08..+0x18`, the maximum particle scratch count (`u32`) at `+0x38`, and a visibility-cull update flag (`u8`) at `+0x3c`. `0x16b57b0(mgr, dt, cam_pos, cam_dir)` splits `|dt|` into substeps capped at `max(0.1f, |dt| * 0.25f)`, runs particle simulation (`0x16b1570` → `0x16b05e0`, pure curve/physics/emission using the per-thread scratch table `0xdf320` at `0x2326408` and never touching game RNG `0x2325220`), sorts transparent particles against the camera (`0x16b16a0` → `0x16b1770`, reading `cam_pos` and normalized `cam_lookat - cam_pos` copied from `camera::POSITION`/`LOOK_AT` into `MAIN_VIEW + 0x180..+0x194` by `0x109f6d0`), and adds `dt` to `[mgr + 0x00]`. When `[mgr + 0x3c] != 0`, `0x16b1570` updates only active instances (`+0x54 != 0`) with `+0x55 != 0` and clears `+0x55 = 0` afterward, so L1 frames must snapshot visible instances before the full frame's `0x16b57b0` clears `+0x55` and re-latch `+0x55 = 1` before calling `0x16b1570`.
+5. Positional 3D audio emitters (`[services + 0x20]` → `0x16aacf0`).
+
+Mutation surface guarded as crossings so L1 skeletal/particle stepping never races simulation mutations (reachable e.g. from government reform `0x7b1e10` → `0x1323560`):
+
+- Skeletal: `0x169e5e0` (create/push instance, called by `0x153e260` and `0x153dc00`), `0x169e6d0` (erase/delete instance, called by `0x153e560` and `0x153dc00`), `0x16a08f0` (change animation clip/speed/blend, called by `0x1540370`), and `0x169e780` (immediate bone recompute, called by `0x14f13b0`).
+- Particles: `0x1588560` (`CPdxParticleType::CreateInstance`, vtable `0x1d97200 + 0x50`), `0x16b79a0` (erase/delete instance, called by `0x15a74e0` and `0x1565270`), and `0x16b8060` (stop emitters on a `ParticleInstance`, called by `0x14f0c90`, `0x14f1830`, and `0x14f18f0`).
+
 ## Off-main-thread and L1 invariants
 
 Because vanilla EU4 relies on a synchronous, VSync-paced main loop, decoupling simulation onto a dedicated thread (ADR simulation-runs-off-the-main-thread) exposes three recurring hazards that must hold across every change:
@@ -283,11 +298,11 @@ Recorded sites and partially understood addresses; a listing is not a complete f
 | `0x15e4f00` | function | Referenced while examining the crossings a late day reaches (found 2026-11-09); complete role not established |
 | `0x15f41b9` | code | Referenced while examining the drawing on a thread of its own while the next day runs; complete role not established |
 | `0x1640000` | code | Referenced while examining the crossings a late day reaches (found 2026-11-09); complete role not established |
-| `0x169bd80` | function | Referenced while examining a frame drawn while the ai stage is waited for; complete role not established |
+| `0x169bd80` | function | `CAnimationManager::Update(mgr, dt_f64)`; advances `[mgr + 0x18]` and dispatches `0x169bf90` across all skeletal animation instances |
 | `0x169e000` | code | Referenced while examining the crossings a late day reaches (found 2026-11-09); complete role not established |
 | `0x169e034` | code | Referenced while examining frames late at speed 5 (measured 2026-11-10); complete role not established |
 | `0x169e05f` | code | Referenced while examining frames late at speed 5 (measured 2026-11-10); complete role not established |
-| `0x169e6d0` | function | Referenced while examining frames late at speed 5 (measured 2026-11-10); complete role not established |
+| `0x169e6d0` | function | `CAnimationManager::DestroyInstance(inst)`; erases and deletes a skeletal `AnimInstance` from its manager |
 | `0x16a32d0` | function | look up a sound effect by FNV hash in `pdx_audio.cpp` (pure audio subsystem; touches no L1 graphics or GUI state) |
 | `0x16a381d` | code | Referenced while examining the crossings a late day reaches (found 2026-11-09); complete role not established |
 | `0x16a9e10` | function | load and convert a WAV sound buffer in `pdx_audiosound_sdl.cpp` (`SDL_LoadWAV_RW` / `SDL_ConvertAudio`, called by `0x16a7d00`; pure audio subsystem) |

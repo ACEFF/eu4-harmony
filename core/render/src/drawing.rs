@@ -24,6 +24,7 @@
 //!   yield; the simulation thread checks a single atomic at `0x769ea0`, parks
 //!   outside `WorldGate` and `PresentationLock`, lets the OS main thread run
 //!   one `is_normal = 0` frame, and immediately resumes.
+mod animations;
 mod coordinator;
 mod crossings;
 mod deferred;
@@ -331,6 +332,7 @@ fn points() -> Vec<Point> {
     .chain(tooltip::points())
     .chain(icons::points())
     .chain(slides::points())
+    .chain(animations::points())
     .collect()
 }
 

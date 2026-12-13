@@ -12,7 +12,7 @@
 //!   RAII, and invokes `0x8183b0`;
 //! - [`reset_all`]: clears all staged presentation artifacts and wall-clock
 //!   anchors in one place on quiesce, idler switch, or shutdown.
-use super::{crossings, direct1, icons, marks, prepare, slides, tooltip, DRAWING, DRAWING_LENGTH, PREPARED_DRAW_THREAD};
+use super::{animations, crossings, direct1, icons, marks, prepare, slides, tooltip, DRAWING, DRAWING_LENGTH, PREPARED_DRAW_THREAD};
 use eu4_harmony_core_native::memory::Memory;
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -147,11 +147,12 @@ impl Drop for DtOverrideGuard {
     }
 }
 
-/// Combined RAII guard overriding both camera and window-slide `dt` around
-/// `CInGameIdler::Update` (`0x8137c0`).
+/// Combined RAII guard overriding camera, window-slide, and 3D animation/particle
+/// `dt` around `CInGameIdler::Update` (`0x8137c0`).
 pub(super) struct FrameDtGuards {
     _camera: DtOverrideGuard,
     _slide: DtOverrideGuard,
+    _animations: animations::AnimDtGuard,
 }
 
 /// Tracks the published prepared in-game idler and GUI draw-list reuse epoch.
@@ -273,6 +274,7 @@ trait PresentationSubs {
     fn step_l1_followers(&mut self, idler: usize) -> bool;
     fn draw_prepared_native(&mut self, idler: usize, length: f32);
     fn reset_slides(&mut self);
+    fn reset_animations(&mut self);
 }
 
 struct LiveSubs<'a> {
@@ -362,6 +364,9 @@ impl PresentationSubs for LiveSubs<'_> {
                 true
             }
         };
+        if let Err(e) = animations::advance_l1(self.m, idler) {
+            log!("drawing: 3D animations could not advance: {e}");
+        }
         icons_moved || tooltip_moved || slides_moved
     }
 
@@ -383,6 +388,10 @@ impl PresentationSubs for LiveSubs<'_> {
 
     fn reset_slides(&mut self) {
         slides::reset();
+    }
+
+    fn reset_animations(&mut self) {
+        animations::reset();
     }
 }
 
@@ -446,6 +455,7 @@ fn reset_all_with(index: &PreparedIndex, subs: &mut impl PresentationSubs, on_ma
     if on_main {
         reset_camera();
         subs.reset_slides();
+        subs.reset_animations();
     }
 }
 
@@ -485,12 +495,17 @@ pub(super) fn reset_camera_dt() {
     CAMERA_CLOCK.with(|c| c.borrow_mut().reset());
 }
 
-/// Enters paired wall-clock `dt` overrides for both camera updates and UI
-/// window slides around `CInGameIdler::Update` (`0x8137c0`).
+/// Enters paired wall-clock `dt` overrides for camera updates, UI window
+/// slides, and 3D skeletal/particle animations around `CInGameIdler::Update`
+/// (`0x8137c0`).
 pub(super) fn enter_frame_dt_guards(cam_active: &'static AtomicU32, cam_value: &'static AtomicU32) -> FrameDtGuards {
     let now = Instant::now();
     let cam_dt = CAMERA_CLOCK.with(|c| c.borrow_mut().take_step(now));
-    FrameDtGuards { _camera: DtOverrideGuard::enter(cam_active, cam_value, cam_dt), _slide: slides::enter_dt_guard(now) }
+    FrameDtGuards {
+        _camera: DtOverrideGuard::enter(cam_active, cam_value, cam_dt),
+        _slide: slides::enter_dt_guard(now),
+        _animations: animations::enter_dt_guard(now),
+    }
 }
 
 /// Stages a frame under `WorldGate` when `allow_stage` is true, or falls back
@@ -596,6 +611,9 @@ mod tests {
         fn reset_slides(&mut self) {
             self.events.push("reset_slides");
         }
+        fn reset_animations(&mut self) {
+            self.events.push("reset_animations");
+        }
     }
 
     #[test]
@@ -670,7 +688,7 @@ mod tests {
         let mut cam_reset = false;
         reset_all_with(&index, &mut subs, true, || cam_reset = true);
         assert!(cam_reset);
-        assert_eq!(subs.events, ["clear_all_icons", "clear_tooltip", "clear_marks", "clear_crossings", "reset_slides"]);
+        assert_eq!(subs.events, ["clear_all_icons", "clear_tooltip", "clear_marks", "clear_crossings", "reset_slides", "reset_animations"]);
     }
 
     #[test]
