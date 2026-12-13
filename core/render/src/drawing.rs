@@ -58,7 +58,7 @@ use eu4_harmony_core_native::objects::gui::{
 };
 use eu4_harmony_core_native::points::{Function, GameFunction, Point};
 use eu4_harmony_core_native::speed_up::SpeedUp;
-use pacing::{DeadlineWake, FrameRateConfig, MsgWakeMode};
+use pacing::{DeadlineWake, ForwardedInput, FrameRateConfig, L2Request, MsgWakeMode};
 use sim::{MainWorldTurn, SimJob, TwoThreadGate};
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -116,6 +116,13 @@ const IDLER_AUTOSAVE_REQUESTED: usize = 0x588;
 const IDLER_AUTOSAVE_SHOWING: usize = 0x59c;
 const SETTINGS_CLOUD_AUTOSAVE: usize = 0x289;
 
+/// Predicate tested against each live, visible GUI owner returned by a live
+/// scene hit-list query.
+pub type GuiOwnerPredicate = fn(&Memory, usize) -> bool;
+
+/// Read-only live GUI hit-test callback wired by `app` into `drawing`.
+pub type HitListAnyOwnerAt = fn(&Memory, super::input::GameCursor, GuiOwnerPredicate) -> eu4_harmony_core_base::Result<bool>;
+
 /// External callbacks wired once by `app` into the `drawing` coordinator.
 pub struct DrawingHooks {
     /// OS main-thread callback polling live Lua `save_data` handlers right
@@ -131,6 +138,10 @@ pub struct DrawingHooks {
     /// Returns the foremost live, visible GUI owner in the scene's prepared
     /// hit list, if any.
     pub hit_list_top_owner: fn(&Memory) -> eu4_harmony_core_base::Result<Option<usize>>,
+    /// Evaluates live GUI hit-testing at `cursor` (`0x14e5e50` space) against
+    /// the prepared `DRAW_LIST` without mutating scene state, returning whether
+    /// any visible, live GUI owner under the cursor satisfies `matches`.
+    pub hit_list_any_owner_at: HitListAnyOwnerAt,
 }
 
 static HOOKS: OnceLock<DrawingHooks> = OnceLock::new();
@@ -915,6 +926,10 @@ impl FrameHost for LiveHost<'_> {
         GATE.take_l2_pending()
     }
 
+    fn take_hover_l2_pending(&mut self) -> bool {
+        GATE.take_hover_l2_pending()
+    }
+
     fn has_l2_pending(&self) -> bool {
         GATE.has_l2_pending()
     }
@@ -929,6 +944,10 @@ impl FrameHost for LiveHost<'_> {
 
     fn begin_main_turn(&mut self, need_world: bool, max_wait: Option<Duration>) -> MainWorldTurn {
         GATE.begin_main_turn(need_world, max_wait)
+    }
+
+    fn begin_hover_turn(&mut self, max_wait: Duration) -> MainWorldTurn {
+        GATE.begin_hover_turn(max_wait)
     }
 
     fn with_presentation_lock<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
@@ -958,7 +977,7 @@ impl FrameHost for LiveHost<'_> {
         wait_for_l1_deadline(until, wake_mode)
     }
 
-    fn read_l1_camera_state(&self, idler: usize) -> Option<L1CameraState> {
+    fn read_l1_camera_state(&self, idler: usize, can_live_hit_test: bool) -> Option<L1CameraState> {
         let read = || -> eu4_harmony_core_base::Result<L1CameraState> {
             let hold_a = self.m.ptr(idler + IDLER_HOLDS_CAMERA)?;
             let hold_b = self.m.ptr(idler + IDLER_HOLDS_CAMERA_2)?;
@@ -969,11 +988,22 @@ impl FrameHost for LiveHost<'_> {
                 return Ok(L1CameraState { camera_blocked: true, gui_blocks_wheel: false, edit_box_focused: false, has_wheel: false, has_arrow: false });
             }
             let events_addr = idler + IDLER_EVENTS;
+            let has_wheel = event_list_has_wheel(self.m, events_addr);
+            // Short-circuit when no wheel event is queued (avoids per-frame
+            // `HIT_LIST` scans), and never dereference invalidated GUI lists
+            // while a simulation crossing holds back L1 drawing.
+            let blocks_wheel = if !has_wheel {
+                false
+            } else if !can_live_hit_test {
+                true
+            } else {
+                gui_blocks_wheel(self.m) || gui_blocks_wheel_at_live_cursor(self.m)
+            };
             Ok(L1CameraState {
                 camera_blocked: false,
-                gui_blocks_wheel: gui_blocks_wheel(self.m),
+                gui_blocks_wheel: blocks_wheel,
                 edit_box_focused: gui_edit_box_focused(self.m),
-                has_wheel: event_list_has_wheel(self.m, events_addr),
+                has_wheel,
                 has_arrow: event_list_has_arrow(self.m, events_addr),
             })
         };
@@ -993,7 +1023,7 @@ impl FrameHost for LiveHost<'_> {
     fn run_camera_update_l1(&mut self, idler: usize, suppress_events: bool) {
         let update = || -> eu4_harmony_core_base::Result<()> {
             let event_list = if suppress_events { NO_EVENTS.as_ptr() as usize } else { idler + IDLER_EVENTS };
-            let dt = staged::take_camera_l1_dt(Instant::now()).unwrap_or(0.0);
+            let dt = staged::take_camera_l1_dt(Instant::now());
             let camera = self.m.ptr(idler + IDLER_CAMERA)?;
             let (a, b) = (self.m.ptr(idler + IDLER_CAMERA_A)?, self.m.ptr(idler + IDLER_CAMERA_B)?);
             let camera_update: unsafe extern "C" fn(usize, usize, usize, usize, f32) -> usize = unsafe { std::mem::transmute(self.m.at(CAMERA_UPDATE.rva())) };
@@ -1283,6 +1313,31 @@ fn gui_blocks_wheel(m: &Memory) -> bool {
     HOOKS.get().and_then(|h| (h.hit_list_top_owner)(m).ok().flatten()).is_some_and(|elem| m.u8(elem + GUI_ELEMENT_ALLOWS_WHEEL).is_ok_and(|v| v == 0))
 }
 
+fn gui_element_blocks_wheel(m: &Memory, elem: usize) -> bool {
+    m.u8(elem + GUI_ELEMENT_ALLOWS_WHEEL).is_ok_and(|v| v == 0)
+}
+
+/// Checks whether any visible, live GUI element at the current game cursor
+/// intercepts mouse-wheel scrolling, using a zero-mutation hit-test against
+/// the prepared `DRAW_LIST` (mirroring `0x14ea3d0`'s multi-candidate walk).
+/// Conservatively returns `true` if the live cursor or hit-test is unavailable
+/// so panel scrolling never leaks to map zoom.
+fn gui_blocks_wheel_at_live_cursor(m: &Memory) -> bool {
+    let Some(cursor) = super::input::game_cursor(m) else {
+        return true;
+    };
+    let Some(h) = HOOKS.get() else {
+        return true;
+    };
+    match (h.hit_list_any_owner_at)(m, cursor, gui_element_blocks_wheel) {
+        Ok(blocks) => blocks,
+        Err(e) => {
+            log_once!("drawing: live L1 wheel hit-test failed: {e}");
+            true
+        }
+    }
+}
+
 /// Whether a GUI edit box currently holds keyboard focus (`[GUI_MANAGER + 0x210]`).
 fn gui_edit_box_focused(m: &Memory) -> bool {
     let focused = || -> eu4_harmony_core_base::Result<bool> {
@@ -1304,11 +1359,20 @@ fn gui_edit_box_focused(m: &Memory) -> bool {
 /// mid-day L2 yield when required.
 pub(super) fn note_forwarded_input(message: u32, forwarded_wparam: usize, lparam: isize) {
     let prepared_active = drawing_on() && staged::is_active();
+    let sim_can_yield = prepared_active && GATE.sim_can_yield();
     let wheel_cursor =
         (message == windows_sys::Win32::UI::WindowsAndMessaging::WM_MOUSEWHEEL && prepared_active).then(super::input::client_cursor_now).flatten();
-    let request_l2 = TURN.with(|t| t.on_forwarded_input(message, forwarded_wparam, lparam, wheel_cursor, prepared_active, Instant::now()));
-    if request_l2 {
-        request_l2_yield();
+    let request = TURN.with(|t| {
+        t.on_forwarded_input(ForwardedInput { message, wparam: forwarded_wparam, lparam, wheel_cursor, prepared_active, sim_can_yield, now: Instant::now() })
+    });
+    match request {
+        L2Request::None => {}
+        L2Request::Discrete => request_l2_yield(),
+        L2Request::Hover => {
+            if drawing_on() && GATE.is_sim_busy() {
+                GATE.request_hover_l2();
+            }
+        }
     }
 }
 
@@ -1556,6 +1620,7 @@ mod tests {
             },
             prepare_scene_for_wheel: |_, _| Ok(()),
             hit_list_top_owner: |_| Ok(None),
+            hit_list_any_owner_at: |_, _, _| Ok(false),
         };
         prepare_scene_with(|| ORDER.with(|o| o.borrow_mut().push("grow_font_pages")), None, &Memory { base: 0 }).unwrap();
         assert!(ORDER.with(|o| o.borrow().is_empty()), "unwired prepare_scene must be a no-op");

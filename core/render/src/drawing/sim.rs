@@ -175,6 +175,10 @@ pub(super) struct TwoThreadGate {
     yield_requested: AtomicBool,
     /// Latched whenever discrete L2 input arrives while simulation may run.
     l2_pending: AtomicBool,
+    /// Best-effort hover L2 refresh requested by bare cursor motion during long
+    /// yieldable simulation days; never re-latches on timeout so a non-yielding
+    /// stretch cannot cause repeated main-thread stalls or bypass FPS pacing.
+    hover_l2_pending: AtomicBool,
     /// Manual-reset Win32 event signaled whenever `phase` is `Idle` or
     /// `Stopped` (and reset when a `SimJob` is dispatched), allowing the OS
     /// main thread's L1 pacing wait (`MsgWaitForMultipleObjectsEx`) to wake
@@ -187,6 +191,10 @@ pub(super) struct TwoThreadGate {
     main_pres: Mutex<MainPresentation>,
     sim_holds: AtomicBool,
     sim_running: AtomicBool,
+    /// Whether the currently dispatched `SimJob` executes `CSession::Update`
+    /// (`0x769ea0` cooperative yield points) rather than a non-yielding
+    /// offloaded local autosave (`0x5cbb00`).
+    sim_can_yield: AtomicBool,
     main_holds: AtomicBool,
     sim_waited_us: AtomicU64,
     draw_waited_us: AtomicU64,
@@ -197,6 +205,7 @@ impl TwoThreadGate {
         Self {
             yield_requested: AtomicBool::new(false),
             l2_pending: AtomicBool::new(false),
+            hover_l2_pending: AtomicBool::new(false),
             idle_event: OnceLock::new(),
             world: Mutex::new(WorldState::new()),
             world_cv: Condvar::new(),
@@ -205,6 +214,7 @@ impl TwoThreadGate {
             main_pres: Mutex::new(MainPresentation::new()),
             sim_holds: AtomicBool::new(false),
             sim_running: AtomicBool::new(false),
+            sim_can_yield: AtomicBool::new(false),
             main_holds: AtomicBool::new(false),
             sim_waited_us: AtomicU64::new(0),
             draw_waited_us: AtomicU64::new(0),
@@ -261,11 +271,28 @@ impl TwoThreadGate {
         self.l2_pending.load(Ordering::Acquire)
     }
 
+    /// Requests a single best-effort hover L2 yield (non-relatching on timeout).
+    pub(super) fn request_hover_l2(&self) {
+        self.hover_l2_pending.store(true, Ordering::Release);
+    }
+
+    /// Consumes whether a best-effort hover L2 refresh is pending.
+    pub(super) fn take_hover_l2_pending(&self) -> bool {
+        self.hover_l2_pending.swap(false, Ordering::AcqRel)
+    }
+
     /// Whether the simulation thread is currently executing or parked mid-day
     /// (i.e. `0x14ca360` / `0x758430` / `0x5cbb00` is live on its stack).
     pub(super) fn is_sim_busy(&self) -> bool {
         let g = self.world.lock().unwrap_or_else(|e| e.into_inner());
         matches!(g.phase, SimPhase::Running | SimPhase::Yielded) || g.pending_job.is_some()
+    }
+
+    /// Lock-free check for whether the simulation thread is actively executing
+    /// a yieldable `CSession::Update` turn (false when idle, parked in
+    /// `Yielded`, finishing a job, or running a non-yielding offloaded autosave).
+    pub(super) fn sim_can_yield(&self) -> bool {
+        self.sim_running.load(Ordering::Acquire) && self.sim_can_yield.load(Ordering::Acquire)
     }
 
     /// OS main thread: attempts to begin a frame turn.
@@ -280,6 +307,17 @@ impl TwoThreadGate {
     ///   rendering and Win32 message pumping never freeze during a long
     ///   autosave or AI stage.
     pub(super) fn begin_main_turn(&self, need_world: bool, max_wait: Option<Duration>) -> MainWorldTurn {
+        self.begin_turn_with(need_world, max_wait, true)
+    }
+
+    /// OS main thread: attempts a best-effort hover L2 yield up to `max_wait`.
+    /// On timeout, clears `yield_requested` without re-latching `l2_pending`
+    /// and returns `MainWorldTurn::BusySkip` so normal L1 pacing runs cleanly.
+    pub(super) fn begin_hover_turn(&self, max_wait: Duration) -> MainWorldTurn {
+        self.begin_turn_with(true, Some(max_wait), false)
+    }
+
+    fn begin_turn_with(&self, need_world: bool, max_wait: Option<Duration>, relatch_on_timeout: bool) -> MainWorldTurn {
         let mut g = self.world.lock().unwrap_or_else(|e| e.into_inner());
         if g.phase == SimPhase::Running && !need_world {
             return MainWorldTurn::BusySkip;
@@ -309,8 +347,11 @@ impl TwoThreadGate {
             }
             if g.phase == SimPhase::Running {
                 self.yield_requested.store(false, Ordering::Release);
-                self.l2_pending.store(true, Ordering::Release);
-                return MainWorldTurn::YieldWaitFallback;
+                if relatch_on_timeout {
+                    self.l2_pending.store(true, Ordering::Release);
+                    return MainWorldTurn::YieldWaitFallback;
+                }
+                return MainWorldTurn::BusySkip;
             }
             self.yield_requested.store(false, Ordering::Release);
             let waited_us = began.elapsed().as_micros() as u64;
@@ -351,6 +392,7 @@ impl TwoThreadGate {
                     if g.phase == SimPhase::Idle && !g.quiescing {
                         g.pending_job = Some(job);
                         g.phase = SimPhase::Running;
+                        self.sim_can_yield.store(job.run_session_update && !job.run_autosave, Ordering::Release);
                         self.set_idle_event(false);
                     }
                 }
@@ -384,6 +426,7 @@ impl TwoThreadGate {
             }
             g.pending_job = None;
             g.quiescing = false;
+            self.sim_can_yield.store(false, Ordering::Release);
         });
     }
 
@@ -407,6 +450,7 @@ impl TwoThreadGate {
             }
             g.pending_job = None;
             g.phase = SimPhase::Stopped;
+            self.sim_can_yield.store(false, Ordering::Release);
             self.set_idle_event(true);
             self.world_cv.notify_all();
         });
@@ -451,6 +495,7 @@ impl TwoThreadGate {
         if g.phase != SimPhase::Stopped {
             g.phase = SimPhase::Idle;
         }
+        self.sim_can_yield.store(false, Ordering::Release);
         self.set_idle_event(true);
         self.world_cv.notify_all();
     }
@@ -1073,5 +1118,47 @@ mod tests {
         }
         gate.sim_finish_job();
         assert!(!gate.is_sim_running());
+    }
+
+    #[test]
+    fn sim_can_yield_tracks_session_updates_separately_from_autosaves_and_yielded_state() {
+        let gate = Arc::new(TwoThreadGate::new());
+        assert!(!gate.sim_can_yield());
+
+        assert_eq!(gate.begin_main_turn(true, None), MainWorldTurn::Idle);
+        gate.end_main_turn(MainWorldTurn::Idle, Some(SimJob { app: 1, session: 1, run_autosave: false, run_session_update: true }));
+        assert!(!gate.sim_can_yield(), "sim_can_yield waits until simulation thread takes the job");
+        let _ = gate.sim_take_job().expect("session job");
+        assert!(gate.sim_can_yield());
+
+        // Hover turn timing out during a non-yielding stretch returns BusySkip without re-latching.
+        assert_eq!(gate.begin_hover_turn(Duration::from_millis(1)), MainWorldTurn::BusySkip);
+        assert!(!gate.has_l2_pending());
+        assert!(!gate.take_hover_l2_pending());
+
+        // While parked in Yielded, sim_can_yield must report false so mid-L2 mouse
+        // messages cannot schedule a redundant back-to-back hover yield.
+        let gate_sim = Arc::clone(&gate);
+        let parked = std::thread::spawn(move || {
+            while !gate_sim.yield_requested.load(Ordering::Acquire) {
+                std::thread::yield_now();
+            }
+            gate_sim.sim_frame_check();
+        });
+        assert_eq!(gate.begin_main_turn(true, None), MainWorldTurn::YieldedInDay);
+        assert!(!gate.sim_can_yield(), "sim_can_yield must be false while parked in Yielded");
+        gate.end_main_turn(MainWorldTurn::YieldedInDay, None);
+        parked.join().unwrap();
+        assert!(gate.sim_can_yield());
+
+        gate.sim_finish_job();
+        assert!(!gate.sim_can_yield());
+
+        assert_eq!(gate.begin_main_turn(true, None), MainWorldTurn::Idle);
+        gate.end_main_turn(MainWorldTurn::Idle, Some(SimJob { app: 1, session: 1, run_autosave: true, run_session_update: false }));
+        let _ = gate.sim_take_job().expect("autosave job");
+        assert!(!gate.sim_can_yield(), "offloaded local autosaves cannot yield at 0x769ea0");
+        gate.sim_finish_job();
+        assert!(!gate.sim_can_yield());
     }
 }

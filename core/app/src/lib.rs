@@ -97,6 +97,7 @@ fn wire_all() {
             prepare_scene: interface::window_ordering::prepare_scene,
             prepare_scene_for_wheel: interface::window_ordering::prepare_scene_for_wheel,
             hit_list_top_owner: interface::window_ordering::hit_list_top_owner,
+            hit_list_any_owner_at: interface::window_ordering::hit_list_any_owner_at,
         },
         input: render::InputHooks { is_modal: framework_ui::modal, on_event: framework_ui::handle_input, on_wheel: tweaks::camera_zoom::before_sdl_wheel },
         early_sync: proxy::sync_once,

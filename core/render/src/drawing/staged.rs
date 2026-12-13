@@ -18,8 +18,8 @@ use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::time::Instant;
 
-/// Shared wall-clock delta tracker used by both camera updates and UI window
-/// slide animations so L1 and full/L2 frames advance at uniform 1.0x wall time.
+/// Shared wall-clock delta tracker used by UI window slide animations so L1
+/// and full/L2 frames advance at uniform 1.0x wall time.
 pub(super) struct WallClockDt {
     last_step: Option<Instant>,
     min_full_dt: f32,
@@ -45,6 +45,81 @@ impl WallClockDt {
 
     pub(super) fn reset(&mut self) {
         self.last_step = None;
+    }
+}
+
+/// Number of recent raw frame intervals kept in [`CameraClockDt`]'s rolling-mean
+/// smoothing window.
+const CAMERA_DT_WINDOW: usize = 8;
+/// Lower bound on every camera `dt` fed to `0x109bee0` (1 ms), preventing
+/// division by zero or extreme velocity spikes in middle-mouse drag (`0x109f240`).
+const MIN_CAMERA_DT: f32 = 1e-3;
+/// Upper bound on every camera `dt` recorded into [`CameraClockDt`] (100 ms).
+const MAX_CAMERA_DT: f32 = 0.1;
+/// Wall-clock gap above which [`CameraClockDt`] treats the step as a
+/// discontinuity (alt-tab, minimize, modal dialog, or long hold-back), clearing
+/// stale history rather than polluting the smoothing window with `MAX_CAMERA_DT`.
+const DISCONTINUITY_CAMERA_DT: f32 = 0.25;
+/// Safe positive fallback `dt` for an L1 camera turn when no prior timestamp
+/// exists yet (for example immediately after a focus-loss or camera-block reset),
+/// so `0x109bee0` still consumes pending input without passing `0.0` into
+/// `0x109f240`'s `delta / dt`.
+pub(super) const DEFAULT_FIRST_CAMERA_DT: f32 = 1.0 / 60.0;
+
+/// Smoothed wall-clock delta tracker for camera updates (`0x109bee0`) across
+/// full, L2, and L1 turns.
+///
+/// Uses an 8-frame rolling mean so alternating Full (~13 ms) vs L1 (~7 ms)
+/// turns and VSync VBlank quantization (e.g. 6.94 ms vs 13.88 ms on 144 Hz
+/// displays) settle to one steady cadence while preserving exact 1.0x
+/// wall-clock pan speed on periodic day-boundary full frames. Gaps above 250 ms
+/// reset the window, and sub-millisecond back-to-back calls return
+/// `MIN_CAMERA_DT` without double-stepping a full frame period.
+pub(super) struct CameraClockDt {
+    last_step: Option<Instant>,
+    samples: [f32; CAMERA_DT_WINDOW],
+    len: usize,
+    next: usize,
+}
+
+impl CameraClockDt {
+    pub(super) const fn new() -> Self {
+        Self { last_step: None, samples: [0.0; CAMERA_DT_WINDOW], len: 0, next: 0 }
+    }
+
+    fn record(&mut self, raw_dt: f32) -> f32 {
+        let clamped = raw_dt.clamp(MIN_CAMERA_DT, MAX_CAMERA_DT);
+        self.samples[self.next] = clamped;
+        self.next = (self.next + 1) % CAMERA_DT_WINDOW;
+        if self.len < CAMERA_DT_WINDOW {
+            self.len += 1;
+        }
+        let sum: f32 = self.samples[..self.len].iter().sum();
+        (sum / self.len as f32).clamp(MIN_CAMERA_DT, MAX_CAMERA_DT)
+    }
+
+    pub(super) fn take_step(&mut self, now: Instant) -> Option<f32> {
+        let Some(prev) = self.last_step else {
+            self.last_step = Some(now);
+            return None;
+        };
+        let raw_dt = now.saturating_duration_since(prev).as_secs_f32();
+        self.last_step = Some(now);
+        if raw_dt > DISCONTINUITY_CAMERA_DT {
+            self.len = 0;
+            self.next = 0;
+            return None;
+        }
+        if raw_dt < MIN_CAMERA_DT {
+            return Some(MIN_CAMERA_DT);
+        }
+        Some(self.record(raw_dt))
+    }
+
+    pub(super) fn reset(&mut self) {
+        self.last_step = None;
+        self.len = 0;
+        self.next = 0;
     }
 }
 
@@ -174,7 +249,7 @@ static INDEX: PreparedIndex = PreparedIndex::new();
 
 thread_local! {
     static GUI_REUSE: GuiReuseState = const { GuiReuseState::new() };
-    static CAMERA_CLOCK: RefCell<WallClockDt> = const { RefCell::new(WallClockDt::new(0.0, 0.1)) };
+    static CAMERA_CLOCK: RefCell<CameraClockDt> = const { RefCell::new(CameraClockDt::new()) };
 }
 
 /// Private internal seam wrapping the native presentation subsystems so
@@ -402,8 +477,8 @@ pub(super) fn can_reuse_gui_lists(graphics: usize, other_camera: bool) -> bool {
     GUI_REUSE.with(|reuse| reuse.can_reuse(graphics, other_camera))
 }
 
-pub(super) fn take_camera_l1_dt(now: Instant) -> Option<f32> {
-    CAMERA_CLOCK.with(|c| c.borrow_mut().take_l1(now))
+pub(super) fn take_camera_l1_dt(now: Instant) -> f32 {
+    CAMERA_CLOCK.with(|c| c.borrow_mut().take_step(now)).unwrap_or(DEFAULT_FIRST_CAMERA_DT)
 }
 
 pub(super) fn reset_camera_dt() {
@@ -414,7 +489,7 @@ pub(super) fn reset_camera_dt() {
 /// window slides around `CInGameIdler::Update` (`0x8137c0`).
 pub(super) fn enter_frame_dt_guards(cam_active: &'static AtomicU32, cam_value: &'static AtomicU32) -> FrameDtGuards {
     let now = Instant::now();
-    let cam_dt = CAMERA_CLOCK.with(|c| c.borrow_mut().take_full(now));
+    let cam_dt = CAMERA_CLOCK.with(|c| c.borrow_mut().take_step(now));
     FrameDtGuards { _camera: DtOverrideGuard::enter(cam_active, cam_value, cam_dt), _slide: slides::enter_dt_guard(now) }
 }
 
@@ -526,16 +601,16 @@ mod tests {
     #[test]
     fn wall_clock_dt_tracks_l1_and_full_deltas_with_floor_and_cap() {
         let t0 = Instant::now();
-        let mut cam = WallClockDt::new(0.0, 0.1);
-        assert_eq!(cam.take_l1(t0), None);
+        let mut plain = WallClockDt::new(0.0, 0.1);
+        assert_eq!(plain.take_l1(t0), None);
         let mut total = 0.0_f32;
         for step in [7u64, 14, 21, 28, 35, 41, 48] {
-            total += cam.take_l1(t0 + Duration::from_millis(step)).expect("delta after seed");
+            total += plain.take_l1(t0 + Duration::from_millis(step)).expect("delta after seed");
         }
         assert!((total - 0.048).abs() < 1e-5, "expected 0.048 s wall time, got {total}");
-        assert_eq!(cam.take_full(t0 + Duration::from_millis(400)), Some(0.1));
-        cam.reset();
-        assert_eq!(cam.take_l1(t0 + Duration::from_millis(407)), None);
+        assert_eq!(plain.take_full(t0 + Duration::from_millis(400)), Some(0.1));
+        plain.reset();
+        assert_eq!(plain.take_l1(t0 + Duration::from_millis(407)), None);
 
         // Slide clock floors immediate full frames to min_full_dt so clamped slides finish.
         let mut slide = WallClockDt::new(1e-4, 0.1);
@@ -637,5 +712,64 @@ mod tests {
             draw_prepared_with(&index, reuse, &mut subs, 0x200, seq, 0.007, true);
         });
         assert_eq!(subs.reentrant_reuse_results, [false, true, false, false]);
+    }
+
+    #[test]
+    fn camera_clock_smooths_alternating_full_l1_conserves_wall_time_and_handles_edges() {
+        let mut clock = CameraClockDt::new();
+        let mut t = Instant::now();
+        // First step seeds timestamp; callers use native dt (full) or DEFAULT_FIRST_CAMERA_DT (L1).
+        assert_eq!(clock.take_step(t), None);
+        // Zero / sub-millisecond elapsed time returns MIN_CAMERA_DT without recording into samples.
+        assert_eq!(clock.take_step(t), Some(MIN_CAMERA_DT));
+
+        // Feed alternating 7 ms (L1) / 13 ms (Full) frames: once filled, the
+        // 8-frame rolling mean holds steady at ~10 ms instead of oscillating 2x.
+        let mut steady = Vec::new();
+        for i in 0..16 {
+            t += Duration::from_millis(if i % 2 == 0 { 13 } else { 7 });
+            let dt = clock.take_step(t).unwrap();
+            if i >= CAMERA_DT_WINDOW {
+                steady.push(dt);
+            }
+        }
+        for dt in steady {
+            assert!((dt - 0.010).abs() < 0.0005, "expected ~10 ms steady dt, got {dt}");
+        }
+
+        // Back-to-back sub-millisecond step after a full window returns MIN_CAMERA_DT
+        // instead of double-stepping a full 10 ms period.
+        t += Duration::from_micros(200);
+        assert_eq!(clock.take_step(t), Some(MIN_CAMERA_DT));
+
+        // A single 80 ms hitch is spread smoothly over the 8-frame window (~18.8 ms)
+        // rather than jerking 80 ms or distorting drag velocity to 11x.
+        t += Duration::from_millis(80);
+        let after_hitch = clock.take_step(t).unwrap();
+        assert!(after_hitch > 0.015 && after_hitch < 0.025, "expected smoothed hitch dt, got {after_hitch}");
+
+        // Long discontinuity (> 250 ms, e.g. alt-tab / crossing hold-back) resets
+        // history and returns None instead of pushing 0.1 s into the window.
+        t += Duration::from_millis(500);
+        assert_eq!(clock.take_step(t), None);
+        t += Duration::from_millis(7);
+        let resumed = clock.take_step(t).unwrap();
+        assert!((resumed - 0.007).abs() < 0.0005, "post-discontinuity sample must start fresh, got {resumed}");
+
+        // Periodic 1-in-8 heavy Full frame (20 ms + seven 7 ms L1 frames = 69 ms):
+        // rolling mean conserves exact 1.0x wall time without downward bias.
+        clock.reset();
+        assert_eq!(clock.take_step(t), None);
+        let mut cycle_sum = 0.0f32;
+        for cycle in 0..2 {
+            for frame in 0..CAMERA_DT_WINDOW {
+                t += Duration::from_millis(if frame == 0 { 20 } else { 7 });
+                let dt = clock.take_step(t).unwrap();
+                if cycle == 1 {
+                    cycle_sum += dt;
+                }
+            }
+        }
+        assert!((cycle_sum - 0.069).abs() < 0.001, "expected exact 69 ms wall time conservation, got {cycle_sum}");
     }
 }
