@@ -2,6 +2,14 @@
 
 What changed in each version of Harmony that players and mod authors notice. Merging a version PR automatically publishes its section as the GitHub Release notes; a local Steam Workshop upload uses the same section as its change note (`cargo xtask workshop-upload`).
 
+## 1.3.11
+
+**Harmony fixes**
+
+- **Frame-rate drops with open mod windows**: Fixed an issue where keeping a Harmony mod window open (such as large batch-action panels) could noticeably lower frame rate even while the window was idle.
+
+The core updates through Steam Workshop automatically on launch (and `version.dll` self-updates automatically when newer). Manual framework downloads include the updated core, proxy and bundled fonts in the same layout as 1.3.10.
+
 ## 1.3.10
 
 **Harmony fixes**
