@@ -9,15 +9,19 @@
 //! and presentation staging sit behind the private internal [`FrameHost`] seam
 //! so all high-risk fallback, pacing, camera-routing, and nested-quiesce paths
 //! are verified directly through this module's interface.
-use super::pacing::{DeadlineWake, FrameRateConfig, InputPacingPolicy, MsgWakeMode, PaceOutcome, WaitPlan};
+use super::pacing::{DeadlineWake, ForwardedInput, FrameRateConfig, InputPacingPolicy, L2Request, MsgWakeMode, PaceOutcome, WaitPlan};
 use super::sim::{MainWorldTurn, SimJob};
 use crate::input::ClientCursor;
 use std::cell::{Cell, RefCell};
 use std::time::{Duration, Instant};
 
-/// Maximum time the OS main thread waits for a cooperative L2 yield before
-/// falling back to a presentation-only L1 turn (`YieldWaitFallback`).
+/// Maximum time the OS main thread waits for a cooperative L2 yield on urgent
+/// discrete input before falling back to a presentation-only L1 turn
+/// (`YieldWaitFallback`).
 const L2_YIELD_MAX_WAIT: Duration = Duration::from_millis(6);
+/// Shorter best-effort wait budget for throttled bare-hover L2 refreshes so a
+/// non-yielding simulation stretch never stalls L1 presentation.
+const L2_HOVER_MAX_WAIT: Duration = Duration::from_millis(2);
 
 /// Saved world flags while the OS main thread executes a yielded mid-day L2
 /// frame (`0x8137c0(idler, 0)`).
@@ -87,17 +91,19 @@ pub(super) trait FrameHost {
     fn now(&self) -> Instant;
     fn staged_active(&self) -> bool;
     fn take_l2_pending(&mut self) -> bool;
+    fn take_hover_l2_pending(&mut self) -> bool;
     fn has_l2_pending(&self) -> bool;
     fn is_sim_busy(&self) -> bool;
     fn request_l2_input(&mut self);
     fn begin_main_turn(&mut self, need_world: bool, max_wait: Option<Duration>) -> MainWorldTurn;
+    fn begin_hover_turn(&mut self, max_wait: Duration) -> MainWorldTurn;
     fn with_presentation_lock<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R;
     fn with_l1_presentation_locks<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R;
     fn current_idler(&self) -> usize;
     fn crossing_held_back(&self) -> Option<usize>;
     fn display_refresh_rate(&self) -> u32;
     fn wait_for_l1_deadline(&mut self, until: Instant, wake_mode: MsgWakeMode) -> DeadlineWake;
-    fn read_l1_camera_state(&self, idler: usize) -> Option<L1CameraState>;
+    fn read_l1_camera_state(&self, idler: usize, can_live_hit_test: bool) -> Option<L1CameraState>;
     fn reset_camera_dt(&mut self);
     fn run_camera_update_l1(&mut self, idler: usize, suppress_events: bool);
     fn draw_l1_staged(&mut self, current: usize, held: Option<usize>, draw_started: Instant) -> bool;
@@ -148,18 +154,10 @@ impl FrameTurnCoordinator {
         Self { phase: Cell::new(TurnPhase::None), drained_queue_last_turn: Cell::new(false), pacing: RefCell::new(InputPacingPolicy::new(now)) }
     }
 
-    /// Classifies one forwarded game-bound Win32 message and returns whether a
-    /// cooperative mid-day L2 yield should be requested.
-    pub(super) fn on_forwarded_input(
-        &self,
-        message: u32,
-        forwarded_wparam: usize,
-        lparam: isize,
-        wheel_cursor: Option<ClientCursor>,
-        prepared_active: bool,
-        now: Instant,
-    ) -> bool {
-        self.pacing.borrow_mut().on_forwarded_input(message, forwarded_wparam, lparam, wheel_cursor, prepared_active, now)
+    /// Classifies one forwarded game-bound Win32 message and returns what
+    /// cooperative mid-day L2 yield (if any) should be requested.
+    pub(super) fn on_forwarded_input(&self, input: ForwardedInput) -> L2Request {
+        self.pacing.borrow_mut().on_forwarded_input(input)
     }
 
     /// Top-level single-player main-thread frame turn entry (`0x8137c0`).
@@ -167,10 +165,18 @@ impl FrameTurnCoordinator {
     /// `WorldGate`, and dispatches across all four `MainWorldTurn` paths.
     pub(super) fn run_main_turn(&self, host: &mut impl FrameHost, config: &FrameRateConfig, idler: usize) {
         let can_l1 = host.staged_active() && !host.main_draws();
-        let need_world = host.take_l2_pending() || !can_l1;
-        let max_wait = can_l1.then_some(L2_YIELD_MAX_WAIT);
+        let discrete_l2 = host.take_l2_pending();
+        let hover_l2 = host.take_hover_l2_pending();
 
-        match host.begin_main_turn(need_world, max_wait) {
+        let turn = if discrete_l2 || !can_l1 {
+            host.begin_main_turn(true, can_l1.then_some(L2_YIELD_MAX_WAIT))
+        } else if hover_l2 {
+            host.begin_hover_turn(L2_HOVER_MAX_WAIT)
+        } else {
+            host.begin_main_turn(false, Some(L2_YIELD_MAX_WAIT))
+        };
+
+        match turn {
             MainWorldTurn::BusySkip => self.run_l1(host, config, idler, false),
             MainWorldTurn::YieldWaitFallback => self.run_l1(host, config, idler, true),
             MainWorldTurn::YieldedInDay => host.with_presentation_lock(|host| self.run_l2_yielded(host, config, idler)),
@@ -189,15 +195,39 @@ impl FrameTurnCoordinator {
 
         let draw_started = host.now();
         let (drew, held_back, bailed) = host.with_l1_presentation_locks(|host| {
-            let current = host.current_idler();
-            if current == idler {
-                self.update_camera_l1(host, idler);
-            }
             if !skip_pacing && (host.has_l2_pending() || !host.is_sim_busy()) {
                 host.note_l1_skipped();
                 return (false, false, true);
             }
+            let current = host.current_idler();
             let held = host.crossing_held_back();
+            let can_draw_l1 = current == idler && held.is_none() && host.staged_active() && !host.main_draws();
+            if held.is_some() {
+                // Reset camera dt across a crossing hold-back so the next full
+                // frame never consumes a stale pre-hold-back timestamp.
+                host.reset_camera_dt();
+            }
+            if current == idler {
+                if let Some(state) = host.read_l1_camera_state(idler, can_draw_l1) {
+                    if state.camera_blocked {
+                        host.reset_camera_dt();
+                    } else {
+                        let wheel_for_gui = state.gui_blocks_wheel && state.has_wheel;
+                        let arrow_for_edit = state.edit_box_focused && state.has_arrow;
+                        let suppress_events = wheel_for_gui || arrow_for_edit;
+                        if suppress_events {
+                            host.request_l2_input();
+                        }
+                        if !skip_pacing && (host.has_l2_pending() || !host.is_sim_busy()) {
+                            host.note_l1_skipped();
+                            return (false, false, true);
+                        }
+                        if can_draw_l1 {
+                            host.run_camera_update_l1(idler, suppress_events);
+                        }
+                    }
+                }
+            }
             let drew = host.draw_l1_staged(current, held, draw_started);
             (drew, held.is_some(), false)
         });
@@ -213,24 +243,6 @@ impl FrameTurnCoordinator {
         } else if held_back {
             self.note_presented(host, config, draw_started, true);
         }
-    }
-
-    fn update_camera_l1(&self, host: &mut impl FrameHost, idler: usize) {
-        let Some(state) = host.read_l1_camera_state(idler) else {
-            return;
-        };
-        if state.camera_blocked {
-            host.reset_camera_dt();
-            return;
-        }
-        let cursor_moved_for_wheel = self.pacing.borrow().wheel_cursor_moved();
-        let wheel_for_gui = (state.gui_blocks_wheel || cursor_moved_for_wheel) && state.has_wheel;
-        let arrow_for_edit = state.edit_box_focused && state.has_arrow;
-        let suppress_events = wheel_for_gui || arrow_for_edit;
-        if suppress_events {
-            host.request_l2_input();
-        }
-        host.run_camera_update_l1(idler, suppress_events);
     }
 
     fn pace_l1(&self, host: &mut impl FrameHost, config: &FrameRateConfig) -> PaceOutcome {
@@ -260,7 +272,7 @@ impl FrameTurnCoordinator {
 
     fn refresh_hints(&self, host: &impl FrameHost) {
         let hints = host.read_gui_input_hints();
-        self.pacing.borrow_mut().refresh_hints(hints.blocks_wheel, hints.edit_box_focused, hints.cursor);
+        self.pacing.borrow_mut().refresh_hints(hints.blocks_wheel, hints.edit_box_focused, hints.cursor, host.now());
     }
 
     /// Whether `session_update_hook` (`0x14ca360`) should skip inline execution
@@ -507,9 +519,11 @@ mod tests {
         clock: Instant,
         staged_active: bool,
         l2_pending: bool,
+        hover_l2_pending: bool,
         sim_busy: bool,
         next_turn: MainWorldTurn,
         last_begin: Option<(bool, Option<Duration>)>,
+        last_hover_wait: Option<Duration>,
         current_idler: usize,
         crossing_held: Option<usize>,
         display_hz: u32,
@@ -518,10 +532,10 @@ mod tests {
         wait_result: DeadlineWake,
         wait_calls: Vec<(Instant, MsgWakeMode)>,
         camera_state: Option<L1CameraState>,
+        camera_state_reads: Cell<usize>,
+        last_live_hit_test: Cell<Option<bool>>,
         camera_suppress_calls: Vec<bool>,
         l1_draw_succeeds: bool,
-        l2_pending_after_camera: Option<bool>,
-        sim_busy_after_camera: Option<bool>,
         world: usize,
         session: Option<(usize, usize)>,
         paused_before: bool,
@@ -545,9 +559,11 @@ mod tests {
                 clock,
                 staged_active: true,
                 l2_pending: false,
+                hover_l2_pending: false,
                 sim_busy: true,
                 next_turn: MainWorldTurn::Idle,
                 last_begin: None,
+                last_hover_wait: None,
                 current_idler: 0x900,
                 crossing_held: None,
                 display_hz: 60,
@@ -562,10 +578,10 @@ mod tests {
                     has_wheel: false,
                     has_arrow: false,
                 }),
+                camera_state_reads: Cell::new(0),
+                last_live_hit_test: Cell::new(None),
                 camera_suppress_calls: Vec::new(),
                 l1_draw_succeeds: true,
-                l2_pending_after_camera: None,
-                sim_busy_after_camera: None,
                 world: 0x1000,
                 session: Some((0x10, 0x20)),
                 paused_before: false,
@@ -594,6 +610,9 @@ mod tests {
         fn take_l2_pending(&mut self) -> bool {
             std::mem::take(&mut self.l2_pending)
         }
+        fn take_hover_l2_pending(&mut self) -> bool {
+            std::mem::take(&mut self.hover_l2_pending)
+        }
         fn has_l2_pending(&self) -> bool {
             self.l2_pending
         }
@@ -606,6 +625,10 @@ mod tests {
         }
         fn begin_main_turn(&mut self, need_world: bool, max_wait: Option<Duration>) -> MainWorldTurn {
             self.last_begin = Some((need_world, max_wait));
+            self.next_turn
+        }
+        fn begin_hover_turn(&mut self, max_wait: Duration) -> MainWorldTurn {
+            self.last_hover_wait = Some(max_wait);
             self.next_turn
         }
         fn with_presentation_lock<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
@@ -638,7 +661,9 @@ mod tests {
             self.events.push("wait_l1_deadline");
             self.wait_result
         }
-        fn read_l1_camera_state(&self, _: usize) -> Option<L1CameraState> {
+        fn read_l1_camera_state(&self, _: usize, can_live_hit_test: bool) -> Option<L1CameraState> {
+            self.camera_state_reads.set(self.camera_state_reads.get() + 1);
+            self.last_live_hit_test.set(Some(can_live_hit_test));
             self.camera_state
         }
         fn reset_camera_dt(&mut self) {
@@ -647,12 +672,6 @@ mod tests {
         fn run_camera_update_l1(&mut self, _: usize, suppress_events: bool) {
             self.camera_suppress_calls.push(suppress_events);
             self.events.push(if suppress_events { "camera_l1_suppressed" } else { "camera_l1" });
-            if let Some(l2) = self.l2_pending_after_camera.take() {
-                self.l2_pending = l2;
-            }
-            if let Some(busy) = self.sim_busy_after_camera.take() {
-                self.sim_busy = busy;
-            }
         }
         fn draw_l1_staged(&mut self, _: usize, held: Option<usize>, _: Instant) -> bool {
             if self.l1_draw_succeeds && held.is_none() {
@@ -900,13 +919,16 @@ mod tests {
         host.next_turn = MainWorldTurn::BusySkip;
         host.crossing_held = Some(7);
 
-        // Turn 1: held back -> skips draw, drops L1 presentation locks, and
-        // advances pacing under display refresh even when limit is Unlimited.
+        // Turn 1: held back -> resets camera dt, skips camera advance and draw,
+        // drops L1 presentation locks, and advances pacing under display refresh
+        // even when limit is Unlimited.
         turn.run_main_turn(&mut host, &cfg, 0x900);
         assert_eq!(host.last_begin, Some((false, Some(L2_YIELD_MAX_WAIT))));
         assert!(host.wait_calls.is_empty());
         assert_eq!(host.display_queries.get(), 1);
-        assert_eq!(host.events, ["acquire_l1_locks", "camera_l1", "skip_l1_held", "release_l1_locks"]);
+        assert_eq!(host.last_live_hit_test.get(), Some(false));
+        assert_eq!(host.events, ["acquire_l1_locks", "reset_camera_dt", "skip_l1_held", "release_l1_locks"]);
+        assert!(host.camera_suppress_calls.is_empty(), "held-back L1 turn must not advance camera invisibly");
 
         // Turn 2 (1 ms later, still held back): must sleep interruptibly until the 10 ms display deadline.
         host.events.clear();
@@ -924,31 +946,43 @@ mod tests {
         host.clock = t0 + Duration::from_secs(2);
         turn.run_main_turn(&mut host, &cfg, 0x900);
         assert_eq!(host.display_queries.get(), 2);
-        assert_eq!(host.events, ["acquire_l1_locks", "camera_l1", "skip_l1_held", "release_l1_locks"]);
+        assert_eq!(host.events, ["acquire_l1_locks", "reset_camera_dt", "skip_l1_held", "release_l1_locks"]);
     }
 
     #[test]
-    fn busy_skip_bails_early_after_camera_when_l2_arrives_but_yield_fallback_still_draws() {
+    fn busy_skip_bails_before_camera_when_l2_arrives_and_hover_uses_short_wait() {
         let t0 = Instant::now();
         let turn = FrameTurnCoordinator::new(t0);
         let cfg = config(FrameRateLimit::Hz(60), 60);
 
-        // BusySkip: L2 arrives during camera update -> bails before drawing without advancing pacing.
+        // BusySkip with pending GUI wheel escalates to L2 and bails BEFORE stepping camera.
         let mut host = MockHost::new(&turn, t0);
         host.next_turn = MainWorldTurn::BusySkip;
-        host.l2_pending_after_camera = Some(true);
+        host.camera_state = Some(L1CameraState { camera_blocked: false, gui_blocks_wheel: true, edit_box_focused: false, has_wheel: true, has_arrow: false });
         turn.run_main_turn(&mut host, &cfg, 0x900);
-        assert_eq!(host.events, ["acquire_l1_locks", "camera_l1", "release_l1_locks"]);
+        assert_eq!(host.events, ["acquire_l1_locks", "request_l2_input", "release_l1_locks"]);
+        assert!(host.camera_suppress_calls.is_empty(), "bailing L1 turn must not step camera");
 
-        // YieldWaitFallback: skips initial pacing and does not bail on pending L2.
+        // YieldWaitFallback: skips initial pacing and draws L1 with suppressed events.
         let mut fallback = MockHost::new(&turn, t0);
         fallback.next_turn = MainWorldTurn::YieldWaitFallback;
         fallback.l2_pending = true;
-        fallback.l2_pending_after_camera = Some(true);
+        fallback.camera_state = host.camera_state;
         turn.run_main_turn(&mut fallback, &cfg, 0x900);
         assert_eq!(fallback.last_begin, Some((true, Some(L2_YIELD_MAX_WAIT))));
         assert!(fallback.wait_calls.is_empty());
-        assert_eq!(fallback.events, ["acquire_l1_locks", "camera_l1", "draw_l1", "release_l1_locks"]);
+        assert_eq!(fallback.events, ["acquire_l1_locks", "request_l2_input", "camera_l1_suppressed", "draw_l1", "release_l1_locks"]);
+
+        // Best-effort hover L2 uses the shorter L2_HOVER_MAX_WAIT budget and
+        // falls back cleanly to paced BusySkip without re-latching l2_pending.
+        let mut hover = MockHost::new(&turn, t0);
+        hover.hover_l2_pending = true;
+        hover.next_turn = MainWorldTurn::BusySkip;
+        turn.run_main_turn(&mut hover, &cfg, 0x900);
+        assert_eq!(hover.last_hover_wait, Some(L2_HOVER_MAX_WAIT));
+        assert_eq!(hover.last_begin, None);
+        assert!(!hover.l2_pending);
+        assert!(!hover.hover_l2_pending);
     }
 
     #[test]
@@ -965,21 +999,72 @@ mod tests {
         assert!(host.events.contains(&"reset_camera_dt"));
         assert!(host.camera_suppress_calls.is_empty());
 
-        // 2. Refresh hints at (100, 100), move cursor >= 4 px, then send wheel -> suppresses camera events and requests L2.
+        // 2. Refresh hints at (100, 100), move cursor >= 4 px, then send wheel:
+        //    - When live hit-test says cursor is still on open map (`gui_blocks_wheel == false`),
+        //      BusySkip zooms immediately on L1 without requesting L2.
         host.events.clear();
         host.next_turn = MainWorldTurn::Idle;
         turn.run_main_turn(&mut host, &cfg, 0x900);
-        assert!(!turn.on_forwarded_input(WM_MOUSEMOVE, 0, (100 << 16) | 120, None, true, t0));
+        assert_eq!(
+            turn.on_forwarded_input(ForwardedInput {
+                message: WM_MOUSEMOVE,
+                wparam: 0,
+                lparam: (100 << 16) | 120,
+                wheel_cursor: None,
+                prepared_active: true,
+                sim_can_yield: true,
+                now: t0,
+            }),
+            L2Request::None
+        );
         host.events.clear();
-        host.next_turn = MainWorldTurn::YieldWaitFallback;
+        host.next_turn = MainWorldTurn::BusySkip;
         host.camera_state = Some(L1CameraState { camera_blocked: false, gui_blocks_wheel: false, edit_box_focused: false, has_wheel: true, has_arrow: false });
+        turn.run_main_turn(&mut host, &cfg, 0x900);
+        assert_eq!(host.last_live_hit_test.get(), Some(true));
+        assert_eq!(host.camera_suppress_calls, [false]);
+        assert!(!host.events.contains(&"request_l2_input"));
+        assert!(host.events.contains(&"draw_l1"));
+
+        // 3. When live hit-test detects a wheel-blocking GUI element:
+        //    - BusySkip requests L2 and bails immediately without moving camera or drawing L1;
+        //    - YieldWaitFallback requests L2, suppresses camera events, and still draws L1.
+        host.events.clear();
+        host.camera_suppress_calls.clear();
+        host.l2_pending = false;
+        host.next_turn = MainWorldTurn::BusySkip;
+        host.camera_state = Some(L1CameraState { camera_blocked: false, gui_blocks_wheel: true, edit_box_focused: false, has_wheel: true, has_arrow: false });
+        turn.run_main_turn(&mut host, &cfg, 0x900);
+        assert!(host.events.contains(&"request_l2_input"));
+        assert!(host.camera_suppress_calls.is_empty(), "BusySkip bailing for GUI wheel must not step camera");
+        assert!(!host.events.contains(&"draw_l1"));
+
+        host.events.clear();
+        host.camera_suppress_calls.clear();
+        host.next_turn = MainWorldTurn::YieldWaitFallback;
         turn.run_main_turn(&mut host, &cfg, 0x900);
         assert_eq!(host.camera_suppress_calls, [true]);
         assert!(host.events.contains(&"request_l2_input"));
+        assert!(host.events.contains(&"draw_l1"));
 
-        // 3. Arrow key with focused edit box suppresses camera events and requests L2.
+        // 4. Held-back crossing with pending wheel resets camera dt and escalates to L2 without stepping camera.
         host.events.clear();
         host.camera_suppress_calls.clear();
+        host.l2_pending = false;
+        host.next_turn = MainWorldTurn::BusySkip;
+        host.crossing_held = Some(0x1234);
+        host.camera_state = Some(L1CameraState { camera_blocked: false, gui_blocks_wheel: true, edit_box_focused: false, has_wheel: true, has_arrow: false });
+        turn.run_main_turn(&mut host, &cfg, 0x900);
+        assert_eq!(host.last_live_hit_test.get(), Some(false));
+        assert!(host.events.contains(&"reset_camera_dt"));
+        assert!(host.events.contains(&"request_l2_input"));
+        assert!(host.camera_suppress_calls.is_empty());
+
+        // 5. Arrow key with focused edit box suppresses camera events and requests L2 on YieldWaitFallback.
+        host.crossing_held = None;
+        host.events.clear();
+        host.camera_suppress_calls.clear();
+        host.next_turn = MainWorldTurn::YieldWaitFallback;
         host.camera_state = Some(L1CameraState { camera_blocked: false, gui_blocks_wheel: false, edit_box_focused: true, has_wheel: false, has_arrow: true });
         turn.run_main_turn(&mut host, &cfg, 0x900);
         assert_eq!(host.camera_suppress_calls, [true]);

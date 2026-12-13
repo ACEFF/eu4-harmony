@@ -64,6 +64,7 @@ mod tests {
                 prepare_scene: |_| Ok(()),
                 prepare_scene_for_wheel: |_, _| Ok(()),
                 hit_list_top_owner: |_| Ok(None),
+                hit_list_any_owner_at: |_, _, _| Ok(false),
             },
             input: InputHooks { is_modal: || false, on_event: |_| false, on_wheel: |_| {} },
             early_sync: || {},
