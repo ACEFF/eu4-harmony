@@ -108,7 +108,7 @@ pub const POPUP_BUTTONS: usize = 2;
 
 /// What a property is called with on a game widget, `what` naming it for
 /// an error.
-fn property(placed: Option<&Placed>, property: &str, value: &LuaValue, what: &str) -> Result<Property, String> {
+fn property(placed: Option<&Placed>, property: &str, value: &LuaValue, what: &dyn std::fmt::Display) -> Result<Property, String> {
     let words = || match value {
         LuaValue::String(s) => s.to_str().map(|s| s.to_string()).map_err(|_| format!("{what}.{property} is not UTF-8")),
         LuaValue::Nil => Ok(String::new()),
@@ -177,10 +177,18 @@ pub fn open_or_close(windows: &[Window], open: bool, name: &str) -> Result<Windo
     Ok(if open { WindowChange::Open(name.to_string()) } else { WindowChange::Close(name.to_string()) })
 }
 
+struct Target<'a>(&'a str, &'a str);
+
+impl std::fmt::Display for Target<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "game.window.{}.{}", self.0, self.1)
+    }
+}
+
 /// `game.window.<window>.<widget>.<property> = value`.
 pub fn set(windows: &[Window], name: &str, widget: &str, property_name: &str, value: &LuaValue) -> Result<WindowChange, String> {
     let w = window(windows, name)?;
-    let what = format!("game.window.{name}.{widget}");
+    let what = Target(name, widget);
     let placed = if widget == layout::ENTRY {
         if w.entry.is_none() {
             return Err(format!("{what}: the window has no entry button in its layout"));
@@ -215,22 +223,38 @@ pub fn set(windows: &[Window], name: &str, widget: &str, property_name: &str, va
     Ok(WindowChange::Set { window: name.to_string(), widget: widget.to_string(), value })
 }
 
+struct RowTarget<'a>(&'a dyn std::fmt::Display, usize);
+
+impl std::fmt::Display for RowTarget<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}.rows[{}]", self.0, self.1)
+    }
+}
+
+struct CellTarget<'a>(&'a RowTarget<'a>, &'a str);
+
+impl std::fmt::Display for CellTarget<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}.{}", self.0, self.1)
+    }
+}
+
 /// A list's rows: a list of tables, each from its row's game widgets' names
 /// to what they show: words for a text, true or false for whether a text
 /// button is enabled, a number for a progress bar or an icon's frame, a tag
 /// for a flag, or a table of properties.
-fn rows(row: &layout::Row, value: &LuaValue, what: &str) -> Result<Vec<Vec<(String, Property)>>, String> {
+fn rows(row: &layout::Row, value: &LuaValue, what: &dyn std::fmt::Display) -> Result<Vec<Vec<(String, Property)>>, String> {
     let LuaValue::Table(list) = value else { return Err(format!("{what}.rows takes a list of rows, not a {}", value.type_name())) };
     let mut out = Vec::new();
     for (i, item) in list.sequence_values::<LuaValue>().enumerate() {
         let item = item.map_err(|e| e.to_string())?;
-        let at = format!("{what}.rows[{}]", i + 1);
+        let at = RowTarget(what, i + 1);
         let LuaValue::Table(cells) = item else { return Err(format!("{at} is a table of game widgets by name, not a {}", item.type_name())) };
         let mut row_out = Vec::new();
         for pair in cells.pairs::<String, LuaValue>() {
             let (name, cell) = pair.map_err(|e| format!("{at}: {e}"))?;
             let placed = row.widget(&name).ok_or_else(|| format!("{at}: its row has no game widget named {name}"))?;
-            let here = format!("{at}.{name}");
+            let here = CellTarget(&at, &name);
             match &cell {
                 LuaValue::Table(properties)
                     if matches!(placed.kind, Kind::Text { .. }) && properties.contains_key("key").map_err(|error| format!("{here}: {error}"))? =>

@@ -254,7 +254,9 @@ impl BoundElement {
     /// whether it is shown where the game shows it otherwise.
     pub fn apply(&mut self, m: &Memory, want: &Shown) -> Result<()> {
         if let Some(tooltip) = &want.tooltip {
-            self.tooltip.clone_from(tooltip);
+            if self.tooltip != *tooltip {
+                self.tooltip.clone_from(tooltip);
+            }
         }
         if let Some(visible) = want.visible {
             self.applied.visible = Some(visible);

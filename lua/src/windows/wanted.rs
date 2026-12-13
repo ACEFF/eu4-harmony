@@ -112,6 +112,11 @@ pub struct Windows {
     popups: Vec<OpenPopup>,
     last_popup: u32,
     last_appearance: u64,
+    /// Bumped whenever declared layouts, open state, widget properties, list
+    /// rows, or open pop-ups actually change. Dragged coordinates are
+    /// excluded because native reconciliation already holds the live position
+    /// and only reads `dragged` when building a window.
+    revision: u64,
     /// What extensions hear at the next frame.
     seen: Vec<WindowSeen>,
     /// The pop-ups' buttons pressed, whose actions run at the next frame.
@@ -122,6 +127,16 @@ pub struct Windows {
 }
 
 impl Windows {
+    /// Monotonic counter of effective changes to declared layouts, open
+    /// windows, widget properties, list rows, or pop-ups.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    fn touch(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+    }
+
     /// The windows the extension `extension` of the mod `id` declares, from
     /// its main.lua; its earlier windows and pop-ups, at an extension
     /// reload, are closed.
@@ -129,6 +144,7 @@ impl Windows {
         self.forget(extension);
         if windows.is_empty() {
             self.declared.retain(|d| d.extension != extension);
+            self.touch();
             return;
         }
         let declared = Declared { extension, id: id.to_string(), windows: windows.to_vec() };
@@ -137,6 +153,7 @@ impl Windows {
             None => self.declared.push(declared),
         }
         self.initialize_texts(extension);
+        self.touch();
     }
 
     /// Initial values are state, not a fallback applied again by a native
@@ -421,6 +438,7 @@ impl Windows {
                 wanted.appearance = self.last_appearance;
             }
             changed.push(WindowSeen { extension, window: name.to_string(), open });
+            self.touch();
         }
         changed
     }
@@ -442,6 +460,9 @@ impl Windows {
                     closed.push(WindowSeen { extension, window: name, open: false });
                 }
             }
+        }
+        if !closed.is_empty() {
+            self.touch();
         }
         closed
     }
@@ -480,12 +501,22 @@ impl Windows {
                     wanted.rows.clear();
                 }
                 self.initialize_window_texts(extension, &window);
+                self.touch();
             }
             WindowChange::Set { window, widget, value } => {
-                self.wanted.entry((extension, window)).or_default().set.entry(widget).or_default().insert(value.name(), value);
+                let key = value.name();
+                let properties = self.wanted.entry((extension, window)).or_default().set.entry(widget).or_default();
+                if properties.get(key) != Some(&value) {
+                    properties.insert(key, value);
+                    self.touch();
+                }
             }
             WindowChange::Rows { window, widget, rows } => {
-                self.wanted.entry((extension, window)).or_default().rows.insert(widget, rows);
+                let list = self.wanted.entry((extension, window)).or_default();
+                if list.rows.get(&widget) != Some(&rows) {
+                    list.rows.insert(widget, rows);
+                    self.touch();
+                }
             }
         }
         Ok(())
@@ -506,6 +537,7 @@ impl Windows {
         self.shown.push((number, extension));
         self.last_appearance = self.last_appearance.checked_add(1).expect("window appearance order exhausted");
         self.popups.push(OpenPopup { number, appearance: self.last_appearance, extension, popup });
+        self.touch();
         Ok(number)
     }
 
@@ -522,13 +554,21 @@ impl Windows {
     /// Closes `extension`'s pop-up `number`; nothing when it is not open,
     /// or not its own.
     pub fn close_popup(&mut self, extension: usize, number: u32) {
+        let before = self.popups.len();
         self.popups.retain(|p| !(p.number == number && p.extension == extension));
+        if self.popups.len() != before {
+            self.touch();
+        }
     }
 
     /// The pop-up `number` is gone, whoever's it was: the host could not
     /// show it.
     pub fn lost_popup(&mut self, number: u32) {
+        let before = self.popups.len();
         self.popups.retain(|p| p.number != number);
+        if self.popups.len() != before {
+            self.touch();
+        }
     }
 
     /// Presses the button `button` of the pop-up `number`, from 1, left to
@@ -551,10 +591,15 @@ impl Windows {
     /// Closes everything of `extension`'s, unheard: its windows and its
     /// pop-ups.
     pub fn forget(&mut self, extension: usize) {
+        let before_wanted = self.wanted.len();
+        let before_popups = self.popups.len();
         self.wanted.retain(|(e, _), _| *e != extension);
         self.popups.retain(|p| p.extension != extension);
         self.seen.retain(|s| s.extension != extension);
         self.pressed.retain(|p| p.extension != extension);
+        if self.wanted.len() != before_wanted || self.popups.len() != before_popups {
+            self.touch();
+        }
     }
 
     /// The session ended: every window and pop-up closes, unheard; where
@@ -569,6 +614,7 @@ impl Windows {
         for extension in extensions {
             self.initialize_texts(extension);
         }
+        self.touch();
     }
 
     /// The extension windows opened and closed since the last frame.
@@ -837,5 +883,66 @@ mod tests {
         assert!(resolved.open, "redefining keeps open state");
         assert!(resolved.widgets.contains_key("b") && !resolved.widgets.contains_key("a"));
         assert_eq!(resolved.widgets["b"].get("text"), Some(&Property::Text("Hello".into())));
+    }
+
+    #[test]
+    fn revision_advances_only_on_effective_changes() {
+        let mut all = Windows::default();
+        assert_eq!(all.revision(), 0);
+        let layouts = layout::read(
+            &json!({ "tools": { "size": [300, 260], "items": [
+                { "type": "text", "name": "status", "size": [100, 20], "text": { "text": "Ready" } },
+                { "type": "list", "name": "rows", "size": [200, 100], "row": { "size": [180, 20], "items": [
+                    { "type": "text", "name": "cell", "size": [100, 20] }
+                ]}}
+            ]}}),
+            &|_| true,
+        )
+        .unwrap();
+        all.declare(0, "m", &layouts);
+        let after_declare = all.revision();
+        assert!(after_declare > 0);
+
+        // Idempotent close on an already-closed window and writing the initial text are no-ops.
+        all.change(0, WindowChange::Close("tools".into()), true).unwrap();
+        all.change(0, WindowChange::Set { window: "tools".into(), widget: "status".into(), value: Property::Text("Ready".into()) }, true).unwrap();
+        assert_eq!(all.revision(), after_declare);
+
+        // First real open advances revision; repeating open or recording a drag does not.
+        all.change(0, WindowChange::Open("tools".into()), true).unwrap();
+        let after_open = all.revision();
+        assert!(after_open > after_declare);
+        all.change(0, WindowChange::Open("tools".into()), true).unwrap();
+        all.dragged(0, "tools", (40, 60));
+        assert_eq!(all.revision(), after_open);
+
+        // Changing a property advances once; rewriting the identical value does not.
+        all.change(0, WindowChange::Set { window: "tools".into(), widget: "status".into(), value: Property::Text("Busy".into()) }, true).unwrap();
+        let after_set = all.revision();
+        assert!(after_set > after_open);
+        all.change(0, WindowChange::Set { window: "tools".into(), widget: "status".into(), value: Property::Text("Busy".into()) }, true).unwrap();
+        assert_eq!(all.revision(), after_set);
+
+        // Rows behave the same way.
+        let rows = vec![vec![("cell".into(), Property::Text("A".into()))]];
+        all.change(0, WindowChange::Rows { window: "tools".into(), widget: "rows".into(), rows: rows.clone() }, true).unwrap();
+        let after_rows = all.revision();
+        assert!(after_rows > after_set);
+        all.change(0, WindowChange::Rows { window: "tools".into(), widget: "rows".into(), rows }, true).unwrap();
+        assert_eq!(all.revision(), after_rows);
+
+        // Pop-up open and real close advance; closing a non-existent pop-up does not.
+        let id = all.popup(0, popup(vec![]), true).unwrap();
+        let after_popup = all.revision();
+        assert!(after_popup > after_rows);
+        all.close_popup(0, id + 1);
+        assert_eq!(all.revision(), after_popup);
+        all.close_popup(0, id);
+        let after_close_popup = all.revision();
+        assert!(after_close_popup > after_popup);
+
+        // Ending the session advances revision.
+        all.end_session();
+        assert!(all.revision() > after_close_popup);
     }
 }
