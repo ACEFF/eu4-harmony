@@ -470,30 +470,30 @@ fn check_text(lua: &Lua, at: &Calling, text: &crate::Text) -> mlua::Result<()> {
 /// `game.window.open(name)`, `game.window.close(name)` and
 /// `game.window.<window>.<widget>.<property> = value`, as `op` says.
 fn window_change(lua: &Lua, at: &Calling, op: &str, name: &str, widget: Option<&str>, property: Option<&str>, value: &LuaValue) -> mlua::Result<()> {
-    let what = match (op, widget) {
+    let what = || match (op, widget) {
         ("set", Some(widget)) => format!("game.window.{name}.{widget}"),
         _ => format!("game.window.{op}"),
     };
     if !super::running(at.serial) {
-        return Err(mlua::Error::runtime(format!("{what}: the game is reached only from a handler, not at the top of main.lua")));
+        return Err(mlua::Error::runtime(format!("{}: the game is reached only from a handler, not at the top of main.lua", what())));
     }
-    let Some(extension) = super::extension_of(lua) else { return Err(mlua::Error::runtime(format!("{what}: the extension is not loaded"))) };
+    let Some(extension) = super::extension_of(lua) else { return Err(mlua::Error::runtime(format!("{}: the extension is not loaded", what()))) };
     if op == "define" {
-        let spec = super::values::to_json(value).map_err(|e| mlua::Error::runtime(format!("{what}: {e}")))?;
+        let spec = super::values::to_json(value).map_err(|e| mlua::Error::runtime(format!("{}: {e}", what())))?;
         let mut map = serde_json::Map::new();
         map.insert(name.to_string(), spec);
         let mut parsed = crate::layout::read(&serde_json::Value::Object(map), &|key| at.host.text(extension.id(), key).is_some())
-            .map_err(|e| mlua::Error::runtime(format!("{what}: {e}")))?;
-        let window = parsed.pop().ok_or_else(|| mlua::Error::runtime(format!("{what}: empty window definition")))?;
+            .map_err(|e| mlua::Error::runtime(format!("{}: {e}", what())))?;
+        let window = parsed.pop().ok_or_else(|| mlua::Error::runtime(format!("{}: empty window definition", what())))?;
         if window.entry.is_some() {
-            return Err(mlua::Error::runtime(format!("{what}: entry buttons are declared in main.lua's windows, not in game.window.define")));
+            return Err(mlua::Error::runtime(format!("{}: entry buttons are declared in main.lua's windows, not in game.window.define", what())));
         }
         let change = windows::WindowChange::Define { id: extension.id().to_string(), window: window.clone() };
-        at.host.window(at.index, change).map_err(|e| mlua::Error::runtime(format!("{what}: {e}")))?;
+        at.host.window(at.index, change).map_err(|e| mlua::Error::runtime(format!("{}: {e}", what())))?;
         extension.define_window(window);
         return Ok(());
     }
-    let declared = extension.windows();
+    let declared = extension.windows_snapshot();
     let change = match (op, widget, property) {
         ("open", _, _) => windows::open_or_close(&declared, true, name),
         ("close", _, _) => windows::open_or_close(&declared, false, name),
@@ -503,7 +503,7 @@ fn window_change(lua: &Lua, at: &Calling, op: &str, name: &str, widget: Option<&
     .map_err(mlua::Error::runtime)?;
     let check = |property: &windows::Property| -> mlua::Result<()> {
         if let windows::Property::Text(text) | windows::Property::Tooltip(text) = property {
-            check_text(lua, at, text)?;
+            text.check(&|key| at.host.text(extension.id(), key).is_some()).map_err(mlua::Error::runtime)?;
         }
         Ok(())
     };
@@ -516,7 +516,7 @@ fn window_change(lua: &Lua, at: &Calling, op: &str, name: &str, widget: Option<&
         }
         _ => {}
     }
-    at.host.window(at.index, change).map_err(|e| mlua::Error::runtime(format!("{what}: {e}")))
+    at.host.window(at.index, change).map_err(|e| mlua::Error::runtime(format!("{}: {e}", what())))
 }
 
 /// `game.popup { ... }`: the pop-up shown, its number, which the prelude

@@ -134,6 +134,13 @@ struct Entry {
     number_text: Option<String>,
 }
 
+/// The declaration generation and desired-state revision last reconciled cleanly.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Applied {
+    pub generation: u64,
+    pub revision: u64,
+}
+
 #[derive(Default)]
 struct Live {
     built: Vec<Built>,
@@ -143,6 +150,10 @@ struct Live {
     closing: Vec<Built>,
     /// The generation of definitions the game has read.
     read: Option<u64>,
+    /// The state key most recently reconciled to completion against an
+    /// available GUI manager; cleared whenever a managed root is killed or
+    /// the session ends.
+    applied: Option<Applied>,
     /// The pop-ups whose definitions the game has read.
     popups_read: HashSet<u32>,
     entries: Vec<Entry>,
@@ -162,6 +173,10 @@ fn with_live<T>(f: impl FnOnce(&mut Live) -> T) -> T {
 }
 
 impl Live {
+    fn is_steady(&self, current: Applied) -> bool {
+        self.applied == Some(current) && self.read == Some(current.generation) && self.closing.is_empty()
+    }
+
     fn report(&mut self, message: String) {
         if self.reported.insert(message.clone()) {
             log!("windows: {message}");
@@ -325,11 +340,18 @@ pub(super) struct WantWindow {
 /// [`super::WINDOWS`] so that the game is called without it.
 pub(super) struct Wants {
     pub generation: u64,
+    pub revision: u64,
     pub windows: Vec<WantWindow>,
     pub definitions: Vec<String>,
     pub popups: Vec<(u32, Popup)>,
     /// Real pop-up appearance order, shared with Wanted::appearance.
     pub appearances: BTreeMap<u32, u64>,
+}
+
+impl Wants {
+    pub(super) fn applied(&self) -> Applied {
+        Applied { generation: self.generation, revision: self.revision }
+    }
 }
 
 /// A native click classified under [`LIVE`] and applied under [`super::WINDOWS`].
@@ -351,6 +373,18 @@ fn wants(last_read: Option<u64>) -> Wants {
     })
 }
 
+fn sync_pending_entries(m: &Memory, live: &mut Live, pending_entries: &[entries::EntrySpec]) {
+    if !pending_entries.is_empty() {
+        match idler(m) {
+            Ok(idler) => entries::sync(m, live, idler, pending_entries),
+            Err(e) => {
+                STRIP_DIRTY.store(true, Ordering::Release);
+                log_once!("windows: cannot resolve idler for deferred strip sync: {e}");
+            }
+        }
+    }
+}
+
 /// At every safe frame of a game, after the extensions: the game's windows
 /// made to show what extensions want.
 pub fn frame() {
@@ -359,25 +393,36 @@ pub fn frame() {
         return;
     }
     clicks(m);
-    let last_read = with_live(|live| live.read);
-    let wants = wants(last_read);
-    let pending_entries = STRIP_DIRTY.swap(false, Ordering::AcqRel).then(entry_specs).unwrap_or_default();
-    let events = with_live(|live| {
-        let (events, result) = lifecycle::frame(m, live, &wants);
-        if let Err(e) = result {
-            live.report(e);
-        }
-        if !pending_entries.is_empty() {
-            match idler(m) {
-                Ok(idler) => entries::sync(m, live, idler, &pending_entries),
-                Err(e) => {
-                    STRIP_DIRTY.store(true, Ordering::Release);
-                    log_once!("windows: cannot resolve idler for deferred strip sync: {e}");
-                }
-            }
-        }
-        events
+    let strip_dirty = STRIP_DIRTY.swap(false, Ordering::AcqRel);
+    let (current, pending_entries) = with(|all| {
+        let entries = if strip_dirty { all.entry_specs(&eu4_harmony_core_base::loc::mod_text) } else { Vec::new() };
+        (all.state_key(), entries)
     });
+    let events = match with_live(|live| {
+        if live.is_steady(current) {
+            let (events, result) = lifecycle::steady_frame(m, live);
+            if let Err(e) = result {
+                live.report(e);
+            }
+            sync_pending_entries(m, live, &pending_entries);
+            Ok(events)
+        } else {
+            Err(live.read)
+        }
+    }) {
+        Ok(events) => events,
+        Err(last_read) => {
+            let wants = wants(last_read);
+            with_live(|live| {
+                let (events, result) = lifecycle::frame(m, live, &wants);
+                if let Err(e) = result {
+                    live.report(e);
+                }
+                sync_pending_entries(m, live, &pending_entries);
+                events
+            })
+        }
+    };
     if !events.dragged.is_empty() || !events.lost_popups.is_empty() {
         with(|all| all.apply_reconciled(&events));
     }
@@ -619,16 +664,25 @@ mod tests {
 
         let fresh = state.snapshot(None, &words);
         assert_eq!(fresh.generation, 1);
+        assert_eq!(fresh.revision, state.wanted.revision());
         assert_eq!(fresh.definitions.len(), 1);
         assert!(fresh.definitions[0].contains("L:PRESS"));
+        assert!(fresh.windows.is_empty(), "closed windows still emit definitions but are omitted from reconciliation wants");
 
         let steady = state.snapshot(Some(1), &words);
         assert_eq!(steady.generation, 1);
         assert!(steady.definitions.is_empty(), "steady-state frames must not reformat .gui definitions");
+        assert!(steady.windows.is_empty());
+
+        state.wanted.change(0, WindowChange::Open("tools".into()), true).unwrap();
+        let opened = state.snapshot(Some(1), &words);
+        assert_eq!(opened.windows.len(), 1);
+        assert_eq!(opened.revision, state.wanted.revision());
 
         state.generation = 2;
         let reloaded = state.snapshot(Some(1), &words);
         assert_eq!(reloaded.definitions.len(), 1);
+        assert_eq!(reloaded.windows.len(), 1);
     }
 
     #[test]

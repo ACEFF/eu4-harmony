@@ -203,6 +203,50 @@ pub(super) fn frame(m: &Memory, live: &mut Live, wants: &Wants) -> (Events, Resu
     reconcile(&mut Game { m, manager: 0 }, live, wants)
 }
 
+/// Fast path when no window declarations, properties, or pop-ups changed
+/// since the last clean reconciliation: tracks player drags on open moveable
+/// windows and flushes any pending native window-ordering updates.
+pub(super) fn steady_frame(m: &Memory, live: &mut Live) -> (Events, Result<()>) {
+    reconcile_steady(&mut Game { m, manager: 0 }, live)
+}
+
+pub(super) fn reconcile_steady(native: &mut impl Native, live: &mut Live) -> (Events, Result<()>) {
+    let mut events = Events::default();
+    let available = native.available();
+    let drag_result: Result<()> = match available {
+        Ok(true) => (|| {
+            for built in &mut live.built {
+                if let Key::Window(extension, name) = &built.key {
+                    if built.moveable {
+                        let now = native.placed(built.root)?;
+                        if now != built.placed {
+                            built.placed = now;
+                            events.dragged.push((*extension, name.clone(), now));
+                        }
+                    }
+                }
+            }
+            Ok(())
+        })(),
+        Ok(false) => {
+            live.applied = None;
+            Ok(())
+        }
+        Err(e) => {
+            live.applied = None;
+            Err(e)
+        }
+    };
+    let flushed = native.flush_ordering();
+    let errors: Vec<String> = [drag_result, flushed].into_iter().filter_map(Result::err).collect();
+    if errors.is_empty() {
+        (events, Ok(()))
+    } else {
+        live.applied = None;
+        (events, Err(errors.join("; ")))
+    }
+}
+
 pub(super) fn reconcile(native: &mut impl Native, live: &mut Live, wants: &Wants) -> (Events, Result<()>) {
     let mut events = Events::default();
     let mut appearances: BTreeMap<Identity, u64> = wants
@@ -213,12 +257,13 @@ pub(super) fn reconcile(native: &mut impl Native, live: &mut Live, wants: &Wants
         .collect();
     for (number, _) in &wants.popups {
         let Some(&appearance) = wants.appearances.get(number) else {
+            live.applied = None;
             return (events, Err(format!("pop-up {number} has no appearance order")));
         };
         appearances.insert(Identity::Popup(*number), appearance);
     }
     let guard = native.begin_ordering(&appearances.keys().cloned().collect());
-    let result = reconcile_windows(native, live, wants, &mut events);
+    let reconciled = reconcile_windows(native, live, wants, &mut events);
     // Reconciliation can fail after retaining a successfully shown root. Bind
     // those survivors even on that exit; closing roots must never be rebound.
     let seen: Vec<Owned> = live
@@ -235,17 +280,27 @@ pub(super) fn reconcile(native: &mut impl Native, live: &mut Live, wants: &Wants
     let bound = native.bind_ordering(&seen);
     drop(guard);
     let flushed = native.flush_ordering();
+    let (available, result) = match reconciled {
+        Ok(available) => (available, Ok(())),
+        Err(e) => (false, Err(e)),
+    };
     let errors: Vec<String> = [result, bound, flushed].into_iter().filter_map(Result::err).collect();
     if errors.is_empty() {
+        if available && live.read == Some(wants.generation) && live.closing.is_empty() && events.lost_popups.is_empty() {
+            live.applied = Some(wants.applied());
+        } else {
+            live.applied = None;
+        }
         (events, Ok(()))
     } else {
+        live.applied = None;
         (events, Err(errors.join("; ")))
     }
 }
 
-fn reconcile_windows(native: &mut impl Native, live: &mut Live, wants: &Wants, events: &mut Events) -> Result<()> {
+fn reconcile_windows(native: &mut impl Native, live: &mut Live, wants: &Wants, events: &mut Events) -> Result<bool> {
     if !native.available()? {
-        return Ok(());
+        return Ok(false);
     }
     retry_closing(native, live)?;
     if live.read != Some(wants.generation) {
@@ -308,7 +363,7 @@ fn reconcile_windows(native: &mut impl Native, live: &mut Live, wants: &Wants, e
             }
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 fn unbind(native: &mut impl Native, live: &mut Live, elements: &mut Vec<Bound>) -> Result<()> {
@@ -425,17 +480,33 @@ fn build_window(native: &mut impl Native, live: &mut Live, key: Key, want: &Want
 }
 
 fn apply_window(native: &mut impl Native, live: &mut Live, built: &mut Built, want: &WantWindow) -> Result<()> {
+    let close_offset = usize::from(want.layout.close);
     for (index, placed) in want.layout.widgets.iter().enumerate() {
-        let name = placed.name.clone().unwrap_or_else(|| gui::element(placed, index));
-        let Some(at) = built.elements.iter().position(|b| b.name == name && b.row.is_none()) else { continue };
+        let fallback;
+        let name = match placed.name.as_deref() {
+            Some(name) => name,
+            None => {
+                fallback = gui::element(placed, index);
+                &fallback
+            }
+        };
+        let expected = index + close_offset;
+        let at = match built.elements.get(expected) {
+            Some(b) if b.name == name && b.row.is_none() => expected,
+            _ => match built.elements.iter().position(|b| b.name == name && b.row.is_none()) {
+                Some(pos) => pos,
+                None => continue,
+            },
+        };
         if matches!(placed.kind, Kind::List { .. }) {
-            let rows = want.wanted.rows.get(&name).cloned().unwrap_or_default();
-            if built.rows.get(&name) != Some(&rows) {
-                fill_rows(native, live, built, &name, want, &rows)?;
+            let empty: &[Vec<(String, Property)>] = &[];
+            let rows = want.wanted.rows.get(name).map(Vec::as_slice).unwrap_or(empty);
+            if built.rows.get(name).map(Vec::as_slice) != Some(rows) {
+                fill_rows(native, live, built, name, want, rows)?;
             }
         }
         let mut wanted = eu4_harmony_lua::windows::placed_defaults(placed, &*want.words);
-        if let Some(set) = want.wanted.set.get(&name) {
+        if let Some(set) = want.wanted.set.get(name) {
             wanted.extend(set.iter().map(|(key, value)| (*key, value.clone())));
         }
         native.apply(&mut built.elements[at].element, &Shown::of(&wanted))?;
@@ -522,6 +593,7 @@ pub(super) fn native_killed(native: &mut impl Native, live: &mut Live, root: usi
         let built = if closing { &mut live.closing } else { &mut live.built };
         if let Some(at) = built.iter().position(|b| b.root == root) {
             let mut built = built.remove(at);
+            live.applied = None;
             result = result.and(unbind(native, live, &mut built.elements));
         }
     }
@@ -536,6 +608,7 @@ pub(super) fn end_session(native: &mut impl Native, live: &mut Live) -> Result<(
     // A new session may use the same names and pop-up numbers. Old native
     // definitions and failed builds must not stand in for the new ones.
     live.read = None;
+    live.applied = None;
     live.popups_read.clear();
     live.failed.clear();
     result
