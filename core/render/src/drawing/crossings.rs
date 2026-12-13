@@ -298,6 +298,10 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x16c40d6, "48 8b 0d 3b 77 d6 00 ff 15 6d 26 4a 00", "texture manager lock EnterCriticalSection").uses(&[TEXTURE_MANAGER_LOCK]),
         Point::keep(0x16c627d, "48 8b 0d 9c 55 d6 00 ff 15 c6 04 4a 00", "shader cache lock EnterCriticalSection").uses(&[SHADER_CACHE_LOCK]),
         Point::keep(0x19f76f5, "48 8b 0d 3c 1b 94 00 e8 5f e7 00 00", "PhysFS mutex acquire").uses(&[PHYSFS_LOCK]),
+        Point::replace_hook(ANIM_DESTROYED, "48 85 c9 0f 84 9d 00 00 00 53 48 83 ec 20", "an animation instance destroyed", &ANIM_DESTROYED_HOOK),
+        Point::replace_hook(ANIM_UPDATED_NOW, "48 85 c9 0f 84 5b 21 00 00 48 89 4c 24 08", "an animation instance updated immediately", &ANIM_UPDATED_NOW_HOOK),
+        Point::replace_hook(PARTICLE_DESTROYED, "48 85 c9 0f 84 a6 00 00 00 53 48 83 ec 20", "a particle instance destroyed", &PARTICLE_DESTROYED_HOOK),
+        Point::replace_hook(PARTICLE_STOPPED, "48 8b 51 08 45 33 d2 48 8b 41 10", "a particle instance's emitters stopped", &PARTICLE_STOPPED_HOOK),
     ]
     .into_iter()
     .chain(CROSSINGS_AT.iter().map(|&(rva, bytes, what, argc)| Point::observe(rva, bytes, what, argc, Some(crossed), None)))
@@ -315,16 +319,21 @@ pub(super) fn points() -> Vec<Point> {
 }
 
 /// Every function RVA guarded directly by crossing observers in this module
-/// (`CROSSINGS_AT`, `PLACE_RESET`, and `UNIT_DESTROYED`).
+/// (`CROSSINGS_AT`, `PLACE_RESET`, `UNIT_DESTROYED`, and the 3D animation /
+/// particle mutation hooks).
 pub(super) fn guarded_rvas() -> Vec<u32> {
-    CROSSINGS_AT.iter().map(|&(rva, _, _, _)| rva as u32).chain([PLACE_RESET as u32, UNIT_DESTROYED as u32]).collect()
+    CROSSINGS_AT
+        .iter()
+        .map(|&(rva, _, _, _)| rva as u32)
+        .chain([PLACE_RESET as u32, UNIT_DESTROYED as u32, ANIM_DESTROYED as u32, ANIM_UPDATED_NOW as u32, PARTICLE_DESTROYED as u32, PARTICLE_STOPPED as u32])
+        .collect()
 }
 
 /// The crossings the day reaches, at their entries (docs/game/interface/frame-lifecycle.md,
 /// "Where the day reaches the interface and the graphics", "The crossings a
 /// late day reaches", "An event's window, met half made"): the RVA, its first
 /// bytes, what it is, the arguments it reads.
-const CROSSINGS_AT: [(usize, &str, &str, u32); 11] = [
+const CROSSINGS_AT: [(usize, &str, &str, u32); 14] = [
     (0x8c1430, "4c 89 44 24 18", "a message's popup", 3),
     (0x10a03f0, "48 89 5c 24 18", "a window made", 5),
     (0x1347a50, "48 89 5c 24 10", "the map's markers of a province", 3),
@@ -336,7 +345,52 @@ const CROSSINGS_AT: [(usize, &str, &str, u32); 11] = [
     (0x828c00, "48 89 5c 24 08", "an event's window shown to the player", 4),
     (0x78f040, "48 89 5c 24 08", "canal map graphics updated", 1),
     (0x158bf50, "40 53 48 83 ec 20 48 8b d9 b9 f0 00 00 00 e8 71 73 4a 00", "a mesh instance created", 1),
+    (0x169e5e0, "48 89 5c 24 10 48 89 6c 24 18 48 89 74 24 20", "an animation instance created", 2),
+    (0x16a08f0, "48 89 5c 24 10 48 89 4c 24 08 55 56 57", "an animation instance changed", 3),
+    (0x1588560, "48 89 5c 24 08 55 56 57 41 56 41 57", "a particle instance created", 1),
 ];
+
+/// Animation and particle mutators whose prologues either branch on a null
+/// pointer or omit unwind info, guarded with passthrough `replace_hook!`s so
+/// concurrent L1 skeletal/particle stepping never races simulation mutations.
+const ANIM_DESTROYED: usize = 0x169e6d0;
+const ANIM_UPDATED_NOW: usize = 0x169e780;
+const PARTICLE_DESTROYED: usize = 0x16b79a0;
+const PARTICLE_STOPPED: usize = 0x16b8060;
+
+replace_hook! {
+    ANIM_DESTROYED_HOOK(ctx) => {
+        if ctx.rcx != 0 {
+            crossing(eu4_harmony_core_native::hooked_memory().at(ANIM_DESTROYED));
+        }
+        Replace::Original
+    }
+}
+
+replace_hook! {
+    ANIM_UPDATED_NOW_HOOK(ctx) => {
+        if ctx.rcx != 0 {
+            crossing(eu4_harmony_core_native::hooked_memory().at(ANIM_UPDATED_NOW));
+        }
+        Replace::Original
+    }
+}
+
+replace_hook! {
+    PARTICLE_DESTROYED_HOOK(ctx) => {
+        if ctx.rcx != 0 {
+            crossing(eu4_harmony_core_native::hooked_memory().at(PARTICLE_DESTROYED));
+        }
+        Replace::Original
+    }
+}
+
+replace_hook! {
+    PARTICLE_STOPPED_HOOK(_ctx) => {
+        crossing(eu4_harmony_core_native::hooked_memory().at(PARTICLE_STOPPED));
+        Replace::Original
+    }
+}
 
 fn crossed(call: &mut Call) {
     crossing(call.observed().unwrap_or(0));
