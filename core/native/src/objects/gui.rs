@@ -192,10 +192,11 @@ pub mod window {
     pub const SUBWINDOWS_END: usize = 0x960;
     pub const SUBWINDOW_ENTRY: usize = 0x28;
     pub const SUBWINDOW_PTR: usize = 0x20;
-    /// Methods, by vtable offset: the button, text box or icon of a name (a
-    /// NUL-terminated string), and the start of its teardown.
+    /// Methods, by vtable offset: the button, text box, edit box or icon of a
+    /// name (a NUL-terminated string), and the start of its teardown.
     pub const FIND_BUTTON: usize = 0x68;
     pub const FIND_TEXT: usize = 0x98;
+    pub const FIND_EDIT_BOX: usize = 0xb8;
     pub const FIND_ICON: usize = 0xc8;
     pub const KILL: usize = 0x130;
     /// The method that answers its [`super::list_box`] of a name, given as a
@@ -425,8 +426,9 @@ pub mod edit_box {
     pub const INSET_Y: [usize; 2] = [0x290, 0x244];
     pub const SHIFT_HOLDER: usize = 0x1e0;
     pub const SHIFT: usize = 0x32604;
-    /// Methods, by vtable offset: its place on screen (x, y), and the text
-    /// node's method that updates its displayed string.
+    /// Methods, by vtable offset: release keyboard focus, its place on screen
+    /// (x, y), and the text node's method that updates its displayed string.
+    pub const BLUR: usize = 0xc0;
     pub const PLACE: usize = 0xd8;
     pub const TEXT_NODE_SET_TEXT: usize = 0x1b8;
 }
@@ -473,12 +475,20 @@ pub mod functions {
 
     pub const FIND_BUTTON: GameFunction<2> = GameFunction::at(0x1548700);
     pub const FIND_TEXT: GameFunction<2> = GameFunction::at(0x1548d30);
+    pub const FIND_EDIT_BOX: GameFunction<2> = GameFunction::at(0x1549070);
     pub const FIND_ICON: GameFunction<2> = GameFunction::at(0x15492e0);
     pub const ELEMENT_NAME: GameFunction<1> = GameFunction::at(0xfbf480);
+    /// `(window + window::GUI)`: reads an ordinary window's instance or
+    /// definition name (`std::string*`, slot [`super::element::NAME`] on
+    /// [`super::classes::WINDOW_GUI`]).
+    pub const WINDOW_NAME: GameFunction<1> = GameFunction::at(0x154ad60);
     pub const CLICKED: usize = 0x836570;
     pub const DOUBLE_CLICKED: usize = 0x836590;
     pub const RIGHT_CLICK: usize = 0x836530;
     pub const SELECTED_ARMY: usize = 0x129270;
+    pub const EDIT_BOX_SHOW: usize = 0x1534030;
+    pub const EDIT_BOX_HIDE: usize = 0x15340a0;
+    pub const EDIT_BOX_BLUR: usize = 0x15353f0;
     pub const EDIT_BOX_PLACE: usize = 0x15357a0;
     pub const EDITOR_SELECT_LEFT: usize = 0x1538560;
     pub const EDITOR_SELECT_RIGHT: usize = 0x1538670;
@@ -594,8 +604,14 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x1450645usize, "48 8d 4b f0 e8 b2 f4 ff ff", "army panel rebuild"),
         Point::keep(FIND_BUTTON, "49 c7 c0 ff ff ff ff 66 0f 1f 84 00 00 00 00 00", "window button by name"),
         Point::keep(FIND_TEXT, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 48", "window text box by name"),
+        Point::keep(FIND_EDIT_BOX, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 57 48 83 ec 60 48 8b", "window edit box by name"),
         Point::keep(FIND_ICON, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 48", "window icon by name"),
         Point::keep(ELEMENT_NAME, "48 8b 89 b0 00 00 00 48 8b 01 48 ff 60 40", "element name"),
+        Point::keep(WINDOW_NAME, "48 8d 81 28 0a 00 00 48 83 78 18 10 48 8b d0 72 03 48 8b 10 80 3a 00 75 0e", "window name"),
+        Point::keep(EDIT_BOX_SHOW, "40 53 48 83 ec 20 80 b9 00 03 00 00 00 48 8b d9 75 57 c6 81 c5 00 00 00 01", "edit box show")
+            .uses(&[element::VISIBLE]),
+        Point::keep(EDIT_BOX_HIDE, "40 53 48 83 ec 20 c6 81 c5 00 00 00 00 48 8b d9 48 8b 89 e8 01 00 00", "edit box hide")
+            .uses(&[element::VISIBLE, edit_box::TEXT_NODE]),
         Point::keep(EDIT_BOX_PLACE, "48 89 5c 24 18 57 48 83 ec 30 48 8b d9 0f 29 74", "edit box place"),
         Point::keep(EDITOR_CARET_MOVED, "40 53 48 83 ec 20 48 8d 99 38 ff ff ff 48 8b 89", "editor caret moved"),
         // Edit box.
@@ -666,13 +682,19 @@ pub fn points() -> Vec<Point> {
         // Methods the framework calls or compares.
         Point::method(classes::WINDOW, window::FIND_BUTTON, FIND_BUTTON.rva(), "window button method"),
         Point::method(classes::WINDOW, window::FIND_TEXT, FIND_TEXT.rva(), "window text box method"),
+        Point::method(classes::WINDOW, window::FIND_EDIT_BOX, FIND_EDIT_BOX.rva(), "window edit box method"),
         Point::method(classes::WINDOW, window::FIND_ICON, FIND_ICON.rva(), "window icon method"),
         Point::method(classes::BUTTON, element::NAME, ELEMENT_NAME.rva(), "button name method"),
         Point::method(classes::TEXT_BOX, element::NAME, ELEMENT_NAME.rva(), "text box name method"),
+        Point::method(classes::EDIT_BOX, element::NAME, ELEMENT_NAME.rva(), "edit box name method"),
+        Point::method(classes::WINDOW_GUI, element::NAME, WINDOW_NAME.rva(), "window name method"),
         Point::method(classes::CALLBACK, callback::CLICKED_METHOD, CLICKED, "callback clicked method"),
         Point::method(classes::CALLBACK, callback::DOUBLE_CLICK_METHOD, DOUBLE_CLICKED, "callback double click method"),
         Point::method(classes::CALLBACK, callback::RIGHT, RIGHT_CLICK, "callback right click method"),
         Point::method(classes::ARMY_PANEL, army_panel::SELECTED_ARMY, SELECTED_ARMY, "army panel army method"),
+        Point::method(classes::EDIT_BOX, element::SHOW, EDIT_BOX_SHOW, "edit box show method"),
+        Point::method(classes::EDIT_BOX, element::HIDE, EDIT_BOX_HIDE, "edit box hide method"),
+        Point::method(classes::EDIT_BOX, edit_box::BLUR, EDIT_BOX_BLUR, "edit box blur method"),
         Point::method(classes::EDIT_BOX, edit_box::PLACE, EDIT_BOX_PLACE, "edit box place method"),
         Point::method(classes::EDITOR, editor::SELECT_LEFT, EDITOR_SELECT_LEFT, "editor select left method"),
         Point::method(classes::EDITOR, editor::SELECT_RIGHT, EDITOR_SELECT_RIGHT, "editor select right method"),

@@ -4286,6 +4286,7 @@
 "0xdff7b4" = { kind = "code", notes = ["game/interface/alerts.md"] }
 "0xdffca0" = { kind = "function", name = "empty message icons", notes = ["game/interface/alerts.md", "game/interface/main-menu.md"] }
 "0xdffcf0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
+"0xe006d4" = { kind = "code", notes = ["game/provinces/province-view.md"] }
 "0xe01070" = { kind = "function", notes = ["game/interface/alerts.md"] }
 "0xe02120" = { kind = "function", notes = ["game/interface/alerts.md"] }
 "0xe02260" = { kind = "function", name = "top-bar alert tooltip rebuild", notes = ["game/countries/countries.md", "game/interface/alerts.md"] }
@@ -5215,13 +5216,21 @@
 "0x13320a0" = { kind = "function", notes = ["game/interface/frame-lifecycle.md", "game/program/world-interface-coupling.md"] }
 "0x133a503" = { kind = "code", notes = ["game/day/dates.md"] }
 "0x133b0e0" = { kind = "function", notes = ["game/provinces/religion.md"] }
+"0x133c714" = { kind = "code", notes = ["game/provinces/province-view.md"] }
 "0x133eba0" = { kind = "function", name = "make state confirmation", notes = ["game/provinces/area-governing-cost.md"] }
 "0x133ece8" = { kind = "code", name = "province area definition", notes = ["game/provinces/area-governing-cost.md"] }
 "0x1343bd0" = { kind = "function", name = "province view deleting destructor", notes = ["game/interface/main-menu.md"] }
 "0x1343c50" = { kind = "function", notes = ["game/diplomacy/envoys.md"] }
 "0x1343cde" = { kind = "code", name = "investment index", notes = ["game/diplomacy/envoys.md"] }
+"0x1344680" = { kind = "function", name = "province view show province", notes = ["game/provinces/province-view.md"] }
+"0x13468d0" = { kind = "function", name = "province view update", notes = ["game/provinces/province-view.md"] }
+"0x13470c0" = { kind = "function", name = "province view refresh top section", notes = ["game/provinces/province-view.md"] }
 "0x1347a50" = { kind = "function", name = "the map's markers of a province", notes = ["game/day/time.md", "game/interface/frame-lifecycle.md"] }
 "0x1348370" = { kind = "leaf", notes = ["game/interface/frame-lifecycle.md"] }
+"0x1353580" = { kind = "function", name = "province view show state tab", notes = ["game/provinces/province-view.md"] }
+"0x1353670" = { kind = "function", name = "province view hide state tab", notes = ["game/provinces/province-view.md"] }
+"0x1353790" = { kind = "function", name = "province view state window lookup", notes = ["game/provinces/province-view.md"] }
+"0x1353840" = { kind = "function", name = "province view toggle state tab", notes = ["game/provinces/province-view.md"] }
 "0x1355080" = { kind = "function", notes = ["game/diplomacy/envoys.md"] }
 "0x1362060" = { kind = "function", notes = ["game/diplomacy/envoys.md"] }
 "0x136215c" = { kind = "code", notes = ["game/diplomacy/envoys.md"] }
@@ -5856,8 +5865,8 @@
 "0x152aad6" = { kind = "code", notes = ["game/interface/interface-bindings.md"] }
 "0x152aaf0" = { kind = "function", name = "text box destructor", notes = ["game/interface/interface-bindings.md"] }
 "0x152ab70" = { kind = "function", name = "handle text-box input", notes = ["game/interface/panel-entry-text.md", "game/interface/window-activation.md"] }
-"0x152ac90" = { kind = "function", name = "show a text box", notes = ["game/interface/panel-entry-text.md"] }
-"0x152ad10" = { kind = "function", name = "hide a text box", notes = ["game/interface/interface-bindings.md", "game/interface/panel-entry-text.md"] }
+"0x152ac90" = { kind = "function", name = "show a text box", notes = ["game/interface/panel-entry-text.md", "game/provinces/province-view.md"] }
+"0x152ad10" = { kind = "function", name = "hide a text box", notes = ["game/interface/interface-bindings.md", "game/interface/panel-entry-text.md", "game/provinces/province-view.md"] }
 "0x152ae10" = { kind = "function", name = "text box setter", notes = ["game/interface/extension-windows.md", "game/interface/interface-bindings.md", "game/interface/panel-entry-text.md"] }
 "0x152af90" = { kind = "function", name = "place a text box in oriented coordinates", notes = ["game/interface/panel-entry-text.md"] }
 "0x152b060" = { kind = "function", name = "read the text-box position", notes = ["game/interface/panel-entry-text.md"] }
@@ -5902,13 +5911,15 @@
 "0x1533224" = { kind = "leaf", name = "show a list through its visual interface", notes = ["game/interface/panel-entry-text.md"] }
 "0x1533360" = { kind = "function", notes = ["game/interface/text-input.md"] }
 "0x1533d90" = { kind = "function", notes = ["game/interface/text-input.md"] }
+"0x1534030" = { kind = "function", name = "edit box show", notes = ["game/provinces/province-view.md"] }
+"0x15340a0" = { kind = "function", name = "edit box hide", notes = ["game/provinces/province-view.md"] }
 "0x1534190" = { kind = "function", notes = ["game/interface/window-activation.md"] }
 "0x15343bc" = { kind = "code", name = "edit box caret position", notes = ["game/interface/text-input.md"] }
 "0x1534560" = { kind = "function", notes = ["game/interface/text-input.md"] }
 "0x1534bb0" = { kind = "function", notes = ["game/interface/text-input.md", "game/interface/window-activation.md"] }
 "0x1535250" = { kind = "function", notes = ["game/interface/text-input.md", "game/interface/window-activation.md"] }
 "0x153539b" = { kind = "code", notes = ["game/interface/text-input.md"] }
-"0x15353f0" = { kind = "function", notes = ["game/interface/text-input.md"] }
+"0x15353f0" = { kind = "function", name = "edit box blur", notes = ["game/interface/text-input.md", "game/provinces/province-view.md"] }
 "0x15354e0" = { kind = "function", notes = ["game/interface/text-input.md"] }
 "0x15355f7" = { kind = "code", name = "edit box character", notes = ["game/interface/text-input.md"] }
 "0x153560a" = { kind = "code", name = "edit box inserts the character", notes = ["game/interface/text-input.md"] }
@@ -6025,6 +6036,7 @@
 "0x1548570" = { kind = "function", name = "window hide subwindows", notes = ["game/interface/main-menu.md"] }
 "0x1548700" = { kind = "leaf", name = "window button by name", notes = ["game/interface/interface-bindings.md", "game/interface/window-construction.md"] }
 "0x1548d30" = { kind = "function", name = "window text box by name", notes = ["game/interface/interface-bindings.md", "game/interface/window-construction.md"] }
+"0x1549070" = { kind = "function", name = "window edit box by name", notes = ["game/provinces/province-view.md"] }
 "0x15492e0" = { kind = "function", name = "window icon by name", notes = ["game/interface/interface-bindings.md", "game/interface/window-construction.md", "game/interface/window-elements.md"] }
 "0x154a440" = { kind = "function", name = "set the parent of a window scene node", notes = ["game/interface/window-ordering.md", "game/interface/window-placement.md"] }
 "0x154a480" = { kind = "leaf", name = "get the parent of a window scene node", notes = ["game/interface/window-ordering.md"] }
@@ -7315,6 +7327,7 @@
 "0x1d748c8" = { kind = "data", notes = ["game/interface/map-drawing-reads.md"] }
 "0x1d74910" = { kind = "data", notes = ["game/interface/map-drawing-reads.md"] }
 "0x1d749d8" = { kind = "data", notes = ["game/interface/map-drawing-reads.md"] }
+"0x1d79470" = { kind = "data", name = "CProvinceView vtable", notes = ["game/provinces/province-view.md"] }
 "0x1d7e848" = { kind = "data", notes = ["game/interface/gui-drawing.md", "game/interface/window-input-refresh.md"] }
 "0x1d80988" = { kind = "data", notes = ["game/interface/timeline.md"] }
 "0x1d80998" = { kind = "data", notes = ["game/interface/timeline.md"] }

@@ -24,7 +24,7 @@ use eu4_harmony_core_native::game_text;
 use eu4_harmony_core_native::hooks::Call;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{
-    gui::{classes, edit_box, editor, element},
+    gui::{classes, edit_box, editor, element, functions::EDIT_BOX_BLUR},
     text::font,
 };
 use eu4_harmony_core_native::points::{Function, GameFunction, Point};
@@ -38,7 +38,6 @@ const CARET_PIXEL_OFFSET: usize = 0x1536060;
 const SELECTION_PIXEL_OFFSET: usize = 0x1535eb0;
 const EDIT_BOX_CLICK: usize = 0x1534560;
 const EDIT_BOX_FOCUS: usize = 0x1535250;
-const EDIT_BOX_BLUR: usize = 0x15353f0;
 const EDIT_BOX_DESTROY: usize = 0x1533d90;
 
 /// Small right-edge breathing room (in GUI units) kept for the caret sprite

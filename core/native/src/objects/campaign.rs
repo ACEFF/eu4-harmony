@@ -1108,6 +1108,10 @@ pub mod map_manager {
     pub const LET_OUTLINER_GO: crate::points::GameFunction<1> = crate::points::GameFunction::at(0x81dc30);
     /// Lets its map modes' panel go: `(panel)`.
     pub const LET_MAP_MODES_GO: crate::points::GameFunction<1> = crate::points::GameFunction::at(0x81de20);
+    /// The in-game idler's per-frame window list (`0x6ecc80`): head pointer to
+    /// nodes holding `CWindow*` at `+0`, next pointer at `+0x10`, and pending
+    /// removal flag at `+0x18` (`docs/game/interface/window-construction.md`).
+    pub const WINDOWS: usize = 0x90;
     /// `(map manager, window)`: takes a window off the map manager's windows.
     pub const TAKE_WINDOW_OFF: crate::points::GameFunction<2> = crate::points::GameFunction::at(0x6ecc80);
     /// Two more, which the game lets go with a function of their own (the
@@ -1862,7 +1866,8 @@ pub fn points() -> Vec<Point> {
         // In-game frame drawing checks whether the in-game menu window is open.
         Point::keep(0x81892dusize, "49 8b 87 f0 12 00 00 80 b8 f5 00 00 00 00", "in-game menu open check")
             .uses(&[map_manager::MENU, super::gui::window::OPEN]),
-        Point::keep(map_manager::TAKE_WINDOW_OFF, "40 53 48 83 ec 20 48 8b d9 48 8b 89 90 00 00 00 48 85 c9", "take a window off the map manager's windows"),
+        Point::keep(map_manager::TAKE_WINDOW_OFF, "40 53 48 83 ec 20 48 8b d9 48 8b 89 90 00 00 00 48 85 c9", "take a window off the map manager's windows")
+            .uses(&[map_manager::WINDOWS]),
         Point::keep(0x5cc282usize, "80 bf 81 74 00 00 00", "ironman exit save checks cloud flag").uses(&[world::CLOUD_IRONMAN]),
         Point::keep(ARMY_STRENGTH, "44 88 4c 24 20 4c 89 44 24 18 48 89 4c 24 08 55", "army strength evaluation"),
         Point::keep(MAP_DISTANCE_SQ, "40 53 48 81 ec 80 00 00 00 41 8b d8 4c 8b da 44", "squared map distance between two points"),
