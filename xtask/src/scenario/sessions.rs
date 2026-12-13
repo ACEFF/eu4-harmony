@@ -8,19 +8,22 @@
 //!    default compressed autosaves (`compress_autosave=yes`), uncompressed
 //!    plain-text autosaves (`compress_autosave=no`), non-ASCII saves
 //!    (`test-中文-1444`) and ironman saves (`test-ironman-1444`);
-//! 3. Session setting toggles: `save_ironman_before_load = no` (undo) vs `yes`
+//! 3. Session setting toggles and UI load path: `menu_load` listing and loading
+//!    ironman saves, `save_ironman_before_load = no` (undo) vs `yes`
 //!    (save before load), and `return_without_restart = no` (process PID swap);
 //! 4. Repeated rounds of loads, in-game loads, new games, observe mode,
 //!    ironman, running-time transitions, player shield + visual liveness checks,
 //!    and memory / growth bounds.
 use super::{
-    game::set_setting,
+    game::{read_setting, set_setting},
+    logs::Mark,
     perf::Process,
     snapshot::{self, DEFAULT_COUNTRIES, DEFAULT_PROVINCES},
     text, visual, Build, Game, Parameter, Parameters, Played, Scenario, Stop,
 };
 use eu4_harmony_remote::{
     camera::{Camera, CameraRequest},
+    input::{Button, InputRequest, Keys},
     menu::{Menu, MenuRequest, Save},
     questions::{Question, QuestionRequest},
     session::{Session, SessionRequest},
@@ -159,9 +162,81 @@ impl Scenario for Sessions {
         game.check(zip_menu_diffs.is_empty(), format!("compressed autosave menu load differed from in-game load: {zip_menu_diffs:?}"))?;
         steps.back(game, "return after compressed menu reload")?;
 
-        // 1c. save_ironman_before_load = no (in-game reload acts as undo).
+        // 1c. Ironman in-game Load Game window (`menu_load`, `0x1172e30` ->
+        // `0x1175f90` -> `0x11756b0` -> `0x1176020`) must list and load ironman
+        // saves, and `save_ironman_before_load = no` must undo advanced days.
         steps.load(game, &ironman)?;
-        let ironman_start = game.session()?.date;
+        let ironman_initial = game.session()?;
+        let ironman_start = ironman_initial.date;
+        let ironman_player = ironman_initial.player;
+        let ui_mark = Mark::of(&user);
+        let ui_scale = read_setting(&game_settings, "game_ui_scale")
+            .or_else(|| read_setting(&game_settings, "gui_scale"))
+            .and_then(|s| s.parse::<f64>().ok())
+            .filter(|&s| s > 0.25 && s <= 4.0)
+            .unwrap_or(1.0);
+        let ui_loaded: Session = steps.timed("ironman menu_load UI reload", |_| {
+            let frame = visual::capture(game, Some(25))?;
+            let cx = frame.frame_width as f64 / 2.0;
+            let cy = frame.frame_height as f64 / 2.0;
+            let max_x = frame.frame_width.saturating_sub(1) as f64;
+            let max_y = frame.frame_height.saturating_sub(1) as f64;
+            let pt = |dx: f64, dy: f64| -> (u32, u32) {
+                ((cx + dx * ui_scale).round().clamp(0.0, max_x) as u32, (cy + dy * ui_scale).round().clamp(0.0, max_y) as u32)
+            };
+            // Vanilla `CENTER` layout in `menubar.gui` (`menu` at (-224, -262),
+            // `menu_panel` (+46, +24), `menu_load_button` (+86, +80) -> center
+            // (0, -144)) and `ingameloadmenu.gui` (`menu_load` at (-224, -262),
+            // `games` listbox (+61, +141) with 320x41 `ingamesavegameentry` ->
+            // top row center (-43, -101), `load` button (+292, +402) -> center
+            // (+138, +154)). The synthetic claim has no subfolders under
+            // `save games/`, so the just-loaded ironman save (whose setup save
+            // gave it the newest mtime) sorts first.
+            let (load_btn_x, load_btn_y) = pt(0.0, -144.0);
+            let (top_entry_x, top_entry_y) = pt(-43.0, -101.0);
+            let (confirm_load_x, confirm_load_y) = pt(138.0, 154.0);
+            let () = game.ask(&InputRequest::Key { keys: Keys::parse("escape").expect("escape key"), repeat: None })?;
+            std::thread::sleep(Duration::from_millis(500));
+            let () = game.ask(&InputRequest::Click { x: load_btn_x, y: load_btn_y, button: Some(Button::Left), count: None, modifiers: None, scale: None })?;
+            std::thread::sleep(Duration::from_millis(800));
+            let () =
+                game.ask(&InputRequest::Click { x: top_entry_x, y: top_entry_y, button: Some(Button::Left), count: None, modifiers: None, scale: None })?;
+            std::thread::sleep(Duration::from_millis(400));
+            let () =
+                game.ask(&InputRequest::Click { x: confirm_load_x, y: confirm_load_y, button: Some(Button::Left), count: None, modifiers: None, scale: None })?;
+            std::thread::sleep(Duration::from_millis(500));
+            let () = game.ask(&InputRequest::Key { keys: Keys::parse("return").expect("return key"), repeat: None })?;
+            let deadline = Instant::now() + Duration::from_secs(60);
+            loop {
+                if let Ok(s) = game.session() {
+                    if s.number > ironman_initial.number {
+                        return Ok(s);
+                    }
+                }
+                if Instant::now() >= deadline {
+                    return Err(Stop::Failed("timed out waiting for in-game UI load of ironman save from menu_load".into()));
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+        })?;
+        steps.session(game, &ui_loaded, ironman_player, ironman_initial.observing, "ironman menu_load UI reload")?;
+        let ui_log = ui_mark.since(&user.core_log());
+        let loaded_ironman_setup_save =
+            ui_log.iter().any(|l| l.contains("leave: the save the game makes as it sets the loaded ironman session up, now that the load let its file go"));
+        record["ironman_menu_load_ui"] = json!({
+            "player": ui_loaded.player.map(|p| p.to_string()),
+            "date": ui_loaded.date.to_string(),
+            "setup_save_logged": loaded_ironman_setup_save,
+        });
+        game.check(
+            ui_loaded.date == ironman_start,
+            format!("menu_load UI loaded {} instead of ironman date {} (ironman save hidden from list?)", ui_loaded.date, ironman_start),
+        )?;
+        game.check(
+            loaded_ironman_setup_save,
+            "menu_load UI load did not run the deferred ironman setup save (loaded a non-ironman save instead of the ironman save?)",
+        )?;
+
         game.run(15)?;
         let ironman_advanced = game.session()?.date;
         game.check(ironman_advanced.0 > ironman_start.0, "ironman did not advance")?;

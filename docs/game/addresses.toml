@@ -4789,7 +4789,13 @@
 "0x1170b00" = { kind = "function", notes = ["game/military/army-orders.md"] }
 "0x1170ba0" = { kind = "function", notes = ["game/interface/window-construction.md"] }
 "0x1172a90" = { kind = "function", name = "load and save windows' destructor", notes = ["game/interface/main-menu.md"] }
+"0x1172e00" = { kind = "leaf", name = "in-game save window entry filter", notes = ["game/interface/main-menu.md"] }
+"0x1172e30" = { kind = "function", name = "in-game save/load window populate list", notes = ["game/interface/main-menu.md"] }
 "0x11756b0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
+"0x11757a6" = { kind = "code", notes = ["game/interface/main-menu.md"] }
+"0x1175f90" = { kind = "function", name = "in-game load window entry filter", notes = ["game/interface/main-menu.md"] }
+"0x1175fab" = { kind = "code", notes = ["game/interface/main-menu.md"] }
+"0x1176002" = { kind = "code", notes = ["game/interface/main-menu.md"] }
 "0x1176020" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x1179130" = { kind = "function", notes = ["game/day/frame-and-idlers.md"] }
 "0x1179500" = { kind = "function", notes = ["game/day/frame-and-idlers.md"] }
@@ -4819,7 +4825,8 @@
 "0x11bddf0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x11be0b0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x11be2d0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
-"0x11c0930" = { kind = "function", notes = ["game/program/allocation.md"] }
+"0x11bf9d0" = { kind = "function", name = "local save entry constructor", notes = ["game/interface/main-menu.md"] }
+"0x11c0930" = { kind = "function", name = "cloud save entry constructor", notes = ["game/interface/main-menu.md", "game/program/allocation.md"] }
 "0x11c1d80" = { kind = "function", notes = ["game/military/recruiting.md"] }
 "0x11c1e38" = { kind = "code", notes = ["game/provinces/provinces.md"] }
 "0x11c1e5b" = { kind = "code", notes = ["game/provinces/provinces.md"] }
@@ -7059,6 +7066,7 @@
 "0x1d621f0" = { kind = "data", notes = ["game/countries/empires.md"] }
 "0x1d62618" = { kind = "data", notes = ["game/interface/window-elements.md"] }
 "0x1d62628" = { kind = "data", notes = ["game/interface/window-elements.md"] }
+"0x1d62c68" = { kind = "data", notes = ["game/interface/main-menu.md"] }
 "0x1d62ca8" = { kind = "data", notes = ["game/interface/main-menu.md"] }
 "0x1d631e0" = { kind = "data", notes = ["game/day/frame-and-idlers.md"] }
 "0x1d65360" = { kind = "data", notes = ["game/interface/main-menu.md", "game/interface/window-elements.md"] }
