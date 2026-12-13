@@ -1,6 +1,83 @@
 {
   "releases": [
     {
+      "version": "1.3.11",
+      "languages": {
+        "english": {
+          "summary": "Fixes frame-rate drops when Harmony mod windows are left open and idle.",
+          "highlights": [
+            {
+              "title": "Harmony fix: frame-rate drops with open mod windows",
+              "detail": "Fixed an issue where keeping a Harmony mod window open (such as large batch-action panels) could noticeably lower frame rate even while the window was idle."
+            }
+          ]
+        },
+        "french": {
+          "summary": "Corrige les baisses de fréquence d'images lorsque des fenêtres de mods Harmony restent ouvertes sans activité.",
+          "highlights": [
+            {
+              "title": "Correction de Harmony : baisses de FPS avec une fenêtre de mod ouverte",
+              "detail": "Correction d'un problème où laisser une fenêtre de mod Harmony ouverte (comme un grand panneau d'actions par lot) pouvait réduire sensiblement la fréquence d'images même lorsque la fenêtre restait inactive."
+            }
+          ]
+        },
+        "german": {
+          "summary": "Behebt Bildrateneinbrüche, wenn Fenster von Harmony-Mods geöffnet und im Leerlauf bleiben.",
+          "highlights": [
+            {
+              "title": "Harmony-Korrektur: FPS-Einbrüche bei geöffneten Mod-Fenstern",
+              "detail": "Ein Problem wurde behoben, bei dem ein geöffnetes Harmony-Mod-Fenster (wie größere Stapelaktions-Fenster) die Bildrate auch im Ruhezustand spürbar senken konnte."
+            }
+          ]
+        },
+        "spanish": {
+          "summary": "Corrige las caídas de fotogramas al mantener abiertas y en reposo ventanas de mods de Harmony.",
+          "highlights": [
+            {
+              "title": "Corrección de Harmony: caídas de FPS con ventanas de mods abiertas",
+              "detail": "Se ha corregido un problema por el que mantener abierta una ventana de un mod de Harmony (como paneles amplios de acciones por lote) podía reducir notablemente los fotogramas por segundo incluso estando inactiva."
+            }
+          ]
+        },
+        "simp_chinese": {
+          "summary": "修复打开和鸣扩展 Mod 窗口时即使界面处于静置状态也会明显掉帧的问题。",
+          "highlights": [
+            {
+              "title": "和鸣修复：打开扩展 Mod 窗口时静置掉帧",
+              "detail": "修复了一个问题，曾导致打开和鸣扩展 Mod 的窗口（例如大型批量操作面板）后，即使窗口处于静置状态，游戏帧率也会明显下降。"
+            }
+          ]
+        },
+        "trad_chinese": {
+          "summary": "修復開啟和鳴擴充 Mod 視窗時即使介面處於靜置狀態也會明顯掉幀的問題。",
+          "highlights": [
+            {
+              "title": "和鳴修復：開啟擴充 Mod 視窗時靜置掉幀",
+              "detail": "修復了一個問題，曾導致開啟和鳴擴充 Mod 的視窗（例如大型批次操作面板）後，即使視窗處於靜置狀態，遊戲幀率也會明顯下降。"
+            }
+          ]
+        },
+        "japanese": {
+          "summary": "Harmony 対応 Mod のウィンドウを開いたまま待機している際にフレームレートが低下する不具合を修正しました。",
+          "highlights": [
+            {
+              "title": "Harmony の修正：Mod ウィンドウ表示中の待機時フレームレート低下",
+              "detail": "Harmony 対応 Mod のウィンドウ（大規模な一括操作パネルなど）を開いたままにすると、操作していない待機状態でもフレームレートが大きく低下する問題を修正しました。"
+            }
+          ]
+        },
+        "korean": {
+          "summary": "Harmony 모드 창을 열어 둔 채 유휴 상태일 때 프레임률이 떨어지던 문제를 수정했습니다.",
+          "highlights": [
+            {
+              "title": "Harmony 수정: 모드 창을 열어 둔 상태에서의 프레임 저하",
+              "detail": "Harmony 모드 창(대규모 일괄 작업 패널 등)을 열어 두었을 때 창이 유휴 상태인데도 게임 프레임률이 눈에 띄게 떨어지던 문제를 수정했습니다."
+            }
+          ]
+        }
+      }
+    },
+    {
       "version": "1.3.10",
       "languages": {
         "english": {
