@@ -244,6 +244,7 @@ fn wants() -> Wants {
         Wanted { open: true, rows: BTreeMap::from([("results".into(), vec![vec![("label".into(), Property::Text("First".into()))]])]), ..Wanted::default() };
     Wants {
         generation: 1,
+        revision: 1,
         definitions: vec!["definition".into()],
         windows: vec![WantWindow {
             extension: 4,
@@ -537,4 +538,88 @@ fn opening_suppression_is_nested_and_is_restored_after_a_failure() {
         assert!(live::OPENING.load(std::sync::atomic::Ordering::Relaxed));
     }
     assert!(!live::OPENING.load(std::sync::atomic::Ordering::Relaxed));
+}
+
+#[test]
+fn steady_fast_path_tracks_drags_flushes_ordering_and_invalidates_on_kill_or_unavailable() {
+    let (mut native, mut live, mut wants) = (Recording::new(), Live::default(), wants());
+    wants.windows[0].layout.moveable = true;
+
+    // While the GUI manager is unavailable, reconciliation must not mark state steady.
+    native.available = false;
+    reconcile(&mut native, &mut live, &wants).1.unwrap();
+    assert!(!live.is_steady(wants.applied()));
+
+    // Once available, clean reconciliation marks this (generation, revision) steady.
+    native.available = true;
+    reconcile(&mut native, &mut live, &wants).1.unwrap();
+    assert!(live.is_steady(wants.applied()));
+    assert!(!live.is_steady(live::Applied { generation: wants.generation, revision: wants.revision + 1 }));
+
+    // Steady-state frame detects player drag and flushes ordering without re-applying elements.
+    let root = live.built[0].root;
+    let applies_before = native.occurrences("apply");
+    let flushes_before = native.occurrences("flush order");
+    native.positions.insert(root, (321, 123));
+    let (events, result) = reconcile_steady(&mut native, &mut live);
+    result.unwrap();
+    assert_eq!(events.dragged, vec![(4, "tools".into(), (321, 123))]);
+    assert_eq!(native.occurrences("apply"), applies_before);
+    assert_eq!(native.occurrences("flush order"), flushes_before + 1);
+    assert!(live.is_steady(wants.applied()));
+
+    // Killing an unrelated native root preserves steady state; killing a managed root invalidates it.
+    native_killed(&mut native, &mut live, 999_999).unwrap();
+    assert!(live.is_steady(wants.applied()));
+    native_killed(&mut native, &mut live, root).unwrap();
+    assert!(!live.is_steady(wants.applied()));
+
+    // Rebuilding restores steady state, and ending the session clears it again.
+    reconcile(&mut native, &mut live, &wants).1.unwrap();
+    assert!(live.is_steady(wants.applied()));
+
+    // Becoming unavailable after steady clears steady without probing placed().
+    let placed_before = native.occurrences("placed");
+    native.available = false;
+    reconcile_steady(&mut native, &mut live).1.unwrap();
+    assert!(!live.is_steady(wants.applied()));
+    assert_eq!(native.occurrences("placed"), placed_before);
+
+    // Steady-state errors clear steady while preserving drags observed before the error.
+    native.available = true;
+    reconcile(&mut native, &mut live, &wants).1.unwrap();
+    assert!(live.is_steady(wants.applied()));
+    let root = live.built[0].root;
+    native.positions.insert(root, (444, 555));
+    native.fail_named = Some("flush order");
+    let (events, result) = reconcile_steady(&mut native, &mut live);
+    assert!(result.is_err());
+    assert_eq!(events.dragged, vec![(4, "tools".into(), (444, 555))]);
+    assert!(!live.is_steady(wants.applied()));
+
+    // Non-empty closing list or lost pop-ups prevent marking state steady.
+    reconcile(&mut native, &mut live, &wants).1.unwrap();
+    assert!(live.is_steady(wants.applied()));
+    let mut closing_wants = self::wants();
+    closing_wants.windows[0].wanted.open = false;
+    closing_wants.revision = 2;
+    native.fail_named = Some("kill check");
+    assert!(reconcile(&mut native, &mut live, &closing_wants).1.is_err());
+    assert!(!live.closing.is_empty() && !live.is_steady(closing_wants.applied()));
+    reconcile(&mut native, &mut live, &closing_wants).1.unwrap();
+    assert!(live.is_steady(closing_wants.applied()));
+
+    let mut popup_wants = self::wants();
+    popup_wants.windows.clear();
+    popup_wants.popups.push((9, popup()));
+    popup_wants.appearances.insert(9, 1);
+    popup_wants.revision = 3;
+    native.fail_named = Some("create");
+    let (events, result) = reconcile(&mut native, &mut live, &popup_wants);
+    result.unwrap();
+    assert_eq!(events.lost_popups, vec![9]);
+    assert!(!live.is_steady(popup_wants.applied()));
+
+    end_session(&mut native, &mut live).unwrap();
+    assert!(!live.is_steady(wants.applied()));
 }

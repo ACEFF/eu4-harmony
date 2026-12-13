@@ -280,7 +280,9 @@ pub struct Extension {
     main: usize,
     handlers: Table,
     /// The windows its `main.lua` returns (and any updated via `game.window.define`), laid out.
-    windows: std::sync::RwLock<Vec<layout::Window>>,
+    /// Kept behind an immutable slice `Arc` so frequent `game.window` property writes read
+    /// without cloning layouts or holding the lock across Lua table traversal.
+    windows: std::sync::RwLock<Arc<[layout::Window]>>,
     images: Vec<images::Image>,
     /// The `game` every handler gets.
     game: Table,
@@ -472,7 +474,7 @@ pub fn open(index: usize, m: &Mod, host: Arc<dyn Host>) -> Result<Arc<Extension>
         lua: opened.lua,
         main: opened.main_state as usize,
         handlers,
-        windows: std::sync::RwLock::new(windows),
+        windows: std::sync::RwLock::new(Arc::from(windows)),
         images,
         game: opened.game,
         press: opened.press,
@@ -508,15 +510,22 @@ impl Extension {
 
     /// The windows its `main.lua` returns (plus dynamic definitions), laid out.
     pub fn windows(&self) -> Vec<layout::Window> {
-        self.windows.read().unwrap_or_else(|e| e.into_inner()).clone()
+        self.windows_snapshot().to_vec()
+    }
+
+    /// Cheap immutable snapshot of the extension's current window layouts.
+    pub(crate) fn windows_snapshot(&self) -> Arc<[layout::Window]> {
+        Arc::clone(&self.windows.read().unwrap_or_else(|e| e.into_inner()))
     }
 
     pub(crate) fn define_window(&self, window: layout::Window) {
         let mut guard = self.windows.write().unwrap_or_else(|e| e.into_inner());
-        match guard.iter().position(|w| w.name == window.name) {
-            Some(at) => guard[at] = window,
-            None => guard.push(window),
+        let mut updated = guard.to_vec();
+        match updated.iter().position(|w| w.name == window.name) {
+            Some(at) => updated[at] = window,
+            None => updated.push(window),
         }
+        *guard = Arc::from(updated);
     }
 
     /// Validated entry images, kept alive with the extension's declaration.

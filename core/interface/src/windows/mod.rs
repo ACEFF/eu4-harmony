@@ -60,24 +60,38 @@ impl Windows {
         self.clicks.retain(|c| c.extension != extension);
     }
 
+    /// Snapshot key representing the current declarations and desired window/popup state.
+    fn state_key(&self) -> live::Applied {
+        live::Applied { generation: self.generation, revision: self.wanted.revision() }
+    }
+
     /// Snapshots what the next safe frame needs without holding [`WINDOWS`]
     /// while calling the game. Definitions are rendered only when the native
-    /// side has not yet read `self.generation`.
+    /// side has not yet read `self.generation`, and only open windows are
+    /// materialized for reconciliation.
     fn snapshot(&self, last_read: Option<u64>, words_for: &impl Fn(&str) -> live::LookupWords) -> live::Wants {
         let need_definitions = last_read != Some(self.generation);
         let mut windows = Vec::new();
         let mut definitions = Vec::new();
         for d in self.wanted.declared() {
-            let words = words_for(&d.id);
+            let mut words: Option<live::LookupWords> = None;
+            let mut words_for_mod = || words.get_or_insert_with(|| words_for(&d.id)).clone();
             for w in &d.windows {
+                let open_wanted = self.wanted.wanted(d.extension, &w.name).filter(|wanted| wanted.open);
+                if !need_definitions && open_wanted.is_none() {
+                    continue;
+                }
                 let type_name = format!("{}_{}", type_name(&d.id, &w.name), self.generation);
                 if need_definitions {
-                    definitions.push(gui::window(&type_name, w, &|text| text.as_ref().map(|t| t.resolve(&*words)).unwrap_or_default()));
+                    let mod_words = words_for_mod();
+                    definitions.push(gui::window(&type_name, w, &|text| text.as_ref().map(|t| t.resolve(&*mod_words)).unwrap_or_default()));
                 }
-                let mut wanted = self.wanted.wanted(d.extension, &w.name).cloned().unwrap_or_default();
+                let Some(wanted) = open_wanted else { continue };
+                let mod_words = words_for_mod();
+                let mut wanted = wanted.clone();
                 let resolve = |property: &mut eu4_harmony_lua::Property| {
                     if let eu4_harmony_lua::Property::Text(content) | eu4_harmony_lua::Property::Tooltip(content) = property {
-                        *content = content.resolve(&*words).into();
+                        *content = content.resolve(&*mod_words).into();
                     }
                 };
                 for property in wanted.set.values_mut().flat_map(|p| p.values_mut()) {
@@ -86,12 +100,12 @@ impl Windows {
                 for (_, property) in wanted.rows.values_mut().flatten().flatten() {
                     resolve(property);
                 }
-                windows.push(live::WantWindow { extension: d.extension, type_name, layout: w.clone(), words: words.clone(), wanted });
+                windows.push(live::WantWindow { extension: d.extension, type_name, layout: w.clone(), words: mod_words, wanted });
             }
         }
         let popups = self.wanted.popups().iter().map(|p| (p.number, p.popup.clone())).collect();
         let appearances = self.wanted.popups().iter().map(|p| (p.number, p.appearance)).collect();
-        live::Wants { generation: self.generation, windows, definitions, popups, appearances }
+        live::Wants { generation: self.generation, revision: self.wanted.revision(), windows, definitions, popups, appearances }
     }
 
     /// Entry-button specifications for the panel button strip.
