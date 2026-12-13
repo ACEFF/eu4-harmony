@@ -12,10 +12,11 @@
 //! its own, which the game would write whatever came of it
 //! (ADR in-game-load-in-ironman, docs/game/interface/main-menu.md).
 //!
-//! In ironman the game's load button is turned on, and its tooltip no
-//! longer says that ironman cannot load; when the ironman exit save comes
-//! first, the load question says so instead of warning that the current
-//! game is lost.
+//! In ironman the game's load button is turned on and its tooltip no longer
+//! says that ironman cannot load; the in-game load window's list also no
+//! longer hides ironman saves (in either regular or ironman sessions). When
+//! the ironman exit save comes first, the load question says so instead of
+//! warning that the current game is lost.
 //!
 //! Returning to the main menu goes through the map manager's frame, which
 //! writes the ironman exit save and asks for the game's restart. The
@@ -886,9 +887,12 @@ pub fn points() -> Vec<Point> {
         Point::keep(AFTER_LOAD, "48 89 5c 24 10 48 89 74 24 18 57 48 83 ec 40 48 8b f9", "after in-game load"),
         Point::keep(LOAD_CONTEXT, "48 89 5c 24 10 57 48 83 ec 20 48 8b 05 87 cb b6 01", "load context"),
         // The in-game menu turns its load button off for an ironman session,
-        // and its tooltip says why: neither any more.
+        // its tooltip says why, and the in-game load window's entry filter
+        // (`0x1175f90`, vtable `0x1d62ca8 + 0x28`) hides every save entry with
+        // `meta.is_ironman` (`entry+0x1a8`) set: none of those any more.
         Point::write(0x8322cdusize, "80 b9 d0 24 00 00 00 75 0c", "load button in ironman", "80 b9 d0 24 00 00 00 90 90").uses(&[world::IRONMAN]),
         Point::write(0xb7d0bbusize, "84 c0 74 31", "load tooltip in ironman", "84 c0 eb 31"),
+        Point::write(0x1175fabusize, "80 ba a8 01 00 00 00 75 4e", "in-game load window keeps ironman saves in list", "80 ba a8 01 00 00 00 90 90"),
         // The load question's text: the save's name in `rdi`, then the key.
         Point::keep(0x11be24dusize, "48 8b d7 48 8d 4d 07", "load question save name"),
         Point::keep(0x11be259usize, "41 b9 01 00 00 00 4c 8d 45 d7 48 8d 15 e6 74 ba 00 48 8d 4d 97", "load question text key"),
