@@ -14,11 +14,7 @@ use std::ffi::CStr;
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
 use std::sync::OnceLock;
-use windows_sys::Win32::System::{
-    Diagnostics::Debug::FlushInstructionCache,
-    LibraryLoader::{GetModuleHandleW, GetProcAddress},
-    Threading::GetCurrentProcess,
-};
+use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 
 /// A module other than `eu4.exe` that comes with the game and that a
 /// dependency point is in. Its bytes are checked as `eu4.exe`'s are, so a
@@ -590,17 +586,17 @@ fn imported_at(m: Memory, module: &str, name: &str) -> Result<usize> {
     Err(format!("eu4.exe does not import {name} from {module}"))
 }
 
-fn write_code(m: Memory, at: usize, bytes: &[u8]) -> Result<()> {
-    m.write(at, bytes)?;
-    unsafe { FlushInstructionCache(GetCurrentProcess(), at as _, bytes.len()) };
-    Ok(())
+#[derive(Clone, Copy)]
+enum WriteKind {
+    Code,
+    ReadOnly,
 }
 
 /// What a failed install has to put back.
 #[derive(Default)]
 struct Undo {
     hooks: Vec<usize>,
-    writes: Vec<(usize, Vec<u8>)>,
+    writes: Vec<(usize, Vec<u8>, WriteKind)>,
     slots: Vec<(&'static AtomicUsize, usize)>,
 }
 
@@ -614,9 +610,12 @@ impl Undo {
         for target in self.hooks {
             hooks::remove(target);
         }
-        for (at, original) in self.writes.into_iter().rev() {
-            // An import's slot is in read-only data.
-            if let Err(e) = write_code(m, at, &original).or_else(|_| m.write_read_only(at, &original)) {
+        for (at, original, kind) in self.writes.into_iter().rev() {
+            let result = match kind {
+                WriteKind::Code => m.write_code(at, &original),
+                WriteKind::ReadOnly => m.write_read_only(at, &original),
+            };
+            if let Err(e) = result {
                 log!("cannot restore {at:#x}: {e}");
             }
         }
@@ -816,8 +815,8 @@ fn apply(m: Memory, points: &[Point], addresses: &[usize], undo: &mut Undo) -> R
         if let Action::Write(bytes) = point.action {
             let replacement = hex(bytes)?;
             let original = m.bytes(at, replacement.len())?;
-            write_code(m, at, &replacement).map_err(|e| format!("{}: {e}", describe(point)))?;
-            undo.writes.push((at, original));
+            m.write_code(at, &replacement).map_err(|e| format!("{}: {e}", describe(point)))?;
+            undo.writes.push((at, original, WriteKind::Code));
             ranges.push(InstalledRange { start: at, end: at + replacement.len(), label: format!("written: {}", point.what), is_jump_stub: false });
         }
         if let Action::Redirect { with, original } = point.action {
@@ -826,7 +825,7 @@ fn apply(m: Memory, points: &[Point], addresses: &[usize], undo: &mut Undo) -> R
             undo.record_slot(original, target_fn);
             // An import's slot is in read-only data.
             m.write_read_only(at, &(with as u64).to_le_bytes()).map_err(|e| format!("{}: {e}", describe(point)))?;
-            undo.writes.push((at, held));
+            undo.writes.push((at, held, WriteKind::ReadOnly));
             functions.push(InstalledFunction { entry: target_fn, label: format!("in redirected: {}", point.what) });
         }
     }
@@ -1294,7 +1293,7 @@ mod tests {
     use super::hooks::Call;
     use super::*;
     use std::sync::Mutex;
-    use windows_sys::Win32::System::Memory::{VirtualAlloc, MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READWRITE, PAGE_READWRITE};
+    use windows_sys::Win32::System::Memory::{VirtualAlloc, MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, PAGE_READONLY, PAGE_READWRITE};
 
     /// MinHook's state is process-wide.
     static SERIAL: Mutex<()> = Mutex::new(());
@@ -1305,7 +1304,7 @@ mod tests {
         let base = unsafe { VirtualAlloc(std::ptr::null(), 4096, MEM_COMMIT | MEM_RESERVE, protection) } as usize;
         assert_ne!(base, 0);
         let m = Memory { base };
-        write_code(m, base, &bytes).unwrap();
+        m.write_code(base, &bytes).unwrap();
         m
     }
 
@@ -1531,7 +1530,7 @@ mod tests {
         let mut caller = hex("49 c7 c2 11 11 00 00 49 c7 c3 22 22 00 00 48 83 ec 28 48 b8").unwrap();
         caller.extend(m.base.to_le_bytes());
         caller.extend(hex("ff d0 48 83 c4 28 4b 8d 04 1a c3").unwrap());
-        write_code(m, m.base + 0x20, &caller).unwrap();
+        m.write_code(m.base + 0x20, &caller).unwrap();
         let point = Point::observe(0usize, "48 89 c8 48 83 c0 01", "adder", 1, Some(remember), Some(remember));
         install(m, &[point]).unwrap();
         assert_eq!(call(Memory { base: m.base + 0x20 }, 6), 0x3333);
@@ -1690,17 +1689,22 @@ mod tests {
     #[test]
     fn a_late_failure_restores_written_bytes() {
         let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-        let hooked = code(ADDER, PAGE_EXECUTE_READWRITE);
-        let written = code("b8 01 00 00 00 c3", PAGE_EXECUTE_READWRITE);
+        static ORIGINAL: AtomicUsize = AtomicUsize::new(0);
+        let hooked = code(ADDER, PAGE_EXECUTE_READ);
+        let written = code("b8 01 00 00 00 c3", PAGE_EXECUTE_READ);
+        let vtable = code("00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00", PAGE_READONLY);
+        vtable.write_read_only(vtable.base + 8, &(hooked.base as u64).to_le_bytes()).unwrap();
         let points = [
             Point::observe(hooked.base, "48 89 c8 48 83 c0 01", "hooked", 1, Some(remember), None),
             Point::write(written.base, "b8 01 00 00 00", "written", "b8 02 00 00 00"),
+            Point::method(vtable.base, 8, hooked.base, "method").redirected(0x1234, &ORIGINAL),
         ];
         FAIL_BEFORE_ENABLE.store(true, Ordering::SeqCst);
         let err = install(ANYWHERE, &points).unwrap_err();
         FAIL_BEFORE_ENABLE.store(false, Ordering::SeqCst);
         assert_eq!(err, "injected failure");
         assert_eq!(call(written, 0), 1);
+        assert_eq!(vtable.ptr(vtable.base + 8).unwrap(), hooked.base);
         assert_eq!(hooked.bytes(hooked.base, 16).unwrap(), hex(ADDER).unwrap());
     }
 
