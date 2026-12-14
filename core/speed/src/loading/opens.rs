@@ -49,7 +49,7 @@ const OPEN_LOCK: usize = 0x242b9c0;
 use eu4_harmony_core_native::objects::application::functions::SPIN;
 /// PhysFS's lock (a critical section's address) and its platform's grab and
 /// release of a mutex, which every PhysFS mutex goes through.
-const STATE_LOCK: usize = 0x2339238;
+use eu4_harmony_core_native::objects::application::globals::PHYSFS_STATE_LOCK as STATE_LOCK;
 const GRAB: usize = 0x1a05e60;
 const RELEASE: usize = 0x1a06150;
 /// `PHYSFS_openRead`: its grab, its link of the new file into the list of

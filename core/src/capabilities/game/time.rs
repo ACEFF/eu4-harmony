@@ -270,10 +270,12 @@ pub fn stop_at(caller: Caller, date: i32) -> GResult<Stop> {
 
 /// After the daily update (`session::day`, wired by `app`): pauses the game
 /// with the player's pause when a stop's date is reached, or when a question
-/// came up on the day while an advance runs, so that the next frame begins no
-/// other day, and a window that holds the game paused too (an event window, a
-/// message set to pause) does not let it run on once it closes.
-pub(crate) fn day_passed(m: &Memory, cross_presentation: fn()) {
+/// came up on the day while an advance runs (including event windows deferred
+/// from the simulation thread to the OS main thread's next frame preparation),
+/// so that the next frame begins no other day, and a window that holds the game
+/// paused too (an event window, a message set to pause) does not let it run on
+/// once it closes.
+pub(crate) fn day_passed(m: &Memory, cross_presentation: fn(), has_deferred_events: fn() -> bool) {
     if eu4_harmony_core_session::sessions::loading() {
         return;
     }
@@ -294,8 +296,17 @@ pub(crate) fn day_passed(m: &Memory, cross_presentation: fn()) {
             return;
         }
     };
-    let asked = || match context_any(m).and_then(|player| questions::count(m, &player)) {
-        Ok(waiting) => waiting > 0,
+    let asked = || match context_any(m) {
+        Ok(player) => {
+            has_deferred_events()
+                || match questions::count(m, &player) {
+                    Ok(waiting) => waiting > 0,
+                    Err(e) => {
+                        log_once!("time: cannot check pending questions while advancing: {}", e.message);
+                        false
+                    }
+                }
+        }
         Err(e) => {
             if e.status != eu4_harmony_core_world::Status::NoCountry {
                 log_once!("time: cannot check pending questions while advancing: {}", e.message);

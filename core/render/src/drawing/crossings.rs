@@ -198,6 +198,8 @@ struct LockOrder<const N: usize> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LockAction {
     None,
+    #[cfg(feature = "dev")]
+    Learned,
     WarnOverflow,
     TakePresentationFirst,
 }
@@ -242,6 +244,8 @@ impl<const N: usize> LockOrder<N> {
             if !known && count < N {
                 self.locks[count].store(lock, Ordering::Relaxed);
                 self.known.store(count + 1, Ordering::Release);
+                #[cfg(feature = "dev")]
+                return LockAction::Learned;
             } else if !known && !self.overflow_logged.swap(true, Ordering::Relaxed) {
                 return LockAction::WarnOverflow;
             }
@@ -254,14 +258,44 @@ impl<const N: usize> LockOrder<N> {
     }
 }
 
-/// The MSVC CRT `_Lockit(0)` locale/facet critical section (`0x233cdd0`),
-/// entered exclusively via `0x1a5f504` (`0x1a0c750`, `_Lockit` ctor) and left
-/// via `0x1a5f520` (`0x1a0c7c8`, `_Lockit` dtor). All 175 callers in `eu4.exe`
-/// touch only CRT locale/facet internals and heap allocation — none ever enters
-/// EU4 graphics, the renderer table, or any crossing. Because it is a strict
-/// leaf lock that can never nest a presentation-lock acquisition, it is exempt
-/// from `LOCK_ORDER` (docs/game/interface/stream-locks.md).
+/// The static MSVC UCRT `__acrt_lock_table` (`0x233cd30..0x233cf60`, 14
+/// `CRITICAL_SECTION` slots of `0x28` bytes each), initialized in
+/// `__acrt_initialize_locks` (`0x1a5f44c`) and entered/left through
+/// `__acrt_lock` (`0x1a5f494`) / `__acrt_unlock` (`0x1a5f4e8`). All 29 callers
+/// in `eu4.exe` live inside CRT internals (`0x1a472d0..0x1a742a0`: heap,
+/// signal, locale, mbcp, time, lowio, stdio, env, atexit) — none ever reaches
+/// EU4 graphics, the renderer table, or any Harmony crossing while the
+/// simulation thread is running. Notably, slot 4 (`0x233cdd0`) is the
+/// `_Lockit(0)` locale/facet lock and slot 6 (`0x233ce20`) is
+/// `__acrt_time_lock` (taken by `_localtime64` during timestamped log writes).
+/// Because every slot is a strict leaf lock that can never nest a
+/// presentation-lock acquisition, the entire table is exempt from `LOCK_ORDER`
+/// (docs/game/interface/stream-locks.md).
+const UCRT_LOCKS_START: usize = 0x233cd30;
+const UCRT_LOCK_STRIDE: usize = 0x28;
+const UCRT_LOCK_COUNT: usize = 14;
+const UCRT_LOCKS_END: usize = UCRT_LOCKS_START + UCRT_LOCK_STRIDE * UCRT_LOCK_COUNT;
+/// Slot 4 of the UCRT lock table (`0x233cdd0`), also entered directly via
+/// `0x1a5f504` (`0x1a0c750`, `_Lockit(0)` ctor) and left via `0x1a5f520`
+/// (`0x1a0c7c8`, `_Lockit(0)` dtor).
 const STREAM_LOCALE_LOCK: usize = 0x233cdd0;
+/// SDL2's static table of open `SDL_AudioDevice*` slots (`0x2334b10`, 16
+/// entries, indexed by `SDL_LockAudioDevice_REAL` at `0x1741cb0`), and the
+/// `mixer_lock` (`LPCRITICAL_SECTION`) offset (`+0xf0`) locked by
+/// `0x1741490` -> `SDL_LockMutex` (`0x1755a30`) -> `EnterCriticalSection`.
+/// Both main-thread drawing (`0x8183b0` -> `0x6e7a50` -> `0x6e84c0` ->
+/// `0x16a7d00`) and simulation audio playback lock this mutex solely to
+/// mutate audio slot arrays/floats; it never nests a renderer or crossing call
+/// and is therefore a strict leaf lock exempt from `LOCK_ORDER`.
+const SDL_AUDIO_DEVICES: usize = 0x2334b10;
+const SDL_AUDIO_DEVICE_SLOTS: usize = 16;
+const SDL_AUDIO_DEVICE_MIXER_LOCK: usize = 0xf0;
+/// Pointer to the heap-allocated `CRITICAL_SECTION` guarding PhysFS
+/// (`0x19f76f5` -> `0x1a05e60` -> `EnterCriticalSection`). Every PhysFS call
+/// under this lock performs pure archive/file I/O and never reaches EU4
+/// graphics, the renderer table, or any Harmony crossing, so it is a strict
+/// leaf lock exempt from `LOCK_ORDER`.
+use eu4_harmony_core_native::objects::application::globals::PHYSFS_STATE_LOCK as PHYSFS_LOCK;
 /// Pointer to the heap-allocated `CRITICAL_SECTION` guarding the texture
 /// manager (`0x16c40b0`, `0x16c35b0`, `0x16c3f10`, `0x16c4220`;
 /// `docs/game/interface/font-textures.md`). Because the critical section itself
@@ -269,6 +303,41 @@ const STREAM_LOCALE_LOCK: usize = 0x233cdd0;
 /// explicitly preserve and seed `*TEXTURE_MANAGER_LOCK` rather than relying on
 /// image-range retention alone.
 const TEXTURE_MANAGER_LOCK: usize = 0x242b818;
+
+/// Lock-free cache of heap-allocated leaf `CRITICAL_SECTION` addresses exempt
+/// from `LOCK_ORDER` (`*PHYSFS_LOCK` and active SDL audio device `mixer_lock`s),
+/// refreshed on the OS main thread whenever simulation is quiesced.
+const EXEMPT_HEAP_CAPACITY: usize = 4;
+struct ExemptHeapLocks([AtomicUsize; EXEMPT_HEAP_CAPACITY]);
+
+impl ExemptHeapLocks {
+    const fn new() -> Self {
+        Self([const { AtomicUsize::new(0) }; EXEMPT_HEAP_CAPACITY])
+    }
+
+    fn refresh(&self, locks: &[usize]) {
+        for (slot, &addr) in self.0.iter().zip(locks.iter().chain(std::iter::repeat(&0))) {
+            slot.store(addr, Ordering::Release);
+        }
+    }
+
+    fn contains(&self, lock: usize) -> bool {
+        lock != 0 && self.0.iter().any(|slot| slot.load(Ordering::Acquire) == lock)
+    }
+}
+
+static EXEMPT_HEAP_LOCKS: ExemptHeapLocks = ExemptHeapLocks::new();
+
+fn is_ucrt_leaf_lock(lock: usize, base: usize) -> bool {
+    match (base.checked_add(UCRT_LOCKS_START), base.checked_add(UCRT_LOCKS_END)) {
+        (Some(start), Some(end)) => (start..end).contains(&lock),
+        _ => false,
+    }
+}
+
+fn is_exempt_leaf_lock(lock: usize, base: usize, exempt_heap: &ExemptHeapLocks) -> bool {
+    is_ucrt_leaf_lock(lock, base) || exempt_heap.contains(lock)
+}
 
 pub(super) fn points() -> Vec<Point> {
     [
@@ -285,10 +354,25 @@ pub(super) fn points() -> Vec<Point> {
         // mov rbx, [rcx + 0x1a8]; ...; mov rcx, [rbx + 0x70]; test rcx, rcx; je
         Point::keep(0xd3b147, "48 8b 99 a8 01 00 00 45 33 ed 48 85 db 74 35 48 8b 4b 70 48 85 c9 74 0d", "a unit's place's model let go with the unit")
             .uses(&[UNIT_PLACE, PLACE_MODEL]),
+        Point::keep(
+            0x1a5f44c,
+            "40 53 48 83 ec 20 33 db 48 8d 15 d5 d8 8d 00 45 33 c0 48 8d 0c 9b 48 8d 0c ca ba a0 0f 00 00 e8 b0 d7 00 00 85 c0 74 11 ff 05 e6 da 8d 00 ff c3 83 fb 0e 72 d3",
+            "UCRT lock table initializer",
+        )
+        .uses(&[UCRT_LOCKS_START, UCRT_LOCKS_END, UCRT_LOCK_COUNT]),
+        Point::keep(0x1a5f494, "48 63 c1 48 8d 0c 80 48 8d 05 8e d8 8d 00 48 8d 0c c8 48 ff 25 a3 72 10 00", "UCRT lock table EnterCriticalSection")
+            .uses(&[UCRT_LOCKS_START, ENTER_SECTION]),
+        Point::keep(0x1a5f4e8, "48 63 c1 48 8d 0c 80 48 8d 05 3a d8 8d 00 48 8d 0c c8 48 ff 25 57 72 10 00", "UCRT lock table LeaveCriticalSection")
+            .uses(&[UCRT_LOCKS_START]),
         Point::keep(0x1a5f504, "48 83 ec 28 e8 43 db 00 00 48 8d 0d bc d8 8d 00 48 83 c4 28 48 ff 25 31 72 10 00", "lock-zero EnterCriticalSection")
             .uses(&[STREAM_LOCALE_LOCK]),
         Point::keep(0x1a5f520, "48 8d 0d a9 d8 8d 00 48 ff 25 2a 72 10 00", "lock-zero LeaveCriticalSection").uses(&[STREAM_LOCALE_LOCK]),
         Point::keep(0x16c40d6, "48 8b 0d 3b 77 d6 00 ff 15 6d 26 4a 00", "texture manager lock EnterCriticalSection").uses(&[TEXTURE_MANAGER_LOCK]),
+        Point::keep(0x19f76f5, "48 8b 0d 3c 1b 94 00 e8 5f e7 00 00", "PhysFS mutex acquire").uses(&[PHYSFS_LOCK]),
+        Point::keep(0x1741cb0, "ff c9 83 f9 10 73 19 8b c1 48 8d 0d 50 2e bf 00 48 8b 0c c1", "SDL audio device table lookup")
+            .uses(&[SDL_AUDIO_DEVICE_SLOTS, SDL_AUDIO_DEVICES]),
+        Point::keep(0x17414b0, "48 8b 8b f0 00 00 00 48 83 c4 20 5b e9 6f 45 01 00", "SDL audio device mixer_lock acquire")
+            .uses(&[SDL_AUDIO_DEVICE_MIXER_LOCK]),
     ]
     .into_iter()
     .chain(CROSSINGS_AT.iter().map(|&(rva, bytes, what, argc)| Point::observe(rva, bytes, what, argc, Some(crossed), None)))
@@ -307,9 +391,9 @@ pub(super) fn points() -> Vec<Point> {
 
 /// The crossings the day reaches, at their entries (docs/game/interface/frame-lifecycle.md,
 /// "Where the day reaches the interface and the graphics", "The crossings a
-/// late day reaches", "An event's window, met half made"): the RVA, its first
-/// bytes, what it is, the arguments it reads.
-const CROSSINGS_AT: [(usize, &str, &str, u32); 10] = [
+/// late day reaches"): the RVA, its first bytes, what it is, the arguments it
+/// reads.
+const CROSSINGS_AT: [(usize, &str, &str, u32); 9] = [
     (0x8c1430, "4c 89 44 24 18", "a message's popup", 3),
     (0x10a03f0, "48 89 5c 24 18", "a window made", 5),
     (0x1347a50, "48 89 5c 24 10", "the map's markers of a province", 3),
@@ -318,7 +402,6 @@ const CROSSINGS_AT: [(usize, &str, &str, u32); 10] = [
     (0xe428b0, "48 89 5c 24 08", "a country's window to the player", 4),
     (0x123f800, "48 89 5c 24 10", "an item of the message list", 4),
     (0x1240490, "48 8b c4 48 89 58 10", "a row added to the message log", 4),
-    (0x828c00, "48 89 5c 24 08", "an event's window shown to the player", 4),
     (0x78f040, "48 89 5c 24 08", "canal map graphics updated", 1),
 ];
 
@@ -543,11 +626,43 @@ fn persistent_locks(m: &eu4_harmony_core_native::memory::Memory) -> [usize; 1] {
     }
 }
 
-/// Seeds long-lived heap locks known to be taken during concurrent main-thread
-/// presentation so the very first session's initial frames do not have an
-/// AB-BA window before the OS main thread enters them. Must be called on the
-/// OS main thread before the simulation thread runs.
+fn refresh_exempt_heap_locks(m: &eu4_harmony_core_native::memory::Memory) {
+    let mut exempt = [0usize; EXEMPT_HEAP_CAPACITY];
+    let mut len = 0usize;
+    let mut push = |addr: usize| {
+        if addr != 0 && len < EXEMPT_HEAP_CAPACITY && !exempt[..len].contains(&addr) {
+            exempt[len] = addr;
+            len += 1;
+        }
+    };
+    if let Ok(physfs) = m.ptr(m.at(PHYSFS_LOCK)) {
+        push(physfs);
+    }
+    let devices_base = m.at(SDL_AUDIO_DEVICES);
+    for slot in 0..SDL_AUDIO_DEVICE_SLOTS {
+        if let Ok(device) = m.ptr(devices_base + slot * 8) {
+            if device != 0 {
+                if let Ok(mixer_lock) = m.ptr(device + SDL_AUDIO_DEVICE_MIXER_LOCK) {
+                    push(mixer_lock);
+                }
+            }
+        }
+    }
+    EXEMPT_HEAP_LOCKS.refresh(&exempt[..len]);
+    #[cfg(feature = "dev")]
+    {
+        let formatted: Vec<String> = exempt[..len].iter().map(|addr| format!("{addr:#x}")).collect();
+        log!("drawing: exempt heap leaf locks refreshed: [{}]", formatted.join(", "));
+    }
+}
+
+/// Seeds any already-initialized persistent graphics locks and leaf-lock
+/// exemptions before the simulation thread starts. Because `drawing::set`
+/// runs during early startup (before `CGraphics`, the second `PHYSFS_init`,
+/// and SDL audio open), [`reset_lock_order`] on `IDLER_SWITCH` performs the
+/// authoritative pre-session refresh before any in-game frame runs.
 pub(super) fn seed_persistent_locks(m: &eu4_harmony_core_native::memory::Memory) {
+    refresh_exempt_heap_locks(m);
     for lock in persistent_locks(m) {
         if lock != 0 {
             let _ = LOCK_ORDER.observe(lock, true, false);
@@ -556,10 +671,13 @@ pub(super) fn seed_persistent_locks(m: &eu4_harmony_core_native::memory::Memory)
 }
 
 /// Drops transient heap locks from [`LOCK_ORDER`] once the simulation thread
-/// has been quiesced for an idler switch, while keeping static locks inside the
-/// game image and long-lived heap locks (like `*TEXTURE_MANAGER_LOCK`) so the
-/// next session's first frames do not reopen an AB-BA window.
+/// has been quiesced for an idler switch, refreshes heap leaf-lock exemptions,
+/// and keeps static locks inside the game image and long-lived graphics heap
+/// locks (like `*TEXTURE_MANAGER_LOCK`) so the next session's first frames do
+/// not reopen an AB-BA window.
 pub(super) fn reset_lock_order(m: &eu4_harmony_core_native::memory::Memory) {
+    refresh_exempt_heap_locks(m);
+    UNEXPECTED_LOCK_HITS.lock().unwrap_or_else(|e| e.into_inner()).clear();
     let persistent = persistent_locks(m);
     let image_size = m.u32(m.base + 0x3c).ok().and_then(|pe| m.u32(m.base.checked_add(pe as usize)?.checked_add(0x50)?).ok()).map_or(0, |size| size as usize);
     if let Some(end) = m.base.checked_add(image_size).filter(|&end| end > m.base) {
@@ -588,8 +706,53 @@ unsafe extern "system" fn srw_taken(lock: usize) {
     unsafe { acquire(lock) }
 }
 
+/// Distinct non-persistent lock addresses already logged on first `LOCK_ORDER`
+/// hit so triage logs identify unexpected locks without spamming.
+static UNEXPECTED_LOCK_HITS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+const MAX_UNEXPECTED_LOCK_LOGS: usize = 16;
+
+/// Formats a lock address and its `eu4.exe` call stack for `LOCK_ORDER`
+/// diagnostics. Kept `#[inline(never)]` with `FramesToSkip = 1` so release
+/// inlining of `lock_taken` never drops the `eu4.exe` caller frame.
+#[inline(never)]
+fn describe_lock_and_stack(m: &eu4_harmony_core_native::memory::Memory, lock: usize) -> (String, String) {
+    let mut frames = [std::ptr::null_mut(); 20];
+    let n = unsafe { windows_sys::Win32::System::Diagnostics::Debug::RtlCaptureStackBackTrace(1, 20, frames.as_mut_ptr(), std::ptr::null_mut()) } as usize;
+    let base = m.base;
+    let end = base.saturating_add(0x400_0000);
+    let game_frames: Vec<String> =
+        frames[..n].iter().map(|&f| f as usize).filter(|&f| f >= base && f < end).take(12).map(|f| format!("{:#x}", f - base)).collect();
+    let stack = if !game_frames.is_empty() {
+        game_frames.join(" < ")
+    } else {
+        frames[..n].iter().map(|&f| format!("!{:#x}", f as usize)).collect::<Vec<_>>().join(" < ")
+    };
+    let lock_desc = if lock >= base && lock < end { format!("rva {:#x}", lock - base) } else { format!("heap {lock:#x}") };
+    (lock_desc, stack)
+}
+
+#[inline(never)]
+fn log_unexpected_lock_order(m: &eu4_harmony_core_native::memory::Memory, lock: usize, by: usize) {
+    if persistent_locks(m).contains(&lock) {
+        return;
+    }
+    {
+        let mut seen = UNEXPECTED_LOCK_HITS.lock().unwrap_or_else(|e| e.into_inner());
+        if seen.len() >= MAX_UNEXPECTED_LOCK_LOGS || seen.contains(&lock) {
+            return;
+        }
+        seen.push(lock);
+    }
+    let (lock_desc, stack) = describe_lock_and_stack(m, lock);
+    log!("drawing: lock-order hit on {lock_desc} via {by:#x}: {stack}");
+}
+
 fn lock_taken(lock: usize, by: usize) {
-    if !drawing_on() || lock == eu4_harmony_core_native::hooked_memory().at(STREAM_LOCALE_LOCK) {
+    if !drawing_on() {
+        return;
+    }
+    let m = eu4_harmony_core_native::hooked_memory();
+    if is_exempt_leaf_lock(lock, m.base, &EXEMPT_HEAP_LOCKS) {
         return;
     }
     let on_drawing = super::is_learning_presentation_locks();
@@ -598,12 +761,20 @@ fn lock_taken(lock: usize, by: usize) {
         return;
     }
     match LOCK_ORDER.observe(lock, on_drawing, on_sim_unheld) {
+        #[cfg(feature = "dev")]
+        LockAction::Learned => {
+            let (lock_desc, stack) = describe_lock_and_stack(&m, lock);
+            log!("drawing: LOCK_ORDER learned {lock_desc} via {by:#x}: {stack}");
+        }
         LockAction::WarnOverflow => {
             log!("drawing: concurrent drawing took more than {LOCK_ORDER_CAPACITY} of the game's locks; the rest are not kept in order");
         }
         LockAction::TakePresentationFirst => match GATE.sim_cross_presentation() {
-            SimCrossing::Acquired => TRACKER.record_lock_order(eu4_harmony_core_native::hooked_memory().at(by), true),
-            SimCrossing::AlreadyHeld => TRACKER.record_lock_order(eu4_harmony_core_native::hooked_memory().at(by), false),
+            SimCrossing::Acquired => {
+                TRACKER.record_lock_order(m.at(by), true);
+                log_unexpected_lock_order(&m, lock, by);
+            }
+            SimCrossing::AlreadyHeld => TRACKER.record_lock_order(m.at(by), false),
             SimCrossing::NotInJob => {}
         },
         LockAction::None => {}
@@ -736,9 +907,13 @@ mod tests {
     #[test]
     fn lock_order_learns_drawing_locks_warns_once_on_overflow_and_orders_unheld_main_thread() {
         let order: LockOrder<2> = LockOrder::new();
+        #[cfg(feature = "dev")]
+        let learned = LockAction::Learned;
+        #[cfg(not(feature = "dev"))]
+        let learned = LockAction::None;
         assert_eq!(order.observe(0xaa, false, true), LockAction::None);
-        assert_eq!(order.observe(0xaa, true, false), LockAction::None);
-        assert_eq!(order.observe(0xbb, true, false), LockAction::None);
+        assert_eq!(order.observe(0xaa, true, false), learned);
+        assert_eq!(order.observe(0xbb, true, false), learned);
         assert_eq!(order.observe(0xcc, true, false), LockAction::WarnOverflow);
         assert_eq!(order.observe(0xdd, true, false), LockAction::None, "overflow warns only once");
         assert_eq!(order.observe(0xaa, false, true), LockAction::TakePresentationFirst);
@@ -862,5 +1037,36 @@ mod tests {
         let seen = tracker.take_seen_for_dev(base);
         LOG_RENDERER_FALLBACKS.store(prev, Ordering::Release);
         assert_eq!(seen, "0x200 2x 0 ms (2 masked), 0x900 1x 20 ms");
+    }
+
+    #[test]
+    fn exempt_leaf_locks_cover_ucrt_table_and_cached_heap_locks() {
+        let base = 0x0001_4000_0000_usize;
+        assert_eq!(UCRT_LOCKS_START + 4 * UCRT_LOCK_STRIDE, STREAM_LOCALE_LOCK);
+        assert_eq!(UCRT_LOCKS_START + 6 * UCRT_LOCK_STRIDE, 0x233ce20);
+        assert_eq!(UCRT_LOCKS_END, 0x233cf60);
+
+        let heap = ExemptHeapLocks::new();
+        assert!(!heap.contains(0));
+        assert!(!is_exempt_leaf_lock(0x2000_1234, base, &heap));
+
+        heap.refresh(&[0x2000_1234, 0x2000_5678]);
+        assert!(is_exempt_leaf_lock(0x2000_1234, base, &heap));
+        assert!(is_exempt_leaf_lock(0x2000_5678, base, &heap));
+        assert!(!is_exempt_leaf_lock(0x2000_9999, base, &heap));
+
+        // Refreshing clears stale addresses from previous sessions.
+        heap.refresh(&[0x2000_aaaa]);
+        assert!(!is_exempt_leaf_lock(0x2000_1234, base, &heap));
+        assert!(is_exempt_leaf_lock(0x2000_aaaa, base, &heap));
+
+        assert!(!is_ucrt_leaf_lock(base + UCRT_LOCKS_START - 1, base));
+        for slot in 0..UCRT_LOCK_COUNT {
+            let lock = base + UCRT_LOCKS_START + slot * UCRT_LOCK_STRIDE;
+            assert!(is_exempt_leaf_lock(lock, base, &heap), "slot {slot} ({lock:#x}) must be exempt");
+        }
+        assert!(is_ucrt_leaf_lock(base + UCRT_LOCKS_END - 1, base));
+        assert!(!is_ucrt_leaf_lock(base + UCRT_LOCKS_END, base));
+        assert!(!is_ucrt_leaf_lock(usize::MAX, usize::MAX - 0x100));
     }
 }

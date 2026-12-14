@@ -513,6 +513,18 @@ fn declared_guarded_rvas() -> BTreeSet<u32> {
             }
         }
     }
+    // `SHOW_EVENT` (`0x828c00`) is shared in `objects::campaign::functions` and deferred in `deferred.rs`.
+    if deferred_src.contains("SHOW_EVENT") {
+        let campaign_src = include_str!("../../../core/native/src/objects/campaign.rs");
+        if let Some(start) = campaign_src.find("pub const SHOW_EVENT: usize = 0x") {
+            let rest = &campaign_src[start + "pub const SHOW_EVENT: usize = 0x".len()..];
+            if let Some(hex) = rest.split(';').next() {
+                if let Ok(rva) = u32::from_str_radix(hex.trim(), 16) {
+                    rvas.insert(rva);
+                }
+            }
+        }
+    }
 
     // `core/repairs/src/cursor.rs` redirects `CMouse::SetCursor` (`0x162e410`)
     // and suppresses all simulation-thread calls; its caller `0x4708d0`
@@ -553,7 +565,6 @@ mod tests {
         let rvas = declared_guarded_rvas();
         // High-level CROSSINGS_AT entries (including the canal graphics fix)
         assert!(rvas.contains(&0x78f040), "missing canal crossing 0x78f040");
-        assert!(rvas.contains(&0x828c00), "missing event window crossing 0x828c00");
         assert!(rvas.contains(&0x1448880), "missing PLACE_RESET");
         assert!(rvas.contains(&0xd3b130), "missing UNIT_DESTROYED");
         // Deferred hook entries
@@ -562,6 +573,7 @@ mod tests {
         assert!(rvas.contains(&0x10af990), "missing OWNER_TOLD");
         assert!(rvas.contains(&0x821ff0), "missing MAP_MODE_SET (map_rva::REFRESH)");
         assert!(rvas.contains(&0x8c07b0), "missing MESSAGE_DISPATCH");
+        assert!(rvas.contains(&0x828c00), "missing SHOW_EVENT");
         // Cursor repair suppression of simulation-thread busy-cursor updates
         assert!(rvas.contains(&0x162e410), "missing MOUSE_SET_CURSOR");
         assert!(rvas.contains(&0x4708d0), "missing cursor manager set busy 0x4708d0");

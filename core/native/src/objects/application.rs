@@ -7,6 +7,8 @@
 pub mod globals {
     /// `CEU4Settings` global pointer.
     pub const SETTINGS: usize = 0x242bde8;
+    /// Pointer to PhysFS's heap-allocated global `CRITICAL_SECTION` (`stateLock`).
+    pub const PHYSFS_STATE_LOCK: usize = 0x2339238;
 }
 
 /// Shared engine functions, by RVA.
