@@ -56,8 +56,9 @@ use eu4_harmony_core_native::hooks::Call;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::text::{self as objects, font::OWN_GLYPHS, textures};
 use eu4_harmony_core_native::points::Point;
+use std::collections::HashMap;
 use std::ffi::c_void;
-use std::sync::LazyLock;
+use std::sync::{LazyLock, RwLock};
 use windows::core::Interface;
 use windows::Win32::Foundation::{POINT, RECT};
 use windows::Win32::Graphics::Direct3D9::*;
@@ -138,6 +139,24 @@ static SYSTEM: LazyLock<Option<SystemFonts>> = LazyLock::new(|| match SystemFont
     }
 });
 static PAGES: LazyLock<Shared<PageTexture, Look>> = LazyLock::new(Default::default);
+
+/// Read-mostly snapshot of filled `font -> page_wrapper` membership and the
+/// live `IDirect3DDevice9` backing all system font pages. Always updated while
+/// holding `PAGES.lock()` (strict lock order: `PAGES` -> `FILLED_STATE`).
+/// Holding the read guard across `with_device` / `with_device_of` keeps the
+/// COM reference pinned without locking `PAGES` or bumping COM refcounts on
+/// the per-frame text hot path.
+#[derive(Default)]
+struct FilledState {
+    device: Option<IDirect3DDevice9>,
+    fonts: HashMap<usize, usize>,
+}
+
+// `IDirect3DDevice9` is verified `D3DCREATE_MULTITHREADED` in `device()`.
+unsafe impl Send for FilledState {}
+unsafe impl Sync for FilledState {}
+
+static FILLED_STATE: LazyLock<RwLock<FilledState>> = LazyLock::new(Default::default);
 
 /// The largest page: glyphs' places are read as signed 16-bit numbers.
 const LARGEST: u32 = 16384;
@@ -362,9 +381,22 @@ pub fn glyph(font: usize, scalar: u32) -> *const Glyph {
     }
 }
 
-/// The device a filled font's page lives on; None for a font not filled.
-pub fn device_of(font: usize) -> Option<IDirect3DDevice9> {
-    PAGES.lock().texture_of(font).map(|texture| texture.device.clone())
+/// Borrows the live Direct3D 9 device backing filled font pages without locking
+/// `PAGES` or bumping COM reference counts. Returns `None` when `font` is not
+/// filled or no device is active.
+pub fn with_device_of<R>(font: usize, f: impl FnOnce(&IDirect3DDevice9) -> R) -> Option<R> {
+    let state = FILLED_STATE.read().unwrap_or_else(|e| e.into_inner());
+    if !state.fonts.contains_key(&font) {
+        return None;
+    }
+    Some(f(state.device.as_ref()?))
+}
+
+/// Borrows the cached Direct3D 9 device backing system font pages without
+/// calling `IDirect3DTexture9::GetDevice` (`AddRef`/`Release`).
+pub fn with_device<R>(f: impl FnOnce(&IDirect3DDevice9) -> R) -> Option<R> {
+    let state = FILLED_STATE.read().unwrap_or_else(|e| e.into_inner());
+    Some(f(state.device.as_ref()?))
 }
 
 /// The em size and baseline that fit `face` to a line of `line` pixels,
@@ -888,16 +920,25 @@ fn loaded(font: usize) -> bool {
         let framework_font = framework_fonts::named(&name);
         let name = String::from_utf8_lossy(&name);
         let mut host = FillHost { m: &m, font, manager, entry, wrapper, name: &name, kind, wanted: chosen_face(kind), shown_color: 0 };
-        match PAGES.lock().load_font(font, wrapper, &mut host)? {
-            LoadOutcome::KeptOriginal => {
-                log!("fill: font {name:?} ({kind:?}) keeps the game's original bitmap font");
-                return Ok(false);
+        {
+            let mut pages = PAGES.lock();
+            match pages.load_font(font, wrapper, &mut host)? {
+                LoadOutcome::KeptOriginal => {
+                    log!("fill: font {name:?} ({kind:?}) keeps the game's original bitmap font");
+                    return Ok(false);
+                }
+                LoadOutcome::FollowedOriginal => {
+                    log!("fill: font {name:?} ({kind:?}) keeps the game's original page shared with an earlier font");
+                    return Ok(false);
+                }
+                LoadOutcome::LoadedSystem => {
+                    let mut state = FILLED_STATE.write().unwrap_or_else(|e| e.into_inner());
+                    if state.device.is_none() {
+                        state.device = pages.texture_of(font).map(|t| t.device.clone());
+                    }
+                    state.fonts.insert(font, wrapper);
+                }
             }
-            LoadOutcome::FollowedOriginal => {
-                log!("fill: font {name:?} ({kind:?}) keeps the game's original page shared with an earlier font");
-                return Ok(false);
-            }
-            LoadOutcome::LoadedSystem => {}
         }
         if kind == Kind::Map && name.as_bytes() == map_field::MAP_FONT {
             let map_scale = settings::current().font_scale(settings::Role::Map);
@@ -1023,20 +1064,37 @@ pub fn drain_pending_own_pages() {
 }
 
 fn destroy_before(call: &mut Call) {
-    PAGES.lock().destroyed(call.arg(0));
+    let wrapper = call.arg(0);
+    super::pixels::texture_destroyed(wrapper);
+    let mut pages = PAGES.lock();
+    if pages.destroyed(wrapper) {
+        let mut state = FILLED_STATE.write().unwrap_or_else(|e| e.into_inner());
+        state.fonts.retain(|_, w| *w != wrapper);
+        if pages.is_empty() {
+            state.device = None;
+        }
+    }
 }
 
 /// Drops any font pages and Direct3D 9 COM references still held at shutdown,
 /// before the game releases its Direct3D 9 device. Returns how many leftover
 /// pages were cleared.
 pub fn release_d3d9() -> usize {
+    let cleared = PAGES.clear_with(|| {
+        let mut state = FILLED_STATE.write().unwrap_or_else(|e| e.into_inner());
+        state.fonts.clear();
+        state.device = None;
+    });
+    super::pixels::clear_caches();
     FIELD_SCRATCH.lock().unwrap_or_else(|e| e.into_inner()).release();
-    PAGES.clear()
+    cleared
 }
 
 /// The font is being destroyed.
 fn forget(font: usize) {
-    PAGES.lock().forget(font);
+    let mut pages = PAGES.lock();
+    pages.forget(font);
+    FILLED_STATE.write().unwrap_or_else(|e| e.into_inner()).fonts.remove(&font);
 }
 
 fn font_load_after(call: &mut Call) {

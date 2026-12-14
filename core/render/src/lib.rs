@@ -60,7 +60,13 @@ mod tests {
     #[test]
     fn wire_populates_every_render_hook_slot() {
         wire(RenderHooks {
-            frame: FrameHooks { grow_font_pages: || {}, main_frame_done: || {}, overlay_before_present: |_, _| {}, discard_late: || {}, before_reset: || {} },
+            frame: FrameHooks {
+                grow_font_pages: || {},
+                main_frame_done: || {},
+                overlay_before_present: |_, _, _| {},
+                discard_late: || {},
+                before_reset: || {},
+            },
             drawing: DrawingHooks {
                 poll_save_data: || {},
                 prepare_scene: |_| Ok(()),

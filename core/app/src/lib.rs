@@ -223,14 +223,14 @@ fn wire_all() {
     debug_assert!(render::is_wired(), "render hooks must be wired during bootstrap");
 }
 
-unsafe fn before_any_present(renderer: usize, device: Option<*mut std::ffi::c_void>) {
+unsafe fn before_any_present(renderer: usize, device: Option<*mut std::ffi::c_void>, frame: Option<render::input::FrameSize>) {
     base::guarded("framework UI frame", || {
         if let Some(device) = device {
             // The framework UI is as large as the game's own, whatever its scale.
             let mem = native::memory();
             let scale = mem.and_then(native::objects::gui_scale).map_or(1.0, |(across, _)| across.clamp(0.5, 4.0));
             let in_game_menu = mem.is_some_and(session::sessions::in_game_menu_open);
-            unsafe { framework_ui::frame(device, scale, in_game_menu) }
+            unsafe { framework_ui::frame(device, scale, in_game_menu, frame) }
         }
     });
     base::guarded("native tooltip over framework UI", || interface::tooltips::draw_late(renderer));

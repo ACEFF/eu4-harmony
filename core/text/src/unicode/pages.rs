@@ -539,11 +539,19 @@ impl<T: Texture, L> Pages<T, L> {
 
     /// The game's page at `wrapper` is destroyed, and with it the fonts'
     /// hold on it (and any original-page reservation on the same address).
-    pub fn destroyed(&mut self, wrapper: usize) {
-        if self.pages.remove(&wrapper).is_some() {
+    /// Returns whether `wrapper` was a filled system page.
+    pub fn destroyed(&mut self, wrapper: usize) -> bool {
+        let removed = self.pages.remove(&wrapper).is_some();
+        if removed {
             self.owners.retain(|_, (w, _)| *w != wrapper);
         }
         self.original_pages.remove(&wrapper);
+        removed
+    }
+
+    /// Whether no filled system pages remain.
+    pub fn is_empty(&self) -> bool {
+        self.pages.is_empty()
     }
 
     /// Drops every remaining font page and owner entry, returning how many
@@ -826,9 +834,10 @@ impl<T, L> Default for Shared<T, L> {
 }
 
 impl<T: Texture, L> Shared<T, L> {
-    pub fn clear(&self) -> usize {
+    pub fn clear_with(&self, f: impl FnOnce()) -> usize {
         let mut pages = self.pages.lock().unwrap_or_else(|e| e.into_inner());
         let count = pages.clear();
+        f();
         self.due.store(0, Ordering::Release);
         count
     }
