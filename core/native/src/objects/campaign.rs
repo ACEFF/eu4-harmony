@@ -125,6 +125,10 @@ pub mod functions {
     pub const IS_PRIMITIVE: usize = 0x40d2b0;
     /// `(country + MODIFIERS, out, flag) -> *mut i64`: sums a country's army strength (`0x93c790`).
     pub const COUNTRY_ARMY_STRENGTH: usize = 0x93c790;
+    /// `(manager, event, scope)`: fires an event in a scope (`eventmanager.cpp`
+    /// "TriggerEvent"; docs/game/diplomacy/questions-and-offers.md).
+    pub const TRIGGER_EVENT: crate::points::GameFunction<3> = crate::points::GameFunction::at(0x6f4f40);
+    pub const TRIGGER_EVENT_BYTES: &str = "48 89 5c 24 18 48 89 4c 24 08 55 56 57 41 54 41 55 41 56 41 57 48 83 ec 30 4d 8b f8 48 8b f2";
 }
 
 /// A country tag, a u64: three letters, then at these bit positions the
@@ -1305,6 +1309,8 @@ pub mod pending_event {
 
 /// One of the game's events, as its files define it.
 pub mod event {
+    /// Its numeric id (`u32`), used in event logs and trigger counters.
+    pub const NUMBER: usize = 0x14;
     /// Its id in the game's files (`flavor_fra.1`), a `std::string`.
     pub const NAME: usize = 0x20;
     /// Its trigger, a content trigger (`game::conditions`), which firing it
