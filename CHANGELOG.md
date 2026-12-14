@@ -2,6 +2,14 @@
 
 What changed in each version of Harmony that players and mod authors notice. Merging a version PR automatically publishes its section as the GitHub Release notes; a local Steam Workshop upload uses the same section as its change note (`cargo xtask workshop-upload`).
 
+## 1.3.12
+
+**Harmony fixes**
+
+- **Ironman saves missing from the in-game load list**: Fixed an issue where opening the Load Game window during an ironman game hid ironman saves and their backup files from the save list.
+
+The core updates through Steam Workshop automatically on launch (and `version.dll` self-updates automatically when newer). Manual framework downloads include the updated core, proxy and bundled fonts in the same layout as 1.3.11.
+
 ## 1.3.11
 
 **Harmony fixes**
