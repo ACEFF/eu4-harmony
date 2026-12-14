@@ -1335,12 +1335,13 @@ mod tests {
         for (page, widgets) in Page::ALL.into_iter().zip(&pages) {
             let content: Vec<&Widget> = widgets.iter().filter(|w| !matches!(w, Widget::PageHeader(_) | Widget::Divider)).collect();
             if page == Page::Display {
-                assert_eq!(content.len(), 5);
+                assert_eq!(content.len(), 6);
                 assert!(matches!(content[0], Widget::Labeled { control, .. } if matches!(control.as_ref(), Widget::Choice { id: "frame_rate_limit", .. })));
-                assert!(matches!(content[1], Widget::Labeled { control, .. } if matches!(control.as_ref(), Widget::Slider { id: "zoom_smoothing", .. })));
-                assert!(matches!(content[2], Widget::Labeled { control, .. } if matches!(control.as_ref(), Widget::Slider { id: "zoom_step", .. })));
-                assert!(matches!(content[3], Widget::Labeled { control, .. } if matches!(control.as_ref(), Widget::Choice { id: "zoom_in_center", .. })));
-                assert!(matches!(content[4], Widget::Labeled { control, .. } if matches!(control.as_ref(), Widget::Choice { id: "zoom_out_center", .. })));
+                assert!(matches!(content[1], Widget::Toggle { id: "vsync", .. }));
+                assert!(matches!(content[2], Widget::Labeled { control, .. } if matches!(control.as_ref(), Widget::Slider { id: "zoom_smoothing", .. })));
+                assert!(matches!(content[3], Widget::Labeled { control, .. } if matches!(control.as_ref(), Widget::Slider { id: "zoom_step", .. })));
+                assert!(matches!(content[4], Widget::Labeled { control, .. } if matches!(control.as_ref(), Widget::Choice { id: "zoom_in_center", .. })));
+                assert!(matches!(content[5], Widget::Labeled { control, .. } if matches!(control.as_ref(), Widget::Choice { id: "zoom_out_center", .. })));
             } else if page == Page::GameSpeed {
                 assert_eq!(content.len(), 5);
                 for (i, widget) in content.iter().enumerate() {
@@ -1482,6 +1483,7 @@ mod tests {
         let short_words = |key: &str| match key {
             "EU4HARMONY_SETTINGS_PAGE_DISPLAY" => "Display".to_string(),
             "EU4HARMONY_SETTINGS_FRAME_RATE_LIMIT" => "Frame rate limit".to_string(),
+            "EU4HARMONY_SETTINGS_VSYNC" => "Vertical sync".to_string(),
             "EU4HARMONY_SETTINGS_ZOOM_SMOOTHING" => "Map zoom smoothing".to_string(),
             "EU4HARMONY_SETTINGS_ZOOM_STEP" => "Map zoom step".to_string(),
             "EU4HARMONY_SETTINGS_ZOOM_IN_CENTER" => "Map zoom-in center".to_string(),
@@ -1537,6 +1539,18 @@ mod tests {
 
         assert_eq!(window.mouse_down(&Mono, hx, hy), Some(Action::Chose("frame_rate_limit", 6)));
         assert_eq!(chosen_settings(window, &current, &page, 180, false).frame_rate_limit, FrameRateLimit::Display);
+
+        // VSync is a NextStart toggle on the Display page: toggling it in the
+        // main menu shows the restart notice.
+        let (vx, vy) = text_pos(window, "Vertical sync");
+        assert_eq!(window.mouse_down(&Mono, vx, vy), Some(Action::Switched("vsync", false)));
+        window.footer_mut()[RESTART_LINE] = footer_notice(window, &current, &current, &page, 180, false, &short_words);
+        assert_eq!(restart_shown(window), "EU4HARMONY_SETTINGS_RESTART");
+        assert!(!chosen_settings(window, &current, &page, 180, false).vsync);
+        assert_eq!(window.mouse_down(&Mono, vx, vy), Some(Action::Switched("vsync", true)));
+        window.footer_mut()[RESTART_LINE] = footer_notice(window, &current, &current, &page, 180, false, &short_words);
+        assert_eq!(restart_shown(window), "");
+        assert!(chosen_settings(window, &current, &page, 180, false).vsync);
 
         let slider_tracks: Vec<Rect> = window
             .draw(&Mono)
@@ -2017,6 +2031,35 @@ mod tests {
         shell.tick(&FixedMeasure);
         assert!(!shell.modal());
         assert_eq!(shell.host.saved.len(), 1);
+    }
+
+    #[test]
+    fn shell_in_game_display_page_locks_vsync_and_preserves_it_on_page_reset() {
+        let initial = Settings { language: Some(Language::English), vsync: false, frame_rate_limit: FrameRateLimit::Hz(60), ..Settings::default() };
+        let host = FakeHost { current: initial.clone(), next: initial, ..Default::default() };
+        let mut shell = Shell::new(host);
+        shell.sync_frame(1, None, true, (1280.0, 720.0), 1.0);
+        shell.open_settings_at(&FixedMeasure, Some(Page::Display));
+
+        let window = settings_window_of(&shell);
+        assert_eq!(window.is_on("vsync"), Some(false));
+        assert_eq!(window.is_enabled("vsync"), Some(false));
+        assert_eq!(window.is_enabled("frame_rate_limit"), Some(true));
+
+        // Clicking disabled VSync does nothing.
+        let (vx, vy) = text_pos(settings_window_of(&shell), "EU4HARMONY_SETTINGS_VSYNC");
+        assert!(shell.event(&FixedMeasure, input::Event::Down(vx, vy)));
+        assert_eq!(settings_window_of(&shell).is_on("vsync"), Some(false));
+
+        // Resetting Display page in-game resets frame_rate_limit to Display
+        // while keeping the disabled vsync toggle off both visually and in draft.
+        let (rx, ry) = text_pos(settings_window_of(&shell), "EU4HARMONY_SETTINGS_RESET_PAGE");
+        assert!(shell.event(&FixedMeasure, input::Event::Down(rx, ry)));
+        assert_eq!(settings_window_of(&shell).is_on("vsync"), Some(false));
+        assert_eq!(settings_window_of(&shell).is_enabled("vsync"), Some(false));
+        let chosen = shell.modals.settings().unwrap().chosen();
+        assert!(!chosen.vsync);
+        assert_eq!(chosen.frame_rate_limit, FrameRateLimit::Display);
     }
 
     #[test]

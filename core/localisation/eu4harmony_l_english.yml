@@ -57,6 +57,7 @@ l_english:
  EU4HARMONY_SETTINGS_GAME_SPEED_UNLIMITED:0 "Unlimited"
  EU4HARMONY_SETTINGS_FRAME_RATE_LIMIT:0 "Frame rate limit"
  EU4HARMONY_SETTINGS_FRAME_RATE_UNLIMITED_TOOLTIP:0 "No frame rate limit (not recommended: without VSync, uses more CPU and may slow down speed 5)"
+ EU4HARMONY_SETTINGS_VSYNC:0 "Vertical sync"
  EU4HARMONY_SETTINGS_ZOOM_SMOOTHING:0 "Map zoom smoothing"
  EU4HARMONY_SETTINGS_ZOOM_STEP:0 "Map zoom step"
  EU4HARMONY_SETTINGS_ZOOM_IN_CENTER:0 "Map zoom-in center"

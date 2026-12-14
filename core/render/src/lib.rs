@@ -14,6 +14,7 @@ pub mod hidden;
 pub mod input;
 pub mod present;
 pub mod screenshot;
+pub mod vsync;
 pub mod window_input;
 
 pub use drawing::DrawingHooks;
@@ -46,6 +47,7 @@ use eu4_harmony_core_native::points::Point;
 
 pub fn points() -> Vec<Point> {
     let mut all = present::points();
+    all.extend(vsync::points());
     all.extend(input::points());
     all.extend(hidden::points());
     all
