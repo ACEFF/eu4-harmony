@@ -125,6 +125,13 @@ pub mod functions {
     pub const IS_PRIMITIVE: usize = 0x40d2b0;
     /// `(country + MODIFIERS, out, flag) -> *mut i64`: sums a country's army strength (`0x93c790`).
     pub const COUNTRY_ARMY_STRENGTH: usize = 0x93c790;
+    /// Frees what a `CEventScope` owns, without freeing the scope itself (`0x947f0`).
+    pub const SCOPE_DESTROY: crate::points::GameFunction<1> = crate::points::GameFunction::at(0x947f0);
+    /// Deep-copies a `CEventScope` into `dst`: `(dst, src) -> dst` (`0xcf6a0`).
+    pub const SCOPE_COPY: crate::points::GameFunction<2> = crate::points::GameFunction::at(0xcf6a0);
+    /// `CInGameIdler::ShowEvent(idler, event, scope, pending_id)` (`0x828c00`,
+    /// `MAP_MANAGER` vtable slot `+0x108`).
+    pub const SHOW_EVENT: usize = 0x828c00;
 }
 
 /// A country tag, a u64: three letters, then at these bit positions the
@@ -1890,5 +1897,7 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x9fa1ffusize, "44 8b 58 10 49 8b ca 45 89 1a", "history entry date offset").uses(&[province::HISTORY_ENTRY_DATE]),
         Point::keep(0x93d77fusize, "48 83 c3 08 48 39 18 0f 84 3f 02 00 00 83 3b 01", "country modifiers calculating state check")
             .uses(&[modifiers::STATE]),
+        Point::keep(SCOPE_DESTROY, "48 89 5c 24 08 57 48 83 ec 20 48 8b 99 c0 00 00 00 48 8b f9 48 85 db", "scope destructor"),
+        Point::keep(SCOPE_COPY, "48 89 5c 24 18 48 89 4c 24 08 55 56 57 41 54 41 55 41 56 41 57 48 83 ec 20 48 8b ea 48 8b f1 c7 41 08 65 01", "scope copy"),
     ]
 }

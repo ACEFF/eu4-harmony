@@ -188,7 +188,7 @@ fn wire_all() {
         on_end: |call| {
             session::transition::day_ran();
             if !call.faulted() {
-                capabilities::game::time::day_passed(&call.memory(), render::drawing::cross_presentation_for_sim);
+                capabilities::game::time::day_passed(&call.memory(), render::drawing::cross_presentation_for_sim, render::drawing::has_deferred_events);
             }
             render::drawing::day_ends();
         },

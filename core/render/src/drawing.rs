@@ -617,6 +617,12 @@ pub fn cross_presentation_for_sim() {
     }
 }
 
+/// Whether at least one simulation-deferred event (`0x828c00`) is waiting to
+/// open a `CEventWindow` on the OS main thread at frame preparation.
+pub fn has_deferred_events() -> bool {
+    deferred::has_deferred_events()
+}
+
 fn recording_icons() -> bool {
     TURN.with(FrameTurnCoordinator::recording_icons)
 }
