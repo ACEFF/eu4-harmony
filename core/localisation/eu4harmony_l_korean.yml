@@ -24,8 +24,6 @@ l_korean:
  EU4HARMONY_FONT_MISSING:0 "Harmony 설정에서 선택한 글꼴 "$FONT$"이(가) 설치되어 있지 않아 대신 $DEFAULT$을(를) 사용합니다. 설정에서 다른 글꼴을 선택하세요."
  EU4HARMONY_IRONMAN_SAVE_FAILED:0 "철인 저장 파일을 저장하지 못해 게임을 떠나지 않았습니다. 저장 폴더, 디스크 여유 공간 또는 클라우드 연결을 확인한 뒤 다시 시도하세요."
  EU4HARMONY_CONFIRM_LOAD_IRONMAN:0 "저장 파일 $NAME$을(를) 불러올까요? 현재 철인 게임이 먼저 저장됩니다."
- EU4HARMONY_STILL_RETURN:0 "메인 메뉴로 돌아가는 중…"
- EU4HARMONY_STILL_LOAD:0 "저장 파일을 불러오는 중…"
  EU4HARMONY_SETTINGS_BUTTON:0 "설정"
  EU4HARMONY_SETTINGS_TITLE:0 "Harmony 설정"
  EU4HARMONY_SETTINGS_LANGUAGE:0 "언어"

@@ -49,10 +49,6 @@ pub fn set_hooks(hooks: FrameworkUiHooks) {
     let _ = HOOKS.set(hooks);
 }
 
-fn words(key: &str) -> String {
-    loc::framework(lang::ui(), key, &[])
-}
-
 fn words_with(key: &str, args: &[(&str, &str)]) -> String {
     loc::framework(lang::ui(), key, args)
 }
@@ -1061,18 +1057,6 @@ impl<H: UiHost> Shell<H> {
         None
     }
 
-    /// The still notice: `text` in a box in the middle of the screen, which
-    /// is dimmed.
-    fn still_commands(&self, measure: &dyn Measure, text: String) -> Vec<Command> {
-        let (w, h) = (measure.width(&text, widgets::TEXT_SIZE) + 48.0, widgets::TEXT_SIZE + 32.0);
-        let r = Rect { x: ((self.screen.0 - w) / 2.0).round(), y: ((self.screen.1 - h) / 2.0).round(), w, h };
-        vec![
-            Command::Fill { rect: Rect { x: 0.0, y: 0.0, w: self.screen.0, h: self.screen.1 }, color: 0x80000000 },
-            Command::RoundFill { rect: r, color: widgets::BACKGROUND, radius: 6.0 },
-            Command::RoundStroke { rect: r, color: widgets::BORDER_WINDOW, radius: 6.0, thickness: 1.0 },
-            Command::text(r.x + 24.0, r.y + ((r.h - widgets::TEXT_SIZE) / 2.0).round(), text, widgets::TEXT_SIZE, widgets::TITLE_TEXT),
-        ]
-    }
     /// Projects the live framework UI layout and topmost modal stack state for
     /// read-only developer inspection (`dev` feature).
     #[cfg(feature = "dev")]
@@ -1176,33 +1160,6 @@ pub fn tooltip_at() -> Option<Vec<u8>> {
     let guard = UI.try_lock().ok()?;
     let ui = guard.as_ref()?;
     ui.shell.tooltip_content(&ui.font).map(|_| Vec::new())
-}
-
-/// Shows the framework's words for `key` over the frame the game presented
-/// last, and presents that at once: on the main thread, just before work
-/// that keeps it from drawing for seconds, such as leaving a session. The
-/// game's window shows it until the game presents its next frame.
-pub fn still(key: &str) {
-    if eu4_harmony_core_base::thread_id() != eu4_harmony_core_base::main_thread() || FAILED.load(Ordering::Relaxed) {
-        return;
-    }
-    let device = eu4_harmony_core_render::d3d9::last_device();
-    let mut guard = UI.lock().unwrap_or_else(|e| e.into_inner());
-    let (Some(ui), false) = (guard.as_mut(), device.is_null()) else {
-        log!("framework UI: cannot show still notice {key}: ui_ready={}, device_null={}", guard.is_some(), device.is_null());
-        return;
-    };
-    ui.sync_font_language();
-    let commands = ui.shell.still_commands(&ui.font, words(key));
-    let shown =
-        unsafe { ui.backend.draw(device, &ui.font, &commands, ui.shell.scale) }.and_then(|()| unsafe { eu4_harmony_core_render::d3d9::present(device) });
-    match shown {
-        Ok(()) => log!("framework UI: still notice {key}"),
-        Err(e) => {
-            log!("framework UI: no still notice {key}: {e}");
-            ui.backend.release();
-        }
-    }
 }
 
 pub fn handle_input(event: input::Event) -> bool {

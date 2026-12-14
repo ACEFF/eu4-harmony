@@ -24,8 +24,6 @@ l_german:
  EU4HARMONY_FONT_MISSING:0 "Die in den Einstellungen von Harmony gewählte Schriftart „$FONT$“ ist nicht installiert; stattdessen wird $DEFAULT$ verwendet. Wählen Sie in den Einstellungen eine andere Schriftart."
  EU4HARMONY_IRONMAN_SAVE_FAILED:0 "Das Ironman-Spiel konnte nicht gespeichert werden und wurde daher nicht verlassen. Prüfen Sie den Spielstandordner, den freien Speicherplatz oder die Cloud-Verbindung und versuchen Sie es erneut."
  EU4HARMONY_CONFIRM_LOAD_IRONMAN:0 "Spielstand $NAME$ laden? Das laufende Ironman-Spiel wird vorher gespeichert."
- EU4HARMONY_STILL_RETURN:0 "Zurück zum Hauptmenü…"
- EU4HARMONY_STILL_LOAD:0 "Spielstand wird geladen…"
  EU4HARMONY_SETTINGS_BUTTON:0 "Einstellungen"
  EU4HARMONY_SETTINGS_TITLE:0 "Harmony-Einstellungen"
  EU4HARMONY_SETTINGS_LANGUAGE:0 "Sprache"

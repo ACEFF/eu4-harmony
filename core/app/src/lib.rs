@@ -153,7 +153,7 @@ fn wire_all() {
                 base::log::checkpoint();
             }
             Happening::CampaignChanges => {
-                render::drawing::pause_for_main_draw();
+                render::drawing::quiesce_for_transition();
                 speed::on_world_reset();
                 capabilities::game::signals::load_begin();
                 capabilities::game::orders::world_replaced();
@@ -161,7 +161,7 @@ fn wire_all() {
             }
             Happening::WorldReset(world_ptr) => {
                 session::saves::clear_session();
-                render::drawing::pause_for_main_draw();
+                render::drawing::quiesce_for_transition();
                 speed::on_world_reset();
                 repairs::world_reset(&native::hooked_memory(), world_ptr);
                 dev::world_reset();
@@ -177,7 +177,7 @@ fn wire_all() {
                 repairs::after_history(&native::hooked_memory());
             }
             Happening::Restarting => {
-                render::drawing::pause_for_main_draw();
+                render::drawing::quiesce_for_transition();
                 speed::saving::background::wait();
                 remote::restarting();
             }
@@ -211,10 +211,7 @@ fn wire_all() {
         },
     });
     session::transition::set_hooks(session::transition::TransitionHooks {
-        ui_still: |key| {
-            render::drawing::pause_for_main_draw();
-            framework_ui::still(key);
-        },
+        before_transition: render::drawing::quiesce_for_transition,
         hold_present: render::present::hold,
         release_present: render::present::let_go,
         around_in_process_reset: repairs::around_in_process_reset,

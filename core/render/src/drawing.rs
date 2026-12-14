@@ -1456,9 +1456,9 @@ fn idler_switches() {
 }
 
 /// Quiesces any in-flight simulation day and flushes deferred main-thread calls
-/// before the OS main thread draws directly (such as a transition notice or
-/// in-game load).
-pub fn pause_for_main_draw() {
+/// before a session transition, world reset, or in-game load on the OS main
+/// thread.
+pub fn quiesce_for_transition() {
     quiesce_simulation(true);
 }
 
