@@ -2,6 +2,15 @@
 
 What changed in each version of Harmony that players and mod authors notice. Merging a version PR automatically publishes its section as the GitHub Release notes; a local Steam Workshop upload uses the same section as its change note (`cargo xtask workshop-upload`).
 
+## 1.3.14
+
+**Harmony fixes**
+
+- **Brief freezes when event windows pop up**: Fixed an issue where event windows popping up while the game was advancing could briefly freeze the display.
+- **Intermittent stutters or slowdowns while advancing time**: Fixed an issue where file reads or audio playback during active play could force simulation progress to wait on frame presentation, causing intermittent stutters or slower day ticks.
+
+The core updates through Steam Workshop automatically on launch (and `version.dll` self-updates automatically when newer). Manual framework downloads include the updated core, proxy and bundled fonts in the same layout as 1.3.13.
+
 ## 1.3.13
 
 **New features & improvements**

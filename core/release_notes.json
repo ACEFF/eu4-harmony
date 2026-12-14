@@ -1,6 +1,115 @@
 {
   "releases": [
     {
+      "version": "1.3.14",
+      "languages": {
+        "english": {
+          "summary": "Fixes brief freezes when event windows pop up and intermittent stutters or slowdowns while advancing time.",
+          "highlights": [
+            {
+              "title": "Harmony fix: brief freezes when event windows pop up",
+              "detail": "Fixed an issue where event windows popping up while the game was advancing could briefly freeze the display."
+            },
+            {
+              "title": "Harmony fix: intermittent stutters or slowdowns while advancing time",
+              "detail": "Fixed an issue where file reads or audio playback during active play could force simulation progress to wait on frame presentation, causing intermittent stutters or slower day ticks."
+            }
+          ]
+        },
+        "french": {
+          "summary": "Corrige de brefs blocages à l'apparition des fenêtres d'événement ainsi que des saccades ou ralentissements intermittents lors de l'avancement du temps.",
+          "highlights": [
+            {
+              "title": "Correction de Harmony : brefs blocages à l'ouverture des fenêtres d'événement",
+              "detail": "Correction d'un problème où l'apparition d'une fenêtre d'événement pendant que le jeu avançait pouvait brièvement figer l'affichage."
+            },
+            {
+              "title": "Correction de Harmony : saccades ou ralentissements intermittents lors de l'avancement du temps",
+              "detail": "Correction d'un problème où la lecture de fichiers ou de sons en cours de partie pouvait forcer la simulation à attendre l'affichage d'une image, provoquant des saccades intermittentes ou un déroulement plus lent des jours."
+            }
+          ]
+        },
+        "german": {
+          "summary": "Behebt kurze Aussetzer beim Öffnen von Ereignisfenstern sowie gelegentliches Ruckeln oder verlangsamtes Fortschreiten der Zeit.",
+          "highlights": [
+            {
+              "title": "Harmony-Korrektur: kurze Aussetzer beim Öffnen von Ereignisfenstern",
+              "detail": "Ein Problem wurde behoben, bei dem das Öffnen von Ereignisfenstern während des laufenden Spiels die Anzeige kurzzeitig einfrieren konnte."
+            },
+            {
+              "title": "Harmony-Korrektur: gelegentliches Ruckeln oder Verlangsamungen beim Zeitfortschritt",
+              "detail": "Ein Problem wurde behoben, bei dem Dateizugriffe oder Audiowiedergabe während des Spiels den Simulationsfortschritt auf die Bilddarstellung warten ließen und gelegentliches Ruckeln oder langsamere Tageswechsel verursachten."
+            }
+          ]
+        },
+        "spanish": {
+          "summary": "Corrige breves bloqueos al aparecer ventanas de evento y tirones o ralentizaciones intermitentes al avanzar el tiempo.",
+          "highlights": [
+            {
+              "title": "Corrección de Harmony: breves bloqueos al abrir ventanas de evento",
+              "detail": "Se ha corregido un problema por el que la aparición de ventanas de evento mientras avanzaba la partida podía congelar brevemente la pantalla."
+            },
+            {
+              "title": "Corrección de Harmony: tirones o ralentizaciones intermitentes al avanzar el tiempo",
+              "detail": "Se ha corregido un problema por el que la lectura de archivos o la reproducción de audio durante la partida podía obligar a la simulación a esperar la presentación de fotogramas, provocando tirones intermitentes o días más lentos."
+            }
+          ]
+        },
+        "simp_chinese": {
+          "summary": "修复弹出事件时画面短暂卡顿，以及游戏推进期间偶发间歇性卡顿或跑日变慢的问题。",
+          "highlights": [
+            {
+              "title": "和鸣修复：弹出事件时画面短暂卡顿",
+              "detail": "修复了一个问题，曾导致游戏推进期间弹出事件窗口时，画面会短暂卡顿。"
+            },
+            {
+              "title": "和鸣修复：游戏推进期间偶发间歇性卡顿或跑日变慢",
+              "detail": "修复了一个问题，曾导致运行中读取文件或播放音效时，游戏推进可能被迫等待画面刷新，引发间歇性卡顿或跑日变慢。"
+            }
+          ]
+        },
+        "trad_chinese": {
+          "summary": "修復彈出事件時畫面短暫卡頓，以及遊戲推進期間偶發間歇性卡頓或跑日變慢的問題。",
+          "highlights": [
+            {
+              "title": "和鳴修復：彈出事件時畫面短暫卡頓",
+              "detail": "修復了一個問題，曾導致遊戲推進期間彈出事件視窗時，畫面會短暫卡頓。"
+            },
+            {
+              "title": "和鳴修復：遊戲推進期間偶發間歇性卡頓或跑日變慢",
+              "detail": "修復了一個問題，曾導致執行中讀取檔案或播放音效時，遊戲推進可能被迫等待畫面重新整理，引發間歇性卡頓或跑日變慢。"
+            }
+          ]
+        },
+        "japanese": {
+          "summary": "イベント画面の表示時の一時的なフリーズや、時間経過中の断続的なカクつき・進行速度低下を修正しました。",
+          "highlights": [
+            {
+              "title": "Harmony の修正：イベント表示時に画面が一時的に止まる不具合",
+              "detail": "ゲーム進行中にイベントウィンドウが開いた際、画面が一時的に止まる問題を修正しました。"
+            },
+            {
+              "title": "Harmony の修正：時間経過中に断続的なカクつきや進行低下が起きる不具合",
+              "detail": "プレイ中のファイル読み込みや音声再生によってゲームの進行処理が画面更新待ちになり、断続的なカクつきや日数の進み低下を引き起こす問題を修正しました。"
+            }
+          ]
+        },
+        "korean": {
+          "summary": "이벤트 창이 뜰 때 화면이 잠시 멈추는 문제와 시간 진행 중 간헐적인 끊김 또는 속도 저하를 수정했습니다.",
+          "highlights": [
+            {
+              "title": "Harmony 수정: 이벤트 창이 뜰 때 화면이 잠시 멈추던 문제",
+              "detail": "게임이 진행되는 도중 이벤트 창이 열릴 때 화면이 잠시 멈출 수 있던 문제를 수정했습니다."
+            },
+            {
+              "title": "Harmony 수정: 시간 진행 중 간헐적 끊김 및 속도 저하",
+              "detail": "플레이 중 파일 읽기나 오디오 재생이 시뮬레이션 진행을 화면 출력 대기로 묶어 간헐적인 끊김이나 날짜 진행 저하를 일으키던 문제를 수정했습니다."
+            }
+          ]
+        }
+      }
+    },
+    {
       "version": "1.3.13",
       "languages": {
         "english": {
