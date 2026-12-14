@@ -90,6 +90,12 @@ pub mod functions {
     pub const PROVINCE_SEA_DIST: crate::points::GameFunction<6> = crate::points::GameFunction::at(0x2d2520);
     /// `(graphical_map, level, force)`: rebuild the 3D map's country/province name meshes.
     pub const MAKE_NAMES: crate::points::GameFunction<3> = crate::points::GameFunction::at(0x10a9be0);
+    /// `(province, out, tag, explanation, flag) -> out`: a province's supply limit for a country.
+    pub const SUPPLY_LIMIT: crate::points::GameFunction<5> = crate::points::GameFunction::at(0x9fbce0);
+    /// `(province, country_tag) -> fort_province_or_null`: province enemy fort zone-of-control check.
+    pub const PROVINCE_FORT_ZOC: crate::points::GameFunction<2> = crate::points::GameFunction::at(0xa275d0);
+    /// `(unit, modifier_id, flag) -> u8`: unit boolean modifier check.
+    pub const UNIT_HAS_MODIFIER: crate::points::GameFunction<3> = crate::points::GameFunction::at(0xd40ae0);
     /// `()`: answers yes; answers no. Many classes' methods are one of them.
     pub const YES: usize = 0x8f440;
     pub const NO: usize = 0x8f450;
@@ -1006,6 +1012,7 @@ pub mod unit {
     pub const AUTO_TRANSPORT: usize = 0x280;
     pub const MOTHBALLED: usize = 0x281;
     /// Methods of [`super::classes::ARMY`], by vtable offset.
+    pub const LOCKED_IN_MOVE_SLOT: usize = 0x118;
     pub const CAN_ENTER: usize = 0x120;
     pub const MILITARY_TAG: usize = 0x138;
     /// The method of [`super::classes::ARMY`] and [`super::classes::FLEET`]
@@ -1903,5 +1910,13 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x9fa1ffusize, "44 8b 58 10 49 8b ca 45 89 1a", "history entry date offset").uses(&[province::HISTORY_ENTRY_DATE]),
         Point::keep(0x93d77fusize, "48 83 c3 08 48 39 18 0f 84 3f 02 00 00 83 3b 01", "country modifiers calculating state check")
             .uses(&[modifiers::STATE]),
+        Point::keep(
+            SUPPLY_LIMIT,
+            "48 89 5c 24 18 48 89 54 24 10 48 89 4c 24 08 55 56 57 41 54 41 55 41 56 41 57 48 8d 6c 24 e0 48 81 ec 20 01 00 00",
+            "province supply limit getter",
+        ),
+        Point::keep(PROVINCE_FORT_ZOC, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 48", "province fort zone of control"),
+        Point::keep(UNIT_HAS_MODIFIER, "48 89 5c 24 08 48 89 74 24 10 4c 89 4c 24 20 55", "unit boolean modifier check"),
+        Point::keep(0xd4535busize, "ff 90 18 01 00 00 84 c0", "unit locked-in-movement vtable slot").uses(&[unit::LOCKED_IN_MOVE_SLOT]),
     ]
 }
