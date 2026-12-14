@@ -183,6 +183,8 @@ pub mod world {
     pub const DAILY_UPDATE: usize = 0x1e10;
     /// The game speed, i32: 0 for speed 1 to 4 for speed 5.
     pub const SPEED: usize = 0x1e08;
+    /// Frame-time accumulator (`f32` seconds since last posted `DailyTick`).
+    pub const DAY_ACCUMULATOR: usize = 0x1df8;
     /// The player's own tag: the country they play, or in observe mode the
     /// observer's tag, whose kind ([`PLAYER_KIND`], u8) is [`OBSERVE`].
     pub const PLAYER: usize = 0x1e60;

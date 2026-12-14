@@ -150,6 +150,13 @@ fn capture() -> std::sync::MutexGuard<'static, Capture> {
     CAPTURE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Whether a screenshot capture or GPU readback is currently pending or in
+/// flight, so frame-rate pacing does not skip presenting the next frame.
+pub(super) fn is_active() -> bool {
+    let capture = capture();
+    !capture.asked.is_empty() || !matches!(capture.stage, Stage::Idle)
+}
+
 fn finish_all(shots: Vec<Arc<Shot>>, fail: &Error) {
     log!("screenshot failed: {}", fail.message);
     for shot in shots {
