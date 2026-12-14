@@ -17,12 +17,14 @@
 //! through `SDL_MixAudioFormat`; a voice whose sound streams is music, whose
 //! gain is the voice's own volume times the master and music volumes.
 mod analysis;
+mod cache;
 pub mod loudness;
 pub mod music;
 
 use eu4_harmony_core_native::points::{Function, Point};
 use music::{Choices, Track};
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -365,9 +367,17 @@ pub fn begin_shutdown() {
 
 /// Stops new background music-file reads and waits up to `timeout` for any
 /// active `physfs::read` on an analysis thread to finish before
-/// `PHYSFS_deinit`. Returns `true` when no music thread remains inside PhysFS.
+/// `PHYSFS_deinit`. Returns `true` when no music thread remains inside PhysFS
+/// or cache persistence.
 pub fn shutdown(timeout: Duration) -> bool {
-    PHYSFS_READS.shutdown_and_wait(timeout)
+    let drained = PHYSFS_READS.shutdown_and_wait(timeout);
+    cache::clear_directories();
+    drained
+}
+
+/// Configures `<user_dir>/eu4-harmony/` for the persistent music loudness cache.
+pub fn set_folder(user_dir: &Path) {
+    cache::set_folder(user_dir);
 }
 
 /// Reads and measures the whole of the file at `path` on a thread of its
@@ -384,11 +394,28 @@ fn analyze(path: String) -> Analysis {
         .name("eu4-harmony music".into())
         .spawn(move || {
             let started = Instant::now();
-            // Hold the PhysFS read lease only across `physfs::read` so shutdown
-            // waits for file handles to close without waiting for Ogg decoding.
-            let bytes = {
+            // Hold the PhysFS read lease across fingerprinting and `physfs::read`
+            // so shutdown waits for file handles to close without waiting for
+            // Ogg decoding.
+            let (fingerprint, bytes) = {
                 let _lease = lease;
-                eu4_harmony_core_native::physfs::read(&path).map_err(|e| e.to_string())
+                let fp = cache::fingerprint(&path);
+                if let Some((ref place, print)) = fp {
+                    if let Some(cached) = cache::get(place, &path, print) {
+                        match cached {
+                            Some(loudness) => log!("music: {path} is {loudness:.1} LUFS (cached)"),
+                            None => log!("music: {path} is silent (cached)"),
+                        }
+                        let _ = result.set(cached);
+                        return;
+                    }
+                }
+                if PHYSFS_READS.is_shutting_down() {
+                    let _ = result.set(None);
+                    return;
+                }
+                let bytes = eu4_harmony_core_native::physfs::read(&path).map_err(|e| e.to_string());
+                (fp, bytes)
             };
             if PHYSFS_READS.is_shutting_down() {
                 let _ = result.set(None);
@@ -397,11 +424,22 @@ fn analyze(path: String) -> Analysis {
             let loudness = bytes.and_then(|data| analysis::loudness(&data));
             let took = started.elapsed().as_secs_f64();
             match &loudness {
-                Ok(Some(loudness)) => log!("music: {path} is {loudness:.1} LUFS, analyzed in {took:.2} s"),
+                Ok(Some(lufs)) => log!("music: {path} is {lufs:.1} LUFS, analyzed in {took:.2} s"),
                 Ok(None) => log!("music: {path} is silent"),
                 Err(e) => log!("music: {path} was not analyzed, and plays as it is: {e}"),
             }
-            let _ = result.set(loudness.ok().flatten());
+            if let Ok(measured) = loudness {
+                // Unblock audio playback before persisting to disk so file I/O
+                // never adds latency to track start.
+                let _ = result.set(measured);
+                if let Some((place, print)) = fingerprint {
+                    if let Some(_save_lease) = PHYSFS_READS.try_enter() {
+                        cache::put(place, path, print, measured);
+                    }
+                }
+            } else {
+                let _ = result.set(None);
+            }
         })
         .is_err()
     {
