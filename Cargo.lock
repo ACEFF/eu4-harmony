@@ -164,6 +164,7 @@ dependencies = [
  "eu4-harmony-manifest",
  "eu4-harmony-remote",
  "eu4-harmony-steam-ugc",
+ "eu4-harmony-winres",
  "mlua",
  "serde",
  "serde_json",
@@ -208,6 +209,7 @@ dependencies = [
  "eu4-harmony-loc",
  "eu4-harmony-logging",
  "eu4-harmony-remote",
+ "eu4-harmony-winres",
  "serde",
  "serde_json",
  "windows-sys",
@@ -438,6 +440,7 @@ name = "eu4-harmony-crash-dumps"
 version = "1.3.11"
 dependencies = [
  "eu4-harmony-folders",
+ "eu4-harmony-winres",
  "windows-sys",
 ]
 
@@ -488,6 +491,7 @@ dependencies = [
  "eu4-harmony-folders",
  "eu4-harmony-loc",
  "eu4-harmony-logging",
+ "eu4-harmony-winres",
  "windows-sys",
 ]
 
@@ -515,6 +519,10 @@ version = "1.3.11"
 dependencies = [
  "windows-sys",
 ]
+
+[[package]]
+name = "eu4-harmony-winres"
+version = "1.3.11"
 
 [[package]]
 name = "fastrand"

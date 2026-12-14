@@ -26,6 +26,9 @@ windows-sys = { workspace = true, features = [
     "Win32_System_Threading",
 ] }
 
+[build-dependencies]
+eu4-harmony-winres = { path = "../winres" }
+
 [dev-dependencies]
 eu4-harmony-analysis = { path = "../analysis" }
 
