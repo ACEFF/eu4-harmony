@@ -20,7 +20,7 @@ pub(super) const GAME_FILES: [(&str, &str); 3] = [
 
 /// Default fonts and third-party font licenses bundled beside the core: each
 /// file's name in `fonts/` and its path in the game folder and packages.
-pub(super) const BUNDLED_FONTS: [(&str, &str); 10] = [
+pub(super) const BUNDLED_FONTS: [(&str, &str); 9] = [
     ("simp_chinese_default_body.ttf", "eu4-harmony\\fonts\\simp_chinese_default_body.ttf"),
     ("simp_chinese_default_heading.ttf", "eu4-harmony\\fonts\\simp_chinese_default_heading.ttf"),
     ("simp_chinese_default_map.ttf", "eu4-harmony\\fonts\\simp_chinese_default_map.ttf"),
@@ -28,7 +28,6 @@ pub(super) const BUNDLED_FONTS: [(&str, &str); 10] = [
     ("japanese_default_heading.otf", "eu4-harmony\\fonts\\japanese_default_heading.otf"),
     ("korean_default_body.ttf", "eu4-harmony\\fonts\\korean_default_body.ttf"),
     ("korean_default_heading.ttf", "eu4-harmony\\fonts\\korean_default_heading.ttf"),
-    ("LICENSE-HarmonySerifSC.txt", "eu4-harmony\\fonts\\LICENSE-HarmonySerifSC.txt"),
     ("LICENSE-SourceHanSerif.txt", "eu4-harmony\\fonts\\LICENSE-SourceHanSerif.txt"),
     ("LICENSE-Godo.txt", "eu4-harmony\\fonts\\LICENSE-Godo.txt"),
 ];
@@ -190,6 +189,10 @@ pub fn install_from(out: &Path, fonts: &Path, options: &Path, root: &Path) -> Re
     let obsolete_writer = root.join("eu4-harmony").join("eu4-harmony-dump-writer.exe");
     if obsolete_writer.exists() {
         remove_file(&obsolete_writer)?;
+    }
+    let obsolete_license = root.join("eu4-harmony").join("fonts").join("LICENSE-HarmonySerifSC.txt");
+    if obsolete_license.exists() {
+        remove_file(&obsolete_license)?;
     }
     let options_installed = root.join(DEV_OPTIONS);
     if options.is_file() {
@@ -439,9 +442,12 @@ mod tests {
         build_output(&first, b"first");
         build_output(&second, b"second");
         bundled_fonts(&fonts, b"ttf:");
-        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(root.join("eu4-harmony").join("fonts")).unwrap();
+        let obsolete_license = root.join("eu4-harmony").join("fonts").join("LICENSE-HarmonySerifSC.txt");
+        fs::write(&obsolete_license, b"obsolete").unwrap();
         let options = dir.join("no-dev.toml");
         install_from(&first, &fonts, &options, &root).unwrap();
+        assert!(!obsolete_license.exists(), "obsolete HarmonySerifSC license is removed on install");
         for (name, to) in BUNDLED_FONTS {
             assert_eq!(fs::read(root.join(to)).unwrap(), fs::read(fonts.join(name)).unwrap());
         }
