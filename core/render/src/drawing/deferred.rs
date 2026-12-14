@@ -4,8 +4,8 @@
 //! holds the lock and the frame's update has finished: a text floating on the
 //! map, a message dispatched to the interface (its popup, message-list icon,
 //! map text, and message-log row), the interface's daily and monthly refreshes,
-//! the map told of a province's new owner, the minimap drawn again, a mesh
-//! object let go; and, from the
+//! the map told of a province's new owner, the map's province and sea names
+//! rebuilt, the minimap drawn again, a mesh object let go; and, from the
 //! day's and the commands' code, the map mode set, a port's model, and a
 //! province's flag model. Until then the drawing thread draws on, as
 //! nothing changed. Done anywhere else, each would be a crossing, which holds
@@ -141,6 +141,12 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(FLAG_MODEL_FROM_REFORM - 5, "e8 d8 11 b7 00", "a government reform's province flag model"),
         Point::keep(FLAG_MODEL_FROM_MARKERS - 5, "e8 df 0d 00 00", "a province's flag model in the markers update"),
         Point::replace_hook(OWNER_TOLD, "4c 8b c9 83 fa ff", "the map told of a province's new owner", &OWNER_TOLD_HOOK),
+        Point::replace_hook(
+            PROVINCE_NAMES,
+            "40 55 53 56 57 41 54 41 55 41 56 41 57",
+            "the map's province and sea names rebuilt",
+            &PROVINCE_NAMES_HOOK,
+        ),
         // mov rcx, [r13 + 0x1e00]; test rcx, rcx; je; mov rax, [rcx];
         // call [rax + 0x2a8]: the day's call of the interface's daily refresh.
         Point::keep(0x75c5e7, "49 8b 8d 00 1e 00 00 48 85 c9 74 09 48 8b 01 ff 90 a8 02 00 00", "the day's daily refresh of the interface")
@@ -213,6 +219,7 @@ pub(super) fn guarded_rvas() -> &'static [u32] {
         DAILY_REFRESH as u32,
         MONTHLY_REFRESH as u32,
         OWNER_TOLD as u32,
+        PROVINCE_NAMES as u32,
         MINIMAP as u32,
         MAP_MODE_SET as u32,
         PORT_MODEL as u32,
@@ -257,6 +264,21 @@ const WORLD_INTERFACE: usize = 0x1e00;
 /// which the function does not touch, so it is entered through a stub that
 /// keeps every register, and goes on at its third instruction.
 const OWNER_TOLD: usize = 0x10af990;
+/// The graphical map's province and sea name mesh rebuild (`0x10af270(map)`):
+/// walks every province in `world+0x1cd8`, lazily initializes `map+0x4e8`'s
+/// shared index buffer and render states via `0xfd7f00`, and rebuilds every
+/// discovered province and sea name mesh via `0xfd58b0` (through `0xfd5b70`)
+/// and `0xfd7200` (each hitting renderer slot `[0x1fd1280]` = `0x16d4da0`
+/// alongside vertex-buffer updates). Returns `void` and writes only `map+0x4e8`
+/// (read solely by map rendering). During exploration, unit movement
+/// (`0xd54572` in `0xd51520` after sending `"DISCOVER"`), tribal migration
+/// (`0x2eb380`, `country.cpp:8076`), `change_province_name` effects
+/// (`0x66a620`), and rename commands (`0x2a6440`) invoke it directly from the
+/// simulation thread, taking ~20-25 ms under the presentation lock and holding
+/// back L1 frames for the rest of the day. Coalescing and deferring it to
+/// frame preparation eliminates the crossing and collapses multiple discoveries
+/// into one main-thread rebuild.
+const PROVINCE_NAMES: usize = 0x10af270;
 /// The minimap drawn again (`0x10b6c50`: the minimap and a flag): its texture
 /// made from `map/minimap_base.bmp` once and the countries' colors, which
 /// the drawing draws. It answers nothing its callers read, and they call it
@@ -458,6 +480,7 @@ enum Deferred {
     DailyRefresh { interface: usize },
     MonthlyRefresh { interface: usize },
     OwnerTold { map: usize, province: i32 },
+    ProvinceNames { map: usize },
     Minimap { idler: usize, minimap: usize, flag: u32 },
     MapMode { idler: usize, mode: u32, first: u32, second: u32 },
     PortModel { entry: usize, province: usize, map: usize, flag: u32 },
@@ -569,6 +592,33 @@ fn owner_told(map: usize, province: i32) -> bool {
 replace_hook! {
     OWNER_TOLD_HOOK(ctx) => {
         if owner_told(ctx.rcx, ctx.edx() as i32) {
+            Replace::Return
+        } else {
+            Replace::Original
+        }
+    }
+}
+
+/// Queues a coalesced province/sea name rebuild for `map`, ignoring null pointers.
+fn queue_province_names(queue: &DeferredQueue<Deferred>, map: usize) {
+    if map != 0 {
+        queue.push_if_absent(Deferred::ProvinceNames { map }, |d| matches!(d, Deferred::ProvinceNames { map: m } if *m == map));
+    }
+}
+
+/// Whether rebuilding every province and sea name mesh on `map` waits for the
+/// next frame; coalesced to once per map.
+fn province_names(map: usize) -> bool {
+    if !deferring() {
+        return false;
+    }
+    queue_province_names(&DEFERRED, map);
+    true
+}
+
+replace_hook! {
+    PROVINCE_NAMES_HOOK(ctx) => {
+        if province_names(ctx.rcx) {
             Replace::Return
         } else {
             Replace::Original
@@ -866,6 +916,10 @@ pub(super) fn done(m: &Memory) {
                 let told: unsafe extern "C" fn(usize, i32) = OWNER_TOLD_HOOK.original();
                 told(of, province);
             },
+            Deferred::ProvinceNames { map: of } if of != 0 && of == map => unsafe {
+                let rebuild: unsafe extern "C" fn(usize) = PROVINCE_NAMES_HOOK.original();
+                rebuild(of);
+            },
             Deferred::DailyRefresh { interface: of } if of == interface => unsafe {
                 ORIGINAL_DAILY_REFRESH.get()(of);
             },
@@ -1056,6 +1110,24 @@ mod tests {
 
         let no_flags = vec![Deferred::OwnerTold { map: 0x10, province: 1 }];
         assert!(last_flag_model_indices(&no_flags).is_empty());
+    }
+
+    #[test]
+    fn province_names_coalesces_per_map_in_deferred_queue() {
+        let queue: DeferredQueue<Deferred> = DeferredQueue::new();
+        for map in [0usize, 0x1000, 0x1000, 0x2000, 0x1000, 0] {
+            queue_province_names(&queue, map);
+        }
+        assert_eq!(queue.logged(), 2);
+        let (items, _guard) = queue.take_for_execution().unwrap();
+        let maps: Vec<usize> = items
+            .into_iter()
+            .filter_map(|d| match d {
+                Deferred::ProvinceNames { map } => Some(map),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(maps, vec![0x1000, 0x2000]);
     }
 
     #[test]

@@ -172,6 +172,12 @@ mod tests {
         const REGISTRY: &[(&str, Target)] = &[
             ("save_checksum", Target::Scenario("achievements")),
             ("canal_text", Target::Scenario("repairs")),
+            (
+                "font_color_log",
+                Target::Exempt(
+                    "missing-color branch requires mod localisation referencing color codes absent from `textcolors`; the lock-free 256-bit deduplication set is unit-tested across all 256 bytes and concurrent threads, and the dependency points are verified by offline-check",
+                ),
+            ),
             ("cursor", Target::Scenario("concurrency")),
             ("masks", Target::Scenario("quarantine")),
             ("coalitions", Target::Scenario("quarantine")),
