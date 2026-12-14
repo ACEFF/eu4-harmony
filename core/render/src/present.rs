@@ -42,6 +42,10 @@ type Present = unsafe extern "C" fn(usize) -> u8;
 
 static ORIGINAL_PRESENT: Function<Present> = Function::new();
 
+/// Overlay callback invoked right before `Present` with the renderer, D3D9
+/// device, and the viewport `FrameSize` already queried for this frame.
+pub type OverlayBeforePresent = unsafe fn(usize, Option<*mut c_void>, Option<super::input::FrameSize>);
+
 /// External callbacks wired once by `app` into the `render` frame lifecycle.
 pub struct FrameHooks {
     /// Main-thread-only font page growth (ADR font-pages-grow).
@@ -49,7 +53,9 @@ pub struct FrameHooks {
     /// Main-thread frame-boundary maintenance (safe point and text costs).
     pub main_frame_done: fn(),
     /// Framework UI overlay and late native tooltips drawn on the presenting thread.
-    pub overlay_before_present: unsafe fn(usize, Option<*mut c_void>),
+    /// Receives the viewport dimensions already queried for this frame so the
+    /// overlay does not issue a duplicate `IDirect3DDevice9::GetViewport`.
+    pub overlay_before_present: OverlayBeforePresent,
     /// Discards late native tooltips when a held main-thread frame is skipped.
     pub discard_late: fn(),
     /// Clears tooltips and framework UI resources before D3D9 device reset.
@@ -209,6 +215,7 @@ trait PresentBackend {
     fn input(&mut self, frame: super::input::FrameSize);
     fn submission_begins(&mut self) -> Self::Token;
     fn submission_ends(&mut self, token: Self::Token, success: bool, main_thread: bool);
+    fn record_present_timing(&mut self, _elapsed: std::time::Duration, _done_at: std::time::Instant) {}
     fn unattended(&self) -> bool;
     fn d3d9_present(&mut self, device: *mut c_void) -> bool;
     fn write_presented_flag(&mut self, renderer: usize, ok: u8);
@@ -235,9 +242,15 @@ fn call_present<B: PresentBackend>(backend: &mut B, renderer: usize, device: Opt
     ok
 }
 
-fn run_overlay_and_screenshot<B: PresentBackend>(hooks: Option<&FrameHooks>, backend: &mut B, renderer: usize, device: Option<*mut c_void>) {
+fn run_overlay_and_screenshot<B: PresentBackend>(
+    hooks: Option<&FrameHooks>,
+    backend: &mut B,
+    renderer: usize,
+    device: Option<*mut c_void>,
+    frame: Option<super::input::FrameSize>,
+) {
     if let Some(h) = hooks {
-        unsafe { (h.overlay_before_present)(renderer, device) };
+        unsafe { (h.overlay_before_present)(renderer, device, frame) };
     }
     if let Some(device) = device {
         backend.screenshot(device);
@@ -272,15 +285,18 @@ fn run_present<B: PresentBackend>(thread: PresentThread, hold: &HoldState, hooks
                     (h.grow_font_pages)();
                 }
             }
-            run_overlay_and_screenshot(hooks, backend, renderer, device);
+            let frame = device.map(|d| backend.screen_size(d));
+            run_overlay_and_screenshot(hooks, backend, renderer, device, frame);
             if !prepared {
-                let frame = device.map(|d| backend.screen_size(d));
                 complete_main_frame(hooks, frame, |size| backend.input(size));
             }
             let submission = backend.submission_begins();
             #[cfg(feature = "dev")]
             backend.overlay_probe(prepared, device);
+            let present_started = std::time::Instant::now();
             let presented = call_present(backend, renderer, device);
+            let present_done = std::time::Instant::now();
+            backend.record_present_timing(present_done.saturating_duration_since(present_started), present_done);
             backend.submission_ends(submission, presented != 0, true);
             presented
         }
@@ -338,7 +354,7 @@ impl PresentBackend for LiveBackend {
     }
 
     fn record_device(&mut self, device: *mut c_void) {
-        d3d9::record_device(device);
+        unsafe { d3d9::record_device(device) };
         eu4_harmony_core_base::guarded("attach window input", || {
             super::window_input::attach();
         });
@@ -346,6 +362,11 @@ impl PresentBackend for LiveBackend {
 
     fn screen_size(&mut self, device: *mut c_void) -> super::input::FrameSize {
         frame_size_from_d3d9(device)
+    }
+
+    fn record_present_timing(&mut self, elapsed: std::time::Duration, done_at: std::time::Instant) {
+        drawing::record_present_duration(elapsed);
+        drawing::note_main_present(done_at);
     }
 
     fn screenshot(&mut self, device: *mut c_void) {
@@ -451,7 +472,7 @@ mod tests {
         FrameHooks {
             grow_font_pages: || record("grow_font_pages"),
             main_frame_done: || record("main_frame_done"),
-            overlay_before_present: |_, _| record("overlay"),
+            overlay_before_present: |_, _, _| record("overlay"),
             discard_late: || record("discard_late"),
             before_reset: || record("before_reset"),
         }

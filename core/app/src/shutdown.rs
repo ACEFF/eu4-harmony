@@ -113,6 +113,7 @@ pub(crate) fn release_d3d9_overlays_and_caches() {
     eu4_harmony_core_interface::tooltips::clear();
     eu4_harmony_core_framework_ui::device_reset();
     eu4_harmony_core_speed::loading::flag_atlas::on_device_reset();
+    eu4_harmony_core_text::unicode::on_device_reset();
 }
 
 /// Private internal seam isolating live subsystem teardown operations and

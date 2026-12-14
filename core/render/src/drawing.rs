@@ -36,6 +36,7 @@ mod prepare;
 mod sim;
 mod slides;
 mod staged;
+mod stats;
 mod tooltip;
 
 use coordinator::{AutosaveCheckAction, FrameHost, FrameTurnCoordinator, GuiHintsSnapshot, L1CameraState, MidDayYieldState};
@@ -384,12 +385,13 @@ struct MainLoopState {
     logged: Instant,
     last_l1_drawn: u64,
     last_full_drawn: u64,
+    frame_times: stats::FrameTimeStats,
 }
 
 impl MainLoopState {
     fn new() -> Self {
         let now = Instant::now();
-        Self { last_frame: now, logged: now, last_l1_drawn: 0, last_full_drawn: 0 }
+        Self { last_frame: now, logged: now, last_l1_drawn: 0, last_full_drawn: 0, frame_times: stats::FrameTimeStats::new() }
     }
 }
 
@@ -502,6 +504,23 @@ impl DrawingStats {
 }
 
 static STATS: DrawingStats = DrawingStats::new();
+static PRESENT_TIMING: stats::PresentTiming = stats::PresentTiming::new();
+
+/// Records the wall-clock duration of one main-thread Direct3D 9 `Present`
+/// call for the periodic `drawing:` log summary.
+pub(super) fn record_present_duration(elapsed: Duration) {
+    PRESENT_TIMING.record(elapsed);
+}
+
+/// Records the completion timestamp of one main-thread `Present` call into the
+/// zero-allocation frame-interval histogram.
+pub(super) fn note_main_present(now: Instant) {
+    MAIN_LOOP.with(|s| {
+        if let Ok(mut state) = s.try_borrow_mut() {
+            state.frame_times.note_present(now);
+        }
+    });
+}
 
 fn sim_holds() -> bool {
     GATE.sim_holds_presentation()
@@ -1147,7 +1166,8 @@ impl FrameHost for LiveHost<'_> {
     fn run_ingame_frame(&mut self, idler: usize, is_normal: u8) {
         if let Some(orig) = self.orig {
             refresh_gui_hits_for_wheel(self.m, idler);
-            let _dt = staged::enter_frame_dt_guards(&CAMERA_LENGTH_OVERRIDE, &CAMERA_LENGTH_VALUE);
+            let capture_for_l1 = TURN.with(FrameTurnCoordinator::should_stage_draw);
+            let _dt = staged::enter_frame_dt_guards(&CAMERA_LENGTH_OVERRIDE, &CAMERA_LENGTH_VALUE, capture_for_l1);
             unsafe { orig(idler, is_normal) };
         }
     }
@@ -1503,6 +1523,19 @@ fn quiesce_simulation(drain_deferred: bool) {
 fn idler_switches() {
     let m = eu4_harmony_core_native::hooked_memory();
     quiesce_simulation(true);
+    PRESENT_TIMING.reset();
+    STATS.inline_drawn.store(0, Ordering::Relaxed);
+    STATS.l1_skipped.store(0, Ordering::Relaxed);
+    STATS.l1_held_no_draw.store(0, Ordering::Relaxed);
+    STATS.async_saves.store(0, Ordering::Relaxed);
+    MAIN_LOOP.with(|s| {
+        if let Ok(mut state) = s.try_borrow_mut() {
+            state.frame_times.reset();
+            state.logged = Instant::now();
+            state.last_l1_drawn = STATS.l1_drawn.load(Ordering::Relaxed);
+            state.last_full_drawn = STATS.full_drawn.load(Ordering::Relaxed);
+        }
+    });
     eu4_harmony_core_base::threads::clear_work_sets(eu4_harmony_core_base::WorkSetDomain::Main);
     #[cfg(feature = "dev")]
     crossings::flush_seen_for_dev(m.at(0usize));
@@ -1676,8 +1709,32 @@ fn maybe_log_stats(base: usize) {
         let full = STATS.full_drawn.load(Ordering::Relaxed);
         let inline = STATS.inline_drawn.swap(0, Ordering::Relaxed);
         let async_saves = STATS.async_saves.swap(0, Ordering::Relaxed);
-        let l1_fps = (l1 - s.last_l1_drawn) as f64 / elapsed.as_secs_f64();
-        let full_fps = (full - s.last_full_drawn) as f64 / elapsed.as_secs_f64();
+        let secs = elapsed.as_secs_f64();
+        let l1_fps = (l1 - s.last_l1_drawn) as f64 / secs;
+        let full_fps = (full - s.last_full_drawn) as f64 / secs;
+        let inline_fps = inline as f64 / secs;
+        let frame_dt = match s.frame_times.take_summary() {
+            Some(ft) => format!(
+                "; frame dt p50 {:.1} / p95 {:.1} / max {:.1} ms ({} >16.7ms, {} >33.3ms)",
+                ft.p50_ms, ft.p95_ms, ft.max_ms, ft.over_16_7ms, ft.over_33_3ms
+            ),
+            None => String::new(),
+        };
+        let present = match PRESENT_TIMING.take_summary() {
+            Some(pt) => format!("; present avg {:.1} / max {:.1} ms", pt.avg_ms, pt.max_ms),
+            None => String::new(),
+        };
+        let display_hz = super::d3d9::display_refresh_rate();
+        let vsync = match super::d3d9::vsync_enabled() {
+            Some(true) => "on",
+            Some(false) => "off",
+            None => "?",
+        };
+        let cap = match PACING.chosen_limit() {
+            0 => format!("display({display_hz})"),
+            pacing::UNLIMITED => "unlimited".to_string(),
+            rate => format!("{rate}"),
+        };
         let crossings_log = crossings::logged(base);
         let (sim_waited, draw_waited) = GATE.swap_presentation_waits();
         let (yields, yield_wait) = GATE.take_yield_stats();
@@ -1687,9 +1744,10 @@ fn maybe_log_stats(base: usize) {
             format!("; other crossings by count: {}", crossings_log.other_by_count)
         };
         log!(
-            "drawing: {:.1} L1 fps + {:.1} full fps ({inline} inline, {skipped} skipped, {held_no_draw} held); L2 yields {yields} ({:.1} ms total); async saves {async_saves}; presentation wait sim {:.0} ms / main {:.0} ms; {} crossing(s), {} deferred, held back longest by {}{other}",
+            "drawing: {:.1} L1 fps + {:.1} full fps + {:.1} inline fps ({inline} inline, {skipped} skipped, {held_no_draw} held){frame_dt}{present}; display {display_hz}Hz vsync={vsync} cap={cap}; L2 yields {yields} ({:.1} ms total); async saves {async_saves}; presentation wait sim {:.0} ms / main {:.0} ms; {} crossing(s), {} deferred, held back longest by {}{other}",
             l1_fps,
             full_fps,
+            inline_fps,
             yield_wait.as_secs_f64() * 1000.0,
             sim_waited as f64 / 1000.0,
             draw_waited as f64 / 1000.0,

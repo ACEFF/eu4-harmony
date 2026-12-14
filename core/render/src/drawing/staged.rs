@@ -498,13 +498,13 @@ pub(super) fn reset_camera_dt() {
 /// Enters paired wall-clock `dt` overrides for camera updates, UI window
 /// slides, and 3D skeletal/particle animations around `CInGameIdler::Update`
 /// (`0x8137c0`).
-pub(super) fn enter_frame_dt_guards(cam_active: &'static AtomicU32, cam_value: &'static AtomicU32) -> FrameDtGuards {
+pub(super) fn enter_frame_dt_guards(cam_active: &'static AtomicU32, cam_value: &'static AtomicU32, capture_for_l1: bool) -> FrameDtGuards {
     let now = Instant::now();
     let cam_dt = CAMERA_CLOCK.with(|c| c.borrow_mut().take_step(now));
     FrameDtGuards {
         _camera: DtOverrideGuard::enter(cam_active, cam_value, cam_dt),
         _slide: slides::enter_dt_guard(now),
-        _animations: animations::enter_dt_guard(now),
+        _animations: animations::enter_dt_guard(now, capture_for_l1),
     }
 }
 

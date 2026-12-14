@@ -1290,7 +1290,7 @@ pub fn handle_input(event: input::Event) -> bool {
 ///
 /// # Safety
 /// `device` is null or the game's live device.
-pub unsafe fn frame(device: *mut c_void, scale: f32, in_game_menu: bool) {
+pub unsafe fn frame(device: *mut c_void, scale: f32, in_game_menu: bool, frame: Option<eu4_harmony_core_render::input::FrameSize>) {
     let frame_number = FRAME.fetch_add(1, Ordering::Relaxed) + 1;
     if FAILED.load(Ordering::Relaxed) || device.is_null() {
         return;
@@ -1309,7 +1309,7 @@ pub unsafe fn frame(device: *mut c_void, scale: f32, in_game_menu: bool) {
         }
     }
     let ui = guard.as_mut().expect("just made");
-    let pixels = unsafe { eu4_harmony_core_render::d3d9::screen(device) };
+    let pixels = frame.map_or_else(|| unsafe { eu4_harmony_core_render::d3d9::screen(device) }, |f| (f.width as f32, f.height as f32));
     if pixels.0 <= 0.0 || pixels.1 <= 0.0 {
         return;
     }

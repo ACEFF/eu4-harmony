@@ -2738,16 +2738,16 @@
 "0x872863" = { kind = "code", notes = ["game/program/localisation-loading.md"] }
 "0x872889" = { kind = "code", notes = ["game/program/localisation-loading.md"] }
 "0x872910" = { kind = "function", notes = ["game/program/startup.md"] }
-"0x872bd0" = { kind = "function", notes = ["game/program/localisation-loading.md", "game/program/startup.md"] }
+"0x872bd0" = { kind = "function", notes = ["game/program/loading.md", "game/program/localisation-loading.md", "game/program/startup.md"] }
 "0x873508" = { kind = "code", notes = ["game/program/localisation-loading.md"] }
 "0x873700" = { kind = "function", notes = ["game/scripts/game-console.md"] }
 "0x873be0" = { kind = "function", notes = ["game/program/loading.md", "game/program/startup.md"] }
-"0x873fc0" = { kind = "function", notes = ["game/program/localisation-loading.md", "game/program/startup.md"] }
+"0x873fc0" = { kind = "function", notes = ["game/program/loading.md", "game/program/localisation-loading.md", "game/program/startup.md"] }
 "0x874010" = { kind = "function", notes = ["game/day/threads.md", "game/interface/gui-loading.md", "game/program/startup.md"] }
 "0x8740b0" = { kind = "function", notes = ["game/scripts/game-console.md"] }
 "0x874b40" = { kind = "function", notes = ["game/program/architecture.md", "game/program/crash-handling.md", "game/program/startup.md"] }
 "0x875600" = { kind = "function", notes = ["game/program/architecture.md", "game/program/startup.md"] }
-"0x8757e0" = { kind = "function", notes = ["game/day/random.md", "game/interface/gui-loading.md", "game/interface/main-menu.md", "game/program/localisation-loading.md", "game/program/several-games.md", "game/program/startup.md", "game/scripts/game-console.md"] }
+"0x8757e0" = { kind = "function", notes = ["game/day/random.md", "game/interface/gui-loading.md", "game/interface/main-menu.md", "game/program/loading.md", "game/program/localisation-loading.md", "game/program/several-games.md", "game/program/startup.md", "game/scripts/game-console.md"] }
 "0x875809" = { kind = "code", notes = ["game/program/several-games.md"] }
 "0x876500" = { kind = "code", notes = ["game/interface/main-menu.md"] }
 "0x876558" = { kind = "code", notes = ["game/interface/main-menu.md"] }
@@ -5602,7 +5602,7 @@
 "0x14bfd80" = { kind = "function", notes = ["game/day/frame-and-idlers.md"] }
 "0x14c0010" = { kind = "function", notes = ["game/program/allocation.md", "game/program/startup.md"] }
 "0x14c010d" = { kind = "code", notes = ["game/program/allocation.md"] }
-"0x14c02b0" = { kind = "function", name = "the engine's Init", notes = ["game/day/frame-and-idlers.md", "game/program/allocation.md", "game/program/headless.md", "game/program/startup.md"] }
+"0x14c02b0" = { kind = "function", name = "the engine's Init", notes = ["game/day/frame-and-idlers.md", "game/program/allocation.md", "game/program/headless.md", "game/program/loading.md", "game/program/startup.md"] }
 "0x14c02ca" = { kind = "code", name = "init shows the window", notes = ["game/program/headless.md"] }
 "0x14c02d6" = { kind = "code", notes = ["game/program/headless.md"] }
 "0x14c02e3" = { kind = "code", notes = ["game/program/allocation.md"] }
@@ -5864,7 +5864,7 @@
 "0x14fe140" = { kind = "function", notes = ["game/program/world-interface-coupling.md"] }
 "0x1500000" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x1505dc0" = { kind = "function", notes = ["game/program/loading.md", "game/program/startup.md"] }
-"0x1506d30" = { kind = "function", notes = ["game/program/startup.md"] }
+"0x1506d30" = { kind = "function", notes = ["game/program/loading.md", "game/program/startup.md"] }
 "0x15098b0" = { kind = "function", notes = ["game/program/loading.md"] }
 "0x1509d20" = { kind = "function", notes = ["game/program/loading.md"] }
 "0x150ae80" = { kind = "function", notes = ["game/program/loading.md"] }
@@ -6142,7 +6142,7 @@
 "0x1563f20" = { kind = "function", notes = ["game/program/localisation-loading.md"] }
 "0x1564470" = { kind = "function", notes = ["game/program/localisation-loading.md"] }
 "0x1564660" = { kind = "function", notes = ["game/program/loading.md"] }
-"0x1564830" = { kind = "function", notes = ["game/program/startup.md"] }
+"0x1564830" = { kind = "function", notes = ["game/program/loading.md", "game/program/startup.md"] }
 "0x1565270" = { kind = "function", name = "context owner destructor", notes = ["game/interface/frame-lifecycle.md", "game/program/startup.md"] }
 "0x1565ac0" = { kind = "function", name = "CGraphicsSettings constructor", notes = ["game/interface/rendering-architecture.md"] }
 "0x1566e00" = { kind = "function", name = "CGraphicsSettings::ReadMember", notes = ["game/interface/rendering-architecture.md"] }

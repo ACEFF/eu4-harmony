@@ -416,7 +416,7 @@ fn disable_fullscreen_for_hidden(text: &str) -> String {
 fn apply_player_framework_settings(player: &UserFolder, target: &UserFolder) -> Result<()> {
     let harmony = target.harmony();
     fs::create_dir_all(&harmony).map_err(|e| format!("cannot make {}: {e}", harmony.display()))?;
-    for name in ["settings.txt", "music.txt"] {
+    for name in ["settings.txt", "music.txt", "music-loudness.txt"] {
         let from = player.harmony().join(name);
         if from.is_file() {
             copy(&from, &harmony.join(name))?;
@@ -695,6 +695,7 @@ mod tests {
         s.write("player\\shortcuts.txt", "menu_load={}\n");
         s.write("player\\eu4-harmony\\settings.txt", "language=\"simp_chinese\"\nbody_font=\"MyFont\"\n");
         s.write("player\\eu4-harmony\\music.txt", "track.ogg -14.0\n");
+        s.write("player\\eu4-harmony\\music-loudness.txt", "file\t1\t2\t-\t-10.9\tE:\\eu4\tmusic/maintheme.ogg\n");
         s.write("player\\dlc_load.json", r#"{"enabled_mods":["mod/ugc_1.mod","mod/local.mod","mod/missing.mod"],"disabled_dlcs":["dlc/d2.dlc"]}"#);
         s.write("player\\mod\\ugc_1.mod", "name=\"Workshop\"\npath=\"E:/Steam/workshop/1\"\n");
         s.write("player\\mod\\local.mod", "name=\"Local\"\npath=\"mod/local_dir\"\narchive=\"mod/local.zip\"\n");
@@ -717,6 +718,10 @@ mod tests {
         assert_eq!(fs::read_to_string(ws.path().join("user\\gameplaysettings.txt")).unwrap(), "gameplaysettings={}\n");
         assert_eq!(fs::read_to_string(ws.path().join("user\\eu4-harmony\\settings.txt")).unwrap(), "language=\"simp_chinese\"\nbody_font=\"MyFont\"\n");
         assert_eq!(fs::read_to_string(ws.path().join("user\\eu4-harmony\\music.txt")).unwrap(), "track.ogg -14.0\n");
+        assert_eq!(
+            fs::read_to_string(ws.path().join("user\\eu4-harmony\\music-loudness.txt")).unwrap(),
+            "file\t1\t2\t-\t-10.9\tE:\\eu4\tmusic/maintheme.ogg\n"
+        );
         let loaded = read_json(&ws.path().join("user\\dlc_load.json"));
         assert_eq!(loaded["enabled_mods"], serde_json::json!(["mod/ugc_1.mod", "mod/local.mod", "mod/eu4harmony-test-qa-extra.mod"]));
         assert_eq!(loaded["disabled_dlcs"], serde_json::json!(["dlc/d2.dlc"]));

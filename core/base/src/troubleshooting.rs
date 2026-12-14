@@ -355,6 +355,32 @@ fn sources(user: &UserFolder) -> crate::Result<(Vec<Source>, usize)> {
     Ok((out, omitted_crashes))
 }
 
+/// Strips control characters and Unicode line/paragraph separators from
+/// descriptor fields so malformed `.mod` entries cannot break `about.txt`.
+fn sanitize_about_field(text: &str) -> String {
+    text.chars().map(|c| if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') { ' ' } else { c }).collect()
+}
+
+fn format_playset_entry(entry: &crate::mods::PlaysetEntry) -> String {
+    let descriptor = sanitize_about_field(&entry.descriptor);
+    if !entry.readable {
+        return format!("  {descriptor} (descriptor unreadable)");
+    }
+    let name = entry.name.as_deref().map_or_else(|| "(unnamed)".to_string(), sanitize_about_field);
+    if let Some(id) = entry.remote_file_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        return format!("  {descriptor} — \"{name}\" (workshop {})", sanitize_about_field(id));
+    }
+    match &entry.location {
+        Some(crate::mods::PlaysetLocation::Path(path)) => {
+            format!("  {descriptor} — \"{name}\" (path=\"{}\")", sanitize_about_field(&eu4_harmony_manifest::slash_path(path)))
+        }
+        Some(crate::mods::PlaysetLocation::Archive(archive)) => {
+            format!("  {descriptor} — \"{name}\" (archive=\"{}\")", sanitize_about_field(archive))
+        }
+        None => format!("  {descriptor} — \"{name}\""),
+    }
+}
+
 /// This core, when and where it runs, the command line and the playset.
 fn about(user: &UserFolder, now: &str) -> Vec<String> {
     let channel = crate::paths::channel_tag(crate::paths::install_channel()).map_or(String::new(), |c| format!(", {c}"));
@@ -371,7 +397,7 @@ fn about(user: &UserFolder, now: &str) -> Vec<String> {
         ),
         "playset:".into(),
     ];
-    lines.extend(crate::mods::playset().iter().map(|m| format!("  {m}")));
+    lines.extend(crate::mods::playset_entries().iter().map(format_playset_entry));
     lines
 }
 
@@ -660,7 +686,7 @@ fn collect_with_cap_and_redactor<W: std::io::Write>(
     }
 
     summary.push(format!("payload_bytes={payload}; about.txt is additional metadata"));
-    let summary_text = redactor.redact(&(summary.join("\r\n") + "\r\n"));
+    let summary_text = redactor.redact(&eu4_harmony_logging::redact(&(summary.join("\r\n") + "\r\n")));
     stream.deflate(b"about.txt", summary_text.as_bytes(), when)?;
     stream.finish()
 }
@@ -1081,6 +1107,36 @@ mod tests {
         assert!(names.contains(&"crashes/eu4_20261128/meta.yml"), "{names:?}");
         assert!(names.contains(&"crashes/eu4_20261128/minidump.dmp"), "{names:?}");
         assert!(!names.iter().any(|n| n.ends_with("screenshot.bmp")), "{names:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn playset_entries_format_workshop_local_archive_and_unreadable_mods_safely() {
+        let dir = scratch("playset-format");
+        put(
+            &dir.join("mod").join("ugc_1999055990.mod"),
+            "name=\"52 Chinese Localisation\"\npath=\"E:/SteamLibrary/steamapps/workshop/content/236850/1999055990\"\nremote_file_id=\" 1999055990 \"\n",
+        );
+        put(&dir.join("mod").join("local.mod"), "name=\"My\tLocal Mod\"\npath=\"C:/Users/SecretUser/mods/local\"\nremote_file_id=\"   \"\n");
+        put(&dir.join("mod").join("packed.mod"), "name=\"Packed Mod\"\narchive=\"mod/packed.zip\"\n");
+        put(&dir.join("mod").join("unnamed.mod"), "remote_file_id=2976470733\n");
+        let enabled =
+            vec!["mod/ugc_1999055990.mod".into(), "mod/local.mod".into(), "mod/packed.mod".into(), "mod/unnamed.mod".into(), "mod/missing.mod".into()];
+        let entries = crate::mods::describe_playset(&dir, &enabled);
+        let formatted: Vec<String> = entries.iter().map(format_playset_entry).collect();
+        assert_eq!(formatted[0], "  mod/ugc_1999055990.mod — \"52 Chinese Localisation\" (workshop 1999055990)");
+        assert_eq!(formatted[1], "  mod/local.mod — \"My Local Mod\" (path=\"C:/Users/SecretUser/mods/local\")");
+        assert_eq!(formatted[2], "  mod/packed.mod — \"Packed Mod\" (archive=\"mod/packed.zip\")");
+        assert_eq!(formatted[3], "  mod/unnamed.mod — \"(unnamed)\" (workshop 2976470733)");
+        assert_eq!(formatted[4], "  mod/missing.mod (descriptor unreadable)");
+
+        // Packing redacts user paths and credentials in about.txt.
+        let redactor = UserRedactor::new(Some(r"C:\Users\SecretUser"), Some("SecretUser"));
+        let mut archive =
+            std::io::Cursor::new(collect_with_cap_and_redactor(Vec::new(), Vec::new(), formatted, None, (0, 0x21), MAX_ARCHIVE_BYTES, &redactor).unwrap());
+        let about = String::from_utf8(zip::find(&mut archive, b"about.txt", 4096).unwrap()).unwrap();
+        assert!(!about.contains("SecretUser"), "{about}");
+        assert!(about.contains("52 Chinese Localisation"), "{about}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

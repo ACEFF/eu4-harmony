@@ -55,6 +55,11 @@ pub fn drain_pending_own_pages() {
     fill::drain_pending_own_pages();
 }
 
+/// Clears cached D3D9 text-texture metadata before a device reset.
+pub fn on_device_reset() {
+    pixels::clear_caches();
+}
+
 /// Drops any font pages and Direct3D 9 COM references still retained at
 /// shutdown before the game releases its Direct3D 9 device.
 pub fn release_d3d9() -> usize {
