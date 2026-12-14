@@ -211,6 +211,7 @@ mod tests {
             ("list_entries", Target::Scenario("quarantine")),
             ("new_start", Target::Scenario("sessions")),
             ("pages", Target::Scenario("sessions")),
+            ("province_view", Target::Scenario("quarantine")),
             ("timeline", Target::Scenario("repairs")),
             ("war_overview", Target::Scenario("repairs")),
         ];
@@ -253,7 +254,7 @@ mod tests {
         assert!(groups.len() >= 40, "expected full capability catalogue, got {}", groups.len());
         for group in groups {
             let target = match group {
-                "memory" => Target::Scenario("quarantine"),
+                "memory" | "native_ui" => Target::Scenario("quarantine"),
                 "performance" => Target::Exempt("dev-only benchmark window covered by standalone `perf` scenario set"),
                 "framework_ui" => Target::Scenario("framework-ui"),
                 "desktop" => Target::Exempt("showing the window on desktop is excluded from hidden unattended `release` runs"),

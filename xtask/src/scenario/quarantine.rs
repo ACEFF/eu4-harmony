@@ -2,21 +2,30 @@
 //! on the developer build with `[heap-census] enabled = true` and
 //! `memory.quarantine` enabled.
 //!
-//! Exercises session resets, in-game loads, `supporters` subject teardown, and
-//! reformation-center replacement while every block freed by a repair is
-//! poisoned with `0xdd` and periodically checked for post-free writes. Any
-//! UAF read faults immediately; any UAF write fails `written.is_empty()`.
-use super::{text, Build, Game, Parameter, Parameters, Played, Scenario};
+//! Exercises session resets, in-game loads, `province_view` state-tab header
+//! hiding (verified directly on the live `CEditBox`/`CTextBox` controls via
+//! `native_ui.window`), `supporters` subject teardown, and reformation-center
+//! replacement while every block freed by a repair is poisoned with `0xdd` and
+//! periodically checked for post-free writes. Any UAF read faults immediately;
+//! any UAF write fails `written.is_empty()`.
+use super::{game::read_setting, logs::Mark, text, Build, Game, Parameter, Parameters, Played, Scenario, Stop};
 use eu4_harmony_remote::{
+    camera::{Camera, CameraRequest},
+    framework_ui::{FrameworkUiRequest, UiState},
+    input::{Button, InputRequest, Keys},
     memory::{MemoryRequest, Quarantine as QuarantineReport},
     menu::MenuRequest,
+    native_ui::{NativeUiRequest, NativeWindowState},
     questions::{Question, QuestionRequest},
     session::Session,
     time::TimeRequest,
-    CountryTag,
+    CountryTag, ProvinceId,
 };
 use serde_json::{json, Value};
-use std::{path::PathBuf, time::Duration};
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 pub struct Quarantine;
 
@@ -70,11 +79,14 @@ impl Scenario for Quarantine {
         game.run(10)?;
         game.return_to_menu()?;
 
-        // 2. Targeted gameplay repairs under quarantine: `supporters` teardown
-        // (Orleans with 3 independence supporters released) + reformation center.
+        // 2. Targeted gameplay repairs under quarantine: `province_view` state
+        // tab header hiding + `supporters` teardown (Orleans with 3
+        // independence supporters released) + reformation center.
+        let user = game.user()?;
         let _: Session = game.ask(&MenuRequest::Start { country: Some(CountryTag(*b"FRA")) })?;
         let () = game.ask(&TimeRequest::Pause {})?;
         answer_questions(game)?;
+        verify_province_view_state_tab(game, &user)?;
         game.console("event qa_repairs.4")?;
         std::thread::sleep(Duration::from_millis(250));
         answer_questions(game)?;
@@ -100,6 +112,7 @@ impl Scenario for Quarantine {
             "bytes": final_report.bytes,
             "repairs": final_report.repairs.iter().map(|r| json!({ "repair": r.repair, "blocks": r.blocks, "bytes": r.bytes })).collect::<Vec<_>>(),
             "written": final_report.written,
+            "province_view_header_controls_verified": true,
         });
 
         game.check(final_report.checks > 0, "quarantine performed zero pattern scans")?;
@@ -114,11 +127,12 @@ impl Scenario for Quarantine {
             "### Repairs UAF quarantine".into(),
             String::new(),
             format!(
-                "Scans: {}. Quarantined blocks: {} across {} repair(s). Post-free writes (UAF): {}.",
+                "Scans: {}. Quarantined blocks: {} across {} repair(s). Post-free writes (UAF): {}. Province-view header controls verified: {}.",
                 text(&record["checks"]),
                 text(&record["total_kept_blocks"]),
                 repairs_count,
                 written_count,
+                text(&record["province_view_header_controls_verified"]),
             ),
         ]
     }
@@ -132,4 +146,108 @@ fn answer_questions(game: &mut Game) -> Played<()> {
         }
     }
     Ok(())
+}
+
+const PROVINCE_HEADER_CONTROLS: &str = "provincename,capitalname,area_name,region_name";
+
+fn wait_native_window(
+    game: &mut Game,
+    window: &str,
+    subwindow: Option<&str>,
+    controls: Option<&str>,
+    timeout: Duration,
+    what: &str,
+    pred: impl Fn(&NativeWindowState) -> bool,
+) -> Played<NativeWindowState> {
+    let deadline = Instant::now() + timeout;
+    let req = NativeUiRequest::Window { window: window.into(), subwindow: subwindow.map(str::to_owned), controls: controls.map(str::to_owned) };
+    let mut last = None;
+    while Instant::now() < deadline {
+        let state: NativeWindowState = game.ask(&req)?;
+        if pred(&state) {
+            return Ok(state);
+        }
+        last = Some(state);
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Err(Stop::Failed(format!("timed out waiting for {what}; last state: {last:?}")))
+}
+
+fn assert_header_visibility(game: &Game, state: &NativeWindowState, expected_visible: bool, phase: &str) -> Played<()> {
+    game.check(state.found, format!("{phase}: top_section_window not found"))?;
+    game.check(state.controls.len() == 4, format!("{phase}: expected 4 header controls, got {:?}", state.controls))?;
+    for c in &state.controls {
+        game.check(c.kind != "missing", format!("{phase}: control {} missing", c.name))?;
+        game.check(c.visible == expected_visible, format!("{phase}: control {} ({}) expected visible={expected_visible}, got {}", c.name, c.kind, c.visible))?;
+        if !expected_visible && c.kind == "edit_box" {
+            game.check(c.focused == Some(false), format!("{phase}: hidden edit box {} still focused ({:?})", c.name, c.focused))?;
+        }
+    }
+    Ok(())
+}
+
+/// Verifies `repairs/province_view.rs` by directly reading the live
+/// `CEditBox`/`CTextBox` visibility and focus flags on `top_section_window`
+/// across province-tab <-> state-tab transitions.
+fn verify_province_view_state_tab(game: &mut Game, user: &eu4_harmony_folders::UserFolder) -> Played<()> {
+    let mark = Mark::of(user);
+    let ui_scale =
+        read_setting(&user.path().join("settings.txt"), "game_ui_scale").and_then(|s| s.parse::<f64>().ok()).filter(|&s| s > 0.25 && s <= 4.0).unwrap_or(1.0);
+    let ui: UiState = game.ask(&FrameworkUiRequest::State {})?;
+    let cx = f64::from(ui.width) / 2.0;
+    let cy = f64::from(ui.height) / 2.0;
+
+    let _: Camera = game.ask(&CameraRequest::LookAt { province: Some(ProvinceId(203)), x: None, y: None, glide: Some(false) })?;
+    let _: Camera = game.ask(&CameraRequest::Zoom { height: 220 })?;
+    std::thread::sleep(Duration::from_millis(250));
+    // Dismiss `startup_screen` (`close_button` centered at `(cx, cy + 340 * ui_scale)`),
+    // then click the centered province (Lyonnais, 203) to open `provinceview`.
+    let () = game.ask(&InputRequest::Click {
+        x: cx.round() as u32,
+        y: (cy + 340.0 * ui_scale).round().min(f64::from(ui.height - 1.0)) as u32,
+        button: Some(Button::Left),
+        count: None,
+        modifiers: None,
+        scale: None,
+    })?;
+    std::thread::sleep(Duration::from_millis(250));
+    let () =
+        game.ask(&InputRequest::Click { x: cx.round() as u32, y: cy.round() as u32, button: Some(Button::Left), count: None, modifiers: None, scale: None })?;
+    let _ = wait_native_window(game, "provinceview", None, None, Duration::from_secs(5), "provinceview open", |s| s.found && s.open)?;
+
+    let state_closed: NativeWindowState =
+        game.ask(&NativeUiRequest::Window { window: "provinceview".into(), subwindow: Some("state_window".into()), controls: None })?;
+    game.check(state_closed.found && !state_closed.open, format!("expected state_window closed initially, got {state_closed:?}"))?;
+    let header_open: NativeWindowState = game.ask(&NativeUiRequest::Window {
+        window: "provinceview".into(),
+        subwindow: Some("top_section_window".into()),
+        controls: Some(PROVINCE_HEADER_CONTROLS.into()),
+    })?;
+    assert_header_visibility(game, &header_open, true, "province tab open")?;
+
+    // Switch to the state tab (`s`): all four header controls must be hidden and unfocused.
+    let key_s = Keys::parse("s").expect("s");
+    let () = game.ask(&InputRequest::Key { keys: key_s.clone(), repeat: None })?;
+    let _ = wait_native_window(game, "provinceview", Some("state_window"), None, Duration::from_secs(5), "state_window open", |s| s.found && s.open)?;
+    let header_hidden: NativeWindowState = game.ask(&NativeUiRequest::Window {
+        window: "provinceview".into(),
+        subwindow: Some("top_section_window".into()),
+        controls: Some(PROVINCE_HEADER_CONTROLS.into()),
+    })?;
+    assert_header_visibility(game, &header_hidden, false, "state tab open")?;
+
+    // Switch back to the province tab (`s`): all four header controls must be restored.
+    let () = game.ask(&InputRequest::Key { keys: key_s, repeat: None })?;
+    let _ = wait_native_window(game, "provinceview", Some("state_window"), None, Duration::from_secs(5), "state_window closed", |s| s.found && !s.open)?;
+    let header_restored: NativeWindowState = game.ask(&NativeUiRequest::Window {
+        window: "provinceview".into(),
+        subwindow: Some("top_section_window".into()),
+        controls: Some(PROVINCE_HEADER_CONTROLS.into()),
+    })?;
+    assert_header_visibility(game, &header_restored, true, "province tab restored")?;
+
+    let () = game.ask(&InputRequest::Key { keys: Keys::parse("escape").expect("escape"), repeat: None })?;
+    let _ = wait_native_window(game, "provinceview", None, None, Duration::from_secs(5), "provinceview close", |s| !s.open)?;
+    let pv_err = mark.since(&user.core_log()).iter().any(|l| l.contains("repair: province view"));
+    game.check(!pv_err, "province_view repair logged an error during state-tab toggle")
 }

@@ -236,18 +236,18 @@ macro_rules! groups {
     };
     (@munch $names:tt [$($slices:tt)*] [$($bound:tt)*] [$($arms:tt)*]
         $(#[$attr:meta])* $Group:ident($module:ident) => $outcome:expr, $($rest:tt)*) => {
-        groups!(@munch $names [$($slices)*] [$($bound)* $module] [$($arms)* { $(#[$attr])* $Group => $outcome }] $($rest)*);
+        groups!(@munch $names [$($slices)*] [$($bound)* { $(#[$attr])* $module }] [$($arms)* { $(#[$attr])* $Group => $outcome }] $($rest)*);
     };
     (@munch [$request:ident $game:ident $signals:ident $now:ident] [$($slices:tt)*] [$($bound:tt)*] [$($arms:tt)*]
         $(#[$attr:meta])* $Group:ident($module:ident), $($rest:tt)*) => {
-        groups!(@munch [$request $game $signals $now] [$($slices)*] [$($bound)* $module]
+        groups!(@munch [$request $game $signals $now] [$($slices)*] [$($bound)* { $(#[$attr])* $module }]
             [$($arms)* { $(#[$attr])* $Group => Outcome::Done(bound($game, stringify!($module), $request, Request::$Group, game::$module::run_request, Answer::$Group)) }]
             $($rest)*);
     };
     (@munch $names:tt $slices:tt $bound:tt [$($arms:tt)*] $(#[$attr:meta])* $Group:ident => $outcome:expr, $($rest:tt)*) => {
         groups!(@munch $names $slices $bound [$($arms)* { $(#[$attr])* $Group => $outcome }] $($rest)*);
     };
-    (@munch [$request:ident $game:ident $signals:ident $now:ident] [$($slice:ident)*] [$($bound:ident)*]
+    (@munch [$request:ident $game:ident $signals:ident $now:ident] [$($slice:ident)*] [$({ $(#[$battr:meta])* $bound:ident })*]
         [$({ $(#[$attr:meta])* $Group:ident => $outcome:expr })*]) => {
         $( pub mod $slice; )*
 
@@ -278,7 +278,7 @@ macro_rules! groups {
         fn bindings() -> Vec<(&'static str, Bindings)> {
             vec![
                 $( (stringify!($slice), $slice::bindings()), )*
-                $( (stringify!($bound), game::$bound::bindings()), )*
+                $( $(#[$battr])* (stringify!($bound), game::$bound::bindings()), )*
             ]
         }
 
@@ -362,6 +362,13 @@ macro_rules! capability_groups {
             FrameworkUi => Outcome::Done({
                 let _ = request;
                 Err(Error::new(Code::Unavailable, "dev framework_ui capability unavailable in player build"))
+            }),
+            #[cfg(feature = "dev")]
+            NativeUi(native_ui),
+            #[cfg(not(feature = "dev"))]
+            NativeUi => Outcome::Done({
+                let _ = request;
+                Err(Error::new(Code::Unavailable, "dev native_ui capability unavailable in player build"))
             }),
             Input(input: External) => input::run(request, game),
             Desktop(desktop),

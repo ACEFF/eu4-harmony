@@ -613,6 +613,9 @@ groups! {
     @dev
     /// Read-only framework UI layout and state inspection in a developer build.
     FrameworkUi(framework_ui::FrameworkUiRequest, FrameworkUiAnswer),
+    @dev
+    /// Read-only native EU4 window and control state inspection in a developer build.
+    NativeUi(native_ui::NativeUiRequest, NativeUiAnswer),
     /// Mouse and keyboard input at screen positions, as the player gives it.
     Input(input::InputRequest, InputAnswer),
     /// The game on the player's desktop: a hidden start, showing and hiding it.

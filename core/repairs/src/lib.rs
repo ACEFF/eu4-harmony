@@ -33,6 +33,7 @@ mod names;
 mod new_start;
 mod pages;
 mod panels;
+mod province_view;
 mod reformation_centers;
 mod reset_leaks;
 mod ruler_personalities;
@@ -262,6 +263,7 @@ repair_table! {
     list_entries::REPAIR,
     new_start::REPAIR,
     pages::REPAIR,
+    province_view::REPAIR,
     timeline::REPAIR,
     war_overview::REPAIR,
 }

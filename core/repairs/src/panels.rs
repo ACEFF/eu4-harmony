@@ -357,7 +357,7 @@ fn hot_join_gone(call: &mut Call) {
 /// panel's deleting destructor takes its window off the map manager's
 /// windows and kills it not, as the province view's rebuild deletes it too.
 const PROVINCE_VIEW_DELETE: usize = 0x1343bd0;
-const PROVINCE_VIEW: usize = 0x1d79470;
+pub(super) const PROVINCE_VIEW: usize = 0x1d79470;
 const PROVINCE_VIEW_COLONISATION: usize = 0x2f0;
 const COLONISATION_DELETE: GameFunction<2> = GameFunction::at(0xe31150);
 const COLONISATION: usize = 0x1d2a028;
