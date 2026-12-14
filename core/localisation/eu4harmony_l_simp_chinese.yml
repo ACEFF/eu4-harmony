@@ -24,8 +24,6 @@ l_simp_chinese:
  EU4HARMONY_FONT_MISSING:0 "Harmony 设置中选择的字体「$FONT$」未安装，已改用$DEFAULT$。请在设置中另选字体。"
  EU4HARMONY_IRONMAN_SAVE_FAILED:0 "铁人存档没有保存成功，因此没有离开这局游戏。请检查存档文件夹、磁盘空间或云存档连接后重试。"
  EU4HARMONY_CONFIRM_LOAD_IRONMAN:0 "读取存档 $NAME$？当前的铁人游戏会先保存。"
- EU4HARMONY_STILL_RETURN:0 "正在返回主菜单……"
- EU4HARMONY_STILL_LOAD:0 "正在读取存档……"
  EU4HARMONY_SETTINGS_BUTTON:0 "设置"
  EU4HARMONY_SETTINGS_TITLE:0 "Harmony 设置"
  EU4HARMONY_SETTINGS_LANGUAGE:0 "语言"

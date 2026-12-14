@@ -24,8 +24,6 @@ l_french:
  EU4HARMONY_FONT_MISSING:0 "La police « $FONT$ » choisie dans les paramètres de Harmony n'est pas installée ; $DEFAULT$ est utilisée à la place. Choisissez une autre police dans les paramètres."
  EU4HARMONY_IRONMAN_SAVE_FAILED:0 "La partie Ironman n'a pas pu être sauvegardée, elle n'a donc pas été quittée. Vérifiez le dossier des sauvegardes, l'espace disque ou la connexion au cloud, puis réessayez."
  EU4HARMONY_CONFIRM_LOAD_IRONMAN:0 "Charger la sauvegarde $NAME$ ? La partie Ironman en cours sera d'abord sauvegardée."
- EU4HARMONY_STILL_RETURN:0 "Retour au menu principal…"
- EU4HARMONY_STILL_LOAD:0 "Chargement de la sauvegarde…"
  EU4HARMONY_SETTINGS_BUTTON:0 "Paramètres"
  EU4HARMONY_SETTINGS_TITLE:0 "Paramètres de Harmony"
  EU4HARMONY_SETTINGS_LANGUAGE:0 "Langue"

@@ -27,7 +27,7 @@
 //! reset, here with the game's history; then a new main menu, made as startup
 //! makes it after its own reset, takes the application over by its idler
 //! switch, which lets the map manager go. Both the loading screen it
-//! presents as it takes over (held back so the still notice stays until
+//! presents as it takes over (held back so the last frame stays until
 //! its first frame) and the new main menu's black fade-in and residual
 //! loading screen slide-out are skipped on the new main menu's first
 //! frame, so the map appears and page 0's panel slide-in and camera glide
@@ -530,7 +530,7 @@ unsafe extern "C" fn in_game_load(request: usize) -> u32 {
             return 1;
         }
         if let Some(h) = super::hooks() {
-            (h.ui_still)("EU4HARMONY_STILL_LOAD");
+            (h.before_transition)();
         }
         COURSE.in_game_load(&mut InGame { request, ..InGame::new(&m) })
     })
@@ -597,7 +597,7 @@ pub(super) fn load_in_game(m: &Memory, name: &str) -> Result<u32, String> {
 /// returns to the main menu: the steps up to the restart it asks for next.
 fn returning() {
     if let Some(h) = super::hooks() {
-        (h.ui_still)("EU4HARMONY_STILL_RETURN");
+        (h.before_transition)();
     }
     let m = eu4_harmony_core_native::hooked_memory();
     COURSE.returning(&mut InGame::new(&m));
@@ -723,7 +723,7 @@ fn arm_skip_intro(m: &Memory, frontend: usize) -> eu4_harmony_core_base::Result<
 }
 
 /// As a main menu takes over: one an in-process return made presents the
-/// loading screen as at startup, which is held back, so the still notice
+/// loading screen as at startup, which is held back, so the last frame
 /// stays until the main menu's first frame.
 fn taking_over(call: &mut Call) {
     let frontend = call.arg(0);
@@ -777,7 +777,7 @@ fn setup_back(app: usize) -> bool {
         return false;
     }
     if let Some(h) = super::hooks() {
-        (h.ui_still)("EU4HARMONY_STILL_RETURN");
+        (h.before_transition)();
     }
     let m = eu4_harmony_core_native::hooked_memory();
     let took = Took::begin();
