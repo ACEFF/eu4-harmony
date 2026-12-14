@@ -22,9 +22,13 @@ use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
-/// How much of a page may be claimed before it grows: a page that grows
+/// How much of a UI page may be claimed before it grows: a page that grows
 /// before it is full leaves no character without a glyph until then.
 const FULL_ENOUGH: f32 = 0.75;
+/// Higher speculative growth threshold for large map pages (e.g. `2560×5120`
+/// SDF), where growth doubles texture memory (+67 MiB to ~133 MiB with mips)
+/// and triggers a full map-name rebuild anyway.
+const MAP_FULL_ENOUGH: f32 = 0.90;
 
 /// What is due at the next present: some page is to grow or to make its mip
 /// levels, which takes the pages' lock ...
@@ -196,6 +200,12 @@ impl<T: Texture> Page<T> {
 
     /// Draws a glyph into the page; None when `draw` has none.
     fn draw(&mut self, draw: impl FnOnce() -> Option<Drawn>) -> Result<Option<Glyph>, DrawError> {
+        // Once a growable map page has already overflowed before the next
+        // `Present` (and is not cooling down from a transient growth failure),
+        // skip rasterizing and discarding further overflow glyphs until growth.
+        if self.map && self.wants_room && self.grow_cooldown == 0 && !self.waiting.is_empty() {
+            return Err(DrawError::NoRoom);
+        }
         let Some(Drawn { mut glyph, pixels }) = draw() else { return Ok(None) };
         let (width, height) = (glyph.width as u32, glyph.height as u32);
         if width > 0 && height > 0 {
@@ -215,7 +225,8 @@ impl<T: Texture> Page<T> {
                 return Err(DrawError::Upload);
             }
             self.upload_failed = false;
-            if self.atlas.claimed() > FULL_ENOUGH {
+            let threshold = if self.map { MAP_FULL_ENOUGH } else { FULL_ENOUGH };
+            if self.atlas.claimed() > threshold {
                 self.want_room();
             }
             self.mips_stale = true;
@@ -682,6 +693,7 @@ impl<T: Texture, L> Pages<T, L> {
                     let (page, _) = self.pages.get_mut(&wrapper).expect("growing");
                     log!("fill: the page of font {:?} keeps its size: {e}", page.name);
                     page.max = None;
+                    page.waiting.clear();
                     page.pending_own.clear();
                 }
                 Err(GrowError::Transient(e)) => {
@@ -1715,5 +1727,32 @@ mod tests {
         assert_eq!(guard.clear(), 1);
         assert_eq!(guard.owner(FONT), None);
         assert_eq!(guard.clear(), 0);
+    }
+
+    #[test]
+    fn overflowed_map_page_skips_rasterizing_further_glyphs_until_growth() {
+        let pages = pages((48, 16), Some((48, 64)), true);
+        let drawn_calls = Cell::new(0u32);
+        let draw_glyph = square(&drawn_calls);
+        // Fill 48x16 with three 15x15 glyphs (16x16 each with 1px padding).
+        assert!(pages.lock().glyph(FONT, 'A' as u32, &draw_glyph).is_some());
+        assert!(pages.lock().glyph(FONT, 'B' as u32, &draw_glyph).is_some());
+        assert!(pages.lock().glyph(FONT, 'C' as u32, &draw_glyph).is_some());
+        assert_eq!(drawn_calls.get(), 3);
+        // First overflow discovers NoRoom and marks wants_room + waiting.
+        assert!(pages.lock().glyph(FONT, 'D' as u32, &draw_glyph).is_none());
+        assert_eq!(drawn_calls.get(), 4);
+        // Subsequent distinct glyphs before Present skip calling draw_glyph entirely.
+        assert!(pages.lock().glyph(FONT, 'E' as u32, &draw_glyph).is_none());
+        assert!(pages.lock().glyph(FONT, 'F' as u32, &draw_glyph).is_none());
+        assert_eq!(drawn_calls.get(), 4, "further overflowed map glyphs must not rasterize and discard");
+        // After Present grows 48x16 -> 48x32, all three deferred glyphs draw cleanly.
+        let mut world = World { in_game: true, ..Default::default() };
+        present_with(&pages, &mut world, |_, _, _| None);
+        assert_eq!(world.names_built, 1);
+        assert!(pages.lock().glyph(FONT, 'D' as u32, &draw_glyph).is_some());
+        assert!(pages.lock().glyph(FONT, 'E' as u32, &draw_glyph).is_some());
+        assert!(pages.lock().glyph(FONT, 'F' as u32, &draw_glyph).is_some());
+        assert_eq!(drawn_calls.get(), 7);
     }
 }
