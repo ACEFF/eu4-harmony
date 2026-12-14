@@ -1161,7 +1161,13 @@ mod tests {
             std::fs::write(harmony.join("lua/main.lua"), code).unwrap();
         }
         let discovered = DiscoveredMod {
-            descriptor: eu4_harmony_core_base::mods::Descriptor { name: id.to_string(), version: Some("1.0".into()), path: Some(dir.clone()), archive: None },
+            descriptor: eu4_harmony_core_base::mods::Descriptor {
+                name: id.to_string(),
+                version: Some("1.0".into()),
+                path: Some(dir.clone()),
+                archive: None,
+                remote_file_id: None,
+            },
             dir: dir.clone(),
             manifest: eu4_harmony_manifest::HarmonyMod::read(&dir).unwrap().manifest,
             layout: eu4_harmony_manifest::Layout { extension: lua.map(|_| "lua/main.lua".into()), ui: Vec::new(), misplaced: Vec::new() },
