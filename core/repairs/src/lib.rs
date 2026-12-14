@@ -22,6 +22,7 @@ mod canal_text;
 mod coalitions;
 mod cursor;
 mod estates;
+mod event_scope_log;
 mod font_color_log;
 mod histories;
 mod history_lists;
@@ -239,6 +240,7 @@ macro_rules! repair_table {
 repair_table! {
     save_checksum::REPAIR,
     canal_text::REPAIR,
+    event_scope_log::REPAIR,
     font_color_log::REPAIR,
     cursor::REPAIR,
     masks::REPAIR,

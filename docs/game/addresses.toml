@@ -120,7 +120,7 @@
 "0x94398" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x943bd" = { kind = "code", name = "modifier set's list freed", notes = ["game/interface/main-menu.md"] }
 "0x943e0" = { kind = "function", name = "vector of u32 destructor", notes = ["game/interface/font-textures.md", "game/scripts/triggers.md"] }
-"0x94590" = { kind = "leaf", name = "scope maker", notes = ["game/scripts/triggers.md"] }
+"0x94590" = { kind = "leaf", name = "scope maker", notes = ["game/scripts/scripts.md", "game/scripts/triggers.md"] }
 "0x946d0" = { kind = "function", notes = ["game/scripts/triggers.md"] }
 "0x947f0" = { kind = "function", name = "scope destructor", notes = ["game/scripts/triggers.md"] }
 "0x94890" = { kind = "function", notes = ["game/scripts/triggers.md"] }
@@ -283,7 +283,7 @@
 "0xcf3d0" = { kind = "function", notes = ["game/provinces/provinces.md"] }
 "0xcf460" = { kind = "leaf", notes = ["game/interface/gui-drawing.md"] }
 "0xcf470" = { kind = "leaf", name = "idea group's ideas taken", notes = ["game/countries/countries.md"] }
-"0xcf6a0" = { kind = "function", name = "scope copy", notes = ["game/countries/empires.md", "game/countries/government.md", "game/diplomacy/questions-and-offers.md", "game/scripts/triggers.md"] }
+"0xcf6a0" = { kind = "function", name = "scope copy", notes = ["game/countries/empires.md", "game/countries/government.md", "game/diplomacy/questions-and-offers.md", "game/scripts/scripts.md", "game/scripts/triggers.md"] }
 "0xcf9f0" = { kind = "function", name = "word array storage replaced", notes = ["game/interface/map-drawing-reads.md"] }
 "0xcfb90" = { kind = "function", notes = ["game/scripts/triggers.md"] }
 "0xcfc70" = { kind = "function", notes = ["game/military/armies.md", "game/military/army-orders.md", "game/military/units.md", "game/provinces/map-modes.md", "game/provinces/provinces.md"] }
@@ -1926,6 +1926,11 @@
 "0x6f3250" = { kind = "function", name = "the events", notes = ["game/program/loading.md", "game/program/startup.md"] }
 "0x6f4f40" = { kind = "function", name = "trigger event", notes = ["game/day/monthly-update.md", "game/diplomacy/questions-and-offers.md", "game/scripts/scripts.md"] }
 "0x6f6b30" = { kind = "leaf", name = "event option open", notes = ["game/diplomacy/questions-and-offers.md"] }
+"0x6f7360" = { kind = "function", name = "event scope write", notes = ["game/scripts/scripts.md"] }
+"0x6f7609" = { kind = "code", notes = ["game/scripts/scripts.md"] }
+"0x6f762b" = { kind = "code", notes = ["game/scripts/scripts.md"] }
+"0x6f764d" = { kind = "code", notes = ["game/scripts/scripts.md"] }
+"0x6f7730" = { kind = "function", name = "event scope read member", notes = ["game/scripts/scripts.md"] }
 "0x6f7ba0" = { kind = "leaf", notes = ["game/scripts/triggers.md"] }
 "0x6f7bd0" = { kind = "leaf", notes = ["game/scripts/triggers.md"] }
 "0x6fda10" = { kind = "function", notes = ["game/scripts/triggers.md"] }
@@ -6621,7 +6626,7 @@
 "0x1705ec0" = { kind = "function", notes = ["game/interface/unicode-text.md"] }
 "0x1706010" = { kind = "function", name = "Latin-1 string to UTF-8", notes = ["game/interface/unicode-text.md"] }
 "0x17061a0" = { kind = "function", name = "byte substring find", notes = ["game/interface/search.md"] }
-"0x17068b0" = { kind = "function", notes = ["game/interface/gui-loading.md", "game/program/saves.md", "game/scripts/commands.md", "game/scripts/parameterized-script.md", "game/scripts/runtime.md"] }
+"0x17068b0" = { kind = "function", notes = ["game/interface/gui-loading.md", "game/program/saves.md", "game/scripts/commands.md", "game/scripts/parameterized-script.md", "game/scripts/runtime.md", "game/scripts/scripts.md"] }
 "0x1707670" = { kind = "function", notes = ["game/scripts/commands.md"] }
 "0x17079f0" = { kind = "function", notes = ["game/countries/countries.md"] }
 "0x1707a20" = { kind = "function", name = "save writer writes a country", notes = ["game/program/saves.md"] }

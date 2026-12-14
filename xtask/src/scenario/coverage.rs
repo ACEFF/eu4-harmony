@@ -173,6 +173,12 @@ mod tests {
             ("save_checksum", Target::Scenario("achievements")),
             ("canal_text", Target::Scenario("repairs")),
             (
+                "event_scope_log",
+                Target::Exempt(
+                    "warning path requires a mod whose events chain ROOT/FROM/PREV past 32 levels or form a cycle; chain traversal, cycle detection, target formatting, and rate limiting are unit-tested, the dependency points are verified by offline-check, and normal event firing runs in `campaign`",
+                ),
+            ),
+            (
                 "font_color_log",
                 Target::Exempt(
                     "missing-color branch requires mod localisation referencing color codes absent from `textcolors`; the lock-free 256-bit deduplication set is unit-tested across all 256 bytes and concurrent threads, and the dependency points are verified by offline-check",
