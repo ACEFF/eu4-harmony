@@ -963,6 +963,7 @@
 "0x2a5690" = { kind = "function", notes = ["game/diplomacy/peace.md"] }
 "0x2a5950" = { kind = "function", notes = ["game/diplomacy/peace.md"] }
 "0x2a5a00" = { kind = "code", name = "transfer occupation allies freed", notes = ["game/diplomacy/peace.md"] }
+"0x2a6440" = { kind = "function", notes = ["game/interface/font-textures.md"] }
 "0x2a7310" = { kind = "function", notes = ["game/countries/country-knowledge.md", "game/countries/power-spending.md", "game/military/sieges.md"] }
 "0x2a7440" = { kind = "function", notes = ["game/countries/power-spending.md", "game/military/sieges.md"] }
 "0x2a7530" = { kind = "function", notes = ["game/military/sieges.md"] }
@@ -1095,6 +1096,7 @@
 "0x2e2ca7" = { kind = "code", name = "country subjects", notes = ["game/countries/countries.md"] }
 "0x2e3806" = { kind = "code", notes = ["game/interface/main-menu.md"] }
 "0x2e3a8c" = { kind = "code", notes = ["game/interface/main-menu.md"] }
+"0x2eb380" = { kind = "function", notes = ["game/interface/font-textures.md"] }
 "0x2ec1d0" = { kind = "function", notes = ["game/day/monthly-update.md", "game/provinces/trade-range-and-naval-supply.md"] }
 "0x2ec221" = { kind = "code", notes = ["game/day/monthly-update.md"] }
 "0x2ec9fb" = { kind = "code", notes = ["game/day/monthly-update.md"] }
@@ -1838,6 +1840,7 @@
 "0x660eb0" = { kind = "function", notes = ["game/scripts/scripts.md"] }
 "0x661d00" = { kind = "function", notes = ["game/scripts/scripts.md"] }
 "0x663200" = { kind = "function", notes = ["game/scripts/scripts.md"] }
+"0x66a620" = { kind = "function", notes = ["game/interface/font-textures.md"] }
 "0x681690" = { kind = "function", notes = ["game/interface/frame-lifecycle.md", "game/interface/map-drawing-reads.md", "game/program/saves.md"] }
 "0x681f90" = { kind = "function", notes = ["game/interface/frame-lifecycle.md", "game/interface/map-drawing-reads.md", "game/program/saves.md"] }
 "0x688fb0" = { kind = "function", notes = ["game/program/loading.md"] }
@@ -4022,6 +4025,7 @@
 "0xd511f0" = { kind = "function", notes = ["game/military/army-checks-in-searches.md"] }
 "0xd51320" = { kind = "function", notes = ["game/military/army-checks-in-searches.md"] }
 "0xd51520" = { kind = "function", notes = ["game/day/country-daily-update.md"] }
+"0xd54572" = { kind = "code", notes = ["game/interface/font-textures.md"] }
 "0xd54600" = { kind = "function", notes = ["game/countries/modifiers.md", "game/day/monthly-update.md", "game/military/sieges.md"] }
 "0xd546f7" = { kind = "code", notes = ["game/countries/modifiers.md"] }
 "0xd54747" = { kind = "code", notes = ["game/countries/modifiers.md"] }
@@ -4494,7 +4498,7 @@
 "0xfd464b" = { kind = "code", notes = ["game/interface/unicode-text.md"] }
 "0xfd4683" = { kind = "code", name = "map name curve upright single character", notes = ["game/interface/unicode-text.md"] }
 "0xfd46af" = { kind = "code", notes = ["game/interface/unicode-text.md"] }
-"0xfd58b0" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
+"0xfd58b0" = { kind = "function", notes = ["game/interface/font-textures.md", "game/interface/frame-lifecycle.md"] }
 "0xfd5b70" = { kind = "function", notes = ["game/interface/unicode-text.md", "game/program/loading.md"] }
 "0xfd6a6a" = { kind = "code", name = "curved map name scale", notes = ["game/interface/unicode-text.md"] }
 "0xfd6b5a" = { kind = "code", notes = ["game/interface/unicode-text.md"] }
@@ -4502,13 +4506,14 @@
 "0xfd6c3f" = { kind = "code", notes = ["game/interface/unicode-text.md"] }
 "0xfd6c85" = { kind = "code", notes = ["game/interface/unicode-text.md"] }
 "0xfd7140" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
-"0xfd7200" = { kind = "function", notes = ["game/interface/unicode-text.md"] }
+"0xfd7200" = { kind = "function", notes = ["game/interface/font-textures.md", "game/interface/unicode-text.md"] }
 "0xfd7342" = { kind = "code", notes = ["game/interface/unicode-text.md"] }
 "0xfd7457" = { kind = "code", name = "straight map name scale", notes = ["game/interface/unicode-text.md"] }
 "0xfd74a7" = { kind = "code", notes = ["game/interface/unicode-text.md"] }
 "0xfd7880" = { kind = "function", notes = ["game/interface/map-drawing-reads.md"] }
 "0xfd7be2" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0xfd7c00" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
+"0xfd7f00" = { kind = "function", notes = ["game/interface/font-textures.md"] }
 "0xfd8570" = { kind = "function", notes = ["game/interface/unicode-text.md"] }
 "0xfd9150" = { kind = "function", notes = ["game/diplomacy/envoys.md"] }
 "0xfd9280" = { kind = "function", notes = ["game/diplomacy/envoys.md"] }
@@ -6284,6 +6289,8 @@
 "0x159ec30" = { kind = "function", notes = ["game/interface/unicode-text.md"] }
 "0x159f510" = { kind = "function", name = "wrap and ellipsize text into a box", notes = ["game/interface/panel-entry-text.md", "game/interface/unicode-text.md"] }
 "0x15a0390" = { kind = "function", notes = ["game/interface/unicode-text.md"] }
+"0x15a0410" = { kind = "function", notes = ["game/interface/unicode-text.md"] }
+"0x15a04b2" = { kind = "code", notes = ["game/interface/unicode-text.md"] }
 "0x15a04f0" = { kind = "function", notes = ["game/interface/text-input.md"] }
 "0x15a0890" = { kind = "function", name = "font kerning map emplace", notes = ["game/program/loading.md"] }
 "0x15a0d20" = { kind = "function", name = "construct the tooltip text holder", notes = ["game/interface/panel-entry-text.md"] }
@@ -6665,7 +6672,7 @@
 "0x1711f80" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
 "0x1712170" = { kind = "function", notes = ["game/program/localisation-loading.md"] }
 "0x1712200" = { kind = "function", notes = ["game/program/localisation-loading.md"] }
-"0x17122a0" = { kind = "function", notes = ["game/program/save-transfer-copy.md"] }
+"0x17122a0" = { kind = "function", notes = ["game/interface/unicode-text.md", "game/program/save-transfer-copy.md"] }
 "0x1712860" = { kind = "leaf", notes = ["game/countries/power-spending.md"] }
 "0x17128a0" = { kind = "function", notes = ["game/provinces/trade-range-and-naval-supply.md"] }
 "0x1712b00" = { kind = "function", notes = ["game/program/saves.md"] }
@@ -7793,6 +7800,7 @@
 "0x2358a00" = { kind = "data", notes = ["game/program/loading.md"] }
 "0x2358a18" = { kind = "data", notes = ["game/program/loading.md"] }
 "0x2358a30" = { kind = "data", notes = ["game/program/loading.md"] }
+"0x2358a60" = { kind = "data", notes = ["game/interface/unicode-text.md"] }
 "0x23682a0" = { kind = "data", notes = ["game/program/loading.md"] }
 "0x242b818" = { kind = "data", notes = ["game/interface/font-textures.md", "game/interface/gui-drawing.md", "game/interface/map-drawing-reads.md", "game/program/load-preparation.md"] }
 "0x242b820" = { kind = "data", notes = ["game/program/loading.md"] }
