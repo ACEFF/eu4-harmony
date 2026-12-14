@@ -57,6 +57,7 @@ l_french:
  EU4HARMONY_SETTINGS_GAME_SPEED_UNLIMITED:0 "Illimitée"
  EU4HARMONY_SETTINGS_FRAME_RATE_LIMIT:0 "Limite d'images par seconde"
  EU4HARMONY_SETTINGS_FRAME_RATE_UNLIMITED_TOOLTIP:0 "Aucune limite d'images par seconde (déconseillé : sans synchronisation verticale, utilise plus de processeur et peut ralentir la vitesse 5)"
+ EU4HARMONY_SETTINGS_VSYNC:0 "Synchronisation verticale"
  EU4HARMONY_SETTINGS_ZOOM_SMOOTHING:0 "Lissage du zoom de la carte"
  EU4HARMONY_SETTINGS_ZOOM_STEP:0 "Pas de zoom de la carte"
  EU4HARMONY_SETTINGS_ZOOM_IN_CENTER:0 "Centre du zoom avant"

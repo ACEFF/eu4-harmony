@@ -309,6 +309,7 @@ impl Widget {
     fn id(&self) -> Option<&'static str> {
         match self.kind() {
             Self::Button { id, .. } | Self::Dropdown { id, .. } | Self::Toggle { id, .. } | Self::Choice { id, .. } | Self::Slider { id, .. } => Some(*id),
+            Self::Labeled { control, .. } => control.id(),
             _ => None,
         }
     }

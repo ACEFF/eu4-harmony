@@ -68,9 +68,14 @@ impl Scenario for FrameworkUi {
     fn play(&self, game: &mut Game, _: &Parameters, record: &mut Value) -> Played<()> {
         let user = game.user()?;
         let game_settings = user.path().join("settings.txt");
+        let pdx_settings = user.path().join("pdx_settings.txt");
         let harmony_settings = user.harmony().join("settings.txt");
         game.end();
         set_graphics_game_ui_scale(&game_settings, "1.000")?;
+        // Start without `pdx_settings.txt` so step 3c verifies that saving
+        // `vsync` creates `"Graphics" -> "vsync"` in `pdx_settings.txt` via
+        // `0x1574960` + `CSystemSettings::Save` even when the launcher never ran.
+        let _ = fs::remove_file(&pdx_settings);
         set_setting(&harmony_settings, "save_ironman_before_load", "no")?;
         set_setting(&harmony_settings, "remote_control", "no")?;
         game.restart()?;
@@ -143,6 +148,41 @@ impl Scenario for FrameworkUi {
             read_setting(&harmony_settings, "remote_control").as_deref() == Some("yes"),
             "remote_control=yes was not persisted to eu4-harmony/settings.txt",
         )?;
+
+        // 3c. Game-stored next-start setting (`vsync` on Display page) -> `restart_prompt`
+        //     -> `restart_later`, persisting via `CSystemSettings::Save` to both
+        //     `settings.txt` and `pdx_settings.txt` while omitting `vsync=` from
+        //     `eu4-harmony/settings.txt`.
+        let ready = wait_state(game, Duration::from_secs(10), "main menu before display settings", |s| s.corner_items.len() == 3)?;
+        click_control(game, find_control(&ready.corner_items, "settings")?)?;
+        let open_disp = wait_state(game, Duration::from_secs(10), "settings reopened for vsync", |s| s.active_modal == "settings")?;
+        click_control(game, find_control(&open_disp.controls, "side:4")?)?;
+        let disp_page = wait_state(game, Duration::from_secs(10), "display page", |s| s.settings_page.as_deref() == Some("display"))?;
+        let vsync_toggle = find_control(&disp_page.controls, "vsync")?;
+        game.check(vsync_toggle.enabled && vsync_toggle.selected == Some(true), format!("expected vsync hydrated on: {vsync_toggle:?}"))?;
+        click_control(game, vsync_toggle)?;
+        let disp_toggled =
+            wait_state(game, Duration::from_secs(10), "vsync toggled off", |s| s.controls.iter().any(|c| c.id == "vsync" && c.selected == Some(false)))?;
+        click_control(game, find_control(&disp_toggled.controls, "save")?)?;
+        let vsync_restart = wait_state(game, Duration::from_secs(10), "vsync restart_prompt shown", |s| s.active_modal == "restart_prompt")?;
+        click_control(game, find_control(&vsync_restart.controls, "restart_later")?)?;
+        let _ = wait_state(game, Duration::from_secs(10), "vsync restart_prompt dismissed", |s| s.active_modal == "none")?;
+        let sync_deadline = Instant::now() + Duration::from_secs(5);
+        let mut game_vsync_saved = false;
+        let mut pdx_vsync_saved = false;
+        let mut last_pdx_text = String::new();
+        while Instant::now() < sync_deadline {
+            game_vsync_saved = fs::read_to_string(&game_settings).unwrap_or_default().contains("vsync=no");
+            last_pdx_text = fs::read_to_string(&pdx_settings).unwrap_or_default();
+            pdx_vsync_saved = pdx_vsync_value(&last_pdx_text).as_deref() == Some("no");
+            if game_vsync_saved && pdx_vsync_saved {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        game.check(game_vsync_saved, "vsync=no was not flushed to game settings.txt via CSystemSettings::Save")?;
+        game.check(pdx_vsync_saved, format!("vsync=no was not flushed to pdx_settings.txt via CSystemSettings::Save:\n{last_pdx_text}"))?;
+        game.check(read_setting(&harmony_settings, "vsync").is_none(), "game-stored vsync must not be written to eu4-harmony/settings.txt")?;
 
         // 4. UI language hot-switch preview without restart + discard prompt.
         let ready = wait_state(game, Duration::from_secs(10), "main menu before language switch", |s| s.corner_items.len() == 3)?;
@@ -264,6 +304,13 @@ impl Scenario for FrameworkUi {
                 )?;
             } else {
                 game.check(page_controls.iter().any(|c| c.enabled), format!("in-game editable page {page} had no enabled controls"))?;
+                if page == "display" {
+                    let ig_vsync = find_control(&ig.controls, "vsync")?;
+                    game.check(
+                        !ig_vsync.enabled && ig_vsync.selected == Some(false),
+                        format!("expected in-game vsync locked and keeping pending off state: {ig_vsync:?}"),
+                    )?;
+                }
             }
         }
         click_control(game, find_control(&ig.controls, "cancel")?)?;
@@ -285,7 +332,19 @@ impl Scenario for FrameworkUi {
             click_control(game, find_control(&scaled.controls, &format!("side:{idx}"))?)?;
             scaled = wait_state(game, Duration::from_secs(10), &format!("settings {page} (1.5x)"), |s| s.settings_page.as_deref() == Some(page))?;
             assert_window_fits(game, &scaled, &format!("settings {page} (1.5x)"))?;
+            if page == "display" {
+                let reloaded_vsync = find_control(&scaled.controls, "vsync")?;
+                game.check(
+                    reloaded_vsync.enabled && reloaded_vsync.selected == Some(false),
+                    format!("expected vsync off hydrated from saved pdx_settings.txt after restart: {reloaded_vsync:?}"),
+                )?;
+            }
         }
+        let restart_log = fs::read_to_string(user.core_log()).unwrap_or_default();
+        game.check(
+            restart_log.contains("D3D9 device created with PresentationInterval=0x80000000 (vsync off)"),
+            "expected restarted process to create D3D9 device with PresentationInterval=0x80000000 from saved pdx_settings.txt",
+        )?;
         click_control(game, find_control(&scaled.controls, "cancel")?)?;
         let _ = wait_state(game, Duration::from_secs(10), "settings closed (1.5x)", |s| s.active_modal == "none")?;
 
@@ -474,58 +533,45 @@ fn with_graphics_window_and_scale(text: &str, width: u32, height: u32, scale: &s
 /// Sets `game_ui_scale=<value>` inside EU4's `graphics={ ... }` block in
 /// `settings.txt` (token `0x3e3`; legacy `gui_scale` is ignored by EU4 1.37.5).
 fn set_graphics_game_ui_scale(path: &Path, value: &str) -> Played<()> {
-    let text = fs::read_to_string(path).unwrap_or_default();
-    let updated = with_graphics_game_ui_scale(&text, value);
-    fs::write(path, updated).map_err(|e| Stop::Failed(format!("write {}: {e}", path.display())))
+    super::game::set_graphics_setting(path, "game_ui_scale", value)
 }
 
 fn with_graphics_game_ui_scale(text: &str, value: &str) -> String {
-    let mut out = Vec::new();
-    let mut in_graphics = false;
+    super::game::with_graphics_setting(text, "game_ui_scale", value)
+}
+
+/// Extracts the `value=...` inside `"vsync"={ ... }` in Clausewitz-format
+/// `pdx_settings.txt`.
+fn pdx_vsync_value(text: &str) -> Option<String> {
+    let mut in_vsync = false;
     let mut depth = 0usize;
-    let mut wrote = false;
     for line in text.lines() {
         let trimmed = line.trim();
-        if !in_graphics && trimmed.starts_with("graphics={") {
-            in_graphics = true;
-            depth = 1;
-            out.push(line.to_string());
+        if !in_vsync {
+            if trimmed.starts_with("\"vsync\"={") || trimmed.starts_with("vsync={") {
+                in_vsync = true;
+                depth = 1;
+            }
             continue;
         }
-        if in_graphics {
-            let opens = trimmed.chars().filter(|&c| c == '{').count();
-            let closes = trimmed.chars().filter(|&c| c == '}').count();
-            if depth == 1 && trimmed.starts_with("game_ui_scale=") {
-                out.push(format!("\tgame_ui_scale={value}"));
-                wrote = true;
-                continue;
-            }
-            let next_depth = depth + opens;
-            if next_depth <= closes {
-                if !wrote {
-                    out.push(format!("\tgame_ui_scale={value}"));
-                    wrote = true;
+        if depth == 1 {
+            if let Some((k, v)) = trimmed.split_once('=') {
+                if k.trim().trim_matches('"') == "value" {
+                    return Some(v.trim().trim_matches('"').to_string());
                 }
-                in_graphics = false;
-                depth = 0;
-                out.push(line.to_string());
-                continue;
             }
+        }
+        let opens = trimmed.chars().filter(|&c| c == '{').count();
+        let closes = trimmed.chars().filter(|&c| c == '}').count();
+        let next_depth = depth + opens;
+        if next_depth <= closes {
+            in_vsync = false;
+            depth = 0;
+        } else {
             depth = next_depth - closes;
-            out.push(line.to_string());
-            continue;
         }
-        if trimmed.starts_with("game_ui_scale=") {
-            continue;
-        }
-        out.push(line.to_string());
     }
-    if !wrote {
-        out.push(format!("graphics={{\n\tgame_ui_scale={value}\n}}"));
-    }
-    let mut joined = out.join("\n");
-    joined.push('\n');
-    joined
+    None
 }
 
 pub(super) fn wait_state(game: &mut Game, timeout: Duration, what: &str, pred: impl Fn(&UiState) -> bool) -> Played<UiState> {

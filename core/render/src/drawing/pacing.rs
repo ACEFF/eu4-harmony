@@ -56,6 +56,24 @@ impl FrameRateConfig {
         }
     }
 
+    /// Target frame rate for full / main-menu / paused frames on the OS main
+    /// thread, or `None` when no software wait should run:
+    /// - `UNLIMITED`: never capped;
+    /// - `vsync_active` with `Display` (`0`) or a cap `>= display_rate`:
+    ///   hardware VSync already paces full frames at the display's exact
+    ///   crystal without beat-frequency judder;
+    /// - `!vsync_active` (any finite/display limit) or `vsync_active` with an
+    ///   explicit cap strictly below `display_rate`: returns `Some(rate)`.
+    pub(super) fn resolve_full_frame_rate(chosen: u32, display_rate: u32, vsync_active: bool) -> Option<u32> {
+        match chosen {
+            UNLIMITED => None,
+            0 if vsync_active => None,
+            0 => Some(display_rate.max(1)),
+            rate if vsync_active && rate >= display_rate => None,
+            rate => Some(rate),
+        }
+    }
+
     pub(super) fn is_running(&self) -> bool {
         self.on.load(Ordering::Relaxed) && eu4_harmony_core_base::sim_thread() != 0 && !self.stopped.load(Ordering::Acquire)
     }
@@ -315,6 +333,87 @@ impl InputPacingPolicy {
         FrameRateConfig::resolve_rates(chosen, self.display_rate)
     }
 
+    fn refresh_display_rate_for_full(&mut self, chosen: u32, now: Instant, vsync_active: bool, query_display: impl FnOnce() -> u32) -> Option<u32> {
+        if chosen == UNLIMITED {
+            return None;
+        }
+        if (chosen == 0 || vsync_active) && self.display_checked.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_secs(1)) {
+            self.display_rate = query_display();
+            self.display_checked = Some(now);
+        }
+        FrameRateConfig::resolve_full_frame_rate(chosen, self.display_rate, vsync_active)
+    }
+
+    /// Whether an unpaused staged full frame (either dispatching a new day or
+    /// finishing between days before the next visual deadline) can skip
+    /// redundant GPU presentation because `next_l1` has not been reached yet
+    /// (preventing fast custom speeds and Speed 5 from exceeding
+    /// `frame_rate_limit` without throttling simulation throughput).
+    pub(super) fn should_skip_full_draw(
+        &mut self,
+        chosen: u32,
+        now: Instant,
+        vsync_active: bool,
+        screenshot_active: bool,
+        query_display: impl FnOnce() -> u32,
+    ) -> bool {
+        if screenshot_active {
+            return false;
+        }
+        let Some(_) = self.refresh_display_rate_for_full(chosen, now, vsync_active, query_display) else {
+            return false;
+        };
+        now < self.next_l1
+    }
+
+    /// Plans a software deadline wait after a normal main-thread application
+    /// frame when simulation is idle (main menu, paused, between Speed 1–4
+    /// days, or simulation on the main thread). Returns `Some(until)` when the
+    /// thread should sleep until `until`, or `None` when no wait is needed.
+    ///
+    /// When `next_day_due` is `Some(day_due)` (unpaused single-player session),
+    /// the returned sleep deadline is capped at `day_due` while keeping
+    /// `self.next_l1` at the visual frame deadline so a low frame rate limit
+    /// never delays a faster custom game speed.
+    pub(super) fn plan_idle_frame_wait(
+        &mut self,
+        chosen: u32,
+        now: Instant,
+        vsync_active: bool,
+        next_day_due: Option<Instant>,
+        query_display: impl FnOnce() -> u32,
+    ) -> Option<Instant> {
+        let Some(rate) = self.refresh_display_rate_for_full(chosen, now, vsync_active, query_display) else {
+            self.next_l1 = now;
+            self.last_msg_wake_until = None;
+            return None;
+        };
+        let interval = Duration::from_secs_f64(1.0 / rate.max(1) as f64);
+        self.last_msg_wake_until = None;
+        let visual_until = if self.next_l1 > now {
+            // Already advanced by `note_presented` during this frame; clamp in
+            // case the player raised the frame-rate cap.
+            let cap = now + interval;
+            if self.next_l1 > cap {
+                self.next_l1 = cap;
+            }
+            Some(self.next_l1)
+        } else if now.saturating_duration_since(self.next_l1) < interval {
+            self.next_l1 += interval;
+            Some(self.next_l1)
+        } else {
+            // First frame or recovery after a stall/long frame: re-anchor
+            // without adding an extra sleep on top of an already-late frame.
+            self.next_l1 = now;
+            None
+        }?;
+        let effective = match next_day_due {
+            Some(day_due) => visual_until.min(day_due),
+            None => visual_until,
+        };
+        (effective > now).then_some(effective)
+    }
+
     /// Computes whether the OS main thread should skip L1 drawing, draw
     /// immediately, or wait interruptibly with a chosen Win32 wake mode.
     /// Also returns the resolved `perf_rate` when `chosen != UNLIMITED`.
@@ -480,6 +579,71 @@ mod tests {
         assert_eq!(FrameRateConfig::resolve_rates(0, 144), (144, 144));
         assert_eq!(FrameRateConfig::resolve_rates(60, 144), (60, 60));
         assert_eq!(FrameRateConfig::resolve_rates(UNLIMITED, 144), (0, 144));
+
+        // Full-frame pacing skips software waits when hardware VSync already
+        // bounds the display rate (avoiding beat-frequency judder), while
+        // enforcing caps below the display rate and every non-unlimited cap
+        // when VSync is off.
+        assert_eq!(FrameRateConfig::resolve_full_frame_rate(0, 144, true), None);
+        assert_eq!(FrameRateConfig::resolve_full_frame_rate(144, 144, true), None);
+        assert_eq!(FrameRateConfig::resolve_full_frame_rate(240, 144, true), None);
+        assert_eq!(FrameRateConfig::resolve_full_frame_rate(60, 144, true), Some(60));
+        assert_eq!(FrameRateConfig::resolve_full_frame_rate(0, 144, false), Some(144));
+        assert_eq!(FrameRateConfig::resolve_full_frame_rate(60, 144, false), Some(60));
+        assert_eq!(FrameRateConfig::resolve_full_frame_rate(240, 144, false), Some(240));
+        assert_eq!(FrameRateConfig::resolve_full_frame_rate(UNLIMITED, 144, false), None);
+        assert_eq!(FrameRateConfig::resolve_full_frame_rate(UNLIMITED, 144, true), None);
+    }
+
+    #[test]
+    fn idle_frame_wait_and_full_draw_skip_pace_cleanly_without_drift() {
+        let t0 = Instant::now();
+        let mut policy = InputPacingPolicy::new(t0);
+        let interval_60 = Duration::from_secs_f64(1.0 / 60.0);
+
+        // First frame after a gap re-anchors without sleeping.
+        let t1 = t0 + Duration::from_millis(100);
+        assert_eq!(policy.plan_idle_frame_wait(60, t1, false, None, || 144), None);
+
+        // Fast subsequent frames (2 ms draw) keep exact 60 Hz cadence without drift.
+        let f2 = t1 + Duration::from_millis(2);
+        assert_eq!(policy.plan_idle_frame_wait(60, f2, false, None, || 144), Some(t1 + interval_60));
+        let f3 = t1 + interval_60 + Duration::from_millis(2);
+        assert_eq!(policy.plan_idle_frame_wait(60, f3, false, None, || 144), Some(t1 + interval_60 + interval_60));
+
+        // When a staged full frame already advanced `next_l1` into the future,
+        // `plan_idle_frame_wait` waits for that deadline without double-advancing,
+        // and clamps if the player raises the cap.
+        let before_deadline = t1 + interval_60 + Duration::from_millis(4);
+        assert_eq!(policy.plan_idle_frame_wait(60, before_deadline, false, None, || 144), Some(t1 + interval_60 + interval_60));
+        let interval_144 = Duration::from_secs_f64(1.0 / 144.0);
+        assert_eq!(policy.plan_idle_frame_wait(144, before_deadline, false, None, || 144), Some(before_deadline + interval_144));
+
+        // Unpaused day due sooner than the visual frame deadline caps sleep at
+        // `day_due` without pulling `next_l1` forward, so fast custom speeds
+        // stay unthrottled while visual frames stay at the chosen FPS cap.
+        let cap30_base = t1 + Duration::from_secs(1);
+        let interval_30 = Duration::from_secs_f64(1.0 / 30.0);
+        let _ = policy.note_presented(30, cap30_base, cap30_base + Duration::from_millis(2), false, || 144);
+        let after_day = cap30_base + Duration::from_millis(5);
+        let fast_day_due = cap30_base + Duration::from_millis(17);
+        assert_eq!(policy.plan_idle_frame_wait(30, after_day, false, Some(fast_day_due), || 144), Some(fast_day_due));
+        assert!(policy.should_skip_full_draw(30, fast_day_due, false, false, || 144));
+        assert_eq!(policy.plan_idle_frame_wait(30, fast_day_due, false, Some(cap30_base + Duration::from_millis(50)), || 144), Some(cap30_base + interval_30));
+        // An already-due day (e.g. unlimited speed) skips sleeping altogether.
+        assert_eq!(policy.plan_idle_frame_wait(30, after_day, false, Some(after_day), || 144), None);
+
+        // Fast Speed 5 full frames skip redundant draws before `next_l1`, but
+        // draw once the deadline arrives, when a screenshot is active, or when
+        // pacing is inactive (Unlimited / hardware VSync at display rate).
+        let _ = policy.note_presented(60, t1, t1 + Duration::from_millis(1), false, || 144);
+        let mid_interval = t1 + Duration::from_millis(4);
+        assert!(policy.should_skip_full_draw(60, mid_interval, false, false, || 144));
+        assert!(policy.should_skip_full_draw(60, mid_interval, true, false, || 144));
+        assert!(!policy.should_skip_full_draw(60, mid_interval, false, true, || 144));
+        assert!(!policy.should_skip_full_draw(0, mid_interval, true, false, || 144));
+        assert!(!policy.should_skip_full_draw(UNLIMITED, mid_interval, false, false, || 144));
+        assert!(!policy.should_skip_full_draw(60, t1 + interval_60, false, false, || 144));
     }
 
     #[test]

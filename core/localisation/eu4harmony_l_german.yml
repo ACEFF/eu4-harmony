@@ -57,6 +57,7 @@ l_german:
  EU4HARMONY_SETTINGS_GAME_SPEED_UNLIMITED:0 "Unbegrenzt"
  EU4HARMONY_SETTINGS_FRAME_RATE_LIMIT:0 "Bildratenbegrenzung"
  EU4HARMONY_SETTINGS_FRAME_RATE_UNLIMITED_TOOLTIP:0 "Keine Bildratenbegrenzung (nicht empfohlen: ohne VSync höhere CPU-Last und möglicherweise langsamer auf Tempo 5)"
+ EU4HARMONY_SETTINGS_VSYNC:0 "Vertikale Synchronisation"
  EU4HARMONY_SETTINGS_ZOOM_SMOOTHING:0 "Karten-Zoom-Glättung"
  EU4HARMONY_SETTINGS_ZOOM_STEP:0 "Karten-Zoom-Schrittweite"
  EU4HARMONY_SETTINGS_ZOOM_IN_CENTER:0 "Zentrum beim Hineinzoomen"

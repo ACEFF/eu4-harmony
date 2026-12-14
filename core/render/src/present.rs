@@ -33,6 +33,10 @@ const RENDERER_PRESENTED: usize = 0x132;
 /// torn down.
 const ON_LOST_DEVICE: usize = 0x14ddc70;
 const BEFORE_RESET: usize = 0x16d4bb0;
+/// `CApplication::Frame(app, normal)` (`0x14c25a0`), observed on return for
+/// simulation-thread shutdown on quit and main-thread frame-rate pacing across
+/// the main menu, paused sessions, and idle full frames.
+const APP_FRAME: usize = 0x14c25a0;
 
 type Present = unsafe extern "C" fn(usize) -> u8;
 
@@ -408,7 +412,7 @@ fn before_reset(_: &mut Call) {
 }
 
 pub fn points() -> Vec<Point> {
-    vec![
+    let mut out = vec![
         Point::replace(PRESENT, "40 53 48 83 ec 30 48 8b d9 48 c7 44 24 20 00 00", "frame present", present as Present, &ORIGINAL_PRESENT),
         Point::keep(PRESENT_OCCLUDED, "3d 78 08 76 08 74 0f c6 83 32 01 00 00 01", "present occlusion check and presented flag").uses(&[RENDERER_PRESENTED]),
         Point::observe(
@@ -420,7 +424,10 @@ pub fn points() -> Vec<Point> {
             None,
         ),
         Point::observe(BEFORE_RESET, "40 53 48 83 ec 20 48 8b d9 48 8b 49 10 48 85 c9", "before device reset", 1, Some(before_reset), None),
-    ]
+        Point::observe(APP_FRAME, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18", "the application's frame", 2, None, Some(drawing::on_app_frame_after)),
+    ];
+    out.extend(drawing::frame_pacing_points());
+    out
 }
 
 #[cfg(test)]

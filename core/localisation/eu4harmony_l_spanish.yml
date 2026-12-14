@@ -57,6 +57,7 @@ l_spanish:
  EU4HARMONY_SETTINGS_GAME_SPEED_UNLIMITED:0 "Sin límite"
  EU4HARMONY_SETTINGS_FRAME_RATE_LIMIT:0 "Límite de fotogramas"
  EU4HARMONY_SETTINGS_FRAME_RATE_UNLIMITED_TOOLTIP:0 "Sin límite de fotogramas (no recomendado: sin sincronización vertical usa más CPU y puede ralentizar la velocidad 5)"
+ EU4HARMONY_SETTINGS_VSYNC:0 "Sincronización vertical"
  EU4HARMONY_SETTINGS_ZOOM_SMOOTHING:0 "Suavizado del zoom del mapa"
  EU4HARMONY_SETTINGS_ZOOM_STEP:0 "Paso de zoom del mapa"
  EU4HARMONY_SETTINGS_ZOOM_IN_CENTER:0 "Centro al acercar el mapa"

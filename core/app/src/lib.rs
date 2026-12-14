@@ -77,6 +77,7 @@ fn wire_all() {
             tweaks::camera_zoom::configure(current.zoom_smoothing, current.zoom_step, current.zoom_in_center, current.zoom_out_center)
         }
     });
+    settings::set_game_settings_saver(|saved| render::vsync::save_from_main_menu(saved.vsync));
 
     // 2. Game-hook entrypoints (IoC): startup, frame presentation, window input,
     //    safe frames, main menu, and host queries.
@@ -109,6 +110,7 @@ fn wire_all() {
         mod_id: lua::mod_id,
         on_main_menu_frame: |frontend, show_corner| {
             base::guarded("font pages", text::unicode::grow_pages);
+            base::guarded("game settings vsync sync", render::vsync::flush_game_settings_save);
             text::unicode::log_once();
             safe_point::main_menu_frame(frontend);
             speed::loading_times::log_main_menu();
