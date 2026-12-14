@@ -464,10 +464,14 @@
 "0x179690" = { kind = "leaf", notes = ["game/provinces/provinces.md"] }
 "0x1796c0" = { kind = "leaf", name = "mission completed", notes = ["game/countries/government.md", "game/scripts/triggers.md"] }
 "0x1798a0" = { kind = "function", name = "dispatch parallel work set", notes = ["game/day/monthly-update.md", "game/day/threads.md", "game/day/time-architecture.md", "game/interface/frame-lifecycle.md"] }
+"0x1799b8" = { kind = "code", notes = ["game/day/threads.md"] }
+"0x179d9f" = { kind = "code", notes = ["game/day/threads.md"] }
 "0x179e90" = { kind = "function", name = "wait for parallel work set", notes = ["game/day/monthly-update.md", "game/day/threads.md"] }
-"0x179eb3" = { kind = "code", notes = ["game/ai/work-scheduling.md"] }
+"0x179eb3" = { kind = "code", notes = ["game/ai/work-scheduling.md", "game/day/threads.md"] }
+"0x179f3a" = { kind = "code", notes = ["game/day/threads.md"] }
 "0x17a070" = { kind = "function", name = "allocate parallel work set", notes = ["game/day/threads.md"] }
 "0x17a200" = { kind = "function", name = "run parallel work set on worker", notes = ["game/day/monthly-update.md", "game/day/threads.md"] }
+"0x17a238" = { kind = "code", notes = ["game/day/threads.md"] }
 "0x17a3d0" = { kind = "leaf", notes = ["game/ai/ai.md"] }
 "0x17b340" = { kind = "function", notes = ["game/program/saves.md"] }
 "0x17b460" = { kind = "function", notes = ["game/program/province-records.md"] }
@@ -2200,7 +2204,7 @@
 "0x779330" = { kind = "function", notes = ["game/day/time.md"] }
 "0x77a1c0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x77cfb0" = { kind = "function", notes = ["game/program/load-preparation.md"] }
-"0x77d8a0" = { kind = "function", notes = ["game/ai/ai.md", "game/interface/frame-lifecycle.md"] }
+"0x77d8a0" = { kind = "function", notes = ["game/ai/ai.md", "game/day/threads.md", "game/interface/frame-lifecycle.md"] }
 "0x77e9e0" = { kind = "function", notes = ["game/day/monthly-update.md"] }
 "0x77ee90" = { kind = "function", notes = ["game/day/monthly-update.md"] }
 "0x77f44d" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
@@ -6207,7 +6211,7 @@
 "0x158097a" = { kind = "code", name = "a posted command read back", notes = ["game/program/allocation.md"] }
 "0x15809af" = { kind = "code", notes = ["game/scripts/commands.md"] }
 "0x1580ff0" = { kind = "function", notes = ["game/scripts/commands.md"] }
-"0x1581820" = { kind = "function", name = "the game's spin lock", notes = ["game/program/loading.md", "game/scripts/scripts.md"] }
+"0x1581820" = { kind = "function", name = "the game's spin lock", notes = ["game/day/threads.md", "game/program/loading.md", "game/scripts/scripts.md"] }
 "0x1581930" = { kind = "function", notes = ["game/interface/camera.md"] }
 "0x1581ff0" = { kind = "function", notes = ["game/interface/camera.md"] }
 "0x1583000" = { kind = "function", notes = ["game/interface/window-elements.md"] }

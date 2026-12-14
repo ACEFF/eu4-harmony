@@ -8,7 +8,7 @@ use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::campaign::{
-        building, classes, construction, country, geometry, globals, institution, map, province as field, terrain, unit_type, world as world_field,
+        building, classes, construction, country, functions::SUPPLY_LIMIT, geometry, globals, institution, map, province as field, terrain, unit_type, world as world_field,
     };
 use eu4_harmony_core_native::objects::list;
 use eu4_harmony_core_native::points::{GameFunction, Point};
@@ -130,9 +130,6 @@ const UNREST: GameFunction<3> = GameFunction::at(0x6de660);
 /// `manpower_value` shows it: (province, out, explanation, scratch, int*,
 /// int*, flag), as the view calls it with no explanation.
 const LOCAL_MANPOWER: GameFunction<7> = GameFunction::at(0xa0b740);
-/// A province's supply limit for a country: (province, out, tag by value,
-/// explanation, flag), as the supply limit trigger calls it.
-const SUPPLY_LIMIT: GameFunction<5> = GameFunction::at(0x9fbce0);
 /// The institutions' database: its getter, which makes it on first use.
 pub(super) const INSTITUTIONS: GameFunction<0> = GameFunction::at(0x855ad0);
 
@@ -215,11 +212,6 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x25368dusize, "48 8b 87 80 00 00 00 8b 58 14", "building construction's building").uses(&[construction::MAKES, building::INDEX]),
         Point::keep(0x9d9977usize, "48 8b 8b 80 00 00 00", "military construction's unit type").uses(&[construction::MAKES]),
         Point::keep(LOCAL_MANPOWER, "48 89 5c 24 18 55 56 57 41 54 41 55 41 56 41 57 48 8d 6c 24 d0 48 81 ec 30 01 00 00", "province manpower getter"),
-        Point::keep(
-            SUPPLY_LIMIT,
-            "48 89 5c 24 18 48 89 54 24 10 48 89 4c 24 08 55 56 57 41 54 41 55 41 56 41 57 48 8d 6c 24 e0 48 81 ec 20 01 00 00",
-            "province supply limit getter",
-        ),
         Point::keep(INSTITUTIONS, "48 83 ec 28 ba 08 00 00 00 65 48 8b 04 25 58 00 00 00", "institutions database"),
         // An institution by its index, from the database's vector.
         Point::keep(0x8571f0usize, "48 8b 41 10 8b d2 48 8b 04 d0 c3", "institution by index").uses(&[institution::DATABASE_LIST]),
