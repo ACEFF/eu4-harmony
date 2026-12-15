@@ -470,7 +470,6 @@ mod tests {
         let rvas = declared_guarded_rvas();
         // High-level CROSSINGS_AT entries (including the canal graphics fix)
         assert!(rvas.contains(&0x78f040), "missing canal crossing 0x78f040");
-        assert!(rvas.contains(&0x828c00), "missing event window crossing 0x828c00");
         assert!(rvas.contains(&0x1448880), "missing PLACE_RESET");
         assert!(rvas.contains(&0xd3b130), "missing UNIT_DESTROYED");
         // Deferred hook entries
@@ -479,6 +478,7 @@ mod tests {
         assert!(rvas.contains(&0x10af990), "missing OWNER_TOLD");
         assert!(rvas.contains(&0x821ff0), "missing MAP_MODE_SET (map_rva::REFRESH)");
         assert!(rvas.contains(&0x8c07b0), "missing MESSAGE_DISPATCH");
+        assert!(rvas.contains(&0x828c00), "missing SHOW_EVENT");
         // Cursor repair suppression of simulation-thread busy-cursor updates
         assert!(rvas.contains(&0x162e410), "missing MOUSE_SET_CURSOR");
         assert!(rvas.contains(&0x4708d0), "missing cursor manager set busy 0x4708d0");
