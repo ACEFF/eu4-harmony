@@ -20,16 +20,19 @@
 //! thousands of dynamic tokens to `[0x242b8a0..0x242b8a8]`. On a miss while
 //! `dyn_end` differs from the snapshot, lookup falls back to native `0x6e4880`
 //! and waits for `dyn_end` to stay unchanged across a burst of lookups before
-//! publishing one fresh snapshot atomically through `AtomicPtr`.
+//! publishing one fresh snapshot atomically through [`crate::hazard::HazardCell`],
+//! reclaiming retired snapshots once concurrent readers finish.
 //! Non-ASCII inputs fall back to `0x6e4880` to preserve CRT locale semantics.
+use crate::hazard::HazardCell;
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::hooks::Call;
 use eu4_harmony_core_native::objects::commands_rva::TOKENS_READY;
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
+use std::cell::RefCell;
 use std::ffi::c_char;
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 const LOOKUP: usize = 0x6e4880;
 const DESTROY_TOKENS: usize = 0x170d910;
@@ -46,7 +49,9 @@ static ORIGINAL_LOOKUP: Function<Lookup> = Function::new();
 pub const SPEED_UP: SpeedUp = SpeedUp::new("token-lookup", "loading", points, true);
 
 fn on_destroy_tokens(_: &mut Call) {
-    TABLE.store(std::ptr::null_mut(), Ordering::Release);
+    let _guard = BUILD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    TABLE_EPOCH.store(0, Ordering::Release);
+    TABLE.clear();
 }
 
 fn points() -> Vec<Point> {
@@ -94,6 +99,129 @@ unsafe fn hash_cstr_ascii_lower(mut p: *const u8) -> Option<(u64, usize)> {
     }
 }
 
+/// Computes the lowercase ASCII FNV-1a hash of a known-length slice.
+/// Returns `None` if empty or any byte is non-ASCII (`>= 0x80`).
+#[inline]
+fn hash_slice_ascii_lower(bytes: &[u8]) -> Option<u64> {
+    if bytes.is_empty() {
+        return None;
+    }
+    let mut h = FNV_OFFSET;
+    for &b in bytes {
+        if b >= 0x80 {
+            return None;
+        }
+        h ^= ascii_lower(b) as u64;
+        h = h.wrapping_mul(FNV_PRIME);
+    }
+    Some(h)
+}
+
+#[derive(Clone, Copy)]
+struct TokenAddrs {
+    tree: usize,
+    ready: usize,
+    root: usize,
+    dyn_begin: usize,
+    dyn_end: usize,
+}
+
+static ADDRS: OnceLock<TokenAddrs> = OnceLock::new();
+
+#[inline]
+fn token_addrs() -> TokenAddrs {
+    *ADDRS.get_or_init(|| {
+        let m = eu4_harmony_core_native::hooked_memory();
+        TokenAddrs {
+            tree: m.at(TOKEN_TREE),
+            ready: m.at(TOKENS_READY),
+            root: m.at(TOKEN_TREE_ROOT),
+            dyn_begin: m.at(DYNAMIC_TOKENS_BEGIN),
+            dyn_end: m.at(DYNAMIC_TOKENS_END),
+        }
+    })
+}
+
+const HOT_SLOTS: usize = 512;
+const HOT_MASK: usize = HOT_SLOTS - 1;
+const HOT_MAX_KEY: usize = 15;
+
+#[derive(Clone, Copy)]
+struct HotSlot {
+    /// Non-zero (`hash | 1`) when occupied; `0` means empty.
+    tag_hash: u64,
+    /// Native `*mut u32` token-id pointer, or `0` for a confirmed miss.
+    value: usize,
+    len: u8,
+    bytes: [u8; HOT_MAX_KEY],
+}
+
+const _: () = assert!(std::mem::size_of::<HotSlot>() == 32);
+
+impl HotSlot {
+    const EMPTY: Self = Self { tag_hash: 0, value: 0, len: 0, bytes: [0; HOT_MAX_KEY] };
+}
+
+struct HotCache {
+    epoch: u64,
+    root: usize,
+    dyn_begin: usize,
+    dyn_end: usize,
+    slots: Box<[HotSlot; HOT_SLOTS]>,
+}
+
+impl HotCache {
+    fn new() -> Self {
+        Self { epoch: 0, root: 0, dyn_begin: 0, dyn_end: 0, slots: Box::new([HotSlot::EMPTY; HOT_SLOTS]) }
+    }
+
+    #[inline]
+    fn matches(&self, epoch: u64, root: usize, dyn_begin: usize, dyn_end: usize) -> bool {
+        self.epoch == epoch && self.root == root && self.dyn_begin == dyn_begin && self.dyn_end == dyn_end
+    }
+
+    #[inline]
+    fn ensure_epoch(&mut self, epoch: u64, root: usize, dyn_begin: usize, dyn_end: usize) {
+        if !self.matches(epoch, root, dyn_begin, dyn_end) {
+            self.slots.fill(HotSlot::EMPTY);
+            self.epoch = epoch;
+            self.root = root;
+            self.dyn_begin = dyn_begin;
+            self.dyn_end = dyn_end;
+        }
+    }
+
+    #[inline]
+    unsafe fn get(&self, text: *const u8, hash: u64, len: usize) -> Option<usize> {
+        let tag_hash = hash | 1;
+        let slot = self.slots.get_unchecked((hash as usize) & HOT_MASK);
+        if slot.tag_hash == tag_hash && slot.len as usize == len {
+            for i in 0..len {
+                if *slot.bytes.get_unchecked(i) != ascii_lower(*text.add(i)) {
+                    return None;
+                }
+            }
+            return Some(slot.value);
+        }
+        None
+    }
+
+    #[inline]
+    unsafe fn put(&mut self, text: *const u8, hash: u64, len: usize, value: usize) {
+        let slot = self.slots.get_unchecked_mut((hash as usize) & HOT_MASK);
+        slot.tag_hash = hash | 1;
+        slot.value = value;
+        slot.len = len as u8;
+        for i in 0..len {
+            *slot.bytes.get_unchecked_mut(i) = ascii_lower(*text.add(i));
+        }
+    }
+}
+
+thread_local! {
+    static HOT_CACHE: RefCell<HotCache> = RefCell::new(HotCache::new());
+}
+
 #[inline]
 fn hash_lower_bytes(bytes: &[u8]) -> u64 {
     let mut h = FNV_OFFSET;
@@ -123,6 +251,7 @@ fn hash_tag(hash: u64) -> u16 {
 }
 
 struct FlatTokenTable {
+    epoch: u64,
     root: usize,
     dyn_begin: usize,
     dyn_end: usize,
@@ -133,8 +262,10 @@ struct FlatTokenTable {
 }
 
 impl FlatTokenTable {
-    fn from_arena(root: usize, dyn_begin: usize, dyn_end: usize, arena: Vec<u8>, entries: &[(u32, u16, usize)]) -> Self {
-        let cap = (entries.len().max(16) * 2).next_power_of_two();
+    fn from_arena(epoch: u64, root: usize, dyn_begin: usize, dyn_end: usize, arena: Vec<u8>, entries: &[(u32, u16, usize)]) -> Self {
+        // Keep load factor ~0.70 (vs 0.50 with *2) so 16-byte linear-probing
+        // slots stay cache-line local without doubling size right past a power of two.
+        let cap = (entries.len().max(16).saturating_mul(10) / 7).next_power_of_two();
         let mask = cap - 1;
         let mut slots = vec![Slot::EMPTY; cap];
 
@@ -164,7 +295,7 @@ impl FlatTokenTable {
             }
         }
 
-        Self { root, dyn_begin, dyn_end, mask, arena: arena.into_boxed_slice(), slots: slots.into_boxed_slice() }
+        Self { epoch, root, dyn_begin, dyn_end, mask, arena: arena.into_boxed_slice(), slots: slots.into_boxed_slice() }
     }
 
     #[inline]
@@ -199,8 +330,13 @@ impl FlatTokenTable {
     }
 }
 
-/// Active immutable snapshot for lock-free lookups.
-static TABLE: AtomicPtr<FlatTokenTable> = AtomicPtr::new(std::ptr::null_mut());
+/// Active immutable snapshot for lock-free lookups, with hazard-pointer
+/// reclamation of retired tables on rebuild or teardown.
+static TABLE: HazardCell<FlatTokenTable> = HazardCell::new();
+/// Monotonic epoch of the currently active snapshot (`0` when empty/destroyed),
+/// used as an ABA-free validation key for thread-local `HOT_CACHE`.
+static TABLE_EPOCH: AtomicU64 = AtomicU64::new(0);
+static NEXT_TABLE_EPOCH: AtomicU64 = AtomicU64::new(1);
 /// Last observed `(dyn_begin, dyn_end)` and consecutive lookups where both
 /// stayed unchanged, plus whether a stale miss actually occurred since the last
 /// snapshot. Coalesces startup's 48 dynamic-token registration sites into only
@@ -210,11 +346,8 @@ static LAST_SEEN_DYN_END: AtomicUsize = AtomicUsize::new(0);
 static STABLE_LOOKUPS: AtomicUsize = AtomicUsize::new(0);
 static SAW_STALE_MISS: AtomicBool = AtomicBool::new(false);
 const REBUILD_AFTER_STABLE_LOOKUPS: usize = 32_768;
-/// Serializes rebuilds and keeps retired snapshots at stable heap addresses
-/// for the process lifetime (only a handful of rebuilds across startup) so
-/// concurrent lock-free readers never observe moved or freed memory.
-#[expect(clippy::vec_box, reason = "TABLE holds raw pointers to live snapshots that must stay pinned across Vec growth")]
-static BUILD_LOCK: Mutex<Vec<Box<FlatTokenTable>>> = Mutex::new(Vec::new());
+/// Serializes snapshot rebuilds and teardown against `TABLE.replace` / `clear`.
+static BUILD_LOCK: Mutex<()> = Mutex::new(());
 
 /// Iterative traversal of the game's ternary search tree rooted at `root`,
 /// writing all lowercased keys into a single contiguous `arena` and recording
@@ -286,46 +419,173 @@ unsafe fn collect_tst(root: usize, arena: &mut Vec<u8>, out: &mut Vec<(u32, u16,
     true
 }
 
-unsafe fn rebuild_table(m: &eu4_harmony_core_native::memory::Memory, root: usize, dyn_begin: usize, dyn_end: usize) -> Option<*const FlatTokenTable> {
-    let mut retired = BUILD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let cur = TABLE.load(Ordering::Acquire);
-    if !cur.is_null() {
-        let t = &*cur;
-        if t.root == root && t.matches_dyn_bounds(dyn_begin, dyn_end) {
-            return Some(cur);
+unsafe fn rebuild_table(a: TokenAddrs, root: usize, dyn_begin: usize, dyn_end: usize) -> bool {
+    let prev = {
+        let _guard = BUILD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(cur) = TABLE.pin() {
+            if cur.root == root && cur.matches_dyn_bounds(dyn_begin, dyn_end) {
+                return true;
+            }
+        }
+        let root_before = (a.root as *const usize).read_volatile();
+        let dyn_begin_before = (a.dyn_begin as *const usize).read_volatile();
+        let dyn_end_before = (a.dyn_end as *const usize).read_volatile();
+        if root_before != root || dyn_begin_before != dyn_begin || dyn_end_before != dyn_end {
+            return false;
+        }
+        std::sync::atomic::fence(Ordering::SeqCst);
+        let mut arena = Vec::with_capacity(256 * 1024);
+        let mut entries = Vec::with_capacity(16_384);
+        if !collect_tst(root, &mut arena, &mut entries) {
+            return false;
+        }
+        std::sync::atomic::fence(Ordering::SeqCst);
+        let root_after = (a.root as *const usize).read_volatile();
+        let dyn_begin_after = (a.dyn_begin as *const usize).read_volatile();
+        let dyn_end_after = (a.dyn_end as *const usize).read_volatile();
+        if root_after != root || dyn_begin_after != dyn_begin || dyn_end_after != dyn_end {
+            return false;
+        }
+        let epoch = NEXT_TABLE_EPOCH.fetch_add(1, Ordering::Relaxed);
+        let built = Box::new(FlatTokenTable::from_arena(epoch, root, dyn_begin, dyn_end, arena, &entries));
+        // Reset stale-miss tracking under `BUILD_LOCK` before publishing `TABLE`
+        // so only the thread that actually built a fresh table clears it, and any
+        // newer dynamic-token miss observed after publication is never clobbered.
+        LAST_SEEN_DYN_BEGIN.store(dyn_begin, Ordering::Relaxed);
+        LAST_SEEN_DYN_END.store(dyn_end, Ordering::Relaxed);
+        STABLE_LOOKUPS.store(0, Ordering::Relaxed);
+        SAW_STALE_MISS.store(false, Ordering::Relaxed);
+        let prev = TABLE.replace(Some(built));
+        TABLE_EPOCH.store(epoch, Ordering::Release);
+        prev
+    };
+    drop(prev);
+    true
+}
+
+/// Fast core lookup shared by `lookup_token` and `fast_lexer`.
+/// Returns `Some(val_ptr)` (`0` when definitely absent) or `None` when the
+/// caller must fall back to native `0x6e4880`.
+#[inline]
+unsafe fn lookup_core(a: TokenAddrs, text: *const u8, hash: u64, len: usize) -> Option<usize> {
+    if (a.ready as *const u8).read_volatile() == 0 {
+        return None;
+    }
+    let root = (a.root as *const usize).read_volatile();
+    if root == 0 {
+        return Some(0);
+    }
+
+    let dyn_begin = (a.dyn_begin as *const usize).read_volatile();
+    let dyn_end = (a.dyn_end as *const usize).read_volatile();
+
+    let active_epoch = TABLE_EPOCH.load(Ordering::Acquire);
+    if active_epoch != 0 && len <= HOT_MAX_KEY {
+        let hit = HOT_CACHE.with(|c| {
+            let cache = c.borrow();
+            if cache.matches(active_epoch, root, dyn_begin, dyn_end) {
+                cache.get(text, hash, len)
+            } else {
+                None
+            }
+        });
+        if let Some(val) = hit {
+            return Some(val);
         }
     }
-    let root_before = (m.at(TOKEN_TREE_ROOT) as *const usize).read_volatile();
-    let dyn_begin_before = (m.at(DYNAMIC_TOKENS_BEGIN) as *const usize).read_volatile();
-    let dyn_end_before = (m.at(DYNAMIC_TOKENS_END) as *const usize).read_volatile();
-    if root_before != root || dyn_begin_before != dyn_begin || dyn_end_before != dyn_end {
+
+    let mut probed = None;
+    if let Some(tbl) = TABLE.pin() {
+        if tbl.root == root {
+            probed = Some((tbl.epoch, tbl.matches_dyn_bounds(dyn_begin, dyn_end), tbl.get(text, hash, len)));
+        }
+    }
+
+    let (tbl_epoch, exact_epoch, mut fast) = match probed {
+        Some(hit) => hit,
+        None => {
+            if !rebuild_table(a, root, dyn_begin, dyn_end) {
+                return None;
+            }
+            let tbl = TABLE.pin()?;
+            if tbl.root != root {
+                return None;
+            }
+            (tbl.epoch, tbl.matches_dyn_bounds(dyn_begin, dyn_end), tbl.get(text, hash, len))
+        }
+    };
+
+    if exact_epoch {
+        if len <= HOT_MAX_KEY && TABLE_EPOCH.load(Ordering::Acquire) == tbl_epoch {
+            HOT_CACHE.with(|c| {
+                let mut cache = c.borrow_mut();
+                cache.ensure_epoch(tbl_epoch, root, dyn_begin, dyn_end);
+                cache.put(text, hash, len, fast);
+            });
+        }
+        return Some(fast);
+    }
+
+    if fast == 0 {
+        SAW_STALE_MISS.store(true, Ordering::Relaxed);
+    }
+    // Dynamic tokens were appended or reallocated since `tbl` was built.
+    // Wait until `(dyn_begin, dyn_end)` stays unchanged across a large
+    // burst of lookups *and* at least one stale miss actually occurred so
+    // startup's 48 dynamic-token loaders coalesce into a handful of tables.
+    let ready_to_rebuild = if LAST_SEEN_DYN_BEGIN.load(Ordering::Relaxed) == dyn_begin && LAST_SEEN_DYN_END.load(Ordering::Relaxed) == dyn_end {
+        SAW_STALE_MISS.load(Ordering::Relaxed) && STABLE_LOOKUPS.fetch_add(1, Ordering::Relaxed) + 1 >= REBUILD_AFTER_STABLE_LOOKUPS
+    } else {
+        LAST_SEEN_DYN_BEGIN.store(dyn_begin, Ordering::Relaxed);
+        LAST_SEEN_DYN_END.store(dyn_end, Ordering::Relaxed);
+        STABLE_LOOKUPS.store(0, Ordering::Relaxed);
+        false
+    };
+
+    if ready_to_rebuild {
+        STABLE_LOOKUPS.store(0, Ordering::Relaxed);
+        if rebuild_table(a, root, dyn_begin, dyn_end) {
+            if fast == 0 {
+                let tbl = TABLE.pin()?;
+                if tbl.root != root {
+                    return None;
+                }
+                fast = tbl.get(text, hash, len);
+            }
+        } else if fast == 0 {
+            return None;
+        }
+    } else if fast == 0 {
+        // Snapshot hit is always valid (tree is append-only); only a miss
+        // on a stale snapshot needs the native tree while insertions are in flight.
         return None;
     }
-    std::sync::atomic::fence(Ordering::SeqCst);
-    let mut arena = Vec::with_capacity(256 * 1024);
-    let mut entries = Vec::with_capacity(16_384);
-    if !collect_tst(root, &mut arena, &mut entries) {
+
+    Some(fast)
+}
+
+/// Inline ASCII-slice token lookup for `fast_lexer`, bypassing the second
+/// `#[called_by_game]` / `guarded` boundary and avoiding a second NUL scan.
+/// Returns `None` when fallback to native `0x6e4880` is required, `Some(None)`
+/// when definitely absent (`ptr == 0`), or `Some(Some(token_id))` when found.
+///
+/// When `allow_when_checked` is `true` (used by `fast-lexer`'s own `checked`
+/// path, which still calls native `0x170e700` -> `0x6e4880` afterwards), this
+/// returns the fast answer even while `token-lookup` is also in `checked` mode
+/// so grouped `checked = ["loading"]` / `["all"]` verifies both speed-ups.
+#[inline]
+pub(crate) unsafe fn lookup_ascii_slice(bytes: &[u8], allow_when_checked: bool) -> Option<Option<u32>> {
+    if speed::game_path(&SPEED_UP) || (!allow_when_checked && speed::checked(&SPEED_UP)) {
         return None;
     }
-    std::sync::atomic::fence(Ordering::SeqCst);
-    let root_after = (m.at(TOKEN_TREE_ROOT) as *const usize).read_volatile();
-    let dyn_begin_after = (m.at(DYNAMIC_TOKENS_BEGIN) as *const usize).read_volatile();
-    let dyn_end_after = (m.at(DYNAMIC_TOKENS_END) as *const usize).read_volatile();
-    if root_after != root || dyn_begin_after != dyn_begin || dyn_end_after != dyn_end {
-        return None;
+    let hash = hash_slice_ascii_lower(bytes)?;
+    let a = token_addrs();
+    let ptr = lookup_core(a, bytes.as_ptr(), hash, bytes.len())?;
+    if ptr == 0 {
+        Some(None)
+    } else {
+        Some(Some(*(ptr as *const u32)))
     }
-    let mut boxed = Box::new(FlatTokenTable::from_arena(root, dyn_begin, dyn_end, arena, &entries));
-    let ptr: *mut FlatTokenTable = &mut *boxed;
-    // Reset stale-miss tracking under `BUILD_LOCK` before publishing `TABLE`
-    // so only the thread that actually built a fresh table clears it, and any
-    // newer dynamic-token miss observed after publication is never clobbered.
-    LAST_SEEN_DYN_BEGIN.store(dyn_begin, Ordering::Relaxed);
-    LAST_SEEN_DYN_END.store(dyn_end, Ordering::Relaxed);
-    STABLE_LOOKUPS.store(0, Ordering::Relaxed);
-    SAW_STALE_MISS.store(false, Ordering::Relaxed);
-    TABLE.store(ptr, Ordering::Release);
-    retired.push(boxed);
-    Some(ptr)
 }
 
 #[called_by_game]
@@ -333,66 +593,16 @@ unsafe extern "C" fn lookup_token(tree: usize, text: *const c_char) -> usize {
     if text.is_null() {
         return ORIGINAL_LOOKUP.get()(tree, text);
     }
-    let m = eu4_harmony_core_native::hooked_memory();
-    if tree != m.at(TOKEN_TREE) {
+    let a = token_addrs();
+    if tree != a.tree {
         return ORIGINAL_LOOKUP.get()(tree, text);
     }
-    if (m.at(TOKENS_READY) as *const u8).read_volatile() == 0 {
-        return ORIGINAL_LOOKUP.get()(tree, text);
-    }
-    let root = (m.at(TOKEN_TREE_ROOT) as *const usize).read_volatile();
-    if root == 0 {
-        return 0;
-    }
-
     let Some((hash, len)) = hash_cstr_ascii_lower(text as *const u8) else {
         return ORIGINAL_LOOKUP.get()(tree, text);
     };
-
-    let dyn_begin = (m.at(DYNAMIC_TOKENS_BEGIN) as *const usize).read_volatile();
-    let dyn_end = (m.at(DYNAMIC_TOKENS_END) as *const usize).read_volatile();
-    let mut tbl = TABLE.load(Ordering::Acquire);
-    if tbl.is_null() || (*tbl).root != root {
-        let Some(rebuilt) = rebuild_table(&m, root, dyn_begin, dyn_end) else {
-            return ORIGINAL_LOOKUP.get()(tree, text);
-        };
-        tbl = rebuilt.cast_mut();
-    }
-
-    let mut fast = (*tbl).get(text as *const u8, hash, len);
-    if !(*tbl).matches_dyn_bounds(dyn_begin, dyn_end) {
-        if fast == 0 {
-            SAW_STALE_MISS.store(true, Ordering::Relaxed);
-        }
-        // Dynamic tokens were appended or reallocated since `tbl` was built.
-        // Wait until `(dyn_begin, dyn_end)` stays unchanged across a large
-        // burst of lookups *and* at least one stale miss actually occurred so
-        // startup's 48 dynamic-token loaders coalesce into a handful of tables.
-        let ready_to_rebuild = if LAST_SEEN_DYN_BEGIN.load(Ordering::Relaxed) == dyn_begin && LAST_SEEN_DYN_END.load(Ordering::Relaxed) == dyn_end {
-            SAW_STALE_MISS.load(Ordering::Relaxed) && STABLE_LOOKUPS.fetch_add(1, Ordering::Relaxed) + 1 >= REBUILD_AFTER_STABLE_LOOKUPS
-        } else {
-            LAST_SEEN_DYN_BEGIN.store(dyn_begin, Ordering::Relaxed);
-            LAST_SEEN_DYN_END.store(dyn_end, Ordering::Relaxed);
-            STABLE_LOOKUPS.store(0, Ordering::Relaxed);
-            false
-        };
-
-        if ready_to_rebuild {
-            STABLE_LOOKUPS.store(0, Ordering::Relaxed);
-            if let Some(rebuilt) = rebuild_table(&m, root, dyn_begin, dyn_end) {
-                tbl = rebuilt.cast_mut();
-                if fast == 0 {
-                    fast = (*tbl).get(text as *const u8, hash, len);
-                }
-            } else if fast == 0 {
-                return ORIGINAL_LOOKUP.get()(tree, text);
-            }
-        } else if fast == 0 {
-            // Snapshot hit is always valid (tree is append-only); only a miss
-            // on a stale snapshot needs the native tree while insertions are in flight.
-            return ORIGINAL_LOOKUP.get()(tree, text);
-        }
-    }
+    let Some(fast) = lookup_core(a, text as *const u8, hash, len) else {
+        return ORIGINAL_LOOKUP.get()(tree, text);
+    };
 
     if speed::checked(&SPEED_UP) {
         let game = ORIGINAL_LOOKUP.get()(tree, text);
@@ -420,7 +630,7 @@ mod tests {
             arena.extend_from_slice(k);
             entries.push((offset, k.len() as u16, v));
         }
-        let table = FlatTokenTable::from_arena(1, 0x100, 0x200, arena, &entries);
+        let table = FlatTokenTable::from_arena(1, 1, 0x100, 0x200, arena, &entries);
         assert!(table.matches_dyn_bounds(0x100, 0x200));
         // Reallocation that lands on the same `dyn_end` with a new `dyn_begin` (ABA) must miss.
         assert!(!table.matches_dyn_bounds(0x080, 0x200));

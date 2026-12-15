@@ -28,7 +28,9 @@ mod fixed_rng;
 #[cfg(feature = "dev")]
 mod memory_account;
 #[cfg(any(test, feature = "dev"))]
-pub(crate) mod options;
+pub mod options;
+#[cfg(feature = "dev")]
+mod pe;
 #[cfg(feature = "dev")]
 mod performance;
 #[cfg(feature = "dev")]
@@ -136,6 +138,17 @@ pub fn test_notice() -> bool {
 #[inline(always)]
 pub const fn test_notice() -> bool {
     false
+}
+
+#[cfg(feature = "dev")]
+pub fn validate_speed_plan(drawing_left_to_game: bool) -> Result<()> {
+    options::options().validate_drawing_speed_up(drawing_left_to_game)
+}
+
+#[cfg(not(feature = "dev"))]
+#[inline(always)]
+pub fn validate_speed_plan(_drawing_left_to_game: bool) -> Result<()> {
+    Ok(())
 }
 
 #[cfg(feature = "dev")]

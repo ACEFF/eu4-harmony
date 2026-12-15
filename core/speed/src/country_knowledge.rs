@@ -31,16 +31,14 @@
 //!
 //! Checked mode (`speed::checked`) compares all four flags for every `(A, B)`
 //! pair against the game's original per-province logic.
-use eu4_harmony_core_base::called_by_game;
+use crate::campaign_cache::{province_has_core as province_has_core_of, subject_relation_type, tag_idx, tag_valid, FastMap};
 use eu4_harmony_core_native::objects::campaign::{
     adjacency::{KIND as ADJ_KIND, SIZE as ADJ_STRIDE},
     countries,
     country::{
         CAPITAL as COUNTRY_CAPITAL, OVERLORD as COUNTRY_OVERLORD, OWNED as COUNTRY_OWNED_DATA, OWNED_COUNT as COUNTRY_OWNED_COUNT,
-        PRIMARY_CULTURE as COUNTRY_PRIMARY_CULTURE, RELATIONS as COUNTRY_RELATIONS, RELATION_SIZE as COUNTRY_RELATION_STRIDE,
-        STATE_RELIGION as COUNTRY_RELIGION, TAG as COUNTRY_TAG,
+        PRIMARY_CULTURE as COUNTRY_PRIMARY_CULTURE, STATE_RELIGION as COUNTRY_RELIGION, TAG as COUNTRY_TAG,
     },
-    country_diplomacy::{SUBJECTS as DIPLO_SUBJECTS, SUBJECT_COUNT as DIPLO_SUBJECT_COUNT},
     functions::{IS_SEPARATED as PROVINCE_OVERSEAS_FN, PAPACY_CURIA, SUBJECT_TYPE as SUBJECT_TYPE_FN},
     geometry::ADJACENT as GEOM_ADJ_BEGIN,
     globals::{COUNTRY_MANAGER, WORLD},
@@ -55,30 +53,6 @@ use eu4_harmony_core_native::objects::campaign::{
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
 use std::cell::RefCell;
-use std::collections::HashMap;
-use std::hash::{BuildHasherDefault, Hasher};
-
-#[derive(Default)]
-struct FastHash(u64);
-
-impl Hasher for FastHash {
-    #[inline]
-    fn finish(&self) -> u64 {
-        self.0
-    }
-    #[inline]
-    fn write(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            self.0 = (self.0 ^ b as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
-        }
-    }
-    #[inline]
-    fn write_i16(&mut self, i: i16) {
-        self.0 = (self.0 ^ (i as u16 as u64)).wrapping_mul(0x517c_c1b7_2722_0a95);
-    }
-}
-
-type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<FastHash>>;
 
 const OUTER_LOOP_ENTRY: usize = 0x94145f;
 const OUTER_LOOP_ENTRY_DONE: usize = 0x94146e;
@@ -98,7 +72,6 @@ const PROVINCE_BORDERS_TAG_FN: usize = 0xa1d330;
 
 const CULTURE_GROUP: usize = 0x88;
 const COUNTRY_IS_SUBJECT: usize = COUNTRY_OVERLORD + 7;
-const COUNTRY_RELATIONS_END: usize = COUNTRY_RELATIONS + 8;
 const SUBJECT_TYPE_EXTENDS_BORDER: usize = 0x121;
 const SUBJECT_TYPE_COLONIAL_CORES: usize = 0x143;
 const WORLD_PROVINCES_END: usize = WORLD_PROVINCES + 8;
@@ -158,16 +131,6 @@ thread_local! {
     static STATE: RefCell<RefreshStack> = RefCell::new(RefreshStack::default());
 }
 
-#[inline]
-fn tag_idx(t: u64) -> i16 {
-    (t >> tag::INDEX) as i16
-}
-
-#[inline]
-fn tag_valid(t: u64) -> bool {
-    ((t >> tag::VALID) as u8) != 0
-}
-
 /// Checks whether subject `subject` has a subject-type flag `+0x121 != 0` with
 /// its overlord (`0xa1d330` logic).
 unsafe fn subject_extends_border(subject: usize) -> bool {
@@ -178,48 +141,7 @@ unsafe fn subject_extends_border(subject: usize) -> bool {
     if overlord_idx < 0 {
         return false;
     }
-    let rel_base = unsafe { *((subject + COUNTRY_RELATIONS) as *const usize) };
-    let rel_end = unsafe { *((subject + COUNTRY_RELATIONS_END) as *const usize) };
-    let rel_count = rel_end.saturating_sub(rel_base) / COUNTRY_RELATION_STRIDE;
-    if rel_base == 0 || (overlord_idx as usize) >= rel_count {
-        return false;
-    }
-    let rel = rel_base + (overlord_idx as usize) * COUNTRY_RELATION_STRIDE;
-    let diplo_obj = unsafe { *(rel as *const usize) };
-    if diplo_obj == 0 {
-        return false;
-    }
-    let target_kind = tag_idx(unsafe { *((rel + 0x10) as *const u64) }) as i32;
-    let pairs_ptr = unsafe { *((diplo_obj + DIPLO_SUBJECTS) as *const *const i32) };
-    let pairs_count = unsafe { *((diplo_obj + DIPLO_SUBJECT_COUNT) as *const i32) };
-    if pairs_ptr.is_null() || pairs_count <= 0 {
-        return false;
-    }
-    for i in 0..(pairs_count as usize) {
-        let entry = unsafe { pairs_ptr.add(i * 4) };
-        if unsafe { *entry } == target_kind {
-            let obj = unsafe { *((entry as usize + 8) as *const usize) };
-            if obj != 0 {
-                let stype = unsafe { *((obj + 0x40) as *const usize) };
-                return stype != 0 && unsafe { *((stype + SUBJECT_TYPE_EXTENDS_BORDER) as *const u8) } != 0;
-            }
-            return false;
-        }
-    }
-    false
-}
-
-#[inline]
-unsafe fn province_has_core_of(prov: usize, country_idx: i16) -> bool {
-    let mut cur = unsafe { *((prov + PROVINCE_CORES_BEGIN) as *const *const u64) };
-    let end = unsafe { *((prov + PROVINCE_CORES_END) as *const *const u64) };
-    while cur != end {
-        if tag_idx(unsafe { *cur }) == country_idx {
-            return true;
-        }
-        cur = unsafe { cur.add(1) };
-    }
-    false
+    unsafe { subject_relation_type(subject, overlord_idx as usize) }.is_some_and(|stype| unsafe { *((stype + SUBJECT_TYPE_EXTENDS_BORDER) as *const u8) } != 0)
 }
 
 #[inline]
@@ -884,42 +806,35 @@ unsafe fn eval_fast_flags(m: &eu4_harmony_core_native::memory::Memory, ctx: &Ref
     pack_flags(same_cg, has_core, has_border, has_claim)
 }
 
-#[called_by_game]
-extern "C" fn enter_knowledge_batch() {
-    eu4_harmony_core_base::guarded("country knowledge batch enter", || {
-        STATE.with(|cell| {
-            if let Ok(mut st) = cell.try_borrow_mut() {
-                st.batch.active = true;
-                st.batch.built = false;
-                st.ctx.active_country = 0;
-            }
-        });
+fn enter_knowledge_batch() {
+    STATE.with(|cell| {
+        if let Ok(mut st) = cell.try_borrow_mut() {
+            st.batch.active = true;
+            st.batch.built = false;
+            st.ctx.active_country = 0;
+        }
     });
 }
 
-#[called_by_game]
-unsafe extern "C" fn leave_knowledge_batch_and_post(world: usize) {
-    eu4_harmony_core_base::guarded("country knowledge batch exit", || {
-        STATE.with(|cell| {
-            if let Ok(mut st) = cell.try_borrow_mut() {
-                st.batch.active = false;
-                st.batch.built = false;
-                st.batch.country_by_idx.clear();
-                st.batch.border_subjects_by_overlord.clear();
-                st.batch.cg_owners.clear();
-                st.batch.core_owners.clear();
-                st.batch.claim_owners.clear();
-                st.batch.tordesillas_provs.clear();
-                st.ctx.active_country = 0;
-                st.ctx.batch_table_ready = false;
-            }
-        });
-        unsafe { POST_SETUP_FN.get()(world + 0x1c20) };
+unsafe fn leave_knowledge_batch_and_post(world: usize) {
+    STATE.with(|cell| {
+        if let Ok(mut st) = cell.try_borrow_mut() {
+            st.batch.active = false;
+            st.batch.built = false;
+            st.batch.country_by_idx.clear();
+            st.batch.border_subjects_by_overlord.clear();
+            st.batch.cg_owners.clear();
+            st.batch.core_owners.clear();
+            st.batch.claim_owners.clear();
+            st.batch.tordesillas_provs.clear();
+            st.ctx.active_country = 0;
+            st.ctx.batch_table_ready = false;
+        }
     });
+    unsafe { POST_SETUP_FN.get()(world + 0x1c20) };
 }
 
-#[called_by_game]
-extern "C" fn reset_context_for_country(_country_a: usize) {
+fn reset_context_for_country() {
     STATE.with(|cell| {
         if let Ok(mut st) = cell.try_borrow_mut() {
             st.ctx.active_country = 0;
@@ -927,8 +842,7 @@ extern "C" fn reset_context_for_country(_country_a: usize) {
     });
 }
 
-#[called_by_game]
-unsafe extern "C" fn relation_flags_for_stub(country_a: usize, country_b: usize) -> u32 {
+unsafe fn relation_flags_for_stub(country_a: usize, country_b: usize) -> u32 {
     let m = eu4_harmony_core_native::hooked_memory();
     let world = unsafe { *(m.at(WORLD) as *const usize) };
     if world == 0 || country_a == 0 || country_b == 0 {
@@ -957,78 +871,49 @@ unsafe extern "C" fn relation_flags_for_stub(country_a: usize, country_b: usize)
     })
 }
 
-resume!(OUTER_LOOP_RESUME: OUTER_LOOP_ENTRY_DONE_AT = OUTER_LOOP_ENTRY_DONE);
-resume!(RELATION_FLAGS_RESUME: RELATION_FLAGS_DONE_AT = LOOP_DONE);
-resume!(SETUP_BATCH_ENTER_RESUME: SETUP_BATCH_ENTER_DONE_AT = SETUP_BATCH_ENTER_DONE);
-resume!(SETUP_BATCH_EXIT_RESUME: SETUP_BATCH_EXIT_DONE_AT = SETUP_BATCH_EXIT_DONE);
-
-#[unsafe(naked)]
-extern "C" fn setup_batch_enter_stub() {
-    std::arch::naked_asm!(
-        "mov rcx, rdi",
-        "mov [rsp + 0x60], rcx",
-        "cdqe",
-        "mov [rsp + 0x48], rax",
-        call_rust!(call enter_knowledge_batch),
-        "jmp qword ptr [rip + {done}]",
-        enter_knowledge_batch = sym enter_knowledge_batch,
-        done = sym SETUP_BATCH_ENTER_DONE_AT,
-    );
+mid_hook! {
+    SETUP_BATCH_ENTER_HOOK(ctx) -> Done = SETUP_BATCH_ENTER_DONE => {
+        ctx.rcx = ctx.rdi;
+        ctx.rax = (ctx.eax() as i32) as i64 as usize;
+        unsafe {
+            *(ctx.stack_addr(0x60) as *mut usize) = ctx.rcx;
+            *(ctx.stack_addr(0x48) as *mut usize) = ctx.rax;
+        }
+        enter_knowledge_batch();
+        Exit::Done
+    }
 }
 
-#[unsafe(naked)]
-extern "C" fn setup_batch_exit_stub() {
-    std::arch::naked_asm!(
-        call_rust!(
-            "mov rcx, r13",
-            call leave_knowledge_batch_and_post,
-        ),
-        "lea rcx, [r13 + 0x1c20]",
-        "jmp qword ptr [rip + {done}]",
-        leave_knowledge_batch_and_post = sym leave_knowledge_batch_and_post,
-        done = sym SETUP_BATCH_EXIT_DONE_AT,
-    );
+mid_hook! {
+    SETUP_BATCH_EXIT_HOOK(ctx) -> Done = SETUP_BATCH_EXIT_DONE => {
+        unsafe { leave_knowledge_batch_and_post(ctx.r13) };
+        ctx.rcx = ctx.r13.wrapping_add(0x1c20);
+        Exit::Done
+    }
 }
 
-#[unsafe(naked)]
-extern "C" fn outer_loop_entry_stub() {
-    std::arch::naked_asm!(
-        "movsxd rax, dword ptr [rax + 0x1d14]",
-        "lea r14, [rsi + rax * 8]",
-        "mov qword ptr [rbp - 0x80], r14",
-        call_rust!(
-            "mov rcx, rdi",
-            call reset_context_for_country,
-        ),
-        "jmp qword ptr [rip + {done}]",
-        reset_context_for_country = sym reset_context_for_country,
-        done = sym OUTER_LOOP_ENTRY_DONE_AT,
-    );
+mid_hook! {
+    OUTER_LOOP_ENTRY_HOOK(ctx) -> Done = OUTER_LOOP_ENTRY_DONE => {
+        let count = unsafe { *((ctx.rax + WORLD_COUNTRIES_COUNT) as *const i32) } as isize;
+        ctx.rax = count as usize;
+        let end = ctx.rsi.wrapping_add_signed(count.wrapping_mul(8));
+        ctx.r14 = end;
+        unsafe { *(ctx.frame_addr(-0x80) as *mut usize) = end };
+        reset_context_for_country();
+        Exit::Done
+    }
 }
 
-#[unsafe(naked)]
-extern "C" fn relation_flags_stub() {
-    std::arch::naked_asm!(
-        call_rust!(
-            "mov rcx, rdi",
-            "mov rdx, r12",
-            call relation_flags_for_stub -> eax,
-        ),
-        "mov r15d, eax",
-        "and r15d, 1",
-        "mov ecx, eax",
-        "shr ecx, 1",
-        "and ecx, 1",
-        "mov r8d, eax",
-        "shr r8d, 2",
-        "and r8d, 1",
-        "mov r9d, eax",
-        "shr r9d, 3",
-        "and r9d, 1",
-        "jmp qword ptr [rip + {done}]",
-        relation_flags_for_stub = sym relation_flags_for_stub,
-        done = sym RELATION_FLAGS_DONE_AT,
-    );
+mid_hook! {
+    RELATION_FLAGS_HOOK(ctx) -> Done = LOOP_DONE => {
+        let flags = unsafe { relation_flags_for_stub(ctx.rdi, ctx.r12) };
+        ctx.set_eax(flags);
+        ctx.set_r15d(flags & 1);
+        ctx.set_ecx((flags >> 1) & 1);
+        ctx.set_r8d((flags >> 2) & 1);
+        ctx.set_r9d((flags >> 3) & 1);
+        Exit::Done
+    }
 }
 
 /// Checked, every `(A, B)` relation flag bitmask is compared against the game's
@@ -1037,22 +922,10 @@ pub const SPEED_UP: SpeedUp = SpeedUp::new("country-knowledge", "frames", points
 
 fn points() -> Vec<Point> {
     vec![
-        Point::jump(
-            OUTER_LOOP_ENTRY,
-            "48 63 80 14 1d 00 00 4c 8d 34 c6 4c 89 75 80",
-            "country knowledge outer country loop entry",
-            outer_loop_entry_stub as *const () as usize,
-            &OUTER_LOOP_RESUME,
-        )
-        .uses(&[WORLD_COUNTRIES_COUNT]),
+        Point::mid_hook(OUTER_LOOP_ENTRY, "48 63 80 14 1d 00 00 4c 8d 34 c6 4c 89 75 80", "country knowledge outer country loop entry", &OUTER_LOOP_ENTRY_HOOK)
+            .uses(&[WORLD_COUNTRIES_COUNT]),
         Point::keep(OUTER_LOOP_ENTRY_DONE, "49 3b f6 0f 84 3a 0c 00 00", "country knowledge outer country loop check"),
-        Point::jump(
-            LOOP_START,
-            "45 32 ff 32 c9 45 32 c0 44 88 85 40 02 00 00",
-            "country knowledge per-country province flag loop",
-            relation_flags_stub as *const () as usize,
-            &RELATION_FLAGS_RESUME,
-        ),
+        Point::mid_hook(LOOP_START, "45 32 ff 32 c9 45 32 c0 44 88 85 40 02 00 00", "country knowledge per-country province flag loop", &RELATION_FLAGS_HOOK),
         Point::keep(LOOP_DONE, "41 f6 df 1a d2 80 e2 10 41 0f b6 45 45 24 ef 0a d0", "country knowledge flag bitmask store"),
         Point::keep(OVERLORD_TAG_FN, "40 53 48 83 ec 20 4c 8b 89 f0 18 00 00 45 0f b6 d0", "country overlord tag helper"),
         Point::keep(PROVINCE_BORDERS_TAG_FN, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 48 89 7c", "province borders country or subject"),
@@ -1069,20 +942,18 @@ fn points() -> Vec<Point> {
             .uses(&[PROVINCE_CORES_BEGIN, PROVINCE_CORES_END]),
         Point::keep(0x941ea8, "48 8b 86 c0 04 00 00 48 85 c0", "country knowledge province claim scan").uses(&[PROVINCE_CLAIMS_HEAD]),
         Point::keep(0x941f66, "49 8b 4e 10 8b 51 10 48 8b 40 78", "country knowledge curia tordesillas array").uses(&[CURIA_TORDESILLAS_ARRAY]),
-        Point::jump(
+        Point::mid_hook(
             SETUP_BATCH_ENTER,
             "48 8b cf 48 89 4c 24 60 48 98 48 89 44 24 48",
             "new-game country-init knowledge batch entry",
-            setup_batch_enter_stub as *const () as usize,
-            &SETUP_BATCH_ENTER_RESUME,
+            &SETUP_BATCH_ENTER_HOOK,
         ),
         Point::keep(SETUP_BATCH_ENTER_DONE, "48 85 c0 0f 8e 39 05 00 00", "new-game country-init loop count check"),
-        Point::jump(
+        Point::mid_hook(
             SETUP_BATCH_EXIT,
             "49 8d 8d 20 1c 00 00 e8 cc 19 a4 ff 49 8d 8d 20 1c 00 00",
             "new-game country-init knowledge batch exit",
-            setup_batch_exit_stub as *const () as usize,
-            &SETUP_BATCH_EXIT_RESUME,
+            &SETUP_BATCH_EXIT_HOOK,
         ),
         Point::keep(SETUP_BATCH_EXIT_DONE, "e8 70 1c a4 ff e8 2b ea ff ff", "after new-game country-init loop"),
         Point::keep(POST_SETUP_1B6300, "40 57 41 54 41 55 41 56 48 83 ec 38 48 8b 05 65", "post country-init helper").recorded(POST_SETUP_FN.slot()),

@@ -18,6 +18,13 @@ use windows_sys::Win32::{
     System::LibraryLoader::{GetProcAddress, LoadLibraryW},
 };
 
+pub mod publish;
+
+pub use publish::{
+    create_and_upload, inspect_item, sync_page, upload_existing, workshop_item_url, ConsoleObserver, CreateReport, CreateRequest, ItemStatus, LocalizedText,
+    PageSpec, PublishObserver, SyncPageReport, SyncPageRequest, UgcClient, UploadReport, UploadRequest,
+};
+
 pub type Result<T> = std::result::Result<T, String>;
 
 /// Steam's `k_cchPublishedDocumentTitleMax` is 129 bytes including the NUL terminator.
@@ -835,6 +842,32 @@ impl SteamUgc {
         }
         // SAFETY: GetAPICallResult succeeded and filled `out`.
         Some(Ok(unsafe { out.assume_init() }))
+    }
+}
+
+impl UgcClient for SteamUgc {
+    fn steam_id(&self) -> u64 {
+        SteamUgc::steam_id(self)
+    }
+
+    fn query_item(&self, published_file_id: u64, language: Option<&str>) -> Result<ItemDetails> {
+        SteamUgc::query_item(self, published_file_id, language)
+    }
+
+    fn create_item(&self, app_id: u32) -> Result<CreateOutcome> {
+        SteamUgc::create_item(self, app_id)
+    }
+
+    fn add_dependency(&self, parent_id: u64, child_id: u64) -> Result<()> {
+        SteamUgc::add_dependency(self, parent_id, child_id)
+    }
+
+    fn remove_dependency(&self, parent_id: u64, child_id: u64) -> Result<()> {
+        SteamUgc::remove_dependency(self, parent_id, child_id)
+    }
+
+    fn update_item(&self, app_id: u32, published_file_id: u64, update: &ItemUpdate<'_>, on_progress: &mut dyn FnMut(UpdateProgress)) -> Result<SubmitOutcome> {
+        SteamUgc::update_item(self, app_id, published_file_id, update, on_progress)
     }
 }
 

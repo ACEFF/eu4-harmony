@@ -49,9 +49,6 @@ const TSF_CREATE: usize = 0x1764e7e;
 const CARET: usize = 0x15343bc;
 const CARET_DONE: usize = 0x15343c3;
 
-resume!(TEXT_RESUME: NEXT = NEXT_EVENT);
-resume!(INSERT_RESUME: INSERTED = ON_CHAR_INSERTED);
-resume!(CARET_RESUME: CARET_PLACED = CARET_DONE);
 static CONSTANT: AtomicUsize = AtomicUsize::new(0);
 static ORIGINAL_IME: Function<ImeMessage> = Function::new();
 /// Where the input method's windows were last put: x, y, line height.
@@ -65,8 +62,7 @@ type Record = unsafe extern "C" fn(usize, u32, u32, usize) -> usize;
 
 /// For SDL's text event at `event` (the text at +0xc): records it as the game
 /// did, then posts each character to `receiver`.
-#[called_by_game]
-extern "C" fn post_text(receiver: usize, recorder: usize, event: *const u8) {
+fn post_text(receiver: usize, recorder: usize, event: *const u8) {
     unsafe {
         let record: Record = std::mem::transmute(*(*(recorder as *const *const usize)).add(events::RECORD / 8));
         record(recorder, 0x303, (event.add(0x14) as *const u32).read_unaligned(), 0);
@@ -100,8 +96,7 @@ fn typed_char(typed: &[u8]) -> &[u8] {
 }
 
 /// Makes the inline `std::string` at `string` the character at `from`.
-#[called_by_game]
-extern "C" fn copy_char(from: *const u8, string: *mut u8) {
+fn copy_char(from: *const u8, string: *mut u8) {
     unsafe {
         eu4_harmony_core_native::game_string::set_inline(string, typed_char(game_text::up_to_nul(from, 4)));
     }
@@ -188,8 +183,7 @@ fn caret_pixels((x, y): (i32, i32), line: i32, (across, down): (f32, f32)) -> (i
 /// The caret of edit box `edit_box` is at `offset` in its text (x low, y
 /// high, GUI units); puts the input method's windows there when the box has
 /// the keyboard.
-#[called_by_game]
-extern "C" fn caret_at(edit_box: usize, offset: u32) {
+fn caret_at(edit_box: usize, offset: u32) {
     unsafe {
         if *((edit_box + edit_box::FOCUSED) as *const u8) == 0 {
             return;
@@ -233,65 +227,41 @@ extern "C" fn caret_at(edit_box: usize, offset: u32) {
     }
 }
 
-/// Replaces `mov eax, [rbp-0x44]; xor bl, bl`, the start of the text event's
-/// case: the receiver is in `r14`, the recorder in `r15`, the event at the
-/// game frame's `rbp-0x50`.
-#[unsafe(naked)]
-extern "C" fn text_event_stub() {
-    std::arch::naked_asm!(
-        call_rust!(
-            "mov rax, [rbp]",
-            "lea r8, [rax - 0x50]",
-            "mov rcx, r14",
-            "mov rdx, r15",
-            call post,
-        ),
-        "jmp qword ptr [rip + {next}]",
-        post = sym post_text,
-        next = sym NEXT,
-    );
+mid_hook! {
+    /// Replaces `mov eax, [rbp-0x44]; xor bl, bl`, the start of the text event's
+    /// case: the receiver is in `r14`, the recorder in `r15`, the event at the
+    /// game frame's `rbp-0x50`.
+    TEXT_EVENT_HOOK(ctx) -> Next = NEXT_EVENT => {
+        post_text(ctx.r14, ctx.r15, ctx.frame_addr(-0x50) as *const u8);
+        Exit::Next
+    }
 }
 
-/// Replaces the one-byte `std::string` OnChar builds at the game's
-/// `rsp+0x20` from the character at `r14`.
-#[unsafe(naked)]
-extern "C" fn on_char_stub() {
-    std::arch::naked_asm!(
-        call_rust!(
-            "mov rcx, r14",
-            "lea rdx, [rbp + 8 + 0x20]",
-            call copy,
-        ),
-        "jmp qword ptr [rip + {inserted}]",
-        copy = sym copy_char,
-        inserted = sym INSERTED,
-    );
+mid_hook! {
+    /// Replaces the one-byte `std::string` OnChar builds at the game's
+    /// `rsp+0x20` from the character at `r14`.
+    ON_CHAR_HOOK(ctx) -> Inserted = ON_CHAR_INSERTED => {
+        copy_char(ctx.r14 as *const u8, ctx.stack_addr(0x20) as *mut u8);
+        Exit::Inserted
+    }
 }
 
-/// Runs after UpdateCaret works out the caret: offset packed in `ebx` (x low,
-/// y high), the edit box in `rdi`. Then does the `mov rcx, [rdi+0x1f0]` it
-/// replaces.
-#[unsafe(naked)]
-extern "C" fn caret_stub() {
-    std::arch::naked_asm!(
-        call_rust!(
-            "mov rcx, rdi",
-            "mov edx, ebx",
-            call caret,
-        ),
-        "mov rcx, qword ptr [rdi + {caret_sprite}]",
-        "jmp qword ptr [rip + {done}]",
-        caret_sprite = const edit_box::CARET_SPRITE,
-        caret = sym caret_at,
-        done = sym CARET_PLACED,
-    );
+mid_hook! {
+    /// Runs after UpdateCaret works out the caret: offset packed in `ebx` (x low,
+    /// y high), the edit box in `rdi`. Then does the `mov rcx, [rdi+0x1f0]` it
+    /// replaces.
+    CARET_HOOK(ctx) -> Done = CARET_DONE => {
+        caret_at(ctx.rdi, ctx.ebx());
+        ctx.rcx = unsafe { *((ctx.rdi + edit_box::CARET_SPRITE) as *const usize) };
+        Exit::Done
+    }
 }
 
 pub fn points() -> Vec<Point> {
     vec![
-        Point::jump(TEXT_EVENT, "8b 45 bc 32 db", "SDL text event", text_event_stub as *const () as usize, &TEXT_RESUME),
+        Point::mid_hook(TEXT_EVENT, "8b 45 bc 32 db", "SDL text event", &TEXT_EVENT_HOOK),
         Point::keep(NEXT_EVENT, "48 8d 1d 27 32 75 00", "event pump next event"),
-        // How the game builds and posts the char event the stub now builds.
+        // How the game builds and posts the char event the hook now builds.
         Point::keep(
             0x1569fb1usize,
             "49 8b 07 45 33 c9 44 8b 45 c4 ba 03 03 00 00 49 8b cf ff 50 20",
@@ -301,21 +271,14 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x1569ff2usize, "c7 45 a0 02 00 00 00 66 0f 6f 05 ff 7a 85 00 48 8d 54 24 50 49 8b 06 49 8b ce 44 89 65 98 f3 0f 7f 45 88 4c 89 65 80 66 44 89 65 a4 c6 45 a6 00 ff 50 18", "char event type and post")
             .uses(&[events::POST]),
         Point::keep(CHAR_EVENT_CONSTANT, "03 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00", "char event constant").recorded(&CONSTANT),
-        Point::jump(
-            ON_CHAR_INSERT,
-            "48 c7 44 24 30 01 00 00 00 40 88 7c 24 20 c6 44 24 21 00",
-            "edit box character",
-            on_char_stub as *const () as usize,
-            &INSERT_RESUME,
-        ),
+        Point::mid_hook(ON_CHAR_INSERT, "48 c7 44 24 30 01 00 00 00 40 88 7c 24 20 c6 44 24 21 00", "edit box character", &ON_CHAR_HOOK),
         Point::keep(ON_CHAR_INSERTED, "48 8d 54 24 20 ff 90 a0 00 00 00", "edit box inserts the character"),
         Point::replace(IME_MESSAGE, "40 55 56 41 55 41 56 41 57 48 83 ec 20 48 8b 6c", "SDL input method messages", ime_message as ImeMessage, &ORIGINAL_IME),
         // WM_IME_SETCONTEXT: SDL zeroes the flags through the lParam pointer.
         Point::keep(0x1764c7cusize, "4d 89 29", "SDL hides the input method windows"),
         // CoCreateInstance of TSF's thread manager fails: no UI-less mode.
         Point::write(TSF_CREATE, "ff 15 ac 26 40 00", "SDL TSF UI-less setup", "b8 05 40 00 80 90"),
-        Point::jump(CARET, "48 8b 8f f0 01 00 00", "edit box caret position", caret_stub as *const () as usize, &CARET_RESUME)
-            .uses(&[edit_box::CARET_SPRITE]),
+        Point::mid_hook(CARET, "48 8b 8f f0 01 00 00", "edit box caret position", &CARET_HOOK).uses(&[edit_box::CARET_SPRITE]),
         Point::keep(CARET_DONE, "48 85 c9", "edit box caret sprite"),
         Point::keep(0x15343b0usize, "48 8d 55 30 ff 50 58 8b 18 89 5d 38", "edit box caret offset"),
         // The box's click handling takes its place on screen.

@@ -122,7 +122,7 @@ Read from `eu4.exe` on 2026-11-05 with `cargo xtask disasm` and scripts over the
 
 ### Legitimacy and the values every country has
 
-Read from `eu4.exe` on 2026-11-11, for `country.get` ([plans/mod-capabilities.md](../../plans/README.md#capabilities), M3), as above: each field under its key in the country's save writer, then the code that reads it.
+Read from `eu4.exe` on 2026-11-11, for `country.get`, as above: each field under its key in the country's save writer, then the code that reads it.
 
 - **The fields**, i32 thousandths unless said otherwise:
   - `army_tradition` (`0x2951`) at `+0xe40` and `navy_tradition` (`0x2952`) at `+0xe44`, written when not 0 (`0x2df4ee` `49 8d 97 40 0e 00 00`, `0x2df516`); `corruption` (`0x33f1`) at `+0xed0` (`0x2df930` `49 8d 97 d0 0e 00 00`).

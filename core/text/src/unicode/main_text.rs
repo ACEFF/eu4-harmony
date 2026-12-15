@@ -28,89 +28,59 @@ const LAYOUT_VISIBLE: usize = 0x15998c7;
 const DRAW_GLYPH: usize = 0x159a796;
 const DRAW_GLYPH_DONE: usize = 0x159a7ac;
 
-resume!(LAYOUT_RESUME: LAYOUT_DONE = LAYOUT_GLYPH_DONE);
-resume!(WORD_END_RESUME: SPACE = LAYOUT_SPACE, VISIBLE = LAYOUT_VISIBLE);
-resume!(DRAW_RESUME: DRAW_DONE = DRAW_GLYPH_DONE);
-
-/// Replaces `movzx eax, byte [r9]; mov rcx, [r14+rax*8+0x120]`: the text is
-/// at the game's `[rbp-8]`, its length at the game's `[rsp+0x78]`, the index
-/// in `edi`, the 256-byte word buffer at `r11` with its index in `esi`. Both
-/// indexes move over the character's other bytes; the glyph goes to `rcx`.
-#[unsafe(naked)]
-extern "C" fn layout_stub() {
-    std::arch::naked_asm!(
-        call_rust!(
-            "mov rax, [rbp]",
-            "mov rdx, qword ptr [rax - 8]",
-            "mov r9d, dword ptr [rbp + 8 + 0x78]",
-            "mov rcx, r14",
-            "mov r8d, edi",
-            "mov [rsp + 0x20], r11",
-            "mov dword ptr [rsp + 0x28], esi",
-            "mov dword ptr [rsp + 0x30], 0x100",
-            "lea rax, [rsp + 0x40]",
-            "mov [rsp + 0x38], rax",
-            call glyph -> rcx,
-            "add edi, dword ptr [rsp + 0x40]",
-            "dec edi",
-            "add esi, dword ptr [rsp + 0x40]",
-            "dec esi",
-        ),
-        "jmp qword ptr [rip + {done}]",
-        glyph = sym text_loops::layout_char_in,
-        done = sym LAYOUT_DONE,
-    );
+mid_hook! {
+    /// Replaces `movzx eax, byte [r9]; mov rcx, [r14+rax*8+0x120]`: the text is
+    /// at the game's `[rbp-8]`, its length at the game's `[rsp+0x78]`, the index
+    /// in `edi`, the 256-byte word buffer at `r11` with its index in `esi`. Both
+    /// indexes move over the character's other bytes; the glyph goes to `rcx`.
+    LAYOUT_HOOK(ctx) -> Done = LAYOUT_GLYPH_DONE => {
+        let text = unsafe { *(ctx.frame_addr(-8) as *const *const u8) };
+        let end = unsafe { *(ctx.stack_addr(0x78) as *const u32) };
+        let mut char_len = 0usize;
+        let glyph = unsafe {
+            text_loops::layout_char_in(ctx.r14, text, ctx.edi(), end, ctx.r11 as *mut u8, ctx.esi(), 0x100, &raw mut char_len)
+        };
+        ctx.rcx = glyph as usize;
+        let delta = (char_len as u32).wrapping_sub(1);
+        ctx.set_edi(ctx.edi().wrapping_add(delta));
+        ctx.set_esi(ctx.esi().wrapping_add(delta));
+        Exit::Done
+    }
 }
 
-/// Replaces `cmp word [rcx+6], 0; jne LAYOUT_VISIBLE`: the word also ends
-/// after a character a line may break after, which ends at `edi + 1`.
-#[unsafe(naked)]
-extern "C" fn word_end_stub() {
-    std::arch::naked_asm!(
-        "cmp word ptr [rcx + 6], 0",
-        "je 2f",
-        call_rust!(
-            "mov rax, [rbp]",
-            "mov rcx, qword ptr [rax - 8]",
-            "mov edx, dword ptr [rbp + 8 + 0x78]",
-            "lea r8d, [rdi + 1]",
-            call after => bool,
-        ),
-        "jne 2f",
-        "jmp qword ptr [rip + {visible}]",
-        "2:",
-        "jmp qword ptr [rip + {space}]",
-        after = sym breaks::after_at,
-        visible = sym VISIBLE,
-        space = sym SPACE,
-    );
+mid_hook! {
+    /// Replaces `cmp word [rcx+6], 0; jne LAYOUT_VISIBLE`: the word also ends
+    /// after a character a line may break after, which ends at `edi + 1`.
+    WORD_END_HOOK(ctx) -> Space = LAYOUT_SPACE, Visible = LAYOUT_VISIBLE => {
+        if unsafe { *((ctx.rcx + 6) as *const u16) } == 0 {
+            return Exit::Space;
+        }
+        let text = unsafe { *(ctx.frame_addr(-8) as *const *const u8) };
+        let len = unsafe { *(ctx.stack_addr(0x78) as *const u32) };
+        if unsafe { breaks::after_at(text, len, ctx.edi().wrapping_add(1)) } {
+            Exit::Space
+        } else {
+            Exit::Visible
+        }
+    }
 }
 
-/// Replaces `movzx r8d, byte [rcx+r9]; movss xmm3, [r14+0x968];
-/// mov rdx, [r14+r8*8+0x120]`: the laid-out text is at `r9`, its length at
-/// the game's `[rsp+0x40]`, the index in `rcx` and `r15d`, which moves over
-/// the character's other bytes.
-#[unsafe(naked)]
-extern "C" fn draw_stub() {
-    std::arch::naked_asm!(
-        call_rust!(
-            "mov r8, rcx",
-            "mov rdx, r9",
-            "mov r9d, dword ptr [rbp + 8 + 0x40]",
-            "mov rcx, r14",
-            "lea rax, [rsp + 0x40]",
-            "mov [rsp + 0x20], rax",
-            call glyph -> rdx,
-            "add r15d, dword ptr [rsp + 0x40]",
-            "dec r15d",
-        ),
-        "movzx r8d, byte ptr [rcx + r9]",
-        "movss xmm3, dword ptr [r14 + {scale}]",
-        "jmp qword ptr [rip + {done}]",
-        scale = const eu4_harmony_core_native::objects::text::font::SCALE,
-        glyph = sym text_loops::glyph_in,
-        done = sym DRAW_DONE,
-    );
+mid_hook! {
+    /// Replaces `movzx r8d, byte [rcx+r9]; movss xmm3, [r14+0x968];
+    /// mov rdx, [r14+r8*8+0x120]`: the laid-out text is at `r9`, its length at
+    /// the game's `[rsp+0x40]`, the index in `rcx` and `r15d`, which moves over
+    /// the character's other bytes.
+    DRAW_HOOK(ctx) -> Done = DRAW_GLYPH_DONE => {
+        let text = ctx.r9 as *const u8;
+        let end = unsafe { *(ctx.stack_addr(0x40) as *const u32) };
+        let mut char_len = 0usize;
+        let glyph = unsafe { text_loops::glyph_in(ctx.r14, text, ctx.ecx(), end, &raw mut char_len) };
+        ctx.rdx = glyph as usize;
+        ctx.set_r15d(ctx.r15d().wrapping_add((char_len as u32).wrapping_sub(1)));
+        ctx.set_r8d(u32::from(unsafe { *(ctx.rcx.wrapping_add(ctx.r9) as *const u8) }));
+        ctx.set_xmm_f32(3, unsafe { *((ctx.r14 + eu4_harmony_core_native::objects::text::font::SCALE) as *const f32) });
+        Exit::Done
+    }
 }
 
 pub fn points() -> Vec<Point> {
@@ -128,23 +98,17 @@ pub fn points() -> Vec<Point> {
             "text layout copies a byte to the word",
         ),
         Point::keep(0x1599a3dusize, "ff c7 3b 7c 24 78 4c 8b 44 24 78 0f 8c 62 fb ff ff", "text layout next byte"),
-        Point::jump(LAYOUT_GLYPH, "41 0f b6 01 49 8b 8c c6 20 01 00 00", "text layout glyph", layout_stub as *const () as usize, &LAYOUT_RESUME),
+        Point::mid_hook(LAYOUT_GLYPH, "41 0f b6 01 49 8b 8c c6 20 01 00 00", "text layout glyph", &LAYOUT_HOOK),
         Point::keep(LAYOUT_GLYPH_DONE, "48 89 4d 00 48 85 c9 0f 84 3b 02 00 00", "text layout glyph found"),
-        Point::jump(LAYOUT_WORD_END, "66 83 79 06 00 0f 85 13 01 00 00", "text layout word end", word_end_stub as *const () as usize, &WORD_END_RESUME),
+        Point::mid_hook(LAYOUT_WORD_END, "66 83 79 06 00 0f 85 13 01 00 00", "text layout word end", &WORD_END_HOOK),
         Point::keep(LAYOUT_SPACE, "8d 04 1b", "text layout after a space"),
         Point::keep(LAYOUT_VISIBLE, "80 3d c2 26 e9 00 00", "text layout after a glyph"),
         // Where the drawing pass keeps its length and index.
         Point::keep(0x159a200usize, "48 ff c0 41 80 3c 01 00 75 f6 48 89 44 24 40 44 8b fb", "text drawing length"),
         Point::keep(0x159a230usize, "49 63 cf 80 bd a0 23 00 00 00 0f 84 56 05 00 00", "text drawing index"),
         Point::keep(0x159b085usize, "4c 8d 0d 04 0f e9 00 48 8b 44 24 40 41 ff c7 44 3b f8 0f 8c 93 f1 ff ff", "text drawing next byte"),
-        Point::jump(
-            DRAW_GLYPH,
-            "46 0f b6 04 09 f3 41 0f 10 9e 68 09 00 00 4b 8b 94 c6 20 01 00 00",
-            "text drawing glyph",
-            draw_stub as *const () as usize,
-            &DRAW_RESUME,
-        )
-        .uses(&[eu4_harmony_core_native::objects::text::font::SCALE, eu4_harmony_core_native::objects::text::font::OWN_GLYPHS]),
+        Point::mid_hook(DRAW_GLYPH, "46 0f b6 04 09 f3 41 0f 10 9e 68 09 00 00 4b 8b 94 c6 20 01 00 00", "text drawing glyph", &DRAW_HOOK)
+            .uses(&[eu4_harmony_core_native::objects::text::font::SCALE, eu4_harmony_core_native::objects::text::font::OWN_GLYPHS]),
         Point::keep(DRAW_GLYPH_DONE, "48 89 55 38", "text drawing glyph found"),
     ]
 }

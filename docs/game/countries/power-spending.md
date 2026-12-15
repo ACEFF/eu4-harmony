@@ -61,7 +61,7 @@ Every command below was found by its type token: the command classes answer it f
 
 ## The province view's and the army panel's spendings
 
-Read from `eu4.exe` on 2026-11-11 with `cargo xtask disasm` and scripts over the PE file (the strings' references, direct calls to each function, the spend_power check's jump table `0x94fa20`, the price's `0x9551f8`, and every place that builds a spending of class `0x1c55480`), for M16 of [mod-capabilities.md](../../plans/README.md#capabilities); what was tried in the game is in [its run](../../research/mechanics-evidence.md).
+Read from `eu4.exe` on 2026-11-11 with `cargo xtask disasm` and scripts over the PE file (the strings' references, direct calls to each function, the spend_power check's jump table `0x94fa20`, the price's `0x9551f8`, and every place that builds a spending of class `0x1c55480`); what was tried in the game is in [its run](../../research/mechanics-evidence.md).
 
 - **The spend_power check by kind.** After comparing the price with the points of `skill` (above), `0x94f250` jumps on the kind (table at `0x94fa20`, 42 entries). For the kinds here it calls one function each, which is also the one the buttons' tooltips call with a text, so the tooltip and the command ask the same:
 
@@ -86,7 +86,7 @@ Read from `eu4.exe` on 2026-11-11 with `cargo xtask disasm` and scripts over the
 
 ## Cultures
 
-Read 2026-11-11 for M17 of [mod-capabilities.md](../../plans/README.md#capabilities) (`game::cultures`).
+Read 2026-11-11 for `game::cultures`.
 
 - **The window**: the government view's `cultures_window` (`0xf33860`, `0xf34fd0`) has an `accepted_cultures_listbox` and a `non_accepted_cultures_listbox`, and shows the slots (`accepted_culture_slots`). Each culture's item (`gov_view_cultureviewitem`; its tooltips `0xf2eee0`, its buttons enabled at `0xf2ecb0`–`0xf2eddf`) has three buttons: `select_button` (`SELECT_CULTURE`, make it the primary culture), `promote_button` (`PROMOTE_CULTURE`) and `demote_button` (`DEMOTE_CULTURE`). Which list was filled with what was not followed; the framework lists the primary culture, the promoted ones and every culture of the player's provinces.
 - **The checks**, each answering a bool and writing the tooltip's reasons, the points among them, into its text when not null:
@@ -99,7 +99,7 @@ Read 2026-11-11 for M17 of [mod-capabilities.md](../../plans/README.md#capabilit
 
 ## The country's other spendings
 
-Read from `eu4.exe` on 2026-11-11 with `cargo xtask disasm` and scripts over the PE file (the token table, the command classes answering a token from their vtable's `+0x50`, the spend_power check's jump table `0x94fa20`, the 16-byte constants a spending is built from, and the tooltip keys' references), for the second half of M20 of [mod-capabilities.md](../../plans/README.md#capabilities); what was tried in the game is in [its run](../../research/mechanics-evidence.md).
+Read from `eu4.exe` on 2026-11-11 with `cargo xtask disasm` and scripts over the PE file (the token table, the command classes answering a token from their vtable's `+0x50`, the spend_power check's jump table `0x94fa20`, the 16-byte constants a spending is built from, and the tooltip keys' references); what was tried in the game is in [its run](../../research/mechanics-evidence.md).
 
 - **How the buttons build these spendings.** From a 16-byte constant `(kind, skill, data 0, second −1)`, as reducing inflation's: `0x1dc27b0` 22/1 (reduce war exhaustion, diplomatic), `0x1dc27e0` 35/2 (strengthen government, military), `0x1dc2760` 25/0 and `0x1dc2770` 27/0 (the tariffs, administrative). The government view's strengthen button builds its own with the immediates 35/2 (`0xf38260`).
 - **Reducing war exhaustion** (kind 22, the stability and expansion view, `0xf8a4d0`): the spend_power check's case calls `0x38d270(country, text)` (`0x94f6da`), which the button's tooltip calls too: war exhaustion (`+0xd10`) at 0 or below → `NOREDUCE_WAR_NO_WE` (`VAL`); the price (`0x9526d0` of the constant) above the diplomatic points → `NOREDUCE_WAR_NO_POINTS` (`COST`, `VAL`); then `can_reduce_war_exhaustion` (`+0x68` of `common/scripted_functions`, through its getter `0xacd3a0`) through `0xaccac0`, which writes nothing. The framework gives that function's failing lines when the text is empty.

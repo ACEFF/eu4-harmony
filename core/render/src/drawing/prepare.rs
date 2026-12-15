@@ -20,11 +20,10 @@
 //!   the first steps, skip map-name rebuilds, and run off-screen passes with no
 //!   rebuilds requested.
 use super::{direct1, direct3, is_prepared_draw, APP, APP_MAP, IDLER_CAMERA, IDLER_MAP, SETTINGS};
-use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::camera::{camera as cam_fields, CameraViews};
 use eu4_harmony_core_native::points::{GameFunction, Point};
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 pub(super) fn points() -> Vec<Point> {
     vec![
@@ -34,8 +33,7 @@ pub(super) fn points() -> Vec<Point> {
         // Prepared/L1 draws jump past `0x10a9be0` without clearing `MAP_NAMES_DUE`
         // so mid-day name invalidations never halt L1 rendering and are rebuilt
         // safely by `prepare::make_names` at the next full frame.
-        Point::jump(NAMES_MADE, "c7 83 38 06 00 00 0f 00 00 00", "the map's names made in the drawing", names_made_stub as *const () as usize, &NAMES_RESUME)
-            .uses(&[MAP_NAMES_LEVEL]),
+        Point::mid_hook(NAMES_MADE, "c7 83 38 06 00 00 0f 00 00 00", "the map's names made in the drawing", &NAMES_MADE_HOOK).uses(&[MAP_NAMES_LEVEL]),
         Point::keep(NAMES_GO_ON, "48 8b cb e8 61 40 00 00 c6 83 a0 25 00 00 00", "the map's names call in the drawing").uses(&[MAP_NAMES_DUE]),
         Point::keep(NAMES_SKIP, "4c 8b 4b 60 4d 8b c5", "after the map's names in the drawing"),
         // cmp byte ptr [r15 + 0x34], 0; jne; cmp byte ptr [r15 + 0x44], 0; je
@@ -46,12 +44,11 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(CLOCK, "48 89 5c 24 08 57 48 83 ec 20 48 8b d9", "the colors' clock"),
         // lea rax, [r15 + 0x33d]; lea r10, [r15 + 0x33c]; lea r11, [r15 + 0x33a];
         // lea r9, [r15 + 0x339]; lea r8, [r15 + 0x338]: the passes' bytes.
-        Point::jump(
+        Point::mid_hook(
             PASSES_ASKED,
             "49 8d 87 3d 03 00 00 4d 8d 97 3c 03 00 00 4d 8d 9f 3a 03 00 00 4d 8d 8f 39 03 00 00 4d 8d 87 38 03 00 00",
             "the off-screen passes' bytes, in the drawing",
-            passes_asked_stub as *const () as usize,
-            &PASSES_RESUME,
+            &PASSES_ASKED_HOOK,
         )
         .uses(&[IDLER_PASSES, IDLER_PASSES + 1, IDLER_PASSES + 2, IDLER_PASSES + 4, IDLER_PASSES + 5]),
         // mov [rsp + 0x30], rax; mov [rsp + 0x28], r10; mov [rsp + 0x20], r11;
@@ -59,15 +56,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(PASSES_ASKED_GO_ON, "48 89 44 24 30 4c 89 54 24 28 4c 89 5c 24 20 49 8b 97 00 12 00 00 e8 26 c9 88 00", "the off-screen passes called")
             .uses(&[IDLER_CAMERA]),
         Point::keep(PASSES, "48 89 5c 24 10 48 89 6c 24 18 48 89 74 24 20 57 41 54", "the off-screen passes"),
-        Point::jump(
-            PASSES_SUFFIX,
-            "48 8b 3d c4 11 15 01",
-            "the off-screen passes' camera suffix",
-            passes_suffix_stub as *const () as usize,
-            &PASSES_SUFFIX_RESUME,
-        )
-        .uses(&[SETTINGS])
-        .recorded(&PASSES_SUFFIX_AT),
+        Point::mid_hook(PASSES_SUFFIX, "48 8b 3d c4 11 15 01", "the off-screen passes' camera suffix", &PASSES_SUFFIX_HOOK).uses(&[SETTINGS]),
         Point::keep(PASSES_SUFFIX_GO_ON, "80 bf 3b 01 00 00 00", "the off-screen passes' camera suffix goes on"),
         Point::keep(PASSES_SUFFIX_EPILOGUE, "48 8b 5c 24 30 48 8b 74 24 38 48 83 c4 20 5f c3", "the off-screen passes' epilogue"),
         // Camera main view passed to entity system update (0x81586a):
@@ -152,23 +141,15 @@ const MAKE_NAMES: GameFunction<3> = eu4_harmony_core_native::objects::campaign::
 const NAMES_MADE: usize = 0x10a5b6d;
 const NAMES_GO_ON: usize = 0x10a5b77;
 const NAMES_SKIP: usize = 0x10a5b86;
-resume!(NAMES_RESUME: NAMES_GO_ON_AT = NAMES_GO_ON, NAMES_SKIP_AT = NAMES_SKIP);
 
-#[unsafe(naked)]
-extern "C" fn names_made_stub() {
-    std::arch::naked_asm!(
-        "mov eax, dword ptr gs:[0x48]",
-        "cmp eax, dword ptr [rip + {drawing}]",
-        "je 2f",
-        "mov dword ptr [rbx + {level}], 0xf",
-        "jmp qword ptr [rip + {goes_on}]",
-        "2:",
-        "jmp qword ptr [rip + {skip}]",
-        drawing = sym super::PREPARED_DRAW_THREAD,
-        level = const MAP_NAMES_LEVEL,
-        goes_on = sym NAMES_GO_ON_AT,
-        skip = sym NAMES_SKIP_AT,
-    );
+mid_hook! {
+    NAMES_MADE_HOOK(ctx) -> GoesOn = NAMES_GO_ON, Skip = NAMES_SKIP => {
+        if is_prepared_draw() {
+            return Exit::Skip;
+        }
+        unsafe { *((ctx.rbx + MAP_NAMES_LEVEL) as *mut u32) = 0xf };
+        Exit::GoesOn
+    }
 }
 /// The settings' master volume, and the floor above which the ambient sound
 /// is worked out.
@@ -205,7 +186,6 @@ const IDLER_MAP_MODE_ARG: usize = 0x40;
 const PASSES: usize = 0x10a51e0;
 const PASSES_ASKED: usize = 0x81887c;
 const PASSES_ASKED_GO_ON: usize = 0x81889f;
-resume!(PASSES_RESUME: PASSES_ASKED_GO_ON_AT = PASSES_ASKED_GO_ON);
 /// Inside `0x12dab90`, after the flagged rebuilds (`0x12efe40`, trees,
 /// `0x13bd3a0`) and right where the camera-dependent suffix (`0x12e8c00`,
 /// `0x12e5d30`, `0x12dac90`) begins: `mov rdi, [SETTINGS]`. Main-thread
@@ -216,64 +196,43 @@ resume!(PASSES_RESUME: PASSES_ASKED_GO_ON_AT = PASSES_ASKED_GO_ON);
 const PASSES_SUFFIX: usize = 0x12dac1d;
 const PASSES_SUFFIX_GO_ON: usize = 0x12dac24;
 const PASSES_SUFFIX_EPILOGUE: usize = 0x12dac7a;
-resume!(PASSES_SUFFIX_RESUME: PASSES_SUFFIX_GO_ON_AT = PASSES_SUFFIX_GO_ON, PASSES_SUFFIX_EPILOGUE_AT = PASSES_SUFFIX_EPILOGUE);
-static PASSES_SUFFIX_AT: AtomicUsize = AtomicUsize::new(0);
 /// Thread ID currently running main-thread `prepare::passes`, or 0.
 static SKIP_PASSES_SUFFIX_THREAD: AtomicU32 = AtomicU32::new(0);
 const IDLER_PASSES: usize = 0x338;
 
-#[unsafe(naked)]
-extern "C" fn passes_suffix_stub() {
-    std::arch::naked_asm!(
-        "mov eax, dword ptr gs:[0x48]",
-        "cmp eax, dword ptr [rip + {skip}]",
-        "je 2f",
-        "mov rdi, qword ptr [rip + {at}]",
-        "add rdi, {to_settings}",
-        "mov rdi, qword ptr [rdi]",
-        "jmp qword ptr [rip + {goes_on}]",
-        "2:",
-        "jmp qword ptr [rip + {epilogue}]",
-        skip = sym SKIP_PASSES_SUFFIX_THREAD,
-        at = sym PASSES_SUFFIX_AT,
-        to_settings = const SETTINGS - PASSES_SUFFIX,
-        goes_on = sym PASSES_SUFFIX_GO_ON_AT,
-        epilogue = sym PASSES_SUFFIX_EPILOGUE_AT,
-    );
+mid_hook! {
+    PASSES_SUFFIX_HOOK(ctx) -> GoesOn = PASSES_SUFFIX_GO_ON, Epilogue = PASSES_SUFFIX_EPILOGUE => {
+        let skip = SKIP_PASSES_SUFFIX_THREAD.load(Ordering::Acquire);
+        if skip != 0 && skip == eu4_harmony_core_base::thread_id() {
+            return Exit::Epilogue;
+        }
+        ctx.rdi = unsafe { *(eu4_harmony_core_native::hooked_memory().at(SETTINGS) as *const usize) };
+        Exit::GoesOn
+    }
 }
 
 /// The bytes the drawing thread's passes are given: never set, so no
 /// rebuild is asked for; the passes write zeros into them as they clear them.
 static mut NO_PASSES: [u8; 8] = [0; 8];
 
-#[unsafe(naked)]
-extern "C" fn passes_asked_stub() {
-    std::arch::naked_asm!(
-        call_rust!(call drawing_thread_passes => bool),
-        "jne 2f",
-        "lea rax, [r15 + 0x33d]",
-        "lea r10, [r15 + 0x33c]",
-        "lea r11, [r15 + 0x33a]",
-        "lea r9, [r15 + 0x339]",
-        "lea r8, [r15 + 0x338]",
-        "jmp qword ptr [rip + {goes_on}]",
-        "2:",
-        "lea rax, [rip + {none} + 4]",
-        "lea r10, [rip + {none} + 3]",
-        "lea r11, [rip + {none} + 2]",
-        "lea r9, [rip + {none} + 1]",
-        "lea r8, [rip + {none}]",
-        "jmp qword ptr [rip + {goes_on}]",
-        drawing_thread_passes = sym drawing_thread_passes,
-        none = sym NO_PASSES,
-        goes_on = sym PASSES_ASKED_GO_ON_AT,
-    );
-}
-
-/// Whether the drawing is an already-prepared draw whose passes ask for nothing.
-#[called_by_game]
-extern "C" fn drawing_thread_passes() -> bool {
-    is_prepared_draw()
+mid_hook! {
+    PASSES_ASKED_HOOK(ctx) -> Done = PASSES_ASKED_GO_ON => {
+        if is_prepared_draw() {
+            let base = (&raw mut NO_PASSES) as *mut u8 as usize;
+            ctx.r8 = base;
+            ctx.r9 = base + 1;
+            ctx.r11 = base + 2;
+            ctx.r10 = base + 3;
+            ctx.rax = base + 4;
+        } else {
+            ctx.r8 = ctx.r15 + 0x338;
+            ctx.r9 = ctx.r15 + 0x339;
+            ctx.r11 = ctx.r15 + 0x33a;
+            ctx.r10 = ctx.r15 + 0x33c;
+            ctx.rax = ctx.r15 + 0x33d;
+        }
+        Exit::Done
+    }
 }
 
 /// For a prepared frame drawn concurrently with simulation, in the drawing's

@@ -38,20 +38,21 @@
 //! is for finding out, not for play.
 pub mod drawing;
 
+use crate::pe;
 use eu4_harmony_analysis as analysis;
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::hooks::Call;
-use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::memory::{Memory, PAGE};
 use eu4_harmony_core_native::objects::campaign;
 use eu4_harmony_core_native::points::Point;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Foundation::{EXCEPTION_ACCESS_VIOLATION, EXCEPTION_SINGLE_STEP};
 use windows_sys::Win32::System::Diagnostics::Debug::{
-    AddVectoredExceptionHandler, RtlLookupFunctionEntry, RtlVirtualUnwind, CONTEXT, EXCEPTION_POINTERS, UNW_FLAG_NHANDLER,
+    AddVectoredExceptionHandler, GetThreadContext, RtlLookupFunctionEntry, RtlVirtualUnwind, CONTEXT, CONTEXT_CONTROL_AMD64, CONTEXT_FULL_AMD64,
+    EXCEPTION_POINTERS, UNW_FLAG_NHANDLER,
 };
-use windows_sys::Win32::System::Diagnostics::Debug::{GetThreadContext, CONTEXT_CONTROL_AMD64, CONTEXT_FULL_AMD64};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32};
 use windows_sys::Win32::System::Memory::{
     GetProcessHeap, HeapLock, HeapUnlock, HeapWalk, VirtualAlloc, VirtualProtect, VirtualQuery, MEMORY_BASIC_INFORMATION, MEM_COMMIT, MEM_RESERVE,
@@ -62,7 +63,6 @@ use windows_sys::Win32::System::Threading::{
     THREAD_QUERY_INFORMATION, THREAD_SUSPEND_RESUME,
 };
 
-use eu4_harmony_core_native::memory::PAGE;
 /// A heap entry that is an allocated block (winnt.h).
 const PROCESS_HEAP_ENTRY_BUSY: u32 = 4;
 /// The groups the table holds; writes past them are only counted.
@@ -109,6 +109,10 @@ const MAIN_LOCKED: u8 = 1;
 const MAIN_UNLOCKED: u8 = 2;
 const DRAWING_THREAD: u8 = 3;
 
+const CONTINUE_EXECUTION: i32 = -1;
+const CONTINUE_SEARCH: i32 = 0;
+const TRAP_FLAG: u32 = 0x100;
+
 #[repr(C)]
 struct Group {
     key: AtomicU64,
@@ -132,7 +136,7 @@ struct Pending {
     pages: [AtomicUsize; 2],
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(C)]
 struct Range {
     start: usize,
@@ -140,7 +144,7 @@ struct Range {
     protection: u32,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(C)]
 struct Block {
     start: usize,
@@ -185,57 +189,286 @@ impl Watched {
     }
 }
 
+/// Lock-free, heap-free atomic state read and updated by the VEH handler and
+/// watchdog thread during an active watch session.
+pub(super) struct ActiveWatch {
+    active: AtomicBool,
+    /// Reads are watched too, the pages inaccessible, and what is read kept.
+    reads_on: AtomicBool,
+    /// Writes to what was read before are marked.
+    mark: AtomicBool,
+    /// Only what `eu4.exe`'s own code reads is kept (the drawing's watch).
+    game_reads_only: AtomicBool,
+    /// Only writes to what was read before are recorded, by who wrote them
+    /// ([`drawing`]'s second part).
+    who_wrote: AtomicBool,
+    protection: AtomicU32,
+    seen_count: AtomicUsize,
+    seen_full: AtomicU64,
+    marked: AtomicU64,
+    blocks: AtomicUsize,
+    ranges: AtomicUsize,
+    writes: AtomicU64,
+    /// The groups the main thread's reads and writes made: the watched call
+    /// goes on while new ones come, not while a loop waits, reading the same
+    /// again.
+    main_groups: AtomicU64,
+    ungrouped: AtomicU64,
+    base: AtomicUsize,
+    image_end: AtomicUsize,
+    main_thread: AtomicU32,
+    held_count: AtomicUsize,
+    opened: AtomicUsize,
+    /// The watchdog's thread, which is never held.
+    watchdog_thread: AtomicU32,
+    /// The main thread's stack, as the watched call began, for the watchdog.
+    main_stack: [AtomicUsize; 2],
+    /// The watch was given up by the watchdog.
+    given_up: AtomicBool,
+    /// The main thread's calls when the watchdog gave up, innermost first.
+    stuck: [AtomicU64; FRAMES],
+}
+
+impl ActiveWatch {
+    const fn new() -> Self {
+        Self {
+            active: AtomicBool::new(false),
+            reads_on: AtomicBool::new(false),
+            mark: AtomicBool::new(false),
+            game_reads_only: AtomicBool::new(false),
+            who_wrote: AtomicBool::new(false),
+            protection: AtomicU32::new(PAGE_READONLY),
+            seen_count: AtomicUsize::new(0),
+            seen_full: AtomicU64::new(0),
+            marked: AtomicU64::new(0),
+            blocks: AtomicUsize::new(0),
+            ranges: AtomicUsize::new(0),
+            writes: AtomicU64::new(0),
+            main_groups: AtomicU64::new(0),
+            ungrouped: AtomicU64::new(0),
+            base: AtomicUsize::new(0),
+            image_end: AtomicUsize::new(0),
+            main_thread: AtomicU32::new(0),
+            held_count: AtomicUsize::new(0),
+            opened: AtomicUsize::new(0),
+            watchdog_thread: AtomicU32::new(0),
+            main_stack: [AtomicUsize::new(0), AtomicUsize::new(0)],
+            given_up: AtomicBool::new(false),
+            stuck: [const { AtomicU64::new(0) }; FRAMES],
+        }
+    }
+
+    pub(super) fn set_game_reads_only(&self, on: bool) {
+        self.game_reads_only.store(on, Ordering::Release);
+    }
+
+    pub(super) fn set_who_wrote(&self, on: bool) {
+        self.who_wrote.store(on, Ordering::Release);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DateGateOutcome {
+    AlreadyBegun,
+    Waiting,
+    JustBegun,
+}
+
+/// Counts consecutive in-game days before a function write-watch activates,
+/// resetting if the date jumps backwards or forwards by more than a month
+/// (such as loading a save).
+struct DateGate {
+    last_date: AtomicI64,
+    days: AtomicUsize,
+    begun: AtomicBool,
+}
+
+impl DateGate {
+    const fn new() -> Self {
+        Self { last_date: AtomicI64::new(i64::MIN), days: AtomicUsize::new(0), begun: AtomicBool::new(false) }
+    }
+
+    fn is_begun(&self, after_days: usize) -> bool {
+        after_days == 0 || self.begun.load(Ordering::Relaxed)
+    }
+
+    fn observe(&self, date: i32, after_days: usize) -> DateGateOutcome {
+        if self.is_begun(after_days) {
+            return DateGateOutcome::AlreadyBegun;
+        }
+        let date = date as i64;
+        let last = self.last_date.swap(date, Ordering::Relaxed);
+        // A date is hours; a step of more than a month is a load, not days.
+        match (last != i64::MIN).then(|| date.checked_sub(last)).flatten() {
+            Some(0) => {}
+            Some(step) if step > 0 && step <= 31 * 24 => {
+                self.days.fetch_add(step as usize / 24, Ordering::Relaxed);
+            }
+            _ => self.days.store(0, Ordering::Relaxed),
+        }
+        if self.days.load(Ordering::Relaxed) >= after_days {
+            self.begun.store(true, Ordering::Relaxed);
+            DateGateOutcome::JustBegun
+        } else {
+            DateGateOutcome::Waiting
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EnterDecision {
+    Ignore,
+    Nested,
+    Start { index: usize, reads: bool, first_read: bool },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LeaveStep {
+    Ignore,
+    Nested,
+    /// Outer watched call is returning; caller must `stop()` before calling
+    /// [`WatchRound::finish_leave`].
+    Finish {
+        index: usize,
+    },
+}
+
+/// Tracks the active watched call, its recursion depth, the `reads-before`
+/// bitmask for the current round, and how many complete rounds have run.
+struct WatchRound {
+    calls: AtomicUsize,
+    watching: AtomicUsize,
+    watching_address: AtomicUsize,
+    watching_thread: AtomicU32,
+    depth: AtomicUsize,
+    read_done: AtomicU64,
+}
+
+impl WatchRound {
+    const fn new() -> Self {
+        Self {
+            calls: AtomicUsize::new(0),
+            watching: AtomicUsize::new(NONE),
+            watching_address: AtomicUsize::new(0),
+            watching_thread: AtomicU32::new(0),
+            depth: AtomicUsize::new(0),
+            read_done: AtomicU64::new(0),
+        }
+    }
+
+    fn current_call(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+
+    fn enter(
+        &self,
+        watched: Option<&Watched>,
+        tid: u32,
+        observed: impl FnOnce() -> Option<usize>,
+        is_world_thread: bool,
+        begun: impl FnOnce(&Watched) -> bool,
+    ) -> EnterDecision {
+        // While a watch is on, a call of the watched function within itself
+        // only counts; `observed()` reads the heap-backed hooks registry, so
+        // only evaluate it after ruling out unrelated threads.
+        if self.watching.load(Ordering::SeqCst) != NONE {
+            if tid == self.watching_thread.load(Ordering::Acquire) && observed() == Some(self.watching_address.load(Ordering::SeqCst)) {
+                self.depth.fetch_add(1, Ordering::SeqCst);
+                return EnterDecision::Nested;
+            }
+            return EnterDecision::Ignore;
+        }
+        let Some(w) = watched else { return EnterDecision::Ignore };
+        let Some(address) = observed() else { return EnterDecision::Ignore };
+        let Some(index) = w.index(address) else { return EnterDecision::Ignore };
+        if !is_world_thread || !begun(w) || self.calls.load(Ordering::SeqCst) >= w.calls {
+            return EnterDecision::Ignore;
+        }
+        let done = self.read_done.load(Ordering::SeqCst);
+        let reads = index > 0;
+        if reads && done & (1 << (index - 1)) != 0 {
+            return EnterDecision::Ignore;
+        }
+        // The watched call waits for something read before it in its round.
+        if !reads && w.reads() && done == 0 {
+            return EnterDecision::Ignore;
+        }
+        self.watching_thread.store(tid, Ordering::Release);
+        self.watching.store(index, Ordering::SeqCst);
+        self.watching_address.store(address, Ordering::SeqCst);
+        self.depth.store(0, Ordering::SeqCst);
+        EnterDecision::Start { index, reads, first_read: reads && done == 0 }
+    }
+
+    fn abort_start(&self) {
+        self.watching.store(NONE, Ordering::SeqCst);
+        self.watching_thread.store(0, Ordering::Release);
+    }
+
+    /// Checks whether a returning call belongs to the active watch, evaluating
+    /// `observed` only when `tid` matches the watching thread.
+    fn check_leave(&self, tid: u32, observed: impl FnOnce() -> Option<usize>) -> LeaveStep {
+        let index = self.watching.load(Ordering::SeqCst);
+        if index == NONE || tid != self.watching_thread.load(Ordering::Acquire) || observed() != Some(self.watching_address.load(Ordering::SeqCst)) {
+            return LeaveStep::Ignore;
+        }
+        if self.depth.load(Ordering::SeqCst) > 0 {
+            self.depth.fetch_sub(1, Ordering::SeqCst);
+            return LeaveStep::Nested;
+        }
+        LeaveStep::Finish { index }
+    }
+
+    /// Commits completion of the outer watched call after `stop()` has restored
+    /// memory protections and resumed suspended threads. Returns
+    /// `(call_number, is_read)`.
+    fn finish_leave(&self, index: usize) -> (usize, bool) {
+        self.watching.store(NONE, Ordering::SeqCst);
+        self.watching_thread.store(0, Ordering::Release);
+        let call_number = self.calls.load(Ordering::SeqCst);
+        if index > 0 {
+            self.read_done.fetch_or(1 << (index - 1), Ordering::SeqCst);
+        } else {
+            self.read_done.store(0, Ordering::SeqCst);
+            self.calls.fetch_add(1, Ordering::SeqCst);
+        }
+        (call_number, index > 0)
+    }
+}
+
+/// Private virtual-memory query seam so protected-range planning, coalescing,
+/// and kept-page exclusion can be unit-tested without calling `VirtualQuery`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RegionInfo {
+    base: usize,
+    size: usize,
+    state: u32,
+    protect: u32,
+}
+
+trait MemoryQuery {
+    fn query(&self, addr: usize) -> Option<RegionInfo>;
+}
+
+struct OsMemoryQuery;
+
+impl MemoryQuery for OsMemoryQuery {
+    fn query(&self, addr: usize) -> Option<RegionInfo> {
+        let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+        if unsafe { VirtualQuery(addr as _, &mut info, std::mem::size_of::<MEMORY_BASIC_INFORMATION>()) } == 0 {
+            return None;
+        }
+        Some(RegionInfo { base: info.BaseAddress as usize, size: info.RegionSize, state: info.State, protect: info.Protect })
+    }
+}
+
 static WATCHED: OnceLock<Watched> = OnceLock::new();
 static ARENA: OnceLock<Arena> = OnceLock::new();
-static ACTIVE: AtomicBool = AtomicBool::new(false);
-static CALLS: AtomicUsize = AtomicUsize::new(0);
-/// The function being watched, by its index and its address, and how deep
-/// its calls of itself are.
-static WATCHING: AtomicUsize = AtomicUsize::new(NONE);
-static WATCHING_ADDRESS: AtomicUsize = AtomicUsize::new(0);
-static DEPTH: AtomicUsize = AtomicUsize::new(0);
-/// The `reads-before` functions watched this round, by bit.
-static READ_DONE: AtomicU64 = AtomicU64::new(0);
-/// Reads are watched too, the pages inaccessible, and what is read kept.
-static READS_ON: AtomicBool = AtomicBool::new(false);
-/// Writes to what was read before are marked.
-static MARK: AtomicBool = AtomicBool::new(false);
-/// Only what `eu4.exe`'s own code reads is kept (the drawing's watch).
-static GAME_READS_ONLY: AtomicBool = AtomicBool::new(false);
-/// Only writes to what was read before are recorded, by who wrote them
-/// ([`drawing`]'s second part).
-static WHO_WROTE: AtomicBool = AtomicBool::new(false);
-static PROTECTION: AtomicU32 = AtomicU32::new(PAGE_READONLY);
-static SEEN_COUNT: AtomicUsize = AtomicUsize::new(0);
-static SEEN_FULL: AtomicU64 = AtomicU64::new(0);
-static MARKED: AtomicU64 = AtomicU64::new(0);
-/// The date last seen and the days passed one after another, for
-/// `after-days`.
-static LAST_DATE: AtomicI64 = AtomicI64::new(i64::MIN);
-static DAYS: AtomicUsize = AtomicUsize::new(0);
-static BEGUN: AtomicBool = AtomicBool::new(false);
-static BLOCKS: AtomicUsize = AtomicUsize::new(0);
-static RANGES: AtomicUsize = AtomicUsize::new(0);
-static WRITES: AtomicU64 = AtomicU64::new(0);
-/// The groups the main thread's reads and writes made: the watched call goes
-/// on while new ones come, not while a loop waits, reading the same again.
-static MAIN_GROUPS: AtomicU64 = AtomicU64::new(0);
-static UNGROUPED: AtomicU64 = AtomicU64::new(0);
-static BASE: AtomicUsize = AtomicUsize::new(0);
-static IMAGE_END: AtomicUsize = AtomicUsize::new(0);
-static MAIN: AtomicU32 = AtomicU32::new(0);
-static HELD_COUNT: AtomicUsize = AtomicUsize::new(0);
-static OPENED: AtomicUsize = AtomicUsize::new(0);
+pub(super) static ACTIVE_WATCH: ActiveWatch = ActiveWatch::new();
+static DATE_GATE: DateGate = DateGate::new();
+static ROUND: WatchRound = WatchRound::new();
 /// What the watch's start said, for the report.
-static STARTED: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
-/// The watchdog's thread, which is never held.
-static WATCHDOG: AtomicU32 = AtomicU32::new(0);
-/// The main thread's stack, as the watched call began, for the watchdog.
-static MAIN_STACK: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
-/// The watch was given up by the watchdog.
-static GIVEN_UP: AtomicBool = AtomicBool::new(false);
-/// The main thread's calls when the watchdog gave up, innermost first.
-static STUCK: [AtomicU64; FRAMES] = [const { AtomicU64::new(0) }; FRAMES];
+pub(super) static STARTED: Mutex<String> = Mutex::new(String::new());
 /// What `let-run` names: the threads that start in these modules go on.
 static LET_RUN: OnceLock<Vec<String>> = OnceLock::new();
 /// ntdll's `NtQueryInformationThread`, for where a thread starts.
@@ -266,7 +499,7 @@ fn open_threads(a: &Arena) -> usize {
         return 0;
     }
     let let_run = LET_RUN.get().map_or(&[][..], Vec::as_slice);
-    let watchdog = WATCHDOG.load(Ordering::Relaxed);
+    let watchdog = ACTIVE_WATCH.watchdog_thread.load(Ordering::Relaxed);
     let mut n = 0;
     let mut entry = THREADENTRY32 { dwSize: std::mem::size_of::<THREADENTRY32>() as u32, ..Default::default() };
     let mut more = unsafe { Thread32First(snapshot, &mut entry) } != 0;
@@ -303,12 +536,12 @@ fn hold(a: &Arena, n: usize) {
             unsafe { GetThreadContext(h, &mut context) };
         }
     }
-    HELD_COUNT.store(n, Ordering::Release);
+    ACTIVE_WATCH.held_count.store(n, Ordering::Release);
 }
 
 /// Lets the held threads go on, and closes every thread opened.
 fn let_go(a: &Arena, opened: usize) {
-    let held = HELD_COUNT.swap(0, Ordering::AcqRel);
+    let held = ACTIVE_WATCH.held_count.swap(0, Ordering::AcqRel);
     for i in 0..opened.max(held) {
         let h = unsafe { *a.held.add(i) };
         unsafe {
@@ -349,25 +582,31 @@ fn arena() -> Option<&'static Arena> {
 }
 
 fn ranges(a: &Arena) -> &'static [Range] {
-    unsafe { std::slice::from_raw_parts(a.ranges, RANGES.load(Ordering::Acquire)) }
+    unsafe { std::slice::from_raw_parts(a.ranges, ACTIVE_WATCH.ranges.load(Ordering::Acquire)) }
 }
 
 fn blocks(a: &Arena) -> &'static [Block] {
-    unsafe { std::slice::from_raw_parts(a.blocks, BLOCKS.load(Ordering::Acquire)) }
+    unsafe { std::slice::from_raw_parts(a.blocks, ACTIVE_WATCH.blocks.load(Ordering::Acquire)) }
+}
+
+fn find_range(ranges: &[Range], address: usize) -> Option<Range> {
+    let i = ranges.partition_point(|x| x.end <= address);
+    ranges.get(i).filter(|x| x.start <= address).copied()
+}
+
+fn find_block(blocks: &[Block], address: usize) -> Option<Block> {
+    let i = blocks.partition_point(|x| x.start <= address);
+    i.checked_sub(1).map(|i| blocks[i]).filter(|x| address < x.start + x.size)
 }
 
 /// The protected range holding `address`.
 fn range_of(a: &Arena, address: usize) -> Option<Range> {
-    let r = ranges(a);
-    let i = r.partition_point(|x| x.end <= address);
-    r.get(i).filter(|x| x.start <= address).copied()
+    find_range(ranges(a), address)
 }
 
 /// The block that held `address` when the call began.
 fn block_of(a: &Arena, address: usize) -> Option<Block> {
-    let b = blocks(a);
-    let i = b.partition_point(|x| x.start <= address);
-    i.checked_sub(1).map(|i| b[i]).filter(|x| address < x.start + x.size)
+    find_block(blocks(a), address)
 }
 
 /// Every busy block of the process heap, sorted, into the arena; the heap
@@ -427,6 +666,58 @@ impl Ranges<'_> {
     }
 }
 
+/// Coalesces sorted heap blocks into merged page-aligned `[start, end)` spans.
+fn merge_block_pages(blocks: &[Block]) -> Vec<(usize, usize)> {
+    let mut pages = Vec::new();
+    let mut last: Option<(usize, usize)> = None;
+    for b in blocks {
+        let (start, end) = (b.start & !(PAGE - 1), (b.start + b.size).next_multiple_of(PAGE));
+        last = match last {
+            Some((s, e)) if start <= e => Some((s, e.max(end))),
+            Some(done) => {
+                pages.push(done);
+                Some((start, end))
+            }
+            None => Some((start, end)),
+        };
+    }
+    pages.extend(last);
+    pages
+}
+
+/// Intersects `pages` with committed writable regions returned by `query`,
+/// splitting around sorted `kept` pages and forwarding surviving segments to
+/// `push`.
+fn plan_protected_ranges(
+    mut pages: Vec<(usize, usize)>,
+    kept: &[usize],
+    query: &impl MemoryQuery,
+    push: &mut impl FnMut(usize, usize, u32) -> Result<(), String>,
+) -> Result<(), String> {
+    pages.sort_unstable();
+    for (start, end) in pages {
+        let mut at = start;
+        while at < end {
+            let Some(info) = query.query(at) else { break };
+            let region_end = (info.base + info.size).min(end);
+            if region_end <= at {
+                break;
+            }
+            let writable = info.protect == PAGE_READWRITE || info.protect == PAGE_WRITECOPY;
+            if info.state == MEM_COMMIT && writable {
+                let mut from = at;
+                for &page in kept.iter().filter(|&&p| (at..region_end).contains(&p)) {
+                    push(from, page, info.protect)?;
+                    from = page + PAGE;
+                }
+                push(from, region_end, info.protect)?;
+            }
+            at = region_end;
+        }
+    }
+    Ok(())
+}
+
 /// The pages to make read-only: those of the blocks and the image's
 /// writable sections, merged, and of them the committed ones that are
 /// writable now, each with its protection; but not the `kept` pages, sorted,
@@ -443,56 +734,13 @@ fn take_ranges(a: &Arena, m: &Memory, kept: &[usize], only_seen: bool) -> Result
         }
         pages.sort_unstable();
         pages.dedup();
+    } else {
+        let image = unsafe { analysis::loaded(m.base) };
+        pages.extend(pe::sections_with_flag(image, m.base, pe::SECTION_WRITE));
+        pages.extend(merge_block_pages(blocks(a)));
     }
-    let image = unsafe { analysis::loaded(m.base) };
-    let pe = u32::from_le_bytes(image[0x3c..0x40].try_into().unwrap()) as usize;
-    let sections = u16::from_le_bytes(image[pe + 6..pe + 8].try_into().unwrap()) as usize;
-    let table = pe + 24 + u16::from_le_bytes(image[pe + 20..pe + 22].try_into().unwrap()) as usize;
-    for s in (0..sections).filter(|_| !only_seen) {
-        let at = table + 40 * s;
-        let size = u32::from_le_bytes(image[at + 8..at + 12].try_into().unwrap()) as usize;
-        let rva = u32::from_le_bytes(image[at + 12..at + 16].try_into().unwrap()) as usize;
-        let flags = u32::from_le_bytes(image[at + 36..at + 40].try_into().unwrap());
-        // IMAGE_SCN_MEM_WRITE
-        if flags & 0x8000_0000 != 0 {
-            pages.push((m.base + rva, (m.base + rva + size).next_multiple_of(PAGE)));
-        }
-    }
-    let mut last: Option<(usize, usize)> = None;
-    for b in blocks(a).iter().filter(|_| !only_seen) {
-        let (start, end) = (b.start & !(PAGE - 1), (b.start + b.size).next_multiple_of(PAGE));
-        last = match last {
-            Some((s, e)) if start <= e => Some((s, e.max(end))),
-            Some(done) => {
-                pages.push(done);
-                Some((start, end))
-            }
-            None => Some((start, end)),
-        };
-    }
-    pages.extend(last);
-    pages.sort_unstable();
     let mut ranges = Ranges { arena: a, n: 0, committed: 0 };
-    for (start, end) in pages {
-        let mut at = start;
-        while at < end {
-            let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
-            if unsafe { VirtualQuery(at as _, &mut info, std::mem::size_of::<MEMORY_BASIC_INFORMATION>()) } == 0 {
-                break;
-            }
-            let region_end = (info.BaseAddress as usize + info.RegionSize).min(end);
-            let writable = info.Protect == PAGE_READWRITE || info.Protect == PAGE_WRITECOPY;
-            if info.State == MEM_COMMIT && writable {
-                let mut from = at;
-                for &page in kept.iter().filter(|&&p| (at..region_end).contains(&p)) {
-                    ranges.push(from, page, info.Protect)?;
-                    from = page + PAGE;
-                }
-                ranges.push(from, region_end, info.Protect)?;
-            }
-            at = region_end;
-        }
-    }
+    plan_protected_ranges(pages, kept, &OsMemoryQuery, &mut |start, end, prot| ranges.push(start, end, prot))?;
     Ok(ranges.n)
 }
 
@@ -579,14 +827,14 @@ fn see(a: &Arena, key: u64) {
         let slot = unsafe { &*a.seen.add(seen_slot(key, i)) };
         match slot.compare_exchange(0, key, Ordering::AcqRel, Ordering::Acquire) {
             Ok(_) => {
-                SEEN_COUNT.fetch_add(1, Ordering::Relaxed);
+                ACTIVE_WATCH.seen_count.fetch_add(1, Ordering::Relaxed);
                 return;
             }
             Err(k) if k == key => return,
             Err(_) => {}
         }
     }
-    SEEN_FULL.fetch_add(1, Ordering::Relaxed);
+    ACTIVE_WATCH.seen_full.fetch_add(1, Ordering::Relaxed);
 }
 
 fn was_seen(a: &Arena, key: u64) -> bool {
@@ -601,9 +849,10 @@ fn was_seen(a: &Arena, key: u64) -> bool {
 }
 
 fn record(a: &Arena, context: &CONTEXT, address: usize, thread: u32, kind: u8) {
-    WRITES.fetch_add(1, Ordering::Relaxed);
-    let base = BASE.load(Ordering::Relaxed);
-    let (class, block) = if (base..IMAGE_END.load(Ordering::Relaxed)).contains(&address) {
+    ACTIVE_WATCH.writes.fetch_add(1, Ordering::Relaxed);
+    let base = ACTIVE_WATCH.base.load(Ordering::Relaxed);
+    let image_end = ACTIVE_WATCH.image_end.load(Ordering::Relaxed);
+    let (class, block) = if (base..image_end).contains(&address) {
         (STATIC, None)
     } else {
         match block_of(a, address) {
@@ -616,7 +865,9 @@ fn record(a: &Arena, context: &CONTEXT, address: usize, thread: u32, kind: u8) {
     // The drawing's watch keeps the eight bytes read wherever they are: a
     // block it reads may be an array of all the provinces, which the day
     // writes all over.
-    let by_word = GAME_READS_ONLY.load(Ordering::Relaxed) || WHO_WROTE.load(Ordering::Relaxed);
+    let game_reads_only = ACTIVE_WATCH.game_reads_only.load(Ordering::Relaxed);
+    let who_wrote = ACTIVE_WATCH.who_wrote.load(Ordering::Relaxed);
+    let by_word = game_reads_only || who_wrote;
     let what = match block {
         _ if by_word => address as u64 & !7,
         Some(b) => b.start as u64,
@@ -625,42 +876,43 @@ fn record(a: &Arena, context: &CONTEXT, address: usize, thread: u32, kind: u8) {
     };
     let mut seen = 0u8;
     if what != 0 {
-        if READS_ON.load(Ordering::Relaxed) {
-            let by_game = (base as u64..IMAGE_END.load(Ordering::Relaxed) as u64).contains(&context.Rip);
-            if by_game || !GAME_READS_ONLY.load(Ordering::Relaxed) {
+        if ACTIVE_WATCH.reads_on.load(Ordering::Relaxed) {
+            let by_game = (base as u64..image_end as u64).contains(&context.Rip);
+            if by_game || !game_reads_only {
                 see(a, what);
             }
-        } else if MARK.load(Ordering::Relaxed) && was_seen(a, what) {
+        } else if ACTIVE_WATCH.mark.load(Ordering::Relaxed) && was_seen(a, what) {
             seen = 1;
-            MARKED.fetch_add(1, Ordering::Relaxed);
+            ACTIVE_WATCH.marked.fetch_add(1, Ordering::Relaxed);
         }
     }
-    let who_wrote = WHO_WROTE.load(Ordering::Relaxed);
     if who_wrote && seen == 0 {
         return;
     }
     let main = if who_wrote {
-        if eu4_harmony_core_base::is_sim_thread() {
-            if eu4_harmony_core_render::drawing::sim_holds_presentation() {
-                MAIN_LOCKED
-            } else {
-                MAIN_UNLOCKED
+        match eu4_harmony_core_base::current_thread_role() {
+            eu4_harmony_core_base::ThreadRole::Simulation | eu4_harmony_core_base::ThreadRole::SimParallelWorker => {
+                if eu4_harmony_core_render::drawing::sim_holds_presentation() {
+                    MAIN_LOCKED
+                } else {
+                    MAIN_UNLOCKED
+                }
             }
-        } else if thread == eu4_harmony_core_base::main_thread() {
-            if eu4_harmony_core_base::sim_thread() != 0 {
-                // Under the inverted two-thread model, the OS main thread is
-                // the presenting thread whose reads were captured.
-                DRAWING_THREAD
-            } else if eu4_harmony_core_render::drawing::main_holds() {
-                MAIN_LOCKED
-            } else {
-                MAIN_UNLOCKED
+            eu4_harmony_core_base::ThreadRole::Main | eu4_harmony_core_base::ThreadRole::MainParallelWorker => {
+                if eu4_harmony_core_base::sim_thread() != 0 {
+                    // Under the inverted two-thread model, the OS main-thread
+                    // domain is the presenting side whose reads were captured.
+                    DRAWING_THREAD
+                } else if eu4_harmony_core_render::drawing::main_holds() {
+                    MAIN_LOCKED
+                } else {
+                    MAIN_UNLOCKED
+                }
             }
-        } else {
-            OTHER_THREAD
+            eu4_harmony_core_base::ThreadRole::Background => OTHER_THREAD,
         }
     } else {
-        (thread == MAIN.load(Ordering::Relaxed)) as u8
+        (thread == ACTIVE_WATCH.main_thread.load(Ordering::Relaxed)) as u8
     };
     let frames = frames(context);
     // FNV-1a over the instruction, the calls, the class, the thread, the
@@ -676,7 +928,7 @@ fn record(a: &Arena, context: &CONTEXT, address: usize, thread: u32, kind: u8) {
         match g.key.compare_exchange(0, key, Ordering::AcqRel, Ordering::Acquire) {
             Ok(_) => {
                 if main == 1 || who_wrote {
-                    MAIN_GROUPS.fetch_add(1, Ordering::Relaxed);
+                    ACTIVE_WATCH.main_groups.fetch_add(1, Ordering::Relaxed);
                 }
                 g.rip = context.Rip;
                 g.frames = frames;
@@ -697,12 +949,8 @@ fn record(a: &Arena, context: &CONTEXT, address: usize, thread: u32, kind: u8) {
             Err(_) => {}
         }
     }
-    UNGROUPED.fetch_add(1, Ordering::Relaxed);
+    ACTIVE_WATCH.ungrouped.fetch_add(1, Ordering::Relaxed);
 }
-
-const CONTINUE_EXECUTION: i32 = -1;
-const CONTINUE_SEARCH: i32 = 0;
-const TRAP_FLAG: u32 = 0x100;
 
 #[called_by_game]
 unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
@@ -714,20 +962,20 @@ unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
         // inaccessible only then.
         EXCEPTION_ACCESS_VIOLATION
             if record_.NumberParameters >= 2
-                && (record_.ExceptionInformation[0] == 1 || record_.ExceptionInformation[0] == 0 && READS_ON.load(Ordering::Acquire)) =>
+                && (record_.ExceptionInformation[0] == 1 || record_.ExceptionInformation[0] == 0 && ACTIVE_WATCH.reads_on.load(Ordering::Acquire)) =>
         {
             let kind = if record_.ExceptionInformation[0] == 1 { WRITE } else { READ };
             let address = record_.ExceptionInformation[1];
             let Some(range) = range_of(a, address) else { return CONTINUE_SEARCH };
             let page = address & !(PAGE - 1);
             protect(page, range.protection);
-            if !ACTIVE.load(Ordering::Acquire) {
+            if !ACTIVE_WATCH.active.load(Ordering::Acquire) {
                 // The watch ended while this write was on its way.
                 return CONTINUE_EXECUTION;
             }
             record(a, context, address, thread, kind);
             // The drawing's reads: a page read often enough stays open.
-            let open = GAME_READS_ONLY.load(Ordering::Relaxed) && page_done(a, page);
+            let open = ACTIVE_WATCH.game_reads_only.load(Ordering::Relaxed) && page_done(a, page);
             if let Some(p) = pending(a, thread) {
                 let slot = if p.pages[0].load(Ordering::Relaxed) == 0 { 0 } else { 1 };
                 p.pages[slot].store(page | open as usize, Ordering::Relaxed);
@@ -741,10 +989,10 @@ unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
             if pages == [0, 0] {
                 return CONTINUE_SEARCH;
             }
-            if ACTIVE.load(Ordering::Acquire) {
+            if ACTIVE_WATCH.active.load(Ordering::Acquire) {
                 // A page marked open (bit 0) keeps its own protection.
                 for page in pages.into_iter().filter(|&p| p != 0 && p & 1 == 0) {
-                    protect(page, PROTECTION.load(Ordering::Relaxed));
+                    protect(page, ACTIVE_WATCH.protection.load(Ordering::Relaxed));
                 }
             }
             context.EFlags &= !TRAP_FLAG;
@@ -763,15 +1011,15 @@ fn start(m: &Memory, reads: bool, first_read: bool) -> Result<String, String> {
 
 /// What a watch watches: reads or writes, the thread it is for, whether the
 /// other threads are held, whether only what was read is protected.
-struct Watch {
-    reads: bool,
-    first_read: bool,
-    thread: u32,
-    hold: bool,
-    only_seen: bool,
+pub(super) struct Watch {
+    pub(super) reads: bool,
+    pub(super) first_read: bool,
+    pub(super) thread: u32,
+    pub(super) hold: bool,
+    pub(super) only_seen: bool,
 }
 
-fn start_on(m: &Memory, w: Watch) -> Result<String, String> {
+pub(super) fn start_on(m: &Memory, w: Watch) -> Result<String, String> {
     let Watch { reads, first_read, thread, hold: holding, only_seen } = w;
     let a = arena().ok_or("no memory for the arena")?;
     static HANDLER: OnceLock<usize> = OnceLock::new();
@@ -798,39 +1046,39 @@ fn start_on(m: &Memory, w: Watch) -> Result<String, String> {
     }
     if first_read {
         unsafe { std::ptr::write_bytes(a.seen, 0, SEEN) };
-        SEEN_COUNT.store(0, Ordering::Relaxed);
-        SEEN_FULL.store(0, Ordering::Relaxed);
+        ACTIVE_WATCH.seen_count.store(0, Ordering::Relaxed);
+        ACTIVE_WATCH.seen_full.store(0, Ordering::Relaxed);
     }
     let protection = if reads { PAGE_NOACCESS } else { PAGE_READONLY };
-    PROTECTION.store(protection, Ordering::Relaxed);
-    READS_ON.store(reads, Ordering::Release);
-    MARK.store(!reads && SEEN_COUNT.load(Ordering::Relaxed) > 0, Ordering::Release);
-    MARKED.store(0, Ordering::Relaxed);
-    WRITES.store(0, Ordering::Relaxed);
-    UNGROUPED.store(0, Ordering::Relaxed);
-    BASE.store(m.base, Ordering::Relaxed);
-    IMAGE_END.store(m.base + unsafe { analysis::loaded(m.base) }.len(), Ordering::Relaxed);
-    MAIN.store(thread, Ordering::Relaxed);
+    ACTIVE_WATCH.protection.store(protection, Ordering::Relaxed);
+    ACTIVE_WATCH.reads_on.store(reads, Ordering::Release);
+    ACTIVE_WATCH.mark.store(!reads && ACTIVE_WATCH.seen_count.load(Ordering::Relaxed) > 0, Ordering::Release);
+    ACTIVE_WATCH.marked.store(0, Ordering::Relaxed);
+    ACTIVE_WATCH.writes.store(0, Ordering::Relaxed);
+    ACTIVE_WATCH.ungrouped.store(0, Ordering::Relaxed);
+    ACTIVE_WATCH.base.store(m.base, Ordering::Relaxed);
+    ACTIVE_WATCH.image_end.store(m.base + unsafe { analysis::loaded(m.base) }.len(), Ordering::Relaxed);
+    ACTIVE_WATCH.main_thread.store(thread, Ordering::Relaxed);
     let (mut low, mut high) = (0usize, 0usize);
     unsafe { GetCurrentThreadStackLimits(&mut low, &mut high) };
-    MAIN_STACK[0].store(low, Ordering::Relaxed);
-    MAIN_STACK[1].store(high, Ordering::Relaxed);
-    GIVEN_UP.store(false, Ordering::Relaxed);
+    ACTIVE_WATCH.main_stack[0].store(low, Ordering::Relaxed);
+    ACTIVE_WATCH.main_stack[1].store(high, Ordering::Relaxed);
+    ACTIVE_WATCH.given_up.store(false, Ordering::Relaxed);
     let began = std::time::Instant::now();
     let threads = if holding { open_threads(a) } else { 0 };
-    OPENED.store(threads, Ordering::Release);
+    ACTIVE_WATCH.opened.store(threads, Ordering::Release);
     let heap = unsafe { GetProcessHeap() };
     // The heap stays locked until the other threads are held, so that none
     // makes a block after the walk, and none is held with the heap's lock;
     // the lists are in the arena, outside it.
     unsafe { HeapLock(heap) };
     let taken = take_blocks(a);
-    BLOCKS.store(*taken.as_ref().unwrap_or(&0), Ordering::Release);
+    ACTIVE_WATCH.blocks.store(*taken.as_ref().unwrap_or(&0), Ordering::Release);
     let ranges = taken.and_then(|_| take_ranges(a, m, &kept, only_seen));
     if let Ok(n) = ranges {
         hold(a, threads);
-        RANGES.store(n, Ordering::Release);
-        ACTIVE.store(true, Ordering::Release);
+        ACTIVE_WATCH.ranges.store(n, Ordering::Release);
+        ACTIVE_WATCH.active.store(true, Ordering::Release);
         for r in self::ranges(a) {
             let mut old = 0u32;
             unsafe { VirtualProtect(r.start as _, r.end - r.start, protection, &mut old) };
@@ -841,36 +1089,36 @@ fn start_on(m: &Memory, w: Watch) -> Result<String, String> {
     let bytes: usize = self::ranges(a).iter().map(|r| r.end - r.start).sum();
     Ok(format!(
         "{threads} other threads held, {} blocks, {n} ranges of {} MB {} in {} ms",
-        BLOCKS.load(Ordering::Relaxed),
+        ACTIVE_WATCH.blocks.load(Ordering::Relaxed),
         bytes >> 20,
         if reads { "inaccessible" } else { "read-only" },
         began.elapsed().as_millis()
     ))
 }
 
-fn stop() {
+pub(super) fn stop() {
     let Some(a) = ARENA.get() else { return };
-    ACTIVE.store(false, Ordering::Release);
+    ACTIVE_WATCH.active.store(false, Ordering::Release);
     for r in ranges(a) {
         let mut old = 0u32;
         unsafe { VirtualProtect(r.start as _, r.end - r.start, r.protection, &mut old) };
     }
-    let_go(a, OPENED.swap(0, Ordering::AcqRel));
+    let_go(a, ACTIVE_WATCH.opened.swap(0, Ordering::AcqRel));
 }
 
 /// Ends a watch that has seen nothing new of the main thread for `seconds`: it
 /// then waits on a thread held, or on a lock one has, maybe in a loop. Where it waits is kept for
 /// the report, and the threads go on.
 fn watchdog(seconds: u64) {
-    WATCHDOG.store(unsafe { GetCurrentThreadId() }, Ordering::Relaxed);
+    ACTIVE_WATCH.watchdog_thread.store(unsafe { GetCurrentThreadId() }, Ordering::Relaxed);
     let (mut last, mut quiet) = (u64::MAX, 0u64);
     loop {
         std::thread::sleep(std::time::Duration::from_millis(500));
-        if !ACTIVE.load(Ordering::Acquire) {
+        if !ACTIVE_WATCH.active.load(Ordering::Acquire) {
             (last, quiet) = (u64::MAX, 0);
             continue;
         }
-        let seen = MAIN_GROUPS.load(Ordering::Relaxed);
+        let seen = ACTIVE_WATCH.main_groups.load(Ordering::Relaxed);
         if seen != last {
             (last, quiet) = (seen, 0);
             continue;
@@ -880,14 +1128,14 @@ fn watchdog(seconds: u64) {
             continue;
         }
         // Nothing here reads the heap until the watch has ended.
-        let main = unsafe { OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, 0, MAIN.load(Ordering::Relaxed)) };
+        let main = unsafe { OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, 0, ACTIVE_WATCH.main_thread.load(Ordering::Relaxed)) };
         if !main.is_null() {
             if unsafe { SuspendThread(main) } != u32::MAX {
                 let mut context: CONTEXT = unsafe { std::mem::zeroed() };
                 context.ContextFlags = CONTEXT_FULL_AMD64;
                 if unsafe { GetThreadContext(main, &mut context) } != 0 {
-                    let calls = frames_in(&context, MAIN_STACK[0].load(Ordering::Relaxed), MAIN_STACK[1].load(Ordering::Relaxed));
-                    for (slot, f) in STUCK.iter().zip(std::iter::once(context.Rip).chain(calls)) {
+                    let calls = frames_in(&context, ACTIVE_WATCH.main_stack[0].load(Ordering::Relaxed), ACTIVE_WATCH.main_stack[1].load(Ordering::Relaxed));
+                    for (slot, f) in ACTIVE_WATCH.stuck.iter().zip(std::iter::once(context.Rip).chain(calls)) {
                         slot.store(f, Ordering::Relaxed);
                     }
                 }
@@ -895,9 +1143,9 @@ fn watchdog(seconds: u64) {
             }
             unsafe { CloseHandle(main) };
         }
-        GIVEN_UP.store(true, Ordering::Release);
+        ACTIVE_WATCH.given_up.store(true, Ordering::Release);
         stop();
-        let calls: Vec<String> = STUCK.iter().map(|f| f.load(Ordering::Relaxed)).take_while(|&f| f != 0).map(place).collect();
+        let calls: Vec<String> = ACTIVE_WATCH.stuck.iter().map(|f| f.load(Ordering::Relaxed)).take_while(|&f| f != 0).map(place).collect();
         log!("write watch: given up after {seconds} s with nothing watched, the main thread at {}", calls.join(" < "));
         (last, quiet) = (u64::MAX, 0);
     }
@@ -908,8 +1156,8 @@ fn place(address: u64) -> String {
     use windows_sys::Win32::System::LibraryLoader::{
         GetModuleFileNameW, GetModuleHandleExW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
     };
-    let base = BASE.load(Ordering::Relaxed) as u64;
-    if (base..IMAGE_END.load(Ordering::Relaxed) as u64).contains(&address) {
+    let base = ACTIVE_WATCH.base.load(Ordering::Relaxed) as u64;
+    if (base..ACTIVE_WATCH.image_end.load(Ordering::Relaxed) as u64).contains(&address) {
         return format!("{:#x}", address - base);
     }
     let mut module = std::ptr::null_mut();
@@ -924,10 +1172,10 @@ fn place(address: u64) -> String {
     format!("{file}+{:#x}", address - module as u64)
 }
 
-fn report(rva: usize, call: usize, reads: bool) {
+pub(super) fn report(rva: usize, call: usize, reads: bool) {
     let Some(a) = ARENA.get() else { return };
     let mut groups: Vec<&Group> = (0..GROUPS).map(|i| unsafe { &*a.groups.add(i) }).filter(|g| g.key.load(Ordering::Acquire) != 0).collect();
-    let who_wrote = WHO_WROTE.load(Ordering::Relaxed);
+    let who_wrote = ACTIVE_WATCH.who_wrote.load(Ordering::Relaxed);
     // Who wrote, the main thread without the lock first.
     let order = |g: &Group| match (who_wrote, g.main) {
         (true, MAIN_UNLOCKED) => 0,
@@ -937,15 +1185,15 @@ fn report(rva: usize, call: usize, reads: bool) {
         _ => 0,
     };
     groups.sort_unstable_by_key(|g| (order(g), std::cmp::Reverse(g.seen), std::cmp::Reverse(g.count.load(Ordering::Relaxed))));
-    let marking = MARK.load(Ordering::Relaxed);
+    let marking = ACTIVE_WATCH.mark.load(Ordering::Relaxed);
     log!("write watch {rva:#x} #{call}: {}", STARTED.lock().unwrap_or_else(|e| e.into_inner()));
     log!(
         "write watch {rva:#x} #{call}: {} {}{} in {} groups ({} not grouped)",
-        WRITES.load(Ordering::Relaxed),
+        ACTIVE_WATCH.writes.load(Ordering::Relaxed),
         if reads { "reads and writes" } else { "writes" },
-        if GIVEN_UP.load(Ordering::Acquire) { " until the watch was given up" } else { "" },
+        if ACTIVE_WATCH.given_up.load(Ordering::Acquire) { " until the watch was given up" } else { "" },
         groups.len(),
-        UNGROUPED.load(Ordering::Relaxed)
+        ACTIVE_WATCH.ungrouped.load(Ordering::Relaxed)
     );
     if reads {
         // What was read, by the size of its block: the kind of object it is.
@@ -965,7 +1213,7 @@ fn report(rva: usize, call: usize, reads: bool) {
             "write watch {rva:#x} #{call}: what the round read so far: {} blocks of {} sizes, {statics} statics ({} not kept)",
             sizes.values().sum::<usize>(),
             sizes.len(),
-            SEEN_FULL.load(Ordering::Relaxed)
+            ACTIVE_WATCH.seen_full.load(Ordering::Relaxed)
         );
         let mut by_count: Vec<(usize, usize)> = sizes.into_iter().collect();
         by_count.sort_unstable_by_key(|&(size, n)| (std::cmp::Reverse(n), size));
@@ -976,7 +1224,7 @@ fn report(rva: usize, call: usize, reads: bool) {
     if marking {
         log!(
             "write watch {rva:#x} #{call}: {} writes to what the reading calls read before, in {} groups",
-            MARKED.load(Ordering::Relaxed),
+            ACTIVE_WATCH.marked.load(Ordering::Relaxed),
             groups.iter().filter(|g| g.seen == 1).count()
         );
     }
@@ -1025,7 +1273,7 @@ fn report(rva: usize, call: usize, reads: bool) {
 /// have passed one after another, as the date is at the watched functions'
 /// calls.
 fn begun(w: &Watched, m: &Memory) -> bool {
-    if w.after_days == 0 || BEGUN.load(Ordering::Relaxed) {
+    if DATE_GATE.is_begun(w.after_days) {
         return true;
     }
     let date = m.ptr(m.at(campaign::globals::WORLD)).and_then(|world| match world {
@@ -1033,65 +1281,32 @@ fn begun(w: &Watched, m: &Memory) -> bool {
         world => m.i32(world + campaign::world::DATE),
     });
     let Ok(date) = date else { return false };
-    let date = date as i64;
-    let last = LAST_DATE.swap(date, Ordering::Relaxed);
-    // A date is hours; a step of more than a month is a load, not days.
-    match date - last {
-        0 => {}
-        step if last != i64::MIN && step > 0 && step <= 31 * 24 => {
-            DAYS.fetch_add(step as usize / 24, Ordering::Relaxed);
+    match DATE_GATE.observe(date, w.after_days) {
+        DateGateOutcome::AlreadyBegun => true,
+        DateGateOutcome::Waiting => false,
+        DateGateOutcome::JustBegun => {
+            log!("write watch: begins after {} game days, at the date {:#x}", w.after_days, date as i64);
+            true
         }
-        _ => DAYS.store(0, Ordering::Relaxed),
     }
-    let begun = DAYS.load(Ordering::Relaxed) >= w.after_days;
-    if begun {
-        BEGUN.store(true, Ordering::Relaxed);
-        log!("write watch: begins after {} game days, at the date {date:#x}", w.after_days);
-    }
-    begun
 }
 
-static WATCHING_THREAD: AtomicU32 = AtomicU32::new(0);
-
 fn before(call: &mut Call) {
-    // While a watch is on, a call of the watched function within itself only
-    // counts; the observed function is looked up in the hooks' registry, a
-    // read of the heap the watch may record.
     let tid = eu4_harmony_core_base::thread_id();
-    if WATCHING.load(Ordering::SeqCst) != NONE {
-        if tid == WATCHING_THREAD.load(Ordering::Acquire) && call.observed() == Some(WATCHING_ADDRESS.load(Ordering::SeqCst)) {
-            DEPTH.fetch_add(1, Ordering::SeqCst);
-        }
-        return;
-    }
-    let Some(w) = WATCHED.get() else { return };
-    let Some(address) = call.observed() else { return };
-    let Some(index) = w.index(address) else { return };
     let m = call.memory();
-    if !eu4_harmony_core_base::is_world_thread() || !begun(w, &m) || CALLS.load(Ordering::SeqCst) >= w.calls {
+    let EnterDecision::Start { index, reads, first_read } =
+        ROUND.enter(WATCHED.get(), tid, || call.observed(), eu4_harmony_core_base::current_thread_role().is_sequential_world(), |w| begun(w, &m))
+    else {
         return;
-    }
-    let done = READ_DONE.load(Ordering::SeqCst);
-    let reads = index > 0;
-    if reads && done & (1 << (index - 1)) != 0 {
-        return;
-    }
-    // The watched call waits for something read before it in its round.
-    if !reads && w.reads() && done == 0 {
-        return;
-    }
-    WATCHING_THREAD.store(tid, Ordering::Release);
-    WATCHING.store(index, Ordering::SeqCst);
-    WATCHING_ADDRESS.store(address, Ordering::SeqCst);
-    DEPTH.store(0, Ordering::SeqCst);
-    match start(&m, reads, reads && done == 0) {
+    };
+    let Some(w) = WATCHED.get() else { return };
+    match start(&m, reads, first_read) {
         // Logged with the report: the log's lock may be a held thread's.
         Ok(what) => *STARTED.lock().unwrap_or_else(|e| e.into_inner()) = what,
         Err(e) => {
             stop();
-            WATCHING.store(NONE, Ordering::SeqCst);
-            WATCHING_THREAD.store(0, Ordering::Release);
-            log!("write watch {:#x} #{}: not watched: {e}", w.rvas[index], CALLS.load(Ordering::SeqCst));
+            ROUND.abort_start();
+            log!("write watch {:#x} #{}: not watched: {e}", w.rvas[index], ROUND.current_call());
         }
     }
 }
@@ -1099,29 +1314,13 @@ fn before(call: &mut Call) {
 fn after(call: &mut Call) {
     // Before anything else, so that the framework's own work here is not
     // watched; a return from within the watched call only counts.
-    let index = WATCHING.load(Ordering::SeqCst);
-    if index == NONE
-        || eu4_harmony_core_base::thread_id() != WATCHING_THREAD.load(Ordering::Acquire)
-        || call.observed() != Some(WATCHING_ADDRESS.load(Ordering::SeqCst))
-    {
+    let LeaveStep::Finish { index } = ROUND.check_leave(eu4_harmony_core_base::thread_id(), || call.observed()) else {
         return;
-    }
-    if DEPTH.load(Ordering::SeqCst) > 0 {
-        DEPTH.fetch_sub(1, Ordering::SeqCst);
-        return;
-    }
+    };
     stop();
-    WATCHING.store(NONE, Ordering::SeqCst);
-    WATCHING_THREAD.store(0, Ordering::Release);
+    let (call_number, is_read) = ROUND.finish_leave(index);
     let Some(w) = WATCHED.get() else { return };
-    let number = CALLS.load(Ordering::SeqCst);
-    report(w.rvas[index], number, index > 0);
-    if index > 0 {
-        READ_DONE.fetch_or(1 << (index - 1), Ordering::SeqCst);
-    } else {
-        READ_DONE.store(0, Ordering::SeqCst);
-        CALLS.fetch_add(1, Ordering::SeqCst);
-    }
+    report(w.rvas[index], call_number, is_read);
 }
 
 /// A function to observe: its RVA, its argument count and the bytes it holds
@@ -1203,5 +1402,151 @@ impl Chosen {
                 log!("write watch: no watchdog: {e}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct MockMemoryQuery(Vec<RegionInfo>);
+
+    impl MemoryQuery for MockMemoryQuery {
+        fn query(&self, addr: usize) -> Option<RegionInfo> {
+            self.0.iter().copied().find(|r| (r.base..r.base + r.size).contains(&addr))
+        }
+    }
+
+    fn watched_with_reads() -> Watched {
+        let mut addresses = [0; FUNCTIONS];
+        let mut rvas = [0; FUNCTIONS];
+        addresses[0] = 0x1000;
+        addresses[1] = 0x2000;
+        addresses[2] = 0x3000;
+        rvas[0] = 0x100;
+        rvas[1] = 0x200;
+        rvas[2] = 0x300;
+        Watched { addresses, rvas, count: 3, calls: 2, after_days: 0 }
+    }
+
+    #[test]
+    fn date_gate_counts_consecutive_days_and_resets_on_load_jump() {
+        let gate = DateGate::new();
+        assert_eq!(gate.observe(1000, 0), DateGateOutcome::AlreadyBegun);
+
+        let gate = DateGate::new();
+        // First observation seeds `last_date` without adding days.
+        assert_eq!(gate.observe(240, 3), DateGateOutcome::Waiting);
+        // Same date is a no-op; +1 day advances to 1.
+        assert_eq!(gate.observe(240, 3), DateGateOutcome::Waiting);
+        assert_eq!(gate.observe(264, 3), DateGateOutcome::Waiting);
+        // Jump > 31 days (a save load) resets day counter back to 0.
+        assert_eq!(gate.observe(264 + 40 * 24, 3), DateGateOutcome::Waiting);
+        // Three consecutive days trigger once and stay begun forever.
+        assert_eq!(gate.observe(264 + 41 * 24, 3), DateGateOutcome::Waiting);
+        assert_eq!(gate.observe(264 + 42 * 24, 3), DateGateOutcome::Waiting);
+        assert_eq!(gate.observe(264 + 43 * 24, 3), DateGateOutcome::JustBegun);
+        assert_eq!(gate.observe(264 + 44 * 24, 3), DateGateOutcome::AlreadyBegun);
+    }
+
+    #[test]
+    fn watch_round_gates_reads_before_handles_recursion_and_advances_rounds() {
+        let w = watched_with_reads();
+        let round = WatchRound::new();
+
+        // Watched write function (index 0) waits until at least one reads-before call has run.
+        assert_eq!(round.enter(Some(&w), 7, || Some(0x1000), true, |_| true), EnterDecision::Ignore);
+
+        // First reads-before function starts with `first_read = true`.
+        assert_eq!(round.enter(Some(&w), 7, || Some(0x2000), true, |_| true), EnterDecision::Start { index: 1, reads: true, first_read: true });
+        // Non-watching threads short-circuit without evaluating `observed` (avoiding heap reads under read-watch).
+        let mut probed = false;
+        assert_eq!(
+            round.enter(
+                Some(&w),
+                99,
+                || {
+                    probed = true;
+                    Some(0x2000)
+                },
+                true,
+                |_| true
+            ),
+            EnterDecision::Ignore
+        );
+        assert_eq!(
+            round.check_leave(99, || {
+                probed = true;
+                Some(0x2000)
+            }),
+            LeaveStep::Ignore
+        );
+        assert!(!probed);
+
+        // Nested recursive call on the watching thread increments/decrements depth.
+        assert_eq!(round.enter(Some(&w), 7, || Some(0x2000), true, |_| true), EnterDecision::Nested);
+        assert_eq!(round.check_leave(7, || Some(0x2000)), LeaveStep::Nested);
+        assert_eq!(round.check_leave(7, || Some(0x2000)), LeaveStep::Finish { index: 1 });
+        assert_eq!(round.finish_leave(1), (0, true));
+
+        // Repeating the same reads-before function in the same round is skipped; the second runs with `first_read = false`.
+        assert_eq!(round.enter(Some(&w), 7, || Some(0x2000), true, |_| true), EnterDecision::Ignore);
+        assert_eq!(round.enter(Some(&w), 7, || Some(0x3000), true, |_| true), EnterDecision::Start { index: 2, reads: true, first_read: false });
+        // Aborting on start failure clears active state without marking the bit done.
+        round.abort_start();
+        assert_eq!(round.enter(Some(&w), 7, || Some(0x3000), true, |_| true), EnterDecision::Start { index: 2, reads: true, first_read: false });
+        assert_eq!(round.check_leave(7, || Some(0x3000)), LeaveStep::Finish { index: 2 });
+        assert_eq!(round.finish_leave(2), (0, true));
+
+        // Now the watched write function runs round 0 and resets read_done for round 1.
+        assert_eq!(round.enter(Some(&w), 7, || Some(0x1000), true, |_| true), EnterDecision::Start { index: 0, reads: false, first_read: false });
+        assert_eq!(round.check_leave(7, || Some(0x1000)), LeaveStep::Finish { index: 0 });
+        assert_eq!(round.finish_leave(0), (0, false));
+        assert_eq!(round.current_call(), 1);
+        assert_eq!(round.enter(Some(&w), 7, || Some(0x2000), true, |_| true), EnterDecision::Start { index: 1, reads: true, first_read: true });
+    }
+
+    #[test]
+    fn merges_blocks_splits_kept_pages_and_binary_searches_ranges_and_blocks() {
+        let blocks = [
+            Block { start: 0x1000_0020, size: 0x100 },
+            Block { start: 0x1000_0800, size: 0x900 }, // overlaps page 0x1000_0000..0x1000_2000
+            Block { start: 0x1000_5000, size: 0x10 },
+        ];
+        assert_eq!(merge_block_pages(&blocks), vec![(0x1000_0000, 0x1000_2000), (0x1000_5000, 0x1000_6000)]);
+
+        let query = MockMemoryQuery(vec![
+            RegionInfo { base: 0x1000_0000, size: 0x3000, state: MEM_COMMIT, protect: PAGE_READWRITE },
+            RegionInfo { base: 0x1000_3000, size: 0x1000, state: MEM_COMMIT, protect: PAGE_READONLY },
+            RegionInfo { base: 0x1000_4000, size: 0x2000, state: MEM_COMMIT, protect: PAGE_WRITECOPY },
+        ]);
+        let kept = [0x1000_1000];
+        let mut out = Vec::new();
+        plan_protected_ranges(vec![(0x1000_0000, 0x1000_6000)], &kept, &query, &mut |start, end, protection| {
+            if start < end {
+                out.push(Range { start, end, protection });
+            }
+            Ok(())
+        })
+        .unwrap();
+
+        assert_eq!(
+            out,
+            vec![
+                Range { start: 0x1000_0000, end: 0x1000_1000, protection: PAGE_READWRITE },
+                Range { start: 0x1000_2000, end: 0x1000_3000, protection: PAGE_READWRITE },
+                Range { start: 0x1000_4000, end: 0x1000_6000, protection: PAGE_WRITECOPY },
+            ]
+        );
+
+        assert_eq!(find_range(&out, 0x1000_0500), Some(out[0]));
+        assert_eq!(find_range(&out, 0x1000_1000), None);
+        assert_eq!(find_range(&out, 0x1000_5fff), Some(out[2]));
+        assert_eq!(find_range(&out, 0x1000_6000), None);
+
+        assert_eq!(find_block(&blocks, 0x1000_0020), Some(blocks[0]));
+        assert_eq!(find_block(&blocks, 0x1000_011f), Some(blocks[0]));
+        assert_eq!(find_block(&blocks, 0x1000_0120), None);
+        assert_eq!(find_block(&blocks, 0x1000_500f), Some(blocks[2]));
     }
 }

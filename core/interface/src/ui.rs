@@ -15,6 +15,7 @@ use super::{
 };
 use eu4_harmony_core_base::{
     hosts::{self, Host},
+    mods::DiscoveredMod,
     notice, pdx, Result,
 };
 use eu4_harmony_core_native::{
@@ -22,11 +23,11 @@ use eu4_harmony_core_native::{
     memory::Memory,
     objects::gui::{army_panel, classes, functions, window},
     points::Point,
-    splice::{Addition, ButtonSlotSource, Element, ElementKind, Plan},
+    splice::{read_fragments, ButtonSlotSource, Element, ElementKind, Plan},
 };
 use eu4_harmony_lua::windows::HostedElements;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 pub use super::native_gui::{MODIFIER_CTRL, MODIFIER_SHIFT};
 
@@ -54,66 +55,71 @@ fn button_area_frame(area: &hosts::ButtonArea, count: i32) -> String {
     )
 }
 
-fn mentions_host_window(data: &[u8]) -> bool {
-    hosts::WINDOWS.iter().any(|w| data.windows(w.name.len()).any(|bytes| bytes == w.name.as_bytes()))
+/// Reads every included mod's UI fragments, splices non-button-area fragments
+/// into their host windows across `interface/*.gui`, and splices each active
+/// button area with adapted frame/slot layout.
+pub(crate) fn splice_mod_fragments(mods: &[DiscoveredMod], include: impl Fn(usize) -> bool, plan: &mut Plan) -> (Vec<String>, Vec<Host>) {
+    let mut notes = Vec::new();
+    let mut slots: HashMap<&'static str, i32> = HashMap::new();
+    let mut button_areas: HashMap<&'static str, Vec<ButtonSlotSource>> = HashMap::new();
+    for (index, m) in mods.iter().enumerate() {
+        if !include(index) {
+            continue;
+        }
+        let report = read_fragments(&m.dir, &m.manifest.id, &m.layout.ui, &mut slots);
+        for problem in report.problems {
+            let detail = problem.strip_prefix("eu4-harmony/").unwrap_or(&problem);
+            notes.push(format!("{}: {detail}", m.manifest.id));
+        }
+        for e in report.elements {
+            plan.elements.push(Element { owner: index, window: e.window, host: e.host, name: e.name, prefixed: e.prefixed, kind: e.kind, in_area: e.in_area });
+        }
+        for fragment in report.fragments {
+            if let Some(slot_source) = fragment.button_slot {
+                if let Some(window) = hosts::window(&fragment.window_name) {
+                    button_areas.entry(window.name).or_default().push(slot_source);
+                }
+            } else {
+                plan.splice_gui_window(fragment.window_name, "mod interface fragment", fragment.text);
+            }
+        }
+    }
+    plan.slots = slots.values().sum::<i32>() as usize;
+    let frames = splice_button_areas(plan, &slots, button_areas);
+    (notes, frames)
 }
 
 /// Inserts each host button area's background frame (first, so it draws under
 /// every button-area element) and its button-area fragments, adapting position
 /// and slot sizing to the active `.gui` file loaded by the game.
-pub fn splice_button_areas(plan: &mut Plan, slots: &HashMap<&'static str, i32>, button_areas: HashMap<&'static str, Vec<ButtonSlotSource>>) -> Vec<Host> {
+fn splice_button_areas(plan: &mut Plan, slots: &HashMap<&'static str, i32>, button_areas: HashMap<&'static str, Vec<ButtonSlotSource>>) -> Vec<Host> {
     let mut frames = Vec::new();
     for window in hosts::WINDOWS {
         let (Some(fallback), Some(&count)) = (window.buttons, slots.get(window.name)) else { continue };
         let fragments = button_areas.get(window.name).cloned().unwrap_or_default();
         let host = window.host;
         let window_name = window.name;
-        plan.add_to_every(
-            "interface/",
-            ".gui",
-            mentions_host_window,
-            Addition::DynamicEdit {
-                what: "host button area",
-                edit: Arc::new(move |path, text| splice_one_button_area(path, text, host, window_name, fallback, count, &fragments)),
-            },
-        );
+        plan.edit_gui_window(window_name, "host button area", move |path, text, tokens, block| {
+            let adapted = hosts::adapt_button_area(host, text, tokens, block, fallback);
+            let ((fx, fy), (fw, fh)) = adapted.area.frame(count);
+            let (s0x, s0y) = adapted.area.slot(0);
+            log!(
+                "splice: {window_name} button area in {path}: frame=({fx}, {fy}) {fw}x{fh}, slot0=({s0x}, {s0y}), step=({}, {}), scale=({:.2}, {:.2})",
+                adapted.area.column_step,
+                adapted.area.row_step,
+                adapted.scale.0,
+                adapted.scale.1
+            );
+            let mut additions = button_area_frame(&adapted.area, count);
+            for fragment in &fragments {
+                let rendered = pdx::render_fragment_scaled(&fragment.raw, &fragment.prefix, Some(adapted.area.slot(fragment.slot)), adapted.scale)?;
+                additions.push_str(&rendered.text);
+            }
+            Ok(additions)
+        });
         frames.push(host);
     }
     frames
-}
-
-fn splice_one_button_area(
-    path: &str,
-    text: &str,
-    host: Host,
-    window_name: &str,
-    fallback: hosts::ButtonArea,
-    count: i32,
-    fragments: &[ButtonSlotSource],
-) -> Result<String> {
-    if !text.contains(window_name) {
-        return Ok(text.to_string());
-    }
-    let tokens = pdx::tokenize(text);
-    let Some(block) = pdx::find_window(text, &tokens, window_name) else {
-        return Ok(text.to_string());
-    };
-    let adapted = hosts::adapt_button_area(host, text, &tokens, block, fallback);
-    let ((fx, fy), (fw, fh)) = adapted.area.frame(count);
-    let (s0x, s0y) = adapted.area.slot(0);
-    log!(
-        "splice: {window_name} button area in {path}: frame=({fx}, {fy}) {fw}x{fh}, slot0=({s0x}, {s0y}), step=({}, {}), scale=({:.2}, {:.2})",
-        adapted.area.column_step,
-        adapted.area.row_step,
-        adapted.scale.0,
-        adapted.scale.1
-    );
-    let mut additions = button_area_frame(&adapted.area, count);
-    for fragment in fragments {
-        let rendered = pdx::render_fragment_scaled(&fragment.raw, &fragment.prefix, Some(adapted.area.slot(fragment.slot)), adapted.scale)?;
-        additions.push_str(&rendered.text);
-    }
-    pdx::splice_window(text, window_name, &additions)
 }
 
 struct Declared {

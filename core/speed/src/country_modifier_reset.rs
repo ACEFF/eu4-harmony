@@ -26,7 +26,6 @@
 //! `0x93ae10` + `0x939ef0` pair, and lets `0x327dc0` continue through its own
 //! early-return checks.
 use super::modifier_set::ModifierSetView;
-use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::objects::campaign::{
     country::MODIFIERS as COUNTRY_MODIFIERS, functions::MODIFIERS_DESTRUCTOR, modifier_set, modifiers as native_modifiers,
 };
@@ -54,9 +53,6 @@ const MODS_STATE: usize = native_modifiers::STATE;
 const MODS_MAIN_BY_MODIFIER: usize = native_modifiers::OWN + modifier_set::BY_MODIFIER;
 const MODS_MAIN_ADDED: usize = native_modifiers::OWN + modifier_set::ADDED;
 const MODS_OWNER: usize = 0x6df0;
-
-resume!(CALC_RESET_RESUME: CALC_MOD_AFTER_RESET_AT = CALC_MOD_AFTER_RESET);
-resume!(REBUILD_AFTER_RESUME: REBUILD_AFTER_RESET_AT = REBUILD_AFTER_RESET);
 
 static MODIFIERS_INIT_AT: AtomicUsize = AtomicUsize::new(0);
 
@@ -123,8 +119,7 @@ unsafe fn main_modifier_values_all_zero(mods: usize) -> bool {
 /// Called from `0x327f7f` inside `0x327dc0`. Skips the teardown/init pair when
 /// `CCountryModifiers` is already fresh-empty, then returns to `0x327f9b` so
 /// the game's own early-return checks execute unmodified.
-#[called_by_game]
-unsafe extern "C" fn on_calc_mod_reset(country: usize) {
+unsafe fn on_calc_mod_reset(country: usize) {
     let cached_data = country + COUNTRY_MODIFIERS;
     let mods = cached_data + CACHED_DATA_MODS;
     let owner = unsafe { *(cached_data as *const usize) };
@@ -144,8 +139,7 @@ unsafe extern "C" fn on_calc_mod_reset(country: usize) {
 
 /// Called from `0x93d146` inside `0x93d130`. Skips the duplicate teardown when
 /// `0x327dc0` already reset `mods` to fresh-empty state.
-#[called_by_game]
-unsafe extern "C" fn on_rebuild_reset(cached_data: usize) {
+unsafe fn on_rebuild_reset(cached_data: usize) {
     let mods = cached_data + CACHED_DATA_MODS;
     let owner = unsafe { *(cached_data as *const usize) };
     if unsafe { is_fresh_empty(mods, owner) } {
@@ -162,37 +156,23 @@ unsafe extern "C" fn on_rebuild_reset(cached_data: usize) {
     unsafe { call_dtor_and_init(mods, owner) };
 }
 
-#[unsafe(naked)]
-extern "C" fn calc_mod_reset_stub() {
-    std::arch::naked_asm!(
+mid_hook! {
+    CALC_MOD_RESET_HOOK(ctx) -> Done = CALC_MOD_AFTER_RESET => {
         // `0x327f9b` and later instructions expect `r15 = rsi + 0x28c0`.
-        "lea r15, [rsi + {mods_off}]",
-        call_rust!(
-            "mov rcx, rsi",
-            call on_calc_mod_reset
-        ),
-        "jmp qword ptr [rip + {after_reset}]",
-        mods_off = const COUNTRY_MODIFIERS,
-        on_calc_mod_reset = sym on_calc_mod_reset,
-        after_reset = sym CALC_MOD_AFTER_RESET_AT,
-    );
+        ctx.r15 = ctx.rsi + COUNTRY_MODIFIERS;
+        unsafe { on_calc_mod_reset(ctx.rsi) };
+        Exit::Done
+    }
 }
 
-#[unsafe(naked)]
-extern "C" fn rebuild_reset_stub() {
-    std::arch::naked_asm!(
+mid_hook! {
+    REBUILD_RESET_HOOK(ctx) -> Done = REBUILD_AFTER_RESET => {
         // `0x93d160` and later instructions expect `r15 = rcx + 8` and `rsi = rcx`.
-        "lea r15, [rcx + {mods_inner}]",
-        "mov rsi, rcx",
-        call_rust!(
-            "mov rcx, rsi",
-            call on_rebuild_reset
-        ),
-        "jmp qword ptr [rip + {after_reset}]",
-        mods_inner = const CACHED_DATA_MODS,
-        on_rebuild_reset = sym on_rebuild_reset,
-        after_reset = sym REBUILD_AFTER_RESET_AT,
-    );
+        ctx.r15 = ctx.rcx + CACHED_DATA_MODS;
+        ctx.rsi = ctx.rcx;
+        unsafe { on_rebuild_reset(ctx.rcx) };
+        Exit::Done
+    }
 }
 
 /// Checked, every skipped reset verifies that the modifier set is already
@@ -201,21 +181,19 @@ pub const SPEED_UP: SpeedUp = SpeedUp::new("country-modifier-reset", "frames", p
 
 fn points() -> Vec<Point> {
     vec![
-        Point::jump(
+        Point::mid_hook(
             CALC_MOD_RESET_SITE,
             "4c 8d be c0 28 00 00 49 8d 4f 08 e8 81 2e 61 00 49 8b 17 49 8d 4f 08 e8 55 1f 61 00",
             "country CalculateModifier destroys and re-initializes modifiers",
-            calc_mod_reset_stub as *const () as usize,
-            &CALC_RESET_RESUME,
+            &CALC_MOD_RESET_HOOK,
         )
         .uses(&[COUNTRY_MODIFIERS, CACHED_DATA_MODS]),
         Point::keep(CALC_MOD_AFTER_RESET, "4c 8b 2d d6 7e 01 02 4d 85 ed 0f 84 f7 03 00 00", "country CalculateModifier after modifier reset"),
-        Point::jump(
+        Point::mid_hook(
             REBUILD_RESET_SITE,
             "4c 8d 79 08 48 8b f1 49 8b cf e8 bb dc ff ff 48 8b 16 49 8b cf e8 90 cd ff ff",
             "RecalculateModifiers destroys and re-initializes modifiers",
-            rebuild_reset_stub as *const () as usize,
-            &REBUILD_AFTER_RESUME,
+            &REBUILD_RESET_HOOK,
         )
         .uses(&[CACHED_DATA_MODS]),
         Point::keep(REBUILD_AFTER_RESET, "44 8b 8e 2c 6e 00 00 33 ff 48 8b 05 08 2d a0 01", "RecalculateModifiers after reset"),

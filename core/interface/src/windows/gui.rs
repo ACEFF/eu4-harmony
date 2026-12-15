@@ -63,6 +63,13 @@ pub const RIBBON: &str = "eu4h_ribbon";
 const RIBBON_TOP: i32 = 14;
 const RIBBON_HEIGHT: i32 = 42;
 const RIBBON_INSET: i32 = 14;
+/// The visual band inside `band_reorg_red.dds` / `band_reorg_blue.dds`
+/// (`321×42`): rows `0..=4` and `37..=41` are drop shadow, leaving an opaque
+/// band across rows `5..=36` (visual midpoint `21.03`). A centered `32`-tall
+/// box starting at `y = 5` centers `vic_22` at `y = 21.0` for both vanilla
+/// (`lineHeight = 22`) and CJK mod (`lineHeight = 18`) fonts.
+const RIBBON_BAND_TOP: i32 = 5;
+const RIBBON_BAND_HEIGHT: i32 = 32;
 
 /// A pop-up's parts, as the game's message pop-up has them
 /// (`DefaultPopup` in `interface/eu3dialog.gui`): its small header line,
@@ -87,6 +94,12 @@ const POPUP_TEXT_TOP: i32 = 84;
 const POPUP_TEXT_WIDTH: i32 = 440;
 const POPUP_LINE: i32 = 20;
 const POPUP_BUTTONS_ABOVE: i32 = 19 + 31;
+/// Where `GFX_message_band` (`530×64`) sits in a pop-up, matching vanilla
+/// `DefaultPopup` (`interface/eu3dialog.gui`) so `HEADER` (`y = 19..39`) sits
+/// cleanly above the green band (`38..=69`, bottom shadow ends at `76 < 84`).
+const POPUP_BAND_SPRITE_Y: i32 = 23;
+const POPUP_BAND_TOP: i32 = 38;
+const POPUP_BAND_HEIGHT: i32 = 32;
 
 /// A pop-up's height for its text: the lines it takes, a full-width
 /// character such as a Chinese one about twice a letter, under its buttons.
@@ -154,7 +167,7 @@ pub fn window(type_name: &str, window: &Window, words: &dyn Fn(&Option<eu4_harmo
         open_window(&mut band, RIBBON, (width, RIBBON_HEIGHT), false, Some(ribbon));
         out.push_str(&band.replacen("position = { x = 0 y = 0 }", &format!("position = {{ x = {RIBBON_INSET} y = {RIBBON_TOP} }}"), 1));
         let side = 24;
-        text_box(&mut out, TITLE, (side, 7), (width - 2 * side, 28), "vic_22", "centre", &words(&window.title));
+        centered_text_box(&mut out, TITLE, (side, RIBBON_BAND_TOP), (width - 2 * side, RIBBON_BAND_HEIGHT), "vic_22", "centre", &words(&window.title));
         out.push_str("\t}\n");
     }
     // The game's long Close button, centered along the bottom, in the
@@ -190,11 +203,11 @@ pub fn popup(type_name: &str, popup: &Popup) -> String {
     let mut out = String::new();
     let height = popup_height(popup);
     open_window(&mut out, type_name, (POPUP_WIDTH, height), true, Some(POPUP_BACKGROUND));
-    let _ = writeln!(out, "\t\ticonType = {{ name = \"eu4h_band\" spriteType = \"GFX_message_band\" position = {{ x = -15 y = 18 }} }}");
+    let _ = writeln!(out, "\t\ticonType = {{ name = \"eu4h_band\" spriteType = \"GFX_message_band\" position = {{ x = -15 y = {POPUP_BAND_SPRITE_Y} }} }}");
     if let Some(header) = &popup.header {
         text_box(&mut out, HEADER, (59, 19), (380, 20), "vic_18", "centre", header);
     }
-    text_box(&mut out, TITLE, (59, 41), (380, 24), "vic_22", "centre", &popup.title);
+    centered_text_box(&mut out, TITLE, (59, POPUP_BAND_TOP), (380, POPUP_BAND_HEIGHT), "vic_22", "centre", &popup.title);
     let _ = writeln!(
         out,
         "\t\tinstantTextBoxType = {{ name = \"{TEXT}\" position = {{ x = {} y = {POPUP_TEXT_TOP} }} font = \"vic_18\" borderSize = {{ x = 0 y = 0 }} text = \"\" \
@@ -272,12 +285,29 @@ fn open_window(out: &mut String, name: &str, (w, h): (i32, i32), moveable: bool,
     }
 }
 
-fn text_box(out: &mut String, name: &str, (x, y): (i32, i32), (w, h): (i32, i32), font: &str, format: &str, words: &str) {
+struct TextBoxStyle<'a> {
+    font: &'a str,
+    format: &'a str,
+    vertical_center: bool,
+}
+
+fn text_box(out: &mut String, name: &str, pos: (i32, i32), size: (i32, i32), font: &str, format: &str, words: &str) {
+    write_text_box(out, name, pos, size, TextBoxStyle { font, format, vertical_center: false }, words);
+}
+
+fn centered_text_box(out: &mut String, name: &str, pos: (i32, i32), size: (i32, i32), font: &str, format: &str, words: &str) {
+    write_text_box(out, name, pos, size, TextBoxStyle { font, format, vertical_center: true }, words);
+}
+
+fn write_text_box(out: &mut String, name: &str, (x, y): (i32, i32), (w, h): (i32, i32), style: TextBoxStyle<'_>, words: &str) {
+    let v_align = if style.vertical_center { " vertical_alignment = center" } else { "" };
     let _ = writeln!(
         out,
-        "\t\tinstantTextBoxType = {{ name = \"{name}\" position = {{ x = {x} y = {y} }} font = \"{font}\" borderSize = {{ x = 0 y = 0 }} text = \"{}\" \
-         maxWidth = {w} maxHeight = {h} fixedsize = yes format = {format} }}",
-        quoted(words)
+        "\t\tinstantTextBoxType = {{ name = \"{name}\" position = {{ x = {x} y = {y} }} font = \"{}\" borderSize = {{ x = 0 y = 0 }} text = \"{}\" \
+         maxWidth = {w} maxHeight = {h} fixedsize = yes format = {}{v_align} }}",
+        style.font,
+        quoted(words),
+        style.format
     );
 }
 
@@ -292,21 +322,38 @@ fn button_sprite(width: i32) -> &'static str {
     }
 }
 
+/// Declared box-height ranges for single-line `Kind::Text` game widgets that
+/// center vertically inside their box (e.g. section headings and labels paired
+/// with icons, checkboxes, buttons, or steppers):
+/// - Lower bound matches vanilla line height (`18` / `22`) because EU4's
+///   `CBitmapFont::DrawText` (`0x15988e0`) computes `(maxHeight - textHeight) / 2`
+///   without a `>= 0` clamp, so shorter boxes would shift text upward.
+/// - Upper bound stays strictly below two lines even under CJK mod line heights
+///   (`2 × 16 = 32` for `vic_18`, `2 × 18 = 36` for `vic_22`), where
+///   `fixedsize = yes` (`0x159f510`) cannot render a second line; taller boxes
+///   hold multi-line text and stay top-aligned.
+const SINGLE_LINE_BODY_HEIGHT: std::ops::RangeInclusive<i32> = 18..=31;
+const SINGLE_LINE_HEADING_HEIGHT: std::ops::RangeInclusive<i32> = 22..=35;
+
 fn widget(out: &mut String, placed: &Placed, index: usize, words: &dyn Fn(&Option<eu4_harmony_lua::Text>) -> String) {
     let name = element(placed, index);
     let (x, y) = (placed.x, placed.y);
     match &placed.kind {
         Kind::Text { text, font, align } => {
-            let font = match font {
-                Font::Body => "vic_18",
-                Font::Heading => "vic_22",
+            let (font_name, single_line_range) = match font {
+                Font::Body => ("vic_18", &SINGLE_LINE_BODY_HEIGHT),
+                Font::Heading => ("vic_22", &SINGLE_LINE_HEADING_HEIGHT),
             };
             let format = match align {
                 Align::Start => "left",
                 Align::Center => "centre",
                 Align::End => "right",
             };
-            text_box(out, &name, (x, y), (placed.width, placed.height), font, format, &words(text));
+            if single_line_range.contains(&placed.height) {
+                centered_text_box(out, &name, (x, y), (placed.width, placed.height), font_name, format, &words(text));
+            } else {
+                text_box(out, &name, (x, y), (placed.width, placed.height), font_name, format, &words(text));
+            }
         }
         Kind::Icon { sprite, frame } => {
             let _ =
@@ -369,13 +416,26 @@ mod tests {
         assert!(text.contains("size = { x = 400 y = 360 }") && text.contains("moveable = 1"));
         assert!(text.contains(&format!("backGround = \"{BACKGROUND}\"")));
         assert!(text.contains(&format!("guiButtonType = {{ name = \"{BACKGROUND}\" quadTextureSprite = \"GFX_eu4harmony_window_background\" }}")));
-        assert!(text.contains("name = \"eu4h_title\"") && text.contains("text = \"[TITLE]\""), "{text}");
+        assert!(
+            text.contains("name = \"eu4h_title\"")
+                && text.contains("position = { x = 24 y = 5 }")
+                && text.contains("maxHeight = 32 fixedsize = yes format = centre vertical_alignment = center")
+                && text.contains("text = \"[TITLE]\""),
+            "{text}"
+        );
         assert!(
             text.contains("name = \"eu4h_close\" position = { x = 125 y = 315 } quadTextureSprite = \"button_type_1\" buttonText = \"CLOSE\""),
             "the game's long Close, centered at the bottom: {text}"
         );
         assert!(text.contains("shortcut = \"ESCAPE\""));
-        assert!(text.contains("name = \"w_status\" position = { x = 24 y = 66 }") && text.contains("format = centre"), "{text}");
+        assert!(
+            text.contains("name = \"w_status\" position = { x = 24 y = 66 }") && text.contains("maxHeight = 40 fixedsize = yes format = centre }"),
+            "multi-line body box stays top-aligned: {text}"
+        );
+        assert!(
+            text.contains("name = \"w_name\"") && text.contains("maxHeight = 20 fixedsize = yes format = left vertical_alignment = center"),
+            "single-line row text centers vertically: {text}"
+        );
         assert!(
             text.contains("name = \"eu4h_ribbon\"") && text.contains("position = { x = 14 y = 14 }") && text.contains("GFX_eu4harmony_ribbon_red"),
             "the title on its ribbon: {text}"
@@ -402,7 +462,14 @@ mod tests {
         let mut popup = Popup { header: Some("Our steward".into()), title: "T".into(), text: "X".into(), buttons: Vec::new(), shields: [None, None] };
         let alone = super::popup("eu4h_popup_1", &popup);
         assert!(alone.contains("quadTextureSprite = \"SandboxFloaterBackground\""), "the game's dialogs' black");
-        assert!(alone.contains("spriteType = \"GFX_message_band\"") && alone.contains("text = \"Our steward\""), "{alone}");
+        assert!(
+            alone.contains("spriteType = \"GFX_message_band\" position = { x = -15 y = 23 }")
+                && alone.contains("name = \"eu4h_header\" position = { x = 59 y = 19 }")
+                && alone.contains("text = \"Our steward\" maxWidth = 380 maxHeight = 20 fixedsize = yes format = centre }")
+                && alone.contains("name = \"eu4h_title\" position = { x = 59 y = 38 }")
+                && alone.contains("maxHeight = 32 fixedsize = yes format = centre vertical_alignment = center"),
+            "{alone}"
+        );
         assert_eq!(alone.matches("standarddialogshield").count(), 2);
         assert!(
             alone.contains("name = \"eu4h_button_1\" position = { x = 175 y = 212 }") && alone.contains("buttonText = \"OK\""),
@@ -427,5 +494,32 @@ mod tests {
         assert_eq!((popup_button("eu4h_button_2"), popup_button("eu4h_close")), (Some(2), None));
         let whole = file(&[two]);
         assert_eq!(whole.matches('{').count(), whole.matches('}').count());
+    }
+
+    #[test]
+    fn single_line_text_vertical_centering_respects_body_and_heading_bounds() {
+        let layouts = json!({ "bounds": {
+            "size": [400, 360],
+            "items": [
+                { "type": "text", "name": "b_short", "size": [120, 17], "at": [10, 10] },
+                { "type": "text", "name": "b_min", "size": [120, 18], "at": [10, 30] },
+                { "type": "text", "name": "b_max", "size": [120, 31], "at": [10, 50] },
+                { "type": "text", "name": "b_multi", "size": [120, 32], "at": [10, 90] },
+                { "type": "text", "name": "h_short", "font": "heading", "size": [120, 21], "at": [150, 10] },
+                { "type": "text", "name": "h_min", "font": "heading", "size": [120, 22], "at": [150, 40] },
+                { "type": "text", "name": "h_max", "font": "heading", "size": [120, 35], "at": [150, 70] },
+                { "type": "text", "name": "h_multi", "font": "heading", "size": [120, 36], "at": [150, 110] },
+            ],
+        }});
+        let window = &layout::read(&layouts, &|_| true).unwrap()[0];
+        let text = window_text(window);
+        let line_for =
+            |name: &str| text.lines().find(|line| line.contains(&format!("name = \"w_{name}\""))).unwrap_or_else(|| panic!("missing w_{name}: {text}"));
+        for centered in ["b_min", "b_max", "h_min", "h_max"] {
+            assert!(line_for(centered).contains("vertical_alignment = center"), "{centered} should center: {}", line_for(centered));
+        }
+        for top_aligned in ["b_short", "b_multi", "h_short", "h_multi"] {
+            assert!(!line_for(top_aligned).contains("vertical_alignment"), "{top_aligned} must stay top-aligned: {}", line_for(top_aligned));
+        }
     }
 }

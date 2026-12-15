@@ -20,8 +20,7 @@
 //! with a texture of size 0 and vanished, with or without the framework. The
 //! limit is raised to 256 MiB.
 use super::glyphs::{self, Glyph};
-use eu4_harmony_core_base::called_by_game;
-use eu4_harmony_core_native::points::Point;
+use eu4_harmony_core_native::{mid_hook, points::Point};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const ID_CHECK: usize = 0x1595c86;
@@ -33,14 +32,12 @@ const STORED: usize = 0x1595cfa;
 const BAD_ID: usize = 0x1595f01;
 const TEXTURE_FILE_LIMIT: usize = 0x16c2cb7;
 
-resume!(RESUME: SMALL = SMALL_ID, DONE = STORED, BAD = BAD_ID);
-
 static LOADED: AtomicU64 = AtomicU64::new(0);
 static DUPLICATES: AtomicU64 = AtomicU64::new(0);
 
 /// Stores one parsed glyph with an id above 0xFF.
-#[called_by_game]
-extern "C" fn store(font: usize, id: u32, x: i32, y: i32, width: i32, height: i32, x_offset: i32, y_offset: i32, advance: i32) {
+#[expect(clippy::too_many_arguments, reason = "mirrors the nine parsed .fnt char fields")]
+fn store(font: usize, id: u32, x: i32, y: i32, width: i32, height: i32, x_offset: i32, y_offset: i32, advance: i32) {
     let glyph = Glyph {
         x: x as u16,
         y: y as u16,
@@ -56,46 +53,29 @@ extern "C" fn store(font: usize, id: u32, x: i32, y: i32, width: i32, height: i3
     counter.fetch_add(1, Ordering::Relaxed);
 }
 
-/// Replaces `cmp edi, 0xff; ja BAD_ID`: an id above 0xFF goes to the glyph
-/// table with the fields the loader has parsed (x `r14d`, y `r15d`, width
-/// `r12d`, height `esi`, x offset `r13d`, y offset the game frame's
-/// `[rbp+0x1148]`, advance the game's `[rsp+0x40]`; the font at
-/// `[rbp+0x1130]`). Restores `r15` to the font pointer before resuming at
-/// `STORED`, matching `0x1595ceb` / `0x15960f5` so subsequent `kerning` or
-/// `common` lines in the `.fnt` file do not dereference the glyph's `y`.
-#[unsafe(naked)]
-extern "C" fn id_check() {
-    std::arch::naked_asm!(
-        "cmp edi, 0xff",
-        "jbe 2f",
-        "cmp edi, 0x10ffff",
-        "ja 3f",
-        call_rust!(
-            "mov rax, [rbp]",
-            "mov rcx, qword ptr [rax + 0x1130]",
-            "mov edx, edi",
-            "mov r8d, r14d",
-            "mov r9d, r15d",
-            "mov dword ptr [rsp + 0x20], r12d",
-            "mov dword ptr [rsp + 0x28], esi",
-            "mov dword ptr [rsp + 0x30], r13d",
-            "mov r10d, dword ptr [rax + 0x1148]",
-            "mov dword ptr [rsp + 0x38], r10d",
-            "mov r10d, dword ptr [rbp + 8 + 0x40]",
-            "mov dword ptr [rsp + 0x40], r10d",
-            call store,
-        ),
-        "mov r15, qword ptr [rbp + 0x1130]",
-        "jmp qword ptr [rip + {done}]",
-        "2:",
-        "jmp qword ptr [rip + {small}]",
-        "3:",
-        "jmp qword ptr [rip + {bad}]",
-        store = sym store,
-        done = sym DONE,
-        small = sym SMALL,
-        bad = sym BAD,
-    );
+mid_hook! {
+    /// Replaces `cmp edi, 0xff; ja BAD_ID`: an id above 0xFF goes to the glyph
+    /// table with the fields the loader has parsed (x `r14d`, y `r15d`, width
+    /// `r12d`, height `esi`, x offset `r13d`, y offset the game frame's
+    /// `[rbp+0x1148]`, advance the game's `[rsp+0x40]`; the font at
+    /// `[rbp+0x1130]`). Restores `r15` to the font pointer before resuming at
+    /// `STORED`, matching `0x1595ceb` / `0x15960f5` so subsequent `kerning` or
+    /// `common` lines in the `.fnt` file do not dereference the glyph's `y`.
+    ID_CHECK_HOOK(ctx) -> Small = SMALL_ID, Done = STORED, Bad = BAD_ID => {
+        let id = ctx.edi();
+        if id <= 0xff {
+            Exit::Small
+        } else if id > 0x10_ffff {
+            Exit::Bad
+        } else {
+            let font = unsafe { *(ctx.frame_addr(0x1130) as *const usize) };
+            let y_offset = unsafe { *(ctx.frame_addr(0x1148) as *const i32) };
+            let advance = unsafe { *(ctx.stack_addr(0x40) as *const i32) };
+            store(font, id, ctx.r14d() as i32, ctx.r15d() as i32, ctx.r12d() as i32, ctx.esi() as i32, ctx.r13d() as i32, y_offset, advance);
+            ctx.r15 = font;
+            Exit::Done
+        }
+    }
 }
 
 /// How many glyphs above 0xFF the fonts brought, for the report.
@@ -103,9 +83,20 @@ pub fn loaded() -> (u64, u64) {
     (LOADED.load(Ordering::Relaxed), DUPLICATES.load(Ordering::Relaxed))
 }
 
+/// Records above-0xFF glyph counts loaded through the fast `.fnt` parser so
+/// the startup summary stays consistent with the native loader hook.
+pub fn record_loaded(loaded: u64, duplicates: u64) {
+    if loaded != 0 {
+        LOADED.fetch_add(loaded, Ordering::Relaxed);
+    }
+    if duplicates != 0 {
+        DUPLICATES.fetch_add(duplicates, Ordering::Relaxed);
+    }
+}
+
 pub fn points() -> Vec<Point> {
     vec![
-        Point::jump(ID_CHECK, "81 ff ff 00 00 00 0f 87 6f 02 00 00", "font char id check", id_check as *const () as usize, &RESUME),
+        Point::mid_hook(ID_CHECK, "81 ff ff 00 00 00 0f 87 6f 02 00 00", "font char id check", &ID_CHECK_HOOK),
         // The parsing the jump relies on: which register holds which field.
         Point::keep(
             0x1595bb0usize,

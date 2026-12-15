@@ -12,6 +12,14 @@ pub mod globals {
     pub const NO_CASUS_BELLI: usize = 0x2340030;
 }
 
+/// Shared native diplomacy functions, by RVA.
+pub mod functions {
+    use crate::points::GameFunction;
+
+    /// Whether the AI would accept a diplomatic action (`CDiplomaticAction` vtable `+0xb8`).
+    pub const ACCEPTS: GameFunction<2> = GameFunction::at(0x4ea1e0);
+}
+
 /// Classes, by vtable RVA.
 pub mod classes {
     /// The diplomatic actions the framework sends.

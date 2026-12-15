@@ -22,13 +22,17 @@ pub const OBJECT: usize = 0x20;
 const MOST: usize = 1 << 20;
 
 type Append = unsafe extern "C" fn(usize, *const u8, usize) -> usize;
+type Assign = unsafe extern "C" fn(usize, *const u8, usize) -> usize;
 type Destroy = unsafe extern "C" fn(*mut u8);
 
 /// The game's `append(this, bytes, count)`, recorded at startup.
 pub static APPEND: Function<Append> = Function::new();
+/// The game's `assign(this, bytes, count)`, recorded at startup.
+pub static ASSIGN: Function<Assign> = Function::new();
 /// The game's `~basic_string(this)`, recorded at startup.
 pub static DESTROY: Function<Destroy> = Function::new();
 const APPEND_AT: usize = 0x932f0;
+const ASSIGN_AT: usize = 0x95110;
 /// The game's destructor, which frees the text when it is not inline.
 pub const DESTROY_AT: GameFunction<1> = GameFunction::at(0x95660);
 /// The game's localisation lookup: (out, key, values, count); out is a
@@ -45,9 +49,10 @@ const VALUE_KIND: usize = 0x28;
 pub const VALUE_TEXT: usize = 0x30;
 /// [`VALUE_KIND`] of a value given as text.
 const TEXT_KIND: u64 = 1;
-/// The localisation, and its lookup `(table, hash)` of a key's text, which
-/// [`LOCALIZE_AT`] calls first.
+/// The localisation, its clear routine, and its lookup `(table, hash)` of a
+/// key's text, which [`LOCALIZE_AT`] calls first.
 pub const LOCALISATION: usize = 0x2357b20;
+pub const CLEAR_STORE: usize = 0x16fb7c0;
 pub const FIND_TEXT: GameFunction<2> = GameFunction::at(0x16fb030);
 
 pub fn points() -> Vec<Point> {
@@ -61,6 +66,7 @@ pub fn points() -> Vec<Point> {
         )
         .recorded(APPEND.slot())
         .uses(&[CAPACITY, SIZE, INLINE + 1]),
+        Point::keep(ASSIGN_AT, "48 89 5c 24 10 48 89 6c 24 18 56 57 41 57 48 83", "std::string assign").recorded(ASSIGN.slot()),
         Point::keep(DESTROY_AT, "40 53 48 83 ec 20 48 8b 51 18 48 8b d9 48 83 fa", "string destructor").recorded(DESTROY.slot()).uses(&[CAPACITY]),
         Point::keep(LOCALIZE_AT, "44 89 4c 24 20 4c 89 44 24 18 55 56 57 41 54 41 55 41 56 41 57", "localisation lookup"),
         // The constructor clears the name, the kind and both strings.
@@ -179,6 +185,28 @@ pub fn untouched(m: &Memory, string: usize) -> Result<bool> {
 /// `string` is a live `std::string` and startup has recorded the append.
 pub unsafe fn append(string: usize, text: &[u8]) {
     APPEND.get()(string, text.as_ptr(), text.len());
+}
+
+/// Borrows the raw byte slice held by a live MSVC `std::string` at `string`,
+/// or `None` when `string` is null, empty, or its heap data pointer is null.
+///
+/// # Safety
+/// `string` must be `0` or point to a valid, initialized MSVC `std::string`
+/// that is not mutated for the lifetime `'a`.
+pub unsafe fn raw_bytes<'a>(string: usize) -> Option<&'a [u8]> {
+    if string == 0 {
+        return None;
+    }
+    let len = ((string + SIZE) as *const usize).read_unaligned();
+    if len == 0 {
+        return None;
+    }
+    let cap = ((string + CAPACITY) as *const usize).read_unaligned();
+    let ptr = if cap > INLINE { (string as *const usize).read_unaligned() as *const u8 } else { string as *const u8 };
+    if ptr.is_null() {
+        return None;
+    }
+    Some(std::slice::from_raw_parts(ptr, len))
 }
 
 /// [`append`], guarded: a fault in the game's code comes back as an error.
@@ -324,6 +352,10 @@ mod tests {
         unsafe {
             assert_eq!(text(small.as_ptr()), b"hello");
             assert_eq!(text(large.as_ptr()), heap.as_slice());
+            assert_eq!(raw_bytes(small.as_ptr() as usize), Some(&b"hello"[..]));
+            assert_eq!(raw_bytes(large.as_ptr() as usize), Some(heap.as_slice()));
+            assert_eq!(raw_bytes(inline(b"").as_ptr() as usize), None);
+            assert_eq!(raw_bytes(0), None);
         }
         let mut broken = inline(b"hi");
         broken[CAPACITY..CAPACITY + 8].copy_from_slice(&1usize.to_le_bytes());

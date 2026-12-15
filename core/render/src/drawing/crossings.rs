@@ -7,8 +7,8 @@
 //! there, and the prepared frame is marked changed so L1 drawing holds back
 //! until the next full update finishes what the crossing began.
 use super::sim::SimCrossing;
-use super::{drawing_on, on_sim, on_sim_work, sim_holds, GATE};
-use eu4_harmony_core_base::called_by_game;
+use super::{drawing_on, on_sim_work, sim_holds, GATE};
+use eu4_harmony_core_base::{called_by_game, current_thread_role, ThreadRole};
 use eu4_harmony_core_native::hooks::Call;
 use eu4_harmony_core_native::points::Point;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -303,6 +303,9 @@ use eu4_harmony_core_native::objects::application::globals::PHYSFS_STATE_LOCK as
 /// explicitly preserve and seed `*TEXTURE_MANAGER_LOCK` rather than relying on
 /// image-range retention alone.
 const TEXTURE_MANAGER_LOCK: usize = 0x242b818;
+/// Pointer to the heap-allocated `CRITICAL_SECTION` guarding `CShaderCache`
+/// (`0x16c6240`, `0x16c6a50`, `0x16c6df0`).
+const SHADER_CACHE_LOCK: usize = 0x242b820;
 
 /// Lock-free cache of heap-allocated leaf `CRITICAL_SECTION` addresses exempt
 /// from `LOCK_ORDER` (`*PHYSFS_LOCK` and active SDL audio device `mixer_lock`s),
@@ -368,11 +371,16 @@ pub(super) fn points() -> Vec<Point> {
             .uses(&[STREAM_LOCALE_LOCK]),
         Point::keep(0x1a5f520, "48 8d 0d a9 d8 8d 00 48 ff 25 2a 72 10 00", "lock-zero LeaveCriticalSection").uses(&[STREAM_LOCALE_LOCK]),
         Point::keep(0x16c40d6, "48 8b 0d 3b 77 d6 00 ff 15 6d 26 4a 00", "texture manager lock EnterCriticalSection").uses(&[TEXTURE_MANAGER_LOCK]),
+        Point::keep(0x16c627d, "48 8b 0d 9c 55 d6 00 ff 15 c6 04 4a 00", "shader cache lock EnterCriticalSection").uses(&[SHADER_CACHE_LOCK]),
         Point::keep(0x19f76f5, "48 8b 0d 3c 1b 94 00 e8 5f e7 00 00", "PhysFS mutex acquire").uses(&[PHYSFS_LOCK]),
         Point::keep(0x1741cb0, "ff c9 83 f9 10 73 19 8b c1 48 8d 0d 50 2e bf 00 48 8b 0c c1", "SDL audio device table lookup")
             .uses(&[SDL_AUDIO_DEVICE_SLOTS, SDL_AUDIO_DEVICES]),
         Point::keep(0x17414b0, "48 8b 8b f0 00 00 00 48 83 c4 20 5b e9 6f 45 01 00", "SDL audio device mixer_lock acquire")
             .uses(&[SDL_AUDIO_DEVICE_MIXER_LOCK]),
+        Point::replace_hook(ANIM_DESTROYED, "48 85 c9 0f 84 9d 00 00 00 53 48 83 ec 20", "an animation instance destroyed", &ANIM_DESTROYED_HOOK),
+        Point::replace_hook(ANIM_UPDATED_NOW, "48 85 c9 0f 84 5b 21 00 00 48 89 4c 24 08", "an animation instance updated immediately", &ANIM_UPDATED_NOW_HOOK),
+        Point::replace_hook(PARTICLE_DESTROYED, "48 85 c9 0f 84 a6 00 00 00 53 48 83 ec 20", "a particle instance destroyed", &PARTICLE_DESTROYED_HOOK),
+        Point::replace_hook(PARTICLE_STOPPED, "48 8b 51 08 45 33 d2 48 8b 41 10", "a particle instance's emitters stopped", &PARTICLE_STOPPED_HOOK),
     ]
     .into_iter()
     .chain(CROSSINGS_AT.iter().map(|&(rva, bytes, what, argc)| Point::observe(rva, bytes, what, argc, Some(crossed), None)))
@@ -389,11 +397,22 @@ pub(super) fn points() -> Vec<Point> {
     .collect()
 }
 
+/// Every function RVA guarded directly by crossing observers in this module
+/// (`CROSSINGS_AT`, `PLACE_RESET`, `UNIT_DESTROYED`, and the 3D animation /
+/// particle mutation hooks).
+pub(super) fn guarded_rvas() -> Vec<u32> {
+    CROSSINGS_AT
+        .iter()
+        .map(|&(rva, _, _, _)| rva as u32)
+        .chain([PLACE_RESET as u32, UNIT_DESTROYED as u32, ANIM_DESTROYED as u32, ANIM_UPDATED_NOW as u32, PARTICLE_DESTROYED as u32, PARTICLE_STOPPED as u32])
+        .collect()
+}
+
 /// The crossings the day reaches, at their entries (docs/game/interface/frame-lifecycle.md,
 /// "Where the day reaches the interface and the graphics", "The crossings a
 /// late day reaches"): the RVA, its first bytes, what it is, the arguments it
 /// reads.
-const CROSSINGS_AT: [(usize, &str, &str, u32); 9] = [
+const CROSSINGS_AT: [(usize, &str, &str, u32); 13] = [
     (0x8c1430, "4c 89 44 24 18", "a message's popup", 3),
     (0x10a03f0, "48 89 5c 24 18", "a window made", 5),
     (0x1347a50, "48 89 5c 24 10", "the map's markers of a province", 3),
@@ -403,7 +422,53 @@ const CROSSINGS_AT: [(usize, &str, &str, u32); 9] = [
     (0x123f800, "48 89 5c 24 10", "an item of the message list", 4),
     (0x1240490, "48 8b c4 48 89 58 10", "a row added to the message log", 4),
     (0x78f040, "48 89 5c 24 08", "canal map graphics updated", 1),
+    (0x158bf50, "40 53 48 83 ec 20 48 8b d9 b9 f0 00 00 00 e8 71 73 4a 00", "a mesh instance created", 1),
+    (0x169e5e0, "48 89 5c 24 10 48 89 6c 24 18 48 89 74 24 20", "an animation instance created", 2),
+    (0x16a08f0, "48 89 5c 24 10 48 89 4c 24 08 55 56 57", "an animation instance changed", 3),
+    (0x1588560, "48 89 5c 24 08 55 56 57 41 56 41 57", "a particle instance created", 1),
 ];
+
+/// Animation and particle mutators whose prologues either branch on a null
+/// pointer or omit unwind info, guarded with passthrough `replace_hook!`s so
+/// concurrent L1 skeletal/particle stepping never races simulation mutations.
+const ANIM_DESTROYED: usize = 0x169e6d0;
+const ANIM_UPDATED_NOW: usize = 0x169e780;
+const PARTICLE_DESTROYED: usize = 0x16b79a0;
+const PARTICLE_STOPPED: usize = 0x16b8060;
+
+replace_hook! {
+    ANIM_DESTROYED_HOOK(ctx) => {
+        if ctx.rcx != 0 {
+            crossing(eu4_harmony_core_native::hooked_memory().at(ANIM_DESTROYED));
+        }
+        Replace::Original
+    }
+}
+
+replace_hook! {
+    ANIM_UPDATED_NOW_HOOK(ctx) => {
+        if ctx.rcx != 0 {
+            crossing(eu4_harmony_core_native::hooked_memory().at(ANIM_UPDATED_NOW));
+        }
+        Replace::Original
+    }
+}
+
+replace_hook! {
+    PARTICLE_DESTROYED_HOOK(ctx) => {
+        if ctx.rcx != 0 {
+            crossing(eu4_harmony_core_native::hooked_memory().at(PARTICLE_DESTROYED));
+        }
+        Replace::Original
+    }
+}
+
+replace_hook! {
+    PARTICLE_STOPPED_HOOK(_ctx) => {
+        crossing(eu4_harmony_core_native::hooked_memory().at(PARTICLE_STOPPED));
+        Replace::Original
+    }
+}
 
 fn crossed(call: &mut Call) {
     crossing(call.observed().unwrap_or(0));
@@ -433,11 +498,33 @@ const UNIT_DESTROYED: usize = 0xd3b130;
 use eu4_harmony_core_native::objects::text::renderer::SCENE_BEGINS;
 const RENDERER_DECLARATION: usize = 0x108;
 
+fn log_unexpected_scene(role: ThreadRole) {
+    if drawing_on() && super::staged::is_active() && !OTHER_SCENE_LOGGED.swap(true, Ordering::Relaxed) {
+        let ctx = eu4_harmony_core_base::stack::Context::capture();
+        let mut frames = [0u64; 24];
+        eu4_harmony_core_base::stack::walk(&ctx.0, &mut frames);
+        let stack = eu4_harmony_core_base::stack::describe(&frames);
+        log!(
+            "drawing: {} (thread {}) began a scene of the renderer while the main thread may be drawing: {stack}",
+            role.label(),
+            eu4_harmony_core_base::thread_id()
+        );
+    }
+}
+
 fn scene_begins(call: &mut Call) {
-    if on_sim_work() {
-        renderer_crossing(call.observed().unwrap_or(0));
-    } else if drawing_on() && super::staged::is_active() && !super::on_main() && !OTHER_SCENE_LOGGED.swap(true, Ordering::Relaxed) {
-        log!("drawing: thread {} began a scene of the renderer while the main thread may be drawing", eu4_harmony_core_base::thread_id());
+    match current_thread_role() {
+        ThreadRole::Main => {}
+        role @ (ThreadRole::Simulation | ThreadRole::SimParallelWorker) => {
+            if drawing_on() && GATE.is_sim_running() {
+                renderer_crossing(call.observed().unwrap_or(0));
+            } else {
+                log_unexpected_scene(role);
+            }
+        }
+        role @ (ThreadRole::MainParallelWorker | ThreadRole::Background) => {
+            log_unexpected_scene(role);
+        }
     }
 }
 
@@ -465,7 +552,7 @@ const RENDERER_TABLE: [usize; 81] = [
     0x16d4f00, 0x16d4e70, 0x16d6990, 0x16d6fc0, 0x16d65d0, 0x16d6640, 0x16d6890, 0x16d5e00, 0x16d5f20, 0x16d79b0, 0x16d76d0, 0x16d7760, 0x16d7930, 0x16d22e0,
     0x16d73e0, 0x16d70d0, 0x16d71b0, 0x16d8560, 0x16d50e0, 0, 0x16d4e90, 0x16d5f10, 0x16d7110, 0, 0x16dab80, 0x16d8e60, 0x16d8e50, 0x16d8990, 0, 0x16d8080, 0,
     0x16d7dd0, 0x16d4c50, 0x16d8eb0, 0x16d7030, 0x16d4da0, 0x16d8820, 0x16d4e00, 0x16d4e50, 0x16d8ea0, 0x16d8d30, 0, 0x16d8d70, 0, 0, 0x16d4c10, 0x16d8ed0,
-    0x16d8e20, 0x16d96f0, 0x16d4b20, 0x16d4a40, 0x16d4db0, 0x16d4bb0, 0x16d8d20, 0x16d66f0, 0x16d7de0, 0, 0x16d80f0, 0x16d4fa0, 0x16d9750, 0x16d7770,
+    0x16d8e20, 0x16d96f0, 0x16d4b20, 0x16d4a40, 0x16d4db0, 0x16d4bb0, 0x16d8d20, 0x16d66f0, 0x16d7de0, 0x16d7f30, 0x16d80f0, 0x16d4fa0, 0x16d9750, 0x16d7770,
     0x16d79c0, 0x16d88c0, 0x16d8ca0, 0x16d4c80, 0x16d82b0, 0x16d7e70,
 ];
 static RENDERER_ORIGINALS: [AtomicUsize; 81] = [const { AtomicUsize::new(0) }; 81];
@@ -615,15 +702,17 @@ static ORIGINAL_ACQUIRE_SRW: AtomicUsize = AtomicUsize::new(0);
 const LOCK_ORDER_CAPACITY: usize = 256;
 static LOCK_ORDER: LockOrder<LOCK_ORDER_CAPACITY> = LockOrder::new();
 
-fn persistent_locks(m: &eu4_harmony_core_native::memory::Memory) -> [usize; 1] {
-    match m.ptr(m.at(TEXTURE_MANAGER_LOCK)) {
-        Ok(lock) => [lock],
+fn persistent_locks(m: &eu4_harmony_core_native::memory::Memory) -> [usize; 2] {
+    let read = |rva: usize, name: &str, reported: &AtomicBool| match m.ptr(m.at(rva)) {
+        Ok(lock) => lock,
         Err(e) => {
-            static REPORTED: AtomicBool = AtomicBool::new(false);
-            eu4_harmony_core_base::broken_invariant(&REPORTED, format_args!("drawing crossings: cannot read TEXTURE_MANAGER_LOCK: {e}"));
-            [0]
+            eu4_harmony_core_base::broken_invariant(reported, format_args!("drawing crossings: cannot read {name}: {e}"));
+            0
         }
-    }
+    };
+    static TEX_REPORTED: AtomicBool = AtomicBool::new(false);
+    static SHADER_REPORTED: AtomicBool = AtomicBool::new(false);
+    [read(TEXTURE_MANAGER_LOCK, "TEXTURE_MANAGER_LOCK", &TEX_REPORTED), read(SHADER_CACHE_LOCK, "SHADER_CACHE_LOCK", &SHADER_REPORTED)]
 }
 
 fn refresh_exempt_heap_locks(m: &eu4_harmony_core_native::memory::Memory) {
@@ -694,14 +783,18 @@ pub(super) fn reset_lock_order(m: &eu4_harmony_core_native::memory::Memory) {
 
 #[called_by_game]
 unsafe extern "system" fn section_entered(section: usize) {
-    lock_taken(section, ENTER_SECTION);
+    if drawing_on() {
+        lock_taken(section, ENTER_SECTION);
+    }
     let enter: unsafe extern "system" fn(usize) = unsafe { std::mem::transmute(ORIGINAL_ENTER_SECTION.load(Ordering::Acquire)) };
     unsafe { enter(section) }
 }
 
 #[called_by_game]
 unsafe extern "system" fn srw_taken(lock: usize) {
-    lock_taken(lock, ACQUIRE_SRW);
+    if drawing_on() {
+        lock_taken(lock, ACQUIRE_SRW);
+    }
     let acquire: unsafe extern "system" fn(usize) = unsafe { std::mem::transmute(ORIGINAL_ACQUIRE_SRW.load(Ordering::Acquire)) };
     unsafe { acquire(lock) }
 }
@@ -791,10 +884,11 @@ pub(super) fn mesh_let_go(into: usize) {
     if !drawing_on() {
         return;
     }
-    if super::on_main() {
+    let role = current_thread_role();
+    if role.in_main_domain() {
         return;
     }
-    let held = if on_sim_work() {
+    let held = if role.in_simulation_domain() && GATE.is_sim_running() {
         crossing(into);
         sim_holds()
     } else {
@@ -811,7 +905,12 @@ pub(super) fn mesh_let_go(into: usize) {
             .map(|&f| f as usize)
             .map(|f| if f >= base && f < base + 0x3000000 { format!("{:#x}", f - base) } else { format!("!{f:#x}") })
             .collect();
-        let thread = if on_sim() { "the simulation thread" } else { "another thread" };
+        let thread = match role {
+            ThreadRole::Simulation => "the simulation thread",
+            ThreadRole::SimParallelWorker => "a simulation parallel worker",
+            ThreadRole::Background => "another thread",
+            ThreadRole::Main | ThreadRole::MainParallelWorker => unreachable!(),
+        };
         log!("drawing: {thread} let a mesh object go without the lock: {}", stack.join(" < "));
     }
 }
@@ -1037,6 +1136,28 @@ mod tests {
         let seen = tracker.take_seen_for_dev(base);
         LOG_RENDERER_FALLBACKS.store(prev, Ordering::Release);
         assert_eq!(seen, "0x200 2x 0 ms (2 masked), 0x900 1x 20 ms");
+    }
+
+    #[test]
+    fn guarded_rvas_cover_every_installed_crossing_hook() {
+        use eu4_harmony_core_native::points::{Action, Place};
+
+        let rvas = guarded_rvas();
+        for p in points() {
+            if matches!(p.action, Action::Keep) {
+                continue;
+            }
+            if let Place::Rva(rva) = p.place {
+                // `SCENE_BEGINS` resets vertex-declaration state on the presenting thread;
+                // `ENTER_SECTION`/`ACQUIRE_SRW` are IAT lock-order guards; `RENDERER_TABLE`
+                // vtable slots are guarded as a table rather than individual RVAs.
+                let in_renderer_table = (RENDERER_TABLE_AT..RENDERER_TABLE_AT + 8 * RENDERER_TABLE.len()).contains(&rva);
+                if matches!(rva, SCENE_BEGINS | ENTER_SECTION | ACQUIRE_SRW) || in_renderer_table {
+                    continue;
+                }
+                assert!(rvas.contains(&(rva as u32)), "installed crossings hook {rva:#x} ({}) is missing from crossings::guarded_rvas()", p.what);
+            }
+        }
     }
 
     #[test]

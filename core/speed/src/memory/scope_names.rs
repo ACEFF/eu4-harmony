@@ -17,7 +17,6 @@
 //! tail_16)` ensures that even if a tag or flag ID changes across reloads or
 //! mods, each distinct resolved value maps to its own stable, process-lifetime
 //! slab slot.
-use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::hooks::Call;
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::SpeedUp;
@@ -60,37 +59,30 @@ type ScopeNameCtor = unsafe extern "C" fn(*mut u8, usize) -> *mut u8;
 
 static SCOPE_NAME_CTOR_FN: Function<ScopeNameCtor> = Function::new();
 
-resume!(EFFECT_CTOR_RESUME: EFFECT_CTOR_AFTER_AT = EFFECT_CTOR_AFTER);
-resume!(EFFECT_DTOR_RESUME: EFFECT_DTOR_AFTER_AT = EFFECT_DTOR_AFTER);
-resume!(TRIGGER_CTOR_RESUME: TRIGGER_CTOR_AFTER_AT = TRIGGER_CTOR_AFTER);
-
 pub const SPEED_UP: SpeedUp = SpeedUp::new("scope-names", "memory", points, false);
 
 fn points() -> Vec<Point> {
     vec![
         Point::keep(SCOPE_NAME_CTOR, "48 89 5c 24 10 48 89 74 24 18 55 57 41 56 48 8b", "CScopeName constructor").recorded(SCOPE_NAME_CTOR_FN.slot()),
-        Point::jump(
+        Point::mid_hook(
             EFFECT_CTOR_ALLOC,
             "b9 18 02 00 00 e8 15 06 c6 00 48 89 44 24 40 48 8b d3 48 8b c8 e8 41 ad 92 ff 90 48 89 47 38",
             "CScopeEffect interns its CScopeName",
-            effect_ctor_stub as *const () as usize,
-            &EFFECT_CTOR_RESUME,
+            &EFFECT_CTOR_HOOK,
         ),
         Point::keep(EFFECT_CTOR_AFTER, "48 8b c7 48 8b 5c 24 38 48 83 c4 20 5f c3", "CScopeEffect constructor finishes"),
-        Point::jump(
+        Point::mid_hook(
             EFFECT_DTOR_DELETE,
             "48 8b 49 38 ba 18 02 00 00 e8 d9 67 96 00",
             "CScopeEffect destructor skips deleting interned CScopeName",
-            effect_dtor_stub as *const () as usize,
-            &EFFECT_DTOR_RESUME,
+            &EFFECT_DTOR_HOOK,
         ),
         Point::keep(EFFECT_DTOR_AFTER, "48 8b cf e8 b1 bb 80 ff f6 c3", "CScopeEffect destructor continues"),
-        Point::jump(
+        Point::mid_hook(
             TRIGGER_CTOR_ALLOC,
             "b9 18 02 00 00 e8 54 89 ea 00 48 89 44 24 28 48 8d 54 24 70 48 8b c8 e8 7e 30 b7 ff 90 48 89 46 68",
             "CScopeTrigger interns its CScopeName",
-            trigger_ctor_stub as *const () as usize,
-            &TRIGGER_CTOR_RESUME,
+            &TRIGGER_CTOR_HOOK,
         ),
         Point::keep(TRIGGER_CTOR_AFTER, "48 8b 4c 24 20 48 89 74 24 20", "CScopeTrigger parser continues"),
         Point::observe(
@@ -189,16 +181,14 @@ impl ScopePool {
 
 static POOL: LazyLock<Mutex<ScopePool>> = LazyLock::new(|| Mutex::new(ScopePool::new()));
 
-#[called_by_game]
-unsafe extern "C" fn intern_scope_name(token_ptr: usize) -> usize {
+unsafe fn intern_scope_name(token_ptr: usize) -> usize {
     let mut tmp = [0u8; SCOPE_NAME_SIZE];
     SCOPE_NAME_CTOR_FN.get()(tmp.as_mut_ptr(), token_ptr);
     let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
     pool.intern(tmp)
 }
 
-#[called_by_game]
-unsafe extern "C" fn release_effect_scope_name(effect: usize) {
+unsafe fn release_effect_scope_name(effect: usize) {
     let slot = (effect + EFFECT_SCOPE_NAME_OFFSET) as *mut usize;
     let ptr = slot.read();
     if ptr == 0 {
@@ -226,43 +216,35 @@ fn before_trigger_dtor(call: &mut Call) {
     }
 }
 
-/// Replaces `0xdd2cb5..0xdd2cd4` in `CScopeEffect::ctor`: interns `CScopeName`
-/// from `rbx` (`CToken*`), stores it in `[rdi + 0x38]`, and resumes at `0xdd2cd4`.
-#[unsafe(naked)]
-extern "C" fn effect_ctor_stub() {
-    std::arch::naked_asm!(
-        call_rust!("mov rcx, rbx", call intern -> rax),
-        "mov [rdi + 0x38], rax",
-        "jmp qword ptr [rip + {next}]",
-        intern = sym intern_scope_name,
-        next = sym EFFECT_CTOR_AFTER_AT,
-    );
+mid_hook! {
+    /// Replaces `0xdd2cb5..0xdd2cd4` in `CScopeEffect::ctor`: interns `CScopeName`
+    /// from `rbx` (`CToken*`), stores it in `[rdi + 0x38]`, and resumes at `0xdd2cd4`.
+    EFFECT_CTOR_HOOK(ctx) -> Next = EFFECT_CTOR_AFTER => {
+        let ptr = unsafe { intern_scope_name(ctx.rbx) };
+        ctx.rax = ptr;
+        unsafe { *((ctx.rdi + EFFECT_SCOPE_NAME_OFFSET) as *mut usize) = ptr };
+        Exit::Next
+    }
 }
 
-/// Replaces `0xdd2d09..0xdd2d17` in `CScopeEffect::dtor`: skips `operator delete`
-/// when `[rdi + 0x38]` belongs to the intern pool, and resumes at `0xdd2d17`.
-#[unsafe(naked)]
-extern "C" fn effect_dtor_stub() {
-    std::arch::naked_asm!(
-        call_rust!("mov rcx, rdi", call release),
-        "jmp qword ptr [rip + {next}]",
-        release = sym release_effect_scope_name,
-        next = sym EFFECT_DTOR_AFTER_AT,
-    );
+mid_hook! {
+    /// Replaces `0xdd2d09..0xdd2d17` in `CScopeEffect::dtor`: skips `operator delete`
+    /// when `[rdi + 0x38]` belongs to the intern pool, and resumes at `0xdd2d17`.
+    EFFECT_DTOR_HOOK(ctx) -> Next = EFFECT_DTOR_AFTER => {
+        unsafe { release_effect_scope_name(ctx.rdi) };
+        Exit::Next
+    }
 }
 
-/// Replaces `0xb8a976..0xb8a997` in `0xb89f60`: interns `CScopeName` from
-/// `[entry_rsp + 0x70]` (`[rbp + 0x78]` inside `call_rust!`), stores it in
-/// `[rsi + 0x68]`, and resumes at `0xb8a997`.
-#[unsafe(naked)]
-extern "C" fn trigger_ctor_stub() {
-    std::arch::naked_asm!(
-        call_rust!("lea rcx, [rbp + 0x78]", call intern -> rax),
-        "mov [rsi + 0x68], rax",
-        "jmp qword ptr [rip + {next}]",
-        intern = sym intern_scope_name,
-        next = sym TRIGGER_CTOR_AFTER_AT,
-    );
+mid_hook! {
+    /// Replaces `0xb8a976..0xb8a997` in `0xb89f60`: interns `CScopeName` from
+    /// `[rsp + 0x70]`, stores it in `[rsi + 0x68]`, and resumes at `0xb8a997`.
+    TRIGGER_CTOR_HOOK(ctx) -> Next = TRIGGER_CTOR_AFTER => {
+        let ptr = unsafe { intern_scope_name(ctx.stack_addr(0x70)) };
+        ctx.rax = ptr;
+        unsafe { *((ctx.rsi + TRIGGER_SCOPE_NAME_OFFSET) as *mut usize) = ptr };
+        Exit::Next
+    }
 }
 
 #[cfg(test)]

@@ -218,7 +218,7 @@ mod tests {
         std::fs::write(loc.join("t_l_english.yml"), "l_english:\n T_APPLY:0 \"Apply\"\n T_ONLY:0 \"English\"\n").unwrap();
         std::fs::write(loc.join("t_l_german.yml"), "l_german:\n T_APPLY:0 \"Übernehmen\"\n").unwrap();
         let m = crate::mods::DiscoveredMod {
-            descriptor: crate::mods::Descriptor { name: "T".into(), version: None, path: Some(dir.clone()), archive: None },
+            descriptor: crate::mods::Descriptor { name: "T".into(), version: None, path: Some(dir.clone()), archive: None, remote_file_id: None },
             dir: dir.clone(),
             manifest: crate::mods::Manifest::parse(
                 "id = \"t\"

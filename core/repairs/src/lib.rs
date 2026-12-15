@@ -4,7 +4,8 @@
 //! right and declares the repair as its `REPAIR`; [`REPAIRS`] holds them all.
 //!
 //! Here is what they share: letting the game's memory go ([`LettingGo`]),
-//! what waits to be let go until the game can no longer use it
+//! before/after destructor handoff and `Memory`-level teardown primitives
+//! ([`teardown`]), what waits to be let go until the game can no longer use it
 //! ([`waiting`]), and the moments of the sessions a repair acts on, which the
 //! sessions tell (`crate::session::sessions`) and a repair declares: the main menu
 //! shown, the world's clear, the world's reset, after which all say what they
@@ -21,6 +22,8 @@ mod canal_text;
 mod coalitions;
 mod cursor;
 mod estates;
+mod event_scope_log;
+mod font_color_log;
 mod histories;
 mod history_lists;
 mod interface_parts;
@@ -31,6 +34,7 @@ mod names;
 mod new_start;
 mod pages;
 mod panels;
+mod province_view;
 mod reformation_centers;
 mod reset_leaks;
 mod ruler_personalities;
@@ -38,6 +42,7 @@ mod save_checksum;
 mod session_interface;
 mod sprite_types;
 mod supporters;
+mod teardown;
 mod text_boxes;
 mod threat_balance;
 mod timeline;
@@ -45,9 +50,9 @@ mod trade_nodes;
 mod waiting;
 mod war_overview;
 
+pub use cursor::simulation_suppressed_rvas as cursor_simulation_suppressed_rvas;
 pub use session_interface::around_in_process_reset;
 
-use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::{memory::Memory, objects::campaign::world, points::Point};
 use std::sync::OnceLock;
 
@@ -130,8 +135,7 @@ pub fn main_menu_shown(m: &Memory) {
 
 /// The world's own reset begins to clear the world, before any country is
 /// cleared: each repair acts on it in turn.
-#[called_by_game]
-extern "C" fn world_clearing_hook() {
+fn world_clearing_hook() {
     let m = eu4_harmony_core_native::hooked_memory();
     for (_, repair) in REPAIRS {
         if let Some(act) = repair.world_clearing {
@@ -140,20 +144,14 @@ extern "C" fn world_clearing_hook() {
     }
 }
 
-resume!(WORLD_CLEARING_RESUME: WORLD_CLEARING_NEXT = WORLD_CLEARING_DONE);
-
-/// Replaces the world's clear marking the world as being cleared: marks it,
-/// then dispatches `world_clearing` across [`REPAIRS`].
-#[unsafe(naked)]
-extern "C" fn world_clearing_stub() {
-    std::arch::naked_asm!(
-        "mov byte ptr [rsi + {clearing}], 1",
-        call_rust!(call clearing_fn),
-        "jmp qword ptr [rip + {next}]",
-        clearing = const world::CLEARING,
-        clearing_fn = sym world_clearing_hook,
-        next = sym WORLD_CLEARING_NEXT,
-    );
+mid_hook! {
+    /// Replaces the world's clear marking the world as being cleared: marks it,
+    /// then dispatches `world_clearing` across [`REPAIRS`].
+    WORLD_CLEARING_HOOK(ctx) -> Done = WORLD_CLEARING_DONE => {
+        unsafe { *((ctx.rsi + world::CLEARING) as *mut u8) = 1 };
+        world_clearing_hook();
+        Exit::Done
+    }
 }
 
 /// An in-process return is tearing down the leaving map manager: each repair
@@ -242,6 +240,8 @@ macro_rules! repair_table {
 repair_table! {
     save_checksum::REPAIR,
     canal_text::REPAIR,
+    event_scope_log::REPAIR,
+    font_color_log::REPAIR,
     cursor::REPAIR,
     masks::REPAIR,
     coalitions::REPAIR,
@@ -265,6 +265,7 @@ repair_table! {
     list_entries::REPAIR,
     new_start::REPAIR,
     pages::REPAIR,
+    province_view::REPAIR,
     timeline::REPAIR,
     war_overview::REPAIR,
 }
@@ -282,8 +283,7 @@ fn since_reset() -> String {
 
 pub fn points() -> Vec<Point> {
     let mut all = vec![
-        Point::jump(WORLD_CLEARING, "c6 86 85 74 00 00 01", "world clearing", world_clearing_stub as *const () as usize, &WORLD_CLEARING_RESUME)
-            .uses(&[world::CLEARING]),
+        Point::mid_hook(WORLD_CLEARING, "c6 86 85 74 00 00 01", "world clearing", &WORLD_CLEARING_HOOK).uses(&[world::CLEARING]),
         Point::keep(WORLD_CLEARING_DONE, "c7 44 24 50 65 01 00 00", "world clearing marked"),
     ];
     all.extend(REPAIRS.iter().flat_map(|(_, r)| (r.points)()));
@@ -316,7 +316,7 @@ mod tests {
     fn every_repair_is_among_the_repairs() {
         let text = include_str!("lib.rs");
         let modules: std::collections::BTreeSet<&str> =
-            text.lines().filter_map(|l| l.strip_prefix("mod ").and_then(|r| r.strip_suffix(';'))).filter(|&m| m != "waiting").collect();
+            text.lines().filter_map(|l| l.strip_prefix("mod ").and_then(|r| r.strip_suffix(';'))).filter(|&m| !matches!(m, "waiting" | "teardown")).collect();
         let names: Vec<&str> = super::repair_names().collect();
         let unique_names: std::collections::BTreeSet<&str> = names.iter().copied().collect();
         assert!(modules.len() > 10, "the repairs' modules were not found");

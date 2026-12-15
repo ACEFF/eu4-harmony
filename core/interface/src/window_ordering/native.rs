@@ -14,19 +14,20 @@ const HITS: GameFunction<4> = GameFunction::at(0x14dda50);
 const INSERT: GameFunction<3> = GameFunction::at(0xcc220);
 const QUALIFY: GameFunction<1> = GameFunction::at(0x14defd0);
 const COUNT: usize = 0x23494d0;
+pub(super) use eu4_harmony_core_native::objects::gui::text_box::{RENDERER as TEXT_NODE, SCROLLBAR as TEXT_SCROLLBAR};
 use eu4_harmony_core_native::objects::{
     campaign::functions::YES,
-    gui::{element::VISIBLE, globals::OTHER_CAMERA, scene::FIRST_SCENE_WALK_START},
+    gui::{
+        element::{DEAD, VISIBLE},
+        globals::OTHER_CAMERA,
+        scene::{CURSOR_SCALE_X, CURSOR_SCALE_Y, DRAW_LIST, FIRST_SCENE_WALK_START},
+        text_renderer::OWNER,
+    },
 };
-const DRAW_LIST: usize = 0x298;
 const HIT_LIST: usize = 0x58;
 const OWNER_LIST: usize = 0x70;
 const CURSOR: usize = 0x48;
 const PREPARED_CURSOR: usize = 0x50;
-const CURSOR_SCALE_X: usize = 0x4d8;
-const CURSOR_SCALE_Y: usize = 0x4dc;
-const OWNER: usize = 0x118;
-const DEAD: usize = 0xc4;
 const HIT_STATE: usize = 0x8f;
 const CURRENT_HIT: usize = 0x130;
 pub(super) const ROOT: usize = 0x110;
@@ -43,8 +44,6 @@ pub(super) const ICON_PARENT: usize = 0x1586190;
 pub(super) const HANDLED: usize = 0x54;
 pub(super) const BUTTON_NODE: usize = 0x290;
 pub(super) const BUTTON_EXTRA: usize = 0x188;
-pub(super) const TEXT_NODE: usize = 0x118;
-pub(super) const TEXT_SCROLLBAR: usize = 0x1a0;
 pub(super) const SCROLLBAR_CONTAINER: usize = 0x528;
 pub(super) const ATTACHED_NODE: usize = 0x168;
 pub(super) use super::placement::PARENT;
@@ -342,6 +341,76 @@ pub(super) fn hit_list_top_owner(m: &Memory) -> Result<Option<usize>> {
     top_owner_in_hit_list(m, scene + HIT_LIST)
 }
 
+fn validate_draw_list_len(draw_begin: usize, draw_end: usize) -> Result<Option<usize>> {
+    if draw_begin == 0 || draw_end <= draw_begin {
+        return Ok(None);
+    }
+    let elem = std::mem::size_of::<usize>();
+    if !(draw_end - draw_begin).is_multiple_of(elem) {
+        return Err("misaligned GUI draw list vector".into());
+    }
+    let draw_len = (draw_end - draw_begin) / elem;
+    if draw_len > 100_000 {
+        return Err("GUI draw list exceeds hit-test bound".into());
+    }
+    Ok(Some(draw_len))
+}
+
+fn any_matching_owner(m: &Memory, nodes: &[usize], matches: fn(&Memory, usize) -> bool) -> Result<bool> {
+    for &node in nodes.iter().rev() {
+        if node == 0 {
+            continue;
+        }
+        let owner = m.ptr(node + OWNER)?;
+        if owner == 0 {
+            continue;
+        }
+        if m.u8(owner + VISIBLE)? != 0 && m.u8(owner + DEAD)? == 0 && matches(m, owner) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Evaluates native cursor hit-testing (`0x14dda50`) at `cursor` (`0x14e5e50`
+/// space) against the already-prepared `DRAW_LIST` (`0x298`) into a local
+/// buffer without mutating `scene`, `CURSOR`, or `HIT_LIST`, returning whether
+/// any visible, live GUI owner under the cursor satisfies `matches` (mirroring
+/// `0x14ea3d0`'s reverse-order multi-candidate wheel walk).
+///
+/// Safe to call on L1 presentation turns while holding `PresentationLock` and
+/// no simulation crossing has invalidated the prepared frame.
+pub(super) fn hit_list_any_owner_at(m: &Memory, cursor: GameCursor, matches: fn(&Memory, usize) -> bool) -> Result<bool> {
+    if m.u8(m.at(OTHER_CAMERA))? != 0 {
+        return Ok(false);
+    }
+    let Some((_, scene)) = scene(m)? else {
+        return Ok(false);
+    };
+    let draw_begin = m.ptr(scene + DRAW_LIST)?;
+    let draw_end = m.ptr(scene + DRAW_LIST + 8)?;
+    let Some(draw_len) = validate_draw_list_len(draw_begin, draw_end)? else {
+        return Ok(false);
+    };
+    let elem = std::mem::size_of::<usize>();
+    let scale_x = f32::from_bits(m.u32(scene + CURSOR_SCALE_X)?);
+    let scale_y = f32::from_bits(m.u32(scene + CURSOR_SCALE_Y)?);
+    let scaled = scale_cursor_to_gui(cursor, scale_x, scale_y);
+    // Pre-size storage to `draw_len` so `0x14dda50` appends at most one entry
+    // per draw node without ever invoking native vector growth (`0xcc220`).
+    let mut storage = vec![0usize; draw_len];
+    let begin = storage.as_mut_ptr() as usize;
+    let end_cap = begin + draw_len * elem;
+    let mut header = [begin, begin, end_cap];
+    HITS.call(m, [scene, scene + DRAW_LIST, scaled.as_ptr() as usize, header.as_mut_ptr() as usize])?;
+    let written = header[1];
+    if written < begin || written > end_cap || !(written - begin).is_multiple_of(elem) {
+        return Err("GUI hit-test wrote out of local buffer bounds".into());
+    }
+    let hit_len = (written - begin) / elem;
+    any_matching_owner(m, &storage[..hit_len], matches)
+}
+
 fn top_owner_in_hit_list(m: &Memory, hit_list: usize) -> Result<Option<usize>> {
     let nodes = containers::pointers(m, hit_list, 100_000)?;
     for node in nodes.into_iter().rev() {
@@ -455,5 +524,52 @@ mod tests {
         let end = begin + storage.len() * std::mem::size_of::<usize>();
         let header = [begin, end, end];
         assert_eq!(top_owner_in_hit_list(&m, header.as_ptr() as usize).unwrap(), Some(live_back.as_ptr() as usize));
+    }
+
+    #[test]
+    fn validate_draw_list_len_handles_null_empty_misaligned_and_oversized_vectors() {
+        let elem = std::mem::size_of::<usize>();
+        assert_eq!(validate_draw_list_len(0, 0).unwrap(), None);
+        assert_eq!(validate_draw_list_len(0, 8 * elem).unwrap(), None);
+        assert_eq!(validate_draw_list_len(0x1000, 0x1000).unwrap(), None);
+        assert_eq!(validate_draw_list_len(0x1000, 0x800).unwrap(), None);
+        assert!(validate_draw_list_len(0x1000, 0x1000 + 3).is_err());
+        assert!(validate_draw_list_len(0x1000, 0x1000 + 100_001 * elem).is_err());
+        assert_eq!(validate_draw_list_len(0x1000, 0x1000 + 12 * elem).unwrap(), Some(12));
+    }
+
+    #[test]
+    fn any_matching_owner_finds_wheel_blocking_panel_behind_non_blocking_overlay() {
+        const ALLOWS_WHEEL: usize = 0x8a;
+        fn blocks_wheel(m: &Memory, owner: usize) -> bool {
+            m.u8(owner + ALLOWS_WHEEL).is_ok_and(|v| v == 0)
+        }
+
+        let m = Memory { base: 0 };
+        let mut blocking_panel = vec![0u8; 0x100];
+        blocking_panel[VISIBLE] = 1;
+        blocking_panel[ALLOWS_WHEEL] = 0;
+
+        let mut non_blocking_overlay = vec![0u8; 0x100];
+        non_blocking_overlay[VISIBLE] = 1;
+        non_blocking_overlay[ALLOWS_WHEEL] = 1;
+
+        let mut hidden_blocking = vec![0u8; 0x100];
+        hidden_blocking[VISIBLE] = 0;
+        hidden_blocking[ALLOWS_WHEEL] = 0;
+
+        let make_node = |owner: usize| {
+            let mut node = vec![0u8; 0x130];
+            node[OWNER..OWNER + 8].copy_from_slice(&owner.to_le_bytes());
+            node
+        };
+        let n_panel = make_node(blocking_panel.as_ptr() as usize);
+        let n_overlay = make_node(non_blocking_overlay.as_ptr() as usize);
+        let n_hidden = make_node(hidden_blocking.as_ptr() as usize);
+
+        // Overlay in front of blocking panel still matches the panel underneath.
+        assert!(any_matching_owner(&m, &[n_panel.as_ptr() as usize, n_overlay.as_ptr() as usize], blocks_wheel).unwrap());
+        // Hidden blocking panel behind a non-blocking overlay does not match.
+        assert!(!any_matching_owner(&m, &[n_hidden.as_ptr() as usize, n_overlay.as_ptr() as usize], blocks_wheel).unwrap());
     }
 }

@@ -19,10 +19,19 @@ pub mod font {
     /// Methods, by vtable offset: width of a byte slice `(font, text, len, formatting)`.
     pub const GET_WIDTH: usize = 0x60;
     pub const GET_WIDTH_FN: usize = 0x159b7c0;
+    /// Base `.fnt` stem (`std::string`), and the HiDPI stem used when
+    /// `[context + INTERFACE_SCALE] >= 1.1f` and `HIDPI_LEN != 0`.
+    pub const BASE_NAME: usize = 0xe0;
+    pub const HIDPI_NAME: usize = 0x100;
+    pub const HIDPI_LEN: usize = 0x110;
     /// 256 pointers to glyph records, by byte (the font's own table).
     pub const OWN_GLYPHS: usize = 0x120;
+    /// `std::unordered_map<u32, Kerning>` keyed by `(first << 16) | second`.
+    pub const KERNING_MAP: usize = 0x920;
     /// The line height, i32; times [`SCALE`] it is the line in GUI units.
     pub const LINE_HEIGHT: usize = 0x960;
+    /// Baseline offset in pixels, i32.
+    pub const BASE: usize = 0x964;
     /// f32, 1.0 when the font is made: how many GUI units a pixel of its page
     /// takes. Every text path multiplies the line height and each glyph's
     /// size, offsets and advance by it. Code that holds the glyph table
@@ -104,6 +113,30 @@ pub mod text_texture {
     /// From the first vertex to the last, the texture's top right: x and y,
     /// f32 each. The text's size when the mesh is neither cut nor turned.
     pub const EXTENT: usize = 0x2d0;
+}
+
+/// A glyph record as `CBitmapFont` stores it (16 bytes).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct FontGlyph {
+    pub x: u16,
+    pub y: u16,
+    pub width: u16,
+    pub height: u16,
+    pub x_offset: i16,
+    pub y_offset: i16,
+    pub advance: i16,
+    /// Whether kerning pairs start with this glyph; the game reads it.
+    pub kerned: u8,
+    pub page: u8,
+}
+const _: () = assert!(std::mem::size_of::<FontGlyph>() == 16);
+
+/// One pre-parsed above-0xFF glyph entry passed between `speed` and `text`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HighGlyph {
+    pub scalar: u32,
+    pub glyph: FontGlyph,
 }
 
 use crate::{game_string, points::Point};

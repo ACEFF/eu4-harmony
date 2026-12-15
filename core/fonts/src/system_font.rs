@@ -16,7 +16,7 @@ use eu4_harmony_core_base::Result;
 use eu4_harmony_loc::Language;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, Once};
+use std::sync::{Mutex, Once, OnceLock};
 use windows::core::{Interface, HSTRING};
 use windows::Win32::Graphics::DirectWrite::*;
 
@@ -50,8 +50,9 @@ fn fallback(language: Language) -> impl Iterator<Item = &'static str> {
 pub use eu4_harmony_core_base::settings::{Face, REGULAR};
 
 /// Normalized vertical layout metrics for a font face (in ems), separating the
-/// 100% sizing ratio (`em_per_line`) from the vertical ink envelope
-/// (`ascent`, `descent`) centered inside the line.
+/// 100% sizing ratio (`em_per_line`), the vertical ink envelope (`ascent`,
+/// `descent`), and the optical center (`optical_center`) aligned to the line
+/// midpoint.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LineMetrics {
     /// Em size per pixel of line height at 100% scale.
@@ -60,13 +61,16 @@ pub struct LineMetrics {
     pub ascent: f32,
     /// Reach below the baseline, in ems.
     pub descent: f32,
+    /// Optical vertical center above the baseline, in ems.
+    /// [`scaled_metrics`] aligns this point to the line midpoint (`0.5 * line`).
+    pub optical_center: f32,
 }
 
 impl LineMetrics {
     /// Uncalibrated line metrics directly from font `ascent` and `descent`
     /// (in ems), where 100% fits `ascent + descent` exactly into the line.
     pub const fn from_ascent_descent(ascent: f32, descent: f32) -> Self {
-        Self { em_per_line: 1.0 / (ascent + descent), ascent, descent }
+        Self { em_per_line: 1.0 / (ascent + descent), ascent, descent, optical_center: 0.5 * (ascent - descent) }
     }
 }
 
@@ -76,8 +80,8 @@ pub const DEFAULT_LINE_METRICS: LineMetrics = LineMetrics::from_ascent_descent(0
 /// Maximum vertical padding (in ems) kept above the measured ink ascent or
 /// below the measured ink descent when trimming excess `OS/2` win padding.
 /// Fonts whose `usWinAscent`/`usWinDescent` already sit within this margin of
-/// their ink stay bit-for-bit unchanged; heavily padded fonts have only the
-/// excess dead air trimmed.
+/// their ink keep their sizing metrics unchanged; heavily padded fonts have
+/// only the excess dead air trimmed.
 const MAX_PADDING_EM: f32 = 0.05;
 /// Sanity lower bound on measured ink span to guard against corrupt/empty fonts.
 const MIN_ENVELOPE_SPAN: f32 = 0.40;
@@ -142,6 +146,25 @@ impl ScriptGroup {
         }
     }
 
+    /// Lowercase x-height sample used together with [`Self::primary_sample`] to
+    /// locate the visual center of bicameral scripts (Latin and Cyrillic).
+    /// CJK scripts use the primary ideograph/syllable ink center directly.
+    const fn x_height_sample(self) -> Option<&'static str> {
+        match self {
+            Self::SimpChinese | Self::TradChinese | Self::Japanese | Self::Korean => None,
+            Self::Cyrillic => Some("хx"),
+            Self::Latin => Some("x"),
+        }
+    }
+
+    /// Whether 100% vertical alignment should clamp the full envelope
+    /// (including Latin descenders `g`/`p`/`y`) inside `[0, line]`.
+    /// Bicameral scripts keep descenders unclipped; CJK scripts prioritize
+    /// centering the ideograph/syllable body inside the line box.
+    const fn clamp_full_envelope(self) -> bool {
+        matches!(self, Self::Latin | Self::Cyrillic)
+    }
+
     /// Tallest and deepest glyphs commonly drawn in this script, ensuring
     /// calibrated line metrics never clip accented letters or descenders at 100%.
     const fn envelope_sample(self) -> &'static str {
@@ -156,32 +179,84 @@ impl ScriptGroup {
     }
 }
 
-/// Calibrates `raw` (`usWinAscent`/`usWinDescent`) with a deadband so fonts
-/// already well-proportioned stay bit-for-bit unchanged:
+/// Measured ink extents (in ems) for a single probed glyph.
+#[derive(Clone, Copy, Debug)]
+struct GlyphInk {
+    /// Reach above the baseline (`>= 0`), in ems.
+    ascent: f32,
+    /// Reach below the baseline (`>= 0`), in ems.
+    descent: f32,
+    /// Exact signed midpoint above the baseline (`-0.5 * (top + bottom) / em`).
+    center: f32,
+    /// Total ink height (`(bottom - top) / em`), in ems.
+    height: f32,
+}
+
+/// Measured ink bounds (in ems) used to calibrate a font's 100% size and
+/// vertical optical alignment.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OpticalSample {
+    /// Average ink height of primary-script glyphs, in ems.
+    pub body_height: f32,
+    /// Average ink reach above the baseline for primary-script glyphs, in ems.
+    pub body_ascent: f32,
+    /// Average ink reach below the baseline for primary-script glyphs, in ems.
+    pub body_descent: f32,
+    /// Target optical center above the baseline, in ems.
+    pub optical_center: f32,
+    /// Tallest ink reach above the baseline in the envelope sample, in ems.
+    pub env_ascent: f32,
+    /// Deepest ink reach below the baseline in the envelope sample, in ems.
+    pub env_descent: f32,
+    /// Clamp `optical_center` to keep the full envelope inside `[0, line]` at 100%.
+    pub clamp_envelope: bool,
+}
+
+/// Calibrates `raw` (`usWinAscent`/`usWinDescent`) for both 100% sizing and
+/// vertical optical centering:
 /// 1. Trims excess vertical padding beyond `(env_ascent, env_descent) + MAX_PADDING_EM`
 ///    (lifts heavily padded fonts that otherwise look too small).
 /// 2. Caps `em_per_line` when `body_height / (ascent + descent)` exceeds `max_body`
 ///    (reigns in tightly packed `usWin = 1.00` fonts that otherwise crowd lines).
-pub fn calibrate_line_metrics(raw: LineMetrics, body_height: f32, env_ascent: f32, env_descent: f32, max_body: f32) -> Option<LineMetrics> {
-    let span = env_ascent + env_descent;
-    if !body_height.is_finite()
-        || !env_ascent.is_finite()
-        || !env_descent.is_finite()
-        || body_height < 0.25
-        || env_ascent < 0.0
-        || env_descent < 0.0
+/// 3. Sets `optical_center` from the measured primary-glyph ink center so text
+///    sits centered inside the line box instead of floating high above Latin
+///    descender dead space, clamped to keep the relevant bounds inside `[0, line]`.
+pub fn calibrate_line_metrics(raw: LineMetrics, sample: OpticalSample, max_body: f32) -> Option<LineMetrics> {
+    let span = sample.env_ascent + sample.env_descent;
+    if !raw.ascent.is_finite()
+        || !raw.descent.is_finite()
+        || raw.ascent < 0.0
+        || raw.descent < 0.0
+        || !max_body.is_finite()
+        || max_body <= 0.0
+        || !sample.body_height.is_finite()
+        || !sample.body_ascent.is_finite()
+        || !sample.body_descent.is_finite()
+        || !sample.optical_center.is_finite()
+        || !sample.env_ascent.is_finite()
+        || !sample.env_descent.is_finite()
+        || sample.body_height < 0.25
+        || sample.body_ascent < 0.0
+        || sample.body_descent < 0.0
+        || sample.env_ascent < 0.0
+        || sample.env_descent < 0.0
         || span < MIN_ENVELOPE_SPAN
     {
         return None;
     }
-    let ascent = raw.ascent.min(env_ascent + MAX_PADDING_EM);
-    let descent = raw.descent.min(env_descent + MAX_PADDING_EM);
+    let ascent = raw.ascent.min(sample.env_ascent + MAX_PADDING_EM);
+    let descent = raw.descent.min(sample.env_descent + MAX_PADDING_EM);
     let trimmed_span = ascent + descent;
-    if trimmed_span <= 0.0 {
+    if !trimmed_span.is_finite() || trimmed_span <= 0.0 {
         return None;
     }
-    let em_per_line = (1.0 / trimmed_span).min(max_body / body_height);
-    Some(LineMetrics { em_per_line, ascent, descent })
+    let em_per_line = (1.0 / trimmed_span).min(max_body / sample.body_height);
+    let half_line_em = 0.5 / em_per_line;
+    let (guard_ascent, guard_descent) = if sample.clamp_envelope { (sample.env_ascent, sample.env_descent) } else { (sample.body_ascent, sample.body_descent) };
+    let min_center = guard_ascent - half_line_em;
+    let max_center = half_line_em - guard_descent;
+    let optical_center = if min_center <= max_center { sample.optical_center.clamp(min_center, max_center) } else { 0.5 * (min_center + max_center) };
+    Some(LineMetrics { em_per_line, ascent, descent, optical_center })
 }
 
 /// The em size and baseline (in pixels from the line top) that fit a font into
@@ -195,15 +270,14 @@ pub struct ScaledMetrics {
 /// The em size and baseline (in pixels from the line top) that fit a font with
 /// `line_metrics` into a line of `line` pixels, scaled by `scale` (`1.0` at 100%).
 ///
-/// The vertical envelope (`ascent + descent`) stays centered inside `line`, so
-/// uncalibrated metrics reproduce `em = line / (ascent + descent), baseline = em * ascent`
-/// at `scale == 1.0`, and scaled or optically calibrated fonts stay centered around
-/// the line midpoint.
+/// The font's `optical_center` stays aligned to the line midpoint (`0.5 * line`),
+/// so uncalibrated metrics reproduce `em = line / (ascent + descent), baseline = em * ascent`
+/// at `scale == 1.0`, and optically calibrated or scaled fonts stay visually
+/// centered around the line midpoint.
 pub fn scaled_metrics(line_metrics: Option<LineMetrics>, line: f32, scale: f32) -> ScaledMetrics {
     let m = line_metrics.unwrap_or(DEFAULT_LINE_METRICS);
     let em = line * m.em_per_line * scale;
-    let span = m.ascent + m.descent;
-    let baseline = em * m.ascent + 0.5 * (line - em * span);
+    let baseline = 0.5 * line + em * m.optical_center;
     ScaledMetrics { em, baseline }
 }
 
@@ -212,6 +286,10 @@ pub fn scaled_metrics(line_metrics: Option<LineMetrics>, line: f32, scale: f32) 
 /// lightest.
 fn weight_for(have: &[u16], wanted: u16) -> Option<usize> {
     have.iter().rposition(|&w| w <= wanted).or((!have.is_empty()).then_some(0))
+}
+
+fn weight_index_for(have: &[Weight], wanted: u16) -> Option<usize> {
+    have.iter().rposition(|w| w.weight <= wanted).or((!have.is_empty()).then_some(0))
 }
 
 /// `face` as a family with the weights `have`, lightest first, draws it: in
@@ -285,6 +363,28 @@ struct Weight {
     /// What the font calls it in English.
     name: String,
     font: IDWriteFont,
+    /// Lazily created font face and design metrics, reused across every glyph
+    /// rasterization instead of calling `CreateFontFace` + `GetMetrics` per glyph.
+    /// Stores only `Ok` results so transient failures are not permanently latched.
+    face: OnceLock<(IDWriteFontFace, DWRITE_FONT_METRICS)>,
+}
+
+impl Weight {
+    fn font_face(&self) -> Result<(IDWriteFontFace, DWRITE_FONT_METRICS)> {
+        if let Some(cached) = self.face.get() {
+            return Ok(cached.clone());
+        }
+        let created = unsafe {
+            let face = self.font.CreateFontFace().map_err(|e| format!("font face: {e}"))?;
+            let mut design = DWRITE_FONT_METRICS::default();
+            face.GetMetrics(&mut design);
+            if design.designUnitsPerEm == 0 {
+                return Err("font has zero designUnitsPerEm".into());
+            }
+            (face, design)
+        };
+        Ok(self.face.get_or_init(|| created).clone())
+    }
 }
 
 /// Cache key for optically calibrated line metrics.
@@ -423,7 +523,7 @@ fn load_from(collection: &IDWriteFontCollection, family: &str) -> Option<Vec<Wei
                 continue;
             }
             let name = font.GetFaceNames().ok().and_then(|names| localized(&names, "en-us")).unwrap_or_else(|| weight_name(weight).to_string());
-            weights.push(Weight { weight, name, font });
+            weights.push(Weight { weight, name, font, face: OnceLock::new() });
         }
         weights.sort_by_key(|w| w.weight);
         (!weights.is_empty()).then_some(weights)
@@ -542,10 +642,24 @@ impl SystemFonts {
     /// The weight of `face`'s family that draws it (see [`weight_for`]).
     fn font(&self, face: &Face) -> Option<IDWriteFont> {
         self.with_weights(&face.family, |weights| {
-            let have: Vec<u16> = weights.iter().map(|w| w.weight).collect();
-            weight_for(&have, face.weight).map(|i| weights[i].font.clone())
+            let i = weight_index_for(weights, face.weight)?;
+            Some(weights[i].font.clone())
         })
         .flatten()
+    }
+
+    /// The cached DirectWrite font face and design metrics for `face`.
+    fn font_face(&self, face: &Face) -> Result<(IDWriteFontFace, DWRITE_FONT_METRICS)> {
+        let weight = self
+            .with_weights(&face.family, |weights| {
+                let i = weight_index_for(weights, face.weight)?;
+                Some(weights[i].font_face())
+            })
+            .flatten();
+        match weight {
+            Some(res) => res,
+            None => Err(format!("no font family {:?}", face.family)),
+        }
     }
 
     /// Whether `family` is available (bundled or installed in Windows).
@@ -604,13 +718,17 @@ impl SystemFonts {
 
     /// Calibrated 100% line metrics for `face` in `language`, trimming excess
     /// `usWinAscent`/`usWinDescent` dead air beyond the measured ink envelope
-    /// plus [`MAX_PADDING_EM`] and cached per face and script.
+    /// plus [`MAX_PADDING_EM`], setting `optical_center` from the measured
+    /// primary-script ink center, and caching per face and script.
     ///
     /// Fonts whose `usWin` metrics already fit closely around their glyphs
     /// (such as Arial, Georgia, or Times New Roman)
-    /// stay unchanged; heavily padded fonts (such as Microsoft YaHei, Source
-    /// Han Serif, Meiryo, LXGW WenKai, or Segoe UI) have only the excess
-    /// padding trimmed while keeping accented letters and descenders unclipped.
+    /// keep their `em_per_line` unchanged while centering their glyphs cleanly
+    /// inside the line box; heavily padded fonts (such as Microsoft YaHei,
+    /// Source Han Serif, Meiryo, LXGW WenKai, or Segoe UI) also have excess
+    /// padding trimmed. Bicameral scripts (Latin/Cyrillic) keep accented
+    /// letters and descenders unclipped at 100%, while CJK scripts prioritize
+    /// centering ideograph/syllable ink inside the line box.
     /// If `face` lacks glyphs for `language`'s script (for example a Latin
     /// console font in a CJK language), measurement falls back to Latin glyphs
     /// and finally to [`Self::line_metrics`].
@@ -653,35 +771,75 @@ impl SystemFonts {
 
     fn measure_group(&self, font_face: &IDWriteFontFace, raw: LineMetrics, group: ScriptGroup, target: OpticalTarget) -> Option<LineMetrics> {
         let mut body_sum = 0.0f32;
+        let mut body_ascent_sum = 0.0f32;
+        let mut body_descent_sum = 0.0f32;
+        let mut primary_center_sum = 0.0f32;
         let mut body_count = 0u32;
         for ch in group.primary_sample().chars() {
-            if let Some((_, _, height)) = self.glyph_ink_em(font_face, ch) {
-                body_sum += height;
+            if let Some(ink) = self.glyph_ink_em(font_face, ch) {
+                body_sum += ink.height;
+                body_ascent_sum += ink.ascent;
+                body_descent_sum += ink.descent;
+                primary_center_sum += ink.center;
                 body_count += 1;
             }
         }
         if body_count == 0 {
             return None;
         }
+        let body_height = body_sum / body_count as f32;
+        let body_ascent = body_ascent_sum / body_count as f32;
+        let body_descent = body_descent_sum / body_count as f32;
+        let primary_center = primary_center_sum / body_count as f32;
+        let optical_center = match group.x_height_sample() {
+            Some(sample) => {
+                let mut x_center_sum = 0.0f32;
+                let mut x_count = 0u32;
+                for ch in sample.chars() {
+                    if let Some(ink) = self.glyph_ink_em(font_face, ch) {
+                        x_center_sum += ink.center;
+                        x_count += 1;
+                    }
+                }
+                if x_count > 0 {
+                    0.5 * (primary_center + x_center_sum / x_count as f32)
+                } else {
+                    primary_center
+                }
+            }
+            None => primary_center,
+        };
         let mut max_ascent = 0.0f32;
         let mut max_descent = 0.0f32;
         let mut any_env = false;
         for ch in group.envelope_sample().chars() {
-            if let Some((top, bot, _)) = self.glyph_ink_em(font_face, ch) {
-                max_ascent = max_ascent.max(top);
-                max_descent = max_descent.max(bot);
+            if let Some(ink) = self.glyph_ink_em(font_face, ch) {
+                max_ascent = max_ascent.max(ink.ascent);
+                max_descent = max_descent.max(ink.descent);
                 any_env = true;
             }
         }
         if !any_env {
             return None;
         }
-        calibrate_line_metrics(raw, body_sum / body_count as f32, max_ascent, max_descent, group.max_body(target))
+        calibrate_line_metrics(
+            raw,
+            OpticalSample {
+                body_height,
+                body_ascent,
+                body_descent,
+                optical_center,
+                env_ascent: max_ascent,
+                env_descent: max_descent,
+                clamp_envelope: group.clamp_full_envelope(),
+            },
+            group.max_body(target),
+        )
     }
 
-    /// Ink reach `(ascent, descent, height)` in ems for `ch` in `font_face`,
-    /// or `None` when `font_face` lacks `ch` or its glyph has no ink.
-    fn glyph_ink_em(&self, font_face: &IDWriteFontFace, ch: char) -> Option<(f32, f32, f32)> {
+    /// Measured ink extents in ems for `ch` in `font_face`, or `None` when
+    /// `font_face` lacks `ch` or its glyph has no ink.
+    fn glyph_ink_em(&self, font_face: &IDWriteFontFace, ch: char) -> Option<GlyphInk> {
         let scalar = ch as u32;
         let mut index = 0u16;
         unsafe { font_face.GetGlyphIndices(&scalar, 1, &mut index) }.ok()?;
@@ -717,13 +875,16 @@ impl SystemFonts {
         if bounds.right <= bounds.left || bounds.bottom <= bounds.top {
             return None;
         }
-        let ascent = (-i64::from(bounds.top) as f32 / OPTICAL_PROBE_EM).max(0.0);
-        let descent = (i64::from(bounds.bottom) as f32 / OPTICAL_PROBE_EM).max(0.0);
-        let height = (i64::from(bounds.bottom) - i64::from(bounds.top)) as f32 / OPTICAL_PROBE_EM;
-        if !ascent.is_finite() || !descent.is_finite() || !height.is_finite() || height <= 0.0 {
+        let top = i64::from(bounds.top) as f32;
+        let bottom = i64::from(bounds.bottom) as f32;
+        let ascent = (-top / OPTICAL_PROBE_EM).max(0.0);
+        let descent = (bottom / OPTICAL_PROBE_EM).max(0.0);
+        let center = -0.5 * (top + bottom) / OPTICAL_PROBE_EM;
+        let height = (bottom - top) / OPTICAL_PROBE_EM;
+        if !ascent.is_finite() || !descent.is_finite() || !center.is_finite() || !height.is_finite() || height <= 0.0 {
             return None;
         }
-        Some((ascent, descent, height))
+        Some(GlyphInk { ascent, descent, center, height })
     }
 
     fn metrics(&self, face: &Face) -> Option<DWRITE_FONT_METRICS> {
@@ -738,16 +899,10 @@ impl SystemFonts {
         if !em.is_finite() || em <= 0.0 {
             return Err(format!("invalid font em size: {em}"));
         }
-        let font = self.font(face).ok_or_else(|| format!("no font family {:?}", face.family))?;
+        let (face, design) = self.font_face(face)?;
         unsafe {
-            let face = font.CreateFontFace().map_err(|e| format!("font face: {e}"))?;
             let mut index = 0u16;
             face.GetGlyphIndices(&scalar, 1, &mut index).map_err(|e| format!("glyph index: {e}"))?;
-            let mut design = DWRITE_FONT_METRICS::default();
-            face.GetMetrics(&mut design);
-            if design.designUnitsPerEm == 0 {
-                return Err("font has zero designUnitsPerEm".into());
-            }
             let mut metrics = DWRITE_GLYPH_METRICS::default();
             face.GetDesignGlyphMetrics(&index, 1, &mut metrics, false).map_err(|e| format!("glyph metrics: {e}"))?;
             let advance = metrics.advanceWidth as f32 * em / design.designUnitsPerEm as f32;
@@ -1051,25 +1206,90 @@ mod tests {
         let bottom_small = small.baseline + small.em * 0.2;
         assert!((top_small - 1.8).abs() < 1e-4 && (bottom_small - 16.2).abs() < 1e-4);
 
-        // Well-proportioned metrics inside the deadband stay bit-for-bit unchanged.
+        // Well-proportioned metrics inside the deadband keep `em_per_line`,
+        // `ascent`, and `descent` unchanged while centering `optical_center`.
         let fitted = LineMetrics::from_ascent_descent(0.89, 0.27);
-        assert_eq!(calibrate_line_metrics(fitted, 0.93, 0.85, 0.27, 0.84), Some(fitted));
+        let fitted_sample = OpticalSample {
+            body_height: 0.93,
+            body_ascent: 0.85,
+            body_descent: 0.10,
+            optical_center: 0.375,
+            env_ascent: 0.85,
+            env_descent: 0.27,
+            clamp_envelope: false,
+        };
+        let fitted_cal = calibrate_line_metrics(fitted, fitted_sample, 0.84).unwrap();
+        assert_eq!((fitted_cal.em_per_line, fitted_cal.ascent, fitted_cal.descent), (fitted.em_per_line, fitted.ascent, fitted.descent));
+        assert!((fitted_cal.optical_center - 0.375).abs() < 1e-5);
 
         // Heavily padded metrics trim excess dead air above/below ink.
         let padded = LineMetrics::from_ascent_descent(1.15, 0.35);
-        let trimmed = calibrate_line_metrics(padded, 0.92, 0.84, 0.26, 0.84).unwrap();
+        let padded_sample = OpticalSample {
+            body_height: 0.92,
+            body_ascent: 0.84,
+            body_descent: 0.10,
+            optical_center: 0.37,
+            env_ascent: 0.84,
+            env_descent: 0.26,
+            clamp_envelope: false,
+        };
+        let trimmed = calibrate_line_metrics(padded, padded_sample, 0.84).unwrap();
         assert!((trimmed.ascent - (0.84 + MAX_PADDING_EM)).abs() < 1e-5);
         assert!((trimmed.descent - (0.26 + MAX_PADDING_EM)).abs() < 1e-5);
+        assert!((trimmed.optical_center - 0.37).abs() < 1e-5);
 
         // Tightly packed metrics (usWin = 1.00, body > 84% of line) are reigned in to max_body.
         let tight = LineMetrics::from_ascent_descent(0.86, 0.14);
-        let calmed = calibrate_line_metrics(tight, 0.91, 0.83, 0.13, 0.84).unwrap();
+        let tight_sample = OpticalSample {
+            body_height: 0.91,
+            body_ascent: 0.83,
+            body_descent: 0.10,
+            optical_center: 0.365,
+            env_ascent: 0.83,
+            env_descent: 0.13,
+            clamp_envelope: false,
+        };
+        let calmed = calibrate_line_metrics(tight, tight_sample, 0.84).unwrap();
         assert!((calmed.em_per_line - 0.84 / 0.91).abs() < 1e-5);
         assert!(calmed.em_per_line < tight.em_per_line);
 
-        // Reject degenerate ink measurements.
-        assert!(calibrate_line_metrics(padded, 0.1, 0.8, 0.2, 0.84).is_none());
-        assert!(calibrate_line_metrics(padded, 0.9, 0.1, 0.1, 0.84).is_none());
+        // Envelope clamping keeps Latin/Cyrillic descenders inside [0, line] at 100%.
+        let latin_sample = OpticalSample {
+            body_height: 0.70,
+            body_ascent: 0.70,
+            body_descent: 0.0,
+            optical_center: 0.40,
+            env_ascent: 0.80,
+            env_descent: 0.25,
+            clamp_envelope: true,
+        };
+        let latin_cal = calibrate_line_metrics(LineMetrics::from_ascent_descent(1.08, 0.26), latin_sample, 0.65).unwrap();
+        let latin_scaled = scaled_metrics(Some(latin_cal), 18.0, 1.0);
+        assert!(latin_scaled.baseline + latin_scaled.em * latin_sample.env_descent <= 18.0 + 1e-4);
+        assert!(latin_scaled.baseline - latin_scaled.em * latin_sample.env_ascent >= -1e-4);
+
+        // When the full envelope exceeds the line height (min_center > max_center),
+        // fall back to centering the envelope itself symmetrically.
+        let overflow_sample = OpticalSample {
+            body_height: 0.50,
+            body_ascent: 0.50,
+            body_descent: 0.0,
+            optical_center: 0.30,
+            env_ascent: 0.90,
+            env_descent: 0.30,
+            clamp_envelope: true,
+        };
+        let overflow_cal = calibrate_line_metrics(LineMetrics::from_ascent_descent(0.75, 0.25), overflow_sample, 0.65).unwrap();
+        assert!((overflow_cal.optical_center - 0.5 * (0.90 - 0.30)).abs() < 1e-5);
+
+        // Reject degenerate ink measurements, raw metrics, and max_body.
+        assert!(calibrate_line_metrics(padded, OpticalSample { body_height: 0.1, ..padded_sample }, 0.84).is_none());
+        assert!(calibrate_line_metrics(padded, OpticalSample { env_ascent: 0.1, env_descent: 0.1, ..padded_sample }, 0.84).is_none());
+        assert!(calibrate_line_metrics(padded, OpticalSample { body_ascent: -0.1, ..padded_sample }, 0.84).is_none());
+        assert!(calibrate_line_metrics(padded, OpticalSample { optical_center: f32::NAN, ..padded_sample }, 0.84).is_none());
+        assert!(calibrate_line_metrics(LineMetrics::from_ascent_descent(f32::NAN, 0.2), padded_sample, 0.84).is_none());
+        assert!(calibrate_line_metrics(padded, padded_sample, 0.0).is_none());
+        assert!(calibrate_line_metrics(padded, padded_sample, f32::NAN).is_none());
 
         // Missing metrics fall back to DEFAULT_LINE_METRICS.
         let fallback_em = scaled_metrics(None, 23.0, 1.0).em;
@@ -1089,10 +1309,10 @@ mod tests {
         let jp_opt_m = fonts.optical_line_metrics(&jp_face, Language::Japanese).expect("optical JP metrics");
         let jp_opt = scaled_metrics(Some(jp_opt_m), 18.0, 1.0);
         assert!(jp_opt.em > jp_raw + 2.0, "trimmed ({:.2}) should lift padded JP font above raw ({jp_raw:.2})", jp_opt.em);
-        assert!(jp_opt_m.ascent < jp_raw_m.ascent && (jp_opt.baseline - jp_opt.em * jp_opt_m.ascent).abs() < 1e-4);
+        assert!(jp_opt_m.ascent < jp_raw_m.ascent && jp_opt.baseline > jp_opt.em * jp_opt_m.ascent);
 
         // Bundled Simplified Chinese defaults keep their calibrated em size close to
-        // their raw OS/2 metrics.
+        // their raw OS/2 metrics while centering Hanzi ink around `0.5 * line`.
         for family in ["FZPingXianYaSongS-R-GB", "FZYaSongS-B-GB"] {
             let zh_face = Face::regular(family);
             let raw = fonts.line_metrics(&zh_face).expect("raw ZH metrics");
@@ -1103,6 +1323,38 @@ mod tests {
                 (opt_em - raw_em).abs() <= 1.0 && (14.5..=16.5).contains(&opt_em),
                 "{family}: optical em ({opt_em:.2}) should stay close to raw ({raw_em:.2}); opt={opt:?} raw={raw:?}"
             );
+            assert!(
+                opt.optical_center > raw.optical_center + 0.03,
+                "{family}: optical_center ({:.3}) should exceed raw ({:.3}), shifting baseline down",
+                opt.optical_center,
+                raw.optical_center
+            );
+        }
+
+        // Real rasterized ink center of CJK fonts sits within 0.85 px of `line / 2`
+        // across line sizes and scale settings.
+        for (family, language, sample) in [
+            ("FZPingXianYaSongS-R-GB", Language::SimpChinese, "永国中汉"),
+            ("FZYaSongS-B-GB", Language::SimpChinese, "永国中汉"),
+            ("Source Han Serif JP", Language::Japanese, "永国漢"),
+            ("Godo M", Language::Korean, "한글가나"),
+        ] {
+            let face = Face::regular(family);
+            let opt = fonts.optical_line_metrics(&face, language).expect("optical metrics");
+            for (line, scale) in [(14.0f32, 1.0f32), (18.0, 1.0), (22.0, 1.0), (18.0, 0.8), (18.0, 1.2)] {
+                let s = scaled_metrics(Some(opt), line, scale);
+                let mut center_sum = 0.0f32;
+                let mut count = 0u32;
+                for ch in sample.chars() {
+                    let bmp = fonts.rasterize(&face, ch as u32, s.em).expect("rasterize");
+                    let top = (s.baseline + bmp.top as f32).round();
+                    let bot = top + bmp.height as f32;
+                    center_sum += 0.5 * (top + bot);
+                    count += 1;
+                }
+                let avg_center = center_sum / count as f32;
+                assert!((avg_center - 0.5 * line).abs() <= 0.85, "{family} @ line={line} scale={scale}: avg ink center {avg_center:.2} vs {:.2}", 0.5 * line);
+            }
         }
 
         // A Latin-only font (Consolas) in a CJK language falls back to Latin ink measurement cleanly.
@@ -1121,12 +1373,43 @@ mod tests {
             assert!(hei_cal < hei_raw - 0.8, "SimHei calibrated ({hei_cal:.2}) < raw ({hei_raw:.2})");
         }
 
-        // Segoe UI in English gets lifted from padded ~13.5 px while keeping accented caps unclipped.
+        // Segoe UI in English gets lifted from padded ~13.5 px while keeping accented caps
+        // and descenders unclipped and optically centered.
         if fonts.has_family("Segoe UI") {
             let ui = Face::regular("Segoe UI");
             let ui_raw = scaled_metrics(fonts.line_metrics(&ui), 18.0, 1.0).em;
-            let ui_opt = scaled_metrics(fonts.optical_line_metrics(&ui, Language::English), 18.0, 1.0).em;
-            assert!(ui_opt > ui_raw + 0.8, "Segoe UI trimmed ({ui_opt:.2}) > raw ({ui_raw:.2})");
+            let ui_opt_m = fonts.optical_line_metrics(&ui, Language::English).expect("Segoe UI optical metrics");
+            let ui_opt = scaled_metrics(Some(ui_opt_m), 18.0, 1.0);
+            assert!(ui_opt.em > ui_raw + 0.8, "Segoe UI trimmed ({:.2}) > raw ({ui_raw:.2})", ui_opt.em);
+            let h_bmp = fonts.rasterize(&ui, 'H' as u32, ui_opt.em).expect("H");
+            let x_bmp = fonts.rasterize(&ui, 'x' as u32, ui_opt.em).expect("x");
+            let h_mid = (ui_opt.baseline + h_bmp.top as f32).round() + 0.5 * h_bmp.height as f32;
+            let x_mid = (ui_opt.baseline + x_bmp.top as f32).round() + 0.5 * x_bmp.height as f32;
+            let visual_mid = 0.5 * (h_mid + x_mid);
+            assert!((visual_mid - 9.0).abs() <= 1.0, "Segoe UI visual center {visual_mid:.2} near 9.0");
+
+            // Cyrillic (`Language::Russian`) centers Н/х around `line / 2` as well.
+            let ru_opt_m = fonts.optical_line_metrics(&ui, Language::Russian).expect("Segoe UI RU metrics");
+            let ru_opt = scaled_metrics(Some(ru_opt_m), 18.0, 1.0);
+            let cyr_h = fonts.rasterize(&ui, 'Н' as u32, ru_opt.em).expect("Н");
+            let cyr_x = fonts.rasterize(&ui, 'х' as u32, ru_opt.em).expect("х");
+            let cyr_mid = 0.5
+                * (((ru_opt.baseline + cyr_h.top as f32).round() + 0.5 * cyr_h.height as f32)
+                    + ((ru_opt.baseline + cyr_x.top as f32).round() + 0.5 * cyr_x.height as f32));
+            assert!((cyr_mid - 9.0).abs() <= 1.0, "Segoe UI Cyrillic visual center {cyr_mid:.2} near 9.0");
+        }
+
+        // Traditional Chinese (Microsoft JhengHei when installed) centers CJK ink around `line / 2`.
+        if fonts.has_family("Microsoft JhengHei") {
+            let tc = Face::regular("Microsoft JhengHei");
+            let tc_opt = scaled_metrics(fonts.optical_line_metrics(&tc, Language::TradChinese), 18.0, 1.0);
+            let mut sum = 0.0f32;
+            for ch in "永國中華".chars() {
+                let bmp = fonts.rasterize(&tc, ch as u32, tc_opt.em).expect("TC glyph");
+                sum += (tc_opt.baseline + bmp.top as f32).round() + 0.5 * bmp.height as f32;
+            }
+            let avg = sum / 4.0;
+            assert!((avg - 9.0).abs() <= 0.85, "Microsoft JhengHei TC ink center {avg:.2} near 9.0");
         }
     }
 
@@ -1163,10 +1446,13 @@ mod tests {
         assert!(jp_map_m.em_per_line < jp_ui.em_per_line, "JP Map ({:?}) must stay distinct from UI ({:?})", jp_map_m, jp_ui);
         assert!(jp_opt > jp_raw + 8.0, "Source Han Serif JP map calibrated ({jp_opt:.2}) > raw ({jp_raw:.2})");
 
-        // Georgia (Latin map default) stays bit-for-bit unchanged.
+        // Georgia (Latin map default) keeps its `em_per_line`, `ascent`, and
+        // `descent` unchanged while calibrating `optical_center`.
         if fonts.has_family("Georgia") {
             let en_map = Face::regular("Georgia");
-            assert_eq!(fonts.map_optical_line_metrics(&en_map, Language::English), fonts.line_metrics(&en_map));
+            let raw = fonts.line_metrics(&en_map).expect("raw Georgia metrics");
+            let opt = fonts.map_optical_line_metrics(&en_map, Language::English).expect("optical Georgia metrics");
+            assert_eq!((opt.em_per_line, opt.ascent, opt.descent), (raw.em_per_line, raw.ascent, raw.descent));
         }
     }
 

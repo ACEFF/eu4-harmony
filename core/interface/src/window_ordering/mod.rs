@@ -288,6 +288,13 @@ pub fn hit_list_top_owner(m: &Memory) -> Result<Option<usize>> {
     native::hit_list_top_owner(m)
 }
 
+/// Evaluates live GUI hit-testing at `cursor` (`0x14e5e50` space) against the
+/// prepared `DRAW_LIST` without mutating scene state, returning whether any
+/// visible, live GUI owner under the cursor satisfies `matches`.
+pub fn hit_list_any_owner_at(m: &Memory, cursor: GameCursor, matches: fn(&Memory, usize) -> bool) -> Result<bool> {
+    native::hit_list_any_owner_at(m, cursor, matches)
+}
+
 fn mouse_before(call: &mut Call) {
     checked(live().mouse_before(&call.memory(), call.arg(1), &mut LiveScene));
 }

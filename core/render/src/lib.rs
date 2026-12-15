@@ -14,6 +14,7 @@ pub mod hidden;
 pub mod input;
 pub mod present;
 pub mod screenshot;
+pub mod vsync;
 pub mod window_input;
 
 pub use drawing::DrawingHooks;
@@ -46,6 +47,7 @@ use eu4_harmony_core_native::points::Point;
 
 pub fn points() -> Vec<Point> {
     let mut all = present::points();
+    all.extend(vsync::points());
     all.extend(input::points());
     all.extend(hidden::points());
     all
@@ -58,12 +60,19 @@ mod tests {
     #[test]
     fn wire_populates_every_render_hook_slot() {
         wire(RenderHooks {
-            frame: FrameHooks { grow_font_pages: || {}, main_frame_done: || {}, overlay_before_present: |_, _| {}, discard_late: || {}, before_reset: || {} },
+            frame: FrameHooks {
+                grow_font_pages: || {},
+                main_frame_done: || {},
+                overlay_before_present: |_, _, _| {},
+                discard_late: || {},
+                before_reset: || {},
+            },
             drawing: DrawingHooks {
                 poll_save_data: || {},
                 prepare_scene: |_| Ok(()),
                 prepare_scene_for_wheel: |_, _| Ok(()),
                 hit_list_top_owner: |_| Ok(None),
+                hit_list_any_owner_at: |_, _, _| Ok(false),
             },
             input: InputHooks { is_modal: || false, on_event: |_| false, on_wheel: |_| {} },
             early_sync: || {},

@@ -169,6 +169,13 @@ Read 2026-11-11 from `eu4.exe` with `cargo xtask disasm` and capstone scripts in
   - The map's tooltip (`0x9e6908`) lists only the institutions that have appeared, saying for each whether the province has it (`HAS_EMBRACED_INSTITUTION`) or how far it is (`EMBRACING_INSTITUTION`, with two decimals).
 - **Tried** ([the run](../../research/mechanics-evidence.md)): the manpower, supply limit, devastation and prosperity read as the province view and its state tab showed them, for the player's and another country's provinces.
 
+## Region and superregion name tables
+
+`CMap` (`[0x233fed8]`) indexes regions and superregions by key name in two MSVC `std::unordered_map<std::string, T*>` tables (header: sentinel at `+0x08`, count at `+0x10`, bucket vector begin at `+0x18`, bucket mask at `+0x30`; list node: `_Next` at `+0x00`, `std::string` key at `+0x10`, pointer value at `+0x30`, verified in `0x1fd1a0` and `0x417110`):
+
+- **`CMap+0x590` (regions)**: looked up by `0x8843b0(map, &key)` (hot from `region` trigger `0xc55a60`). Populated at startup by `0x882490`; mutated in place by `0x884260` (console `reloadregions` `0xe84000`, `reloadareas` `0xe84100`, and RNW restore `0x891a80`, which calls `0x417110` to clear nodes without freeing `sentinel` or `buckets`, deletes all `CRegion` objects via `0x8eac0`, and rebuilds via `0x882490`), `0x885720`, and `0x8aead0` (both inserting via `0x88bb80`).
+- **`CMap+0x650` (superregions)**: looked up by `0x885310(map, &key)` (hot from `superregion` trigger `0xc57ee0`). Populated at startup and restored in `0x891a80` (after `0x417110(map+0x650)`) by `0x883ba0`.
+
 ## Seen in the running game on 2026-10-26
 
 Before the framework existed, the same reading was done over a whole map for an ordinary land army in Edirne (149), recorded outside this repository and not in [research evidence](../../research/README.md): 4942 province records, 4027 of them passable land; 23,136 connection records; the access query (armies.md) asked 4027 times, 467 provinces allowed; the blockade query asked 24 times; 2072 connections kept; 456 ms in all. The provinces within 3, 5 and 7 steps of 149, each connection one step, were 28, 66 and 107, and showed so on the map.

@@ -8,7 +8,6 @@
 //! highlights so hovered highlights stay visible.
 use super::{drawing_on, on_main, IDLER_MAP, OTHER_CAMERA};
 use crate::input::{GameCursor, GuiPos};
-use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::gui::element;
 use eu4_harmony_core_native::points::Point;
@@ -32,17 +31,11 @@ pub(super) fn points() -> Vec<Point> {
         // was staged and already ran `tooltip::update`; inline/paused frames
         // still run `0x6eb6e0` here (after `0xe1ac80`) so tooltip-driven
         // temporary map highlights stay visible.
-        Point::jump(
-            UPDATE_AFTER_DRAWING,
-            "49 8b cd e8 92 5d ed ff",
-            "the tooltips updated after the drawing",
-            update_after_drawing_stub as *const () as usize,
-            &UPDATE_AFTER_RESUME,
-        ),
+        Point::mid_hook(UPDATE_AFTER_DRAWING, "49 8b cd e8 92 5d ed ff", "the tooltips updated after the drawing", &UPDATE_AFTER_DRAWING_HOOK),
         Point::keep(UPDATE_AFTER_DONE, "41 c6 45 70 01", "after the tooltips updated after the drawing"),
         // mov rcx, [rcx + 0x3b0]; test rcx, rcx: the idler's tooltips.
         Point::keep(UPDATE, "48 8b 89 b0 03 00 00 48 85 c9", "the tooltips' update"),
-        Point::jump(PLACED, "4c 8b 5e 08 48 8b 85 a0 00 00 00", "the tooltip's place worked out", placed_stub as *const () as usize, &PLACED_RESUME),
+        Point::mid_hook(PLACED, "4c 8b 5e 08 48 8b 85 a0 00 00 00", "the tooltip's place worked out", &PLACED_HOOK),
         // mov [rbp + 0xa0], rax; lea r8, [r11 + 0x16c]; lea r9, [rbp + 0xa0];
         // mov edx, [r11 + 0x168]; lea rcx, [rbp + 0xa8]; call ORIENTED;
         // mov rdx, [rax]; mov [r11 + 0x154], rdx; mov rcx, [r11 + 0xd0];
@@ -93,9 +86,8 @@ const UPDATE: usize = 0x6eb6e0;
 const IDLER_TOOLTIPS: usize = 0x3b0;
 const UPDATE_AFTER_DRAWING: usize = 0x815946;
 const UPDATE_AFTER_DONE: usize = 0x81594e;
-resume!(UPDATE_AFTER_RESUME: UPDATE_AT = UPDATE, UPDATE_AFTER_DONE_AT = UPDATE_AFTER_DONE);
 /// Set by `staged::stage_or_fallback` when a staged frame already ran `tooltip::update`
-/// before staging, telling `update_after_drawing_stub` to skip the post-draw
+/// before staging, telling `UPDATE_AFTER_DRAWING_HOOK` to skip the post-draw
 /// `0x6eb6e0` call on that frame while letting inline/paused frames run it
 /// after `0xe1ac80` in vanilla order.
 static SKIP_AFTER_DRAW: AtomicBool = AtomicBool::new(false);
@@ -104,21 +96,16 @@ pub(super) fn mark_updated_before_draw(skip: bool) {
     SKIP_AFTER_DRAW.store(skip, Ordering::Release);
 }
 
-#[unsafe(naked)]
-extern "C" fn update_after_drawing_stub() {
-    std::arch::naked_asm!(
-        "xor eax, eax",
-        "xchg byte ptr [rip + {skip}], al",
-        "test al, al",
-        "jne 2f",
-        "mov rcx, r13",
-        "call qword ptr [rip + {update}]",
-        "2:",
-        "jmp qword ptr [rip + {done}]",
-        skip = sym SKIP_AFTER_DRAW,
-        update = sym UPDATE_AT,
-        done = sym UPDATE_AFTER_DONE_AT,
-    );
+mid_hook! {
+    UPDATE_AFTER_DRAWING_HOOK(ctx) -> Done = UPDATE_AFTER_DONE => {
+        if !SKIP_AFTER_DRAW.swap(false, Ordering::AcqRel) {
+            let update: unsafe extern "C" fn(usize, f32) =
+                unsafe { std::mem::transmute(eu4_harmony_core_native::hooked_memory().at(UPDATE)) };
+            ctx.rcx = ctx.r13;
+            unsafe { update(ctx.r13, ctx.xmm_f32(1)) };
+        }
+        Exit::Done
+    }
 }
 const IDLER_TOOLTIPS_TIME: usize = 0x310;
 const MAP_TOOLTIPS_ON: usize = 0x530;
@@ -129,7 +116,6 @@ const MAP_TOOLTIPS_ON: usize = 0x530;
 /// by `0x14164a0`), before it is turned into the window's place.
 const PLACED: usize = 0x14159d2;
 const PLACED_GOES_ON: usize = 0x14159dd;
-resume!(PLACED_RESUME: PLACED_GOES_ON_AT = PLACED_GOES_ON);
 /// The tooltips' window holder, and in it the window's orientation, the
 /// anchor its place is turned by, the window's place kept, and the GUI object
 /// with the slots that set its place and give its size.
@@ -196,23 +182,18 @@ pub(super) fn update(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<
     Ok(())
 }
 
-#[unsafe(naked)]
-extern "C" fn placed_stub() {
-    std::arch::naked_asm!(
-        call_rust!("mov rcx, rsi", "mov rdx, r12", "mov r8, qword ptr [rbp]", "add r8, 0xa0", call placed),
-        "mov r11, qword ptr [rsi + 8]",
-        "mov rax, qword ptr [rbp + 0xa0]",
-        "jmp qword ptr [rip + {goes_on}]",
-        placed = sym placed,
-        goes_on = sym PLACED_GOES_ON_AT,
-    );
+mid_hook! {
+    PLACED_HOOK(ctx) -> Done = PLACED_GOES_ON => {
+        placed(ctx.rsi, ctx.r12, ctx.frame_addr(0xa0));
+        ctx.r11 = unsafe { *((ctx.rsi + 8) as *const usize) };
+        ctx.rax = unsafe { *(ctx.frame_addr(0xa0) as *const usize) };
+        Exit::Done
+    }
 }
 
 /// The game works the tooltip's place out from the cursor at `cursor`, the
-/// place at `place_at`; the stub finds it in the game's frame through the
-/// `rbp` that `call_rust!` keeps at `[rbp]`.
-#[called_by_game]
-extern "C" fn placed(tooltips: usize, cursor: usize, place_at: usize) {
+/// place at `place_at`.
+fn placed(tooltips: usize, cursor: usize, place_at: usize) {
     if !on_main() || !drawing_on() {
         return;
     }

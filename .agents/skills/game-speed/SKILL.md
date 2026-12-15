@@ -35,7 +35,7 @@ Every speed-up in Harmony preserves the game's exact answers ([ADR speed-ups-pre
    - Done when each selected speed-up names its lever, its derived-state tier, its exact dependency points (code sites and every read field offset), and its closure/equivalence argument from reads and writes.
 
 5. **Implement, check equivalence, and A/B measure.**
-   - Implement the speed-up in `core/speed/src/` and register it in `core/speed/src/lib.rs` and `core/src/app/speed_registry.rs` with a toggleable name so a developer build can switch back to the game's own path via `game-paths`.
+   - Implement the speed-up in `core/speed/src/` and register it in `core/speed/src/lib.rs` (`ALL`, which `core/app/src/speed_registry.rs` composes automatically) with a toggleable name so a developer build can switch back to the game's own path via `game-paths`.
    - Where the computation produces comparable answers, add a `checked` mode that runs the full accelerated path and compares every answer against the game's own path (`cargo xtask scenario checked`); keep every accelerated path active under `checked` rather than bypassing complex cases. For speed-ups outside simulation answers (startup caching, save I/O, presentation concurrency), verify with end-to-end state checks and native read/write analysis.
    - Run matched alternating A/B runs (`game-paths` on vs. off across independent windows, not consecutive correlated days as independent samples) under identical saves, cache warmth, and load, covering both light/vanilla and heavy/late-game workloads to confirm net wall-time gain without light-load regression.
    - Confirm bounded memory across repeated world resets and worker-pool threads, and pass `cargo xtask offline-check` plus the standard build, test, and clippy suite.

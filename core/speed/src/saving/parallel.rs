@@ -93,9 +93,9 @@ const WRITER_STREAM: usize = 0x10;
 const WRITER_SIZE: usize = 0x20;
 
 /// The game's memory stream, whose layout is `eu4_harmony_core_native::objects::stream`.
-const MEMORY_STREAM: [usize; 2] = [0x1d92200, STREAM_VTABLE];
-const STREAM_WRITE_SLOT: usize = 0x50;
-const STREAM_WRITE: usize = 0x171f290;
+const MEMORY_STREAM: [usize; 2] = [stream::ALT_VTABLE, STREAM_VTABLE];
+const STREAM_WRITE_SLOT: usize = stream::WRITE_SLOT;
+const STREAM_WRITE: usize = stream::WRITE_FN;
 
 /// The two functions that hold the value being written in a static object
 /// and return it (`(value) -> object`; the object's methods write the value):
@@ -193,10 +193,9 @@ extern "C" fn other_holder(value: usize) -> usize {
 }
 
 /// `0x15bf70`'s object for this thread: its copy on a thread of the pool, the
-/// game's on any other. The stubs of the five places with the function's
+/// game's on any other. The hooks of the five places with the function's
 /// code inline call it.
-#[called_by_game]
-extern "C" fn value_object() -> usize {
+fn value_object() -> usize {
     match HOLDERS.with(Cell::get) {
         0 => match GAME_VALUE_OBJECT.load(Ordering::Relaxed) {
             0 => {
@@ -231,180 +230,135 @@ const INLINE_5_STORES_NEXT: usize = 0x84cbc0;
 const INLINE_5_OBJECT: usize = 0x84cbd8;
 const INLINE_5_OBJECT_NEXT: usize = 0x84cbdf;
 
-resume!(INLINE_1_STORES_RESUME: INLINE_1_STORES_AT = INLINE_1_STORES_NEXT);
-resume!(INLINE_1_OBJECT_RESUME: INLINE_1_OBJECT_AT = INLINE_1_OBJECT_NEXT);
-resume!(INLINE_2_RESUME: INLINE_2_AT = INLINE_2_NEXT);
-resume!(INLINE_3_STORES_RESUME: INLINE_3_STORES_AT = INLINE_3_STORES_NEXT);
-resume!(INLINE_3_OBJECT_RESUME: INLINE_3_OBJECT_AT = INLINE_3_OBJECT_NEXT);
-resume!(INLINE_4_RESUME: INLINE_4_AT = INLINE_4_NEXT);
-resume!(INLINE_5_STORES_RESUME: INLINE_5_STORES_AT = INLINE_5_STORES_NEXT);
-resume!(INLINE_5_OBJECT_RESUME: INLINE_5_OBJECT_AT = INLINE_5_OBJECT_NEXT);
-
-/// `mov [byte], r12b; lea rax, [r14 + rbp]; mov [value], rax`.
-#[unsafe(naked)]
-extern "C" fn inline_1_stores_stub() {
-    std::arch::naked_asm!(
-        "lea rax, [r14 + rbp]",
-        "push rcx",
-        call_rust!(call object -> rcx),
-        "mov byte ptr [rcx + 0x18], r12b",
-        "mov [rcx + 0x10], rax",
-        "pop rcx",
-        "jmp qword ptr [rip + {next}]",
-        object = sym value_object,
-        next = sym INLINE_1_STORES_AT,
-    );
+mid_hook! {
+    /// `mov [byte], r12b; lea rax, [r14 + rbp]; mov [value], rax`.
+    INLINE_1_STORES_HOOK(ctx) -> Next = INLINE_1_STORES_NEXT => {
+        let val = ctx.r14.wrapping_add(ctx.rbp);
+        ctx.rax = val;
+        let obj = value_object();
+        unsafe {
+            *((obj + HOLDER_BYTE) as *mut u8) = ctx.r12 as u8;
+            *((obj + HOLDER_VALUE) as *mut usize) = val;
+        }
+        Exit::Next
+    }
 }
 
-/// `mov rax, [object]; lea rcx, [object]`.
-#[unsafe(naked)]
-extern "C" fn inline_1_object_stub() {
-    std::arch::naked_asm!(
-        call_rust!(call object -> rcx),
-        "mov rax, [rcx]",
-        "jmp qword ptr [rip + {next}]",
-        object = sym value_object,
-        next = sym INLINE_1_OBJECT_AT,
-    );
+mid_hook! {
+    /// `mov rax, [object]; lea rcx, [object]`.
+    INLINE_1_OBJECT_HOOK(ctx) -> Next = INLINE_1_OBJECT_NEXT => {
+        let obj = value_object();
+        ctx.rcx = obj;
+        ctx.rax = unsafe { *(obj as *const usize) };
+        Exit::Next
+    }
 }
 
-/// `lea rax, [rdi + 8]; mov [byte], r15b; mov [value], rax; lea rcx, [object];
-/// mov rax, [object]`.
-#[unsafe(naked)]
-extern "C" fn inline_2_stub() {
-    std::arch::naked_asm!(
-        call_rust!(call object -> rcx),
-        "lea rax, [rdi + 8]",
-        "mov byte ptr [rcx + 0x18], r15b",
-        "mov [rcx + 0x10], rax",
-        "mov rax, [rcx]",
-        "jmp qword ptr [rip + {next}]",
-        object = sym value_object,
-        next = sym INLINE_2_AT,
-    );
+mid_hook! {
+    /// `lea rax, [rdi + 8]; mov [byte], r15b; mov [value], rax; lea rcx, [object];
+    /// mov rax, [object]`.
+    INLINE_2_HOOK(ctx) -> Next = INLINE_2_NEXT => {
+        let obj = value_object();
+        let val = ctx.rdi + 8;
+        unsafe {
+            *((obj + HOLDER_BYTE) as *mut u8) = ctx.r15 as u8;
+            *((obj + HOLDER_VALUE) as *mut usize) = val;
+            ctx.rax = *(obj as *const usize);
+        }
+        ctx.rcx = obj;
+        Exit::Next
+    }
 }
 
-/// `lea rax, [rbx + 8]; mov [value], rax; mov byte ptr [byte], 0`.
-#[unsafe(naked)]
-extern "C" fn inline_3_stores_stub() {
-    std::arch::naked_asm!(
-        "lea rax, [rbx + 8]",
-        "push rcx",
-        call_rust!(call object -> rcx),
-        "mov [rcx + 0x10], rax",
-        "mov byte ptr [rcx + 0x18], 0",
-        "pop rcx",
-        "jmp qword ptr [rip + {next}]",
-        object = sym value_object,
-        next = sym INLINE_3_STORES_AT,
-    );
+mid_hook! {
+    /// `lea rax, [rbx + 8]; mov [value], rax; mov byte ptr [byte], 0`.
+    INLINE_3_STORES_HOOK(ctx) -> Next = INLINE_3_STORES_NEXT => {
+        let val = ctx.rbx + 8;
+        ctx.rax = val;
+        let obj = value_object();
+        unsafe {
+            *((obj + HOLDER_VALUE) as *mut usize) = val;
+            *((obj + HOLDER_BYTE) as *mut u8) = 0;
+        }
+        Exit::Next
+    }
 }
 
-/// `lea rcx, [object]`.
-#[unsafe(naked)]
-extern "C" fn inline_3_object_stub() {
-    std::arch::naked_asm!(
-        call_rust!(call object -> rcx),
-        "jmp qword ptr [rip + {next}]",
-        object = sym value_object,
-        next = sym INLINE_3_OBJECT_AT,
-    );
+mid_hook! {
+    /// `lea rcx, [object]`.
+    INLINE_3_OBJECT_HOOK(ctx) -> Next = INLINE_3_OBJECT_NEXT => {
+        ctx.rcx = value_object();
+        Exit::Next
+    }
 }
 
-/// `lea rax, [rsp + 0x498]; mov [byte], r15b; mov [value], rax;
-/// lea rcx, [object]; mov rax, [object]`. The address is taken before the
-/// stub moves the stack.
-#[unsafe(naked)]
-extern "C" fn inline_4_stub() {
-    std::arch::naked_asm!(
-        "lea rax, [rsp + 0x498]",
-        call_rust!(call object -> rcx),
-        "mov byte ptr [rcx + 0x18], r15b",
-        "mov [rcx + 0x10], rax",
-        "mov rax, [rcx]",
-        "jmp qword ptr [rip + {next}]",
-        object = sym value_object,
-        next = sym INLINE_4_AT,
-    );
+mid_hook! {
+    /// `lea rax, [rsp + 0x498]; mov [byte], r15b; mov [value], rax;
+    /// lea rcx, [object]; mov rax, [object]`.
+    INLINE_4_HOOK(ctx) -> Next = INLINE_4_NEXT => {
+        let obj = value_object();
+        let val = ctx.stack_addr(0x498);
+        unsafe {
+            *((obj + HOLDER_BYTE) as *mut u8) = ctx.r15 as u8;
+            *((obj + HOLDER_VALUE) as *mut usize) = val;
+            ctx.rax = *(obj as *const usize);
+        }
+        ctx.rcx = obj;
+        Exit::Next
+    }
 }
 
-/// `lea rax, [rbx + 4]; mov [value], rax; mov byte ptr [byte], 0`.
-#[unsafe(naked)]
-extern "C" fn inline_5_stores_stub() {
-    std::arch::naked_asm!(
-        "lea rax, [rbx + 4]",
-        "push rcx",
-        call_rust!(call object -> rcx),
-        "mov [rcx + 0x10], rax",
-        "mov byte ptr [rcx + 0x18], 0",
-        "pop rcx",
-        "jmp qword ptr [rip + {next}]",
-        object = sym value_object,
-        next = sym INLINE_5_STORES_AT,
-    );
+mid_hook! {
+    /// `lea rax, [rbx + 4]; mov [value], rax; mov byte ptr [byte], 0`.
+    INLINE_5_STORES_HOOK(ctx) -> Next = INLINE_5_STORES_NEXT => {
+        let val = ctx.rbx + 4;
+        ctx.rax = val;
+        let obj = value_object();
+        unsafe {
+            *((obj + HOLDER_VALUE) as *mut usize) = val;
+            *((obj + HOLDER_BYTE) as *mut u8) = 0;
+        }
+        Exit::Next
+    }
 }
 
-/// `lea rcx, [object]`.
-#[unsafe(naked)]
-extern "C" fn inline_5_object_stub() {
-    std::arch::naked_asm!(
-        call_rust!(call object -> rcx),
-        "jmp qword ptr [rip + {next}]",
-        object = sym value_object,
-        next = sym INLINE_5_OBJECT_AT,
-    );
+mid_hook! {
+    /// `lea rcx, [object]`.
+    INLINE_5_OBJECT_HOOK(ctx) -> Next = INLINE_5_OBJECT_NEXT => {
+        ctx.rcx = value_object();
+        Exit::Next
+    }
 }
 
 // --- The loops ---
 
-resume!(PROVINCES_RESUME: PROVINCES_GAME = PROVINCES_ITEMS, PROVINCES_DONE = PROVINCES_END);
-resume!(COUNTRIES_RESUME: COUNTRIES_GAME = COUNTRIES_ITEMS, COUNTRIES_DONE = COUNTRIES_END);
-
-/// Replaces `mov edi, r13d; mov rax, [r14 + 0x1c98]` at the start of the
-/// provinces' loop: the framework writes them, and the game goes on at the
-/// loop's end, or the game's loop runs.
-#[unsafe(naked)]
-extern "C" fn provinces_stub() {
-    std::arch::naked_asm!(
-        call_rust!("mov rcx, r14", "mov rdx, rsi", call write => bool),
-        "jne 2f",
-        "mov edi, r13d",
-        "mov rax, [r14 + 0x1c98]",
-        "jmp qword ptr [rip + {game}]",
-        "2:",
-        "jmp qword ptr [rip + {done}]",
-        write = sym write_provinces,
-        game = sym PROVINCES_GAME,
-        done = sym PROVINCES_DONE,
-    );
+mid_hook! {
+    /// Replaces `mov edi, r13d; mov rax, [r14 + 0x1c98]` at the start of the
+    /// provinces' loop: the framework writes them, and the game goes on at the
+    /// loop's end, or the game's loop runs.
+    PROVINCES_HOOK(ctx) -> Game = PROVINCES_ITEMS, Done = PROVINCES_END => {
+        if course::provinces(ctx.r14, ctx.rsi) {
+            Exit::Done
+        } else {
+            ctx.set_edi(ctx.r13d());
+            ctx.rax = unsafe { *((ctx.r14 + PROVINCE_LAST) as *const usize) };
+            Exit::Game
+        }
+    }
 }
 
-/// Replaces `mov edi, r13d; mov rax, [r14]` at the start of the countries'
-/// loop, as [`provinces_stub`] does.
-#[unsafe(naked)]
-extern "C" fn countries_stub() {
-    std::arch::naked_asm!(
-        call_rust!("mov rcx, r14", "mov rdx, rsi", call write => bool),
-        "jne 2f",
-        "mov edi, r13d",
-        "mov rax, [r14]",
-        "jmp qword ptr [rip + {game}]",
-        "2:",
-        "jmp qword ptr [rip + {done}]",
-        write = sym write_countries,
-        game = sym COUNTRIES_GAME,
-        done = sym COUNTRIES_DONE,
-    );
-}
-
-#[called_by_game]
-extern "C" fn write_provinces(world: usize, writer: usize) -> bool {
-    course::provinces(world, writer)
-}
-
-#[called_by_game]
-extern "C" fn write_countries(world: usize, writer: usize) -> bool {
-    course::countries(world, writer)
+mid_hook! {
+    /// Replaces `mov edi, r13d; mov rax, [r14]` at the start of the countries'
+    /// loop, as [`PROVINCES_HOOK`] does.
+    COUNTRIES_HOOK(ctx) -> Game = COUNTRIES_ITEMS, Done = COUNTRIES_END => {
+        if course::countries(ctx.r14, ctx.rsi) {
+            Exit::Done
+        } else {
+            ctx.set_edi(ctx.r13d());
+            ctx.rax = unsafe { *(ctx.r14 as *const usize) };
+            Exit::Game
+        }
+    }
 }
 
 /// Writes runs' bytes into the game's stream, in their order, with its own
@@ -802,46 +756,36 @@ pub(super) fn each<T: Send + 'static>(count: usize, f: impl Fn(usize) -> T + Sen
 mod compare {
     use super::*;
 
-    /// Where the game's loop ends, `writer` in rsi: where the stream stands.
-    #[called_by_game]
-    extern "C" fn end(writer: usize, which: usize) {
-        course::loop_ended(writer, which);
+    type WriteClose = unsafe extern "C" fn(usize);
+
+    unsafe fn call_close(writer: usize) {
+        let close: WriteClose = std::mem::transmute(eu4_harmony_core_native::objects::saves_rva::WRITE_CLOSE_ADDR.load(Ordering::Acquire));
+        close(writer);
     }
 
-    resume!(PROVINCES_END_RESUME: PROVINCES_END_AT = PROVINCES_END + 8);
-    resume!(COUNTRIES_END_RESUME: COUNTRIES_END_AT = COUNTRIES_END + 8);
-
-    /// Replaces `mov rcx, rsi; call <close a block>` at a loop's end.
-    #[unsafe(naked)]
-    extern "C" fn provinces_end_stub() {
-        std::arch::naked_asm!(
-            call_rust!("mov rcx, rsi", "xor edx, edx", call end),
-            "mov rcx, rsi",
-            "call qword ptr [rip + {close}]",
-            "jmp qword ptr [rip + {next}]",
-            end = sym end,
-            close = sym eu4_harmony_core_native::objects::saves_rva::WRITE_CLOSE_ADDR,
-            next = sym PROVINCES_END_AT,
-        );
+    mid_hook! {
+        /// Replaces `mov rcx, rsi; call <close a block>` at a loop's end.
+        PROVINCES_END_HOOK(ctx) -> Next = PROVINCES_END + 8 => {
+            course::loop_ended(ctx.rsi, 0);
+            ctx.rcx = ctx.rsi;
+            unsafe { call_close(ctx.rsi) };
+            Exit::Next
+        }
     }
 
-    #[unsafe(naked)]
-    extern "C" fn countries_end_stub() {
-        std::arch::naked_asm!(
-            call_rust!("mov rcx, rsi", "mov edx, 1", call end),
-            "mov rcx, rsi",
-            "call qword ptr [rip + {close}]",
-            "jmp qword ptr [rip + {next}]",
-            end = sym end,
-            close = sym eu4_harmony_core_native::objects::saves_rva::WRITE_CLOSE_ADDR,
-            next = sym COUNTRIES_END_AT,
-        );
+    mid_hook! {
+        COUNTRIES_END_HOOK(ctx) -> Next = COUNTRIES_END + 8 => {
+            course::loop_ended(ctx.rsi, 1);
+            ctx.rcx = ctx.rsi;
+            unsafe { call_close(ctx.rsi) };
+            Exit::Next
+        }
     }
 
     pub(super) fn points() -> Vec<Point> {
         vec![
-            Point::jump(PROVINCES_END, "48 8b ce e8 a9 70 fb 00", "provinces written", provinces_end_stub as *const () as usize, &PROVINCES_END_RESUME),
-            Point::jump(COUNTRIES_END, "48 8b ce e8 24 70 fb 00", "countries written", countries_end_stub as *const () as usize, &COUNTRIES_END_RESUME),
+            Point::mid_hook(PROVINCES_END, "48 8b ce e8 a9 70 fb 00", "provinces written", &PROVINCES_END_HOOK),
+            Point::mid_hook(COUNTRIES_END, "48 8b ce e8 24 70 fb 00", "countries written", &COUNTRIES_END_HOOK),
         ]
     }
 }
@@ -864,8 +808,7 @@ pub fn replace_compare_points(points: &mut Vec<Point>) {
 
 fn points() -> Vec<Point> {
     vec![
-        Point::jump(PROVINCES, "41 8b fd 49 8b 86 98 1c 00 00", "provinces' loop", provinces_stub as *const () as usize, &PROVINCES_RESUME)
-            .uses(&[PROVINCE_LAST]),
+        Point::mid_hook(PROVINCES, "41 8b fd 49 8b 86 98 1c 00 00", "provinces' loop", &PROVINCES_HOOK).uses(&[PROVINCE_LAST]),
         // The loop the framework writes as the game does: each province with
         // an id, `-id`, `=` and the province's own write.
         Point::keep(
@@ -892,7 +835,7 @@ fn points() -> Vec<Point> {
             0x1d64d54,
         ]),
         Point::keep(PROVINCES_END, "48 8b ce e8 a9 70 fb 00", "provinces' loop ends"),
-        Point::jump(COUNTRIES, "41 8b fd 49 8b 06", "countries' loop", countries_stub as *const () as usize, &COUNTRIES_RESUME),
+        Point::mid_hook(COUNTRIES, "41 8b fd 49 8b 06", "countries' loop", &COUNTRIES_HOOK),
         // Each country, its tag as a string, written under it.
         Point::keep(
             COUNTRIES_ITEMS,
@@ -919,7 +862,6 @@ fn points() -> Vec<Point> {
             "memory stream writes",
         )
         .uses(&[stream::GROWING, stream::CAPACITY, stream::AT, stream::FULL]),
-        Point::method(MEMORY_STREAM[0], STREAM_WRITE_SLOT, STREAM_WRITE, "memory stream's write"),
         Point::method(MEMORY_STREAM[1], STREAM_WRITE_SLOT, STREAM_WRITE, "other memory stream's write"),
         Point::replace(VALUE_HOLDER, "40 53 48 83 ec 20 65 48 8b 04 25 58 00 00 00 48", "save value holder", value_holder as Holder, &ORIGINAL_VALUE_HOLDER),
         Point::keep(VALUE_HOLDER_STORES, "39 05 7d cc 2f 02 7f 1b 48 89 1d 64 cc 2f 02 48 8d 05 4d cc 2f 02 c6 05 5e cc 2f 02 00", "save value holder stores")
@@ -936,70 +878,30 @@ fn points() -> Vec<Point> {
             OTHER_OBJECT_VALUE,
             OTHER_OBJECT,
         ]),
-        Point::jump(
-            INLINE_1_STORES,
-            "44 88 25 44 74 00 02 49 8d 04 2e 48 89 05 31 74 00 02",
-            "save value held inline (1)",
-            inline_1_stores_stub as *const () as usize,
-            &INLINE_1_STORES_RESUME,
-        )
-        .uses(&[VALUE_OBJECT_BYTE, VALUE_OBJECT_VALUE]),
-        Point::jump(
-            INLINE_1_OBJECT,
-            "48 8b 05 0a 74 00 02 48 8d 0d 03 74 00 02",
-            "save value holder inline (1)",
-            inline_1_object_stub as *const () as usize,
-            &INLINE_1_OBJECT_RESUME,
-        )
-        .uses(&[VALUE_OBJECT]),
-        Point::jump(
+        Point::mid_hook(INLINE_1_STORES, "44 88 25 44 74 00 02 49 8d 04 2e 48 89 05 31 74 00 02", "save value held inline (1)", &INLINE_1_STORES_HOOK)
+            .uses(&[VALUE_OBJECT_BYTE, VALUE_OBJECT_VALUE]),
+        Point::mid_hook(INLINE_1_OBJECT, "48 8b 05 0a 74 00 02 48 8d 0d 03 74 00 02", "save value holder inline (1)", &INLINE_1_OBJECT_HOOK)
+            .uses(&[VALUE_OBJECT]),
+        Point::mid_hook(
             INLINE_2,
             "48 8d 47 08 44 88 3d c5 70 00 02 48 89 05 b6 70 00 02 48 8d 0d 9f 70 00 02 48 8b 05 98 70 00 02",
             "save value held inline (2)",
-            inline_2_stub as *const () as usize,
-            &INLINE_2_RESUME,
+            &INLINE_2_HOOK,
         )
         .uses(&[VALUE_OBJECT_BYTE, VALUE_OBJECT_VALUE, VALUE_OBJECT]),
-        Point::jump(
-            INLINE_3_STORES,
-            "48 8d 43 08 48 89 05 82 bf c8 01 c6 05 83 bf c8 01 00",
-            "save value held inline (3)",
-            inline_3_stores_stub as *const () as usize,
-            &INLINE_3_STORES_RESUME,
-        )
-        .uses(&[VALUE_OBJECT_VALUE, VALUE_OBJECT_BYTE]),
-        Point::jump(
-            INLINE_3_OBJECT,
-            "48 8d 0d 49 bf c8 01",
-            "save value holder inline (3)",
-            inline_3_object_stub as *const () as usize,
-            &INLINE_3_OBJECT_RESUME,
-        )
-        .uses(&[VALUE_OBJECT]),
-        Point::jump(
+        Point::mid_hook(INLINE_3_STORES, "48 8d 43 08 48 89 05 82 bf c8 01 c6 05 83 bf c8 01 00", "save value held inline (3)", &INLINE_3_STORES_HOOK)
+            .uses(&[VALUE_OBJECT_VALUE, VALUE_OBJECT_BYTE]),
+        Point::mid_hook(INLINE_3_OBJECT, "48 8d 0d 49 bf c8 01", "save value holder inline (3)", &INLINE_3_OBJECT_HOOK).uses(&[VALUE_OBJECT]),
+        Point::mid_hook(
             INLINE_4,
             "48 8d 84 24 98 04 00 00 44 88 3d 21 c6 c0 01 48 89 05 12 c6 c0 01 48 8d 0d fb c5 c0 01 48 8b 05 f4 c5 c0 01",
             "save value held inline (4)",
-            inline_4_stub as *const () as usize,
-            &INLINE_4_RESUME,
+            &INLINE_4_HOOK,
         )
         .uses(&[VALUE_OBJECT_BYTE, VALUE_OBJECT_VALUE, VALUE_OBJECT]),
-        Point::jump(
-            INLINE_5_STORES,
-            "48 8d 43 04 48 89 05 47 c0 c0 01 c6 05 48 c0 c0 01 00",
-            "save value held inline (5)",
-            inline_5_stores_stub as *const () as usize,
-            &INLINE_5_STORES_RESUME,
-        )
-        .uses(&[VALUE_OBJECT_VALUE, VALUE_OBJECT_BYTE]),
-        Point::jump(
-            INLINE_5_OBJECT,
-            "48 8d 0d 11 c0 c0 01",
-            "save value holder inline (5)",
-            inline_5_object_stub as *const () as usize,
-            &INLINE_5_OBJECT_RESUME,
-        )
-        .uses(&[VALUE_OBJECT]),
+        Point::mid_hook(INLINE_5_STORES, "48 8d 43 04 48 89 05 47 c0 c0 01 c6 05 48 c0 c0 01 00", "save value held inline (5)", &INLINE_5_STORES_HOOK)
+            .uses(&[VALUE_OBJECT_VALUE, VALUE_OBJECT_BYTE]),
+        Point::mid_hook(INLINE_5_OBJECT, "48 8d 0d 11 c0 c0 01", "save value holder inline (5)", &INLINE_5_OBJECT_HOOK).uses(&[VALUE_OBJECT]),
     ]
 }
 

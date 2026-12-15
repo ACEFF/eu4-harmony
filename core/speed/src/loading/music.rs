@@ -16,7 +16,6 @@
 //! for a file in a folder, its size and time. The next start fills the
 //! numbers in from there while the file is as it was, and the game reads only
 //! what is new or changed.
-use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
 use std::collections::HashMap;
@@ -47,7 +46,7 @@ pub const SPEED_UP: SpeedUp = SpeedUp::new("music", "loading", points, true);
 
 fn points() -> Vec<Point> {
     vec![
-        Point::jump(READ_WHOLE, "b2 01 48 8d 4b 10 e8 d3 4d 00 00", "music read whole at startup", read_whole_stub as *const () as usize, &READ_WHOLE_RESUME),
+        Point::mid_hook(READ_WHOLE, "b2 01 48 8d 4b 10 e8 d3 4d 00 00", "music read whole at startup", &READ_WHOLE_HOOK),
         Point::keep(READ, "48 89 5c 24 08 48 89 74 24 20 55 57 41 54 41 56", "music read"),
         Point::keep(READ_WHOLE_NEXT, "48 8b f8 48 85 c0 74 15 48 8b c8 e8 03 1e 16 00", "music's decoder let go"),
         Point::keep(SOUND_NAME_USE, "48 8d 56 40", "music opened by its name").uses(&[SOUND_NAME]),
@@ -69,17 +68,12 @@ fn points() -> Vec<Point> {
 const SOUND_NAME_USE: usize = 0x16a9acd;
 const KEPT: usize = 0x16a9cd7;
 
-resume!(READ_WHOLE_RESUME: READ_WHOLE_AT = READ_WHOLE_NEXT);
-
-/// Replaces the read: `rax` is the decoder to let go, 0 for none.
-#[unsafe(naked)]
-extern "C" fn read_whole_stub() {
-    std::arch::naked_asm!(
-        call_rust!("lea rcx, [rbx + 0x10]", call read_whole -> rax),
-        "jmp qword ptr [rip + {next}]",
-        read_whole = sym read_whole,
-        next = sym READ_WHOLE_AT,
-    );
+mid_hook! {
+    /// Replaces the read: `rax` is the decoder to let go, 0 for none.
+    READ_WHOLE_HOOK(ctx) -> Next = READ_WHOLE_NEXT => {
+        ctx.rax = read_whole(ctx.rbx + 0x10);
+        Exit::Next
+    }
 }
 
 static FOLDER: OnceLock<PathBuf> = OnceLock::new();
@@ -110,8 +104,7 @@ struct Kept {
 /// The numbers kept, by the place and the file's name.
 static KEPT_MUSIC: Mutex<Option<HashMap<(String, String), Kept>>> = Mutex::new(None);
 
-#[called_by_game]
-extern "C" fn read_whole(sound: usize) -> usize {
+fn read_whole(sound: usize) -> usize {
     let m = eu4_harmony_core_native::hooked_memory();
     let read = || match READ.call(&m, [sound, 1]) {
         Ok(decoder) => decoder,
@@ -120,35 +113,33 @@ extern "C" fn read_whole(sound: usize) -> usize {
             0
         }
     };
-    eu4_harmony_core_base::guarded("music", || {
-        let name = unsafe { CStr::from_ptr((sound + SOUND_NAME) as *const c_char) };
-        let Some((place, print)) = place_of(name) else { return read() };
-        let key = (place, name.to_string_lossy().into_owned());
-        let mut all = KEPT_MUSIC.lock().unwrap_or_else(|e| e.into_inner());
-        let kept = all.get_or_insert_with(load);
-        if let Some(k) = kept.get(&key).filter(|k| k.print == print).cloned() {
-            if !speed::checked(&SPEED_UP) {
-                put(sound, &k);
-                return 0;
-            }
-            drop(all);
-            let decoder = read();
-            let game = taken(sound, print);
-            speed::compared(&SPEED_UP, game.as_ref() == Some(&k), || format!("{:?} kept as {k:?}, read as {game:?}", key.1));
-            return decoder;
+    let name = unsafe { CStr::from_ptr((sound + SOUND_NAME) as *const c_char) };
+    let Some((place, print)) = place_of(name) else { return read() };
+    let key = (place, name.to_string_lossy().into_owned());
+    let mut all = KEPT_MUSIC.lock().unwrap_or_else(|e| e.into_inner());
+    let kept = all.get_or_insert_with(load);
+    if let Some(k) = kept.get(&key).filter(|k| k.print == print).cloned() {
+        if !speed::checked(&SPEED_UP) {
+            put(sound, &k);
+            return 0;
         }
         drop(all);
         let decoder = read();
-        if decoder != 0 {
-            if let Some(k) = taken(sound, print) {
-                let mut all = KEPT_MUSIC.lock().unwrap_or_else(|e| e.into_inner());
-                let kept = all.get_or_insert_with(HashMap::new);
-                kept.insert(key, k);
-                save(kept);
-            }
+        let game = taken(sound, print);
+        speed::compared(&SPEED_UP, game.as_ref() == Some(&k), || format!("{:?} kept as {k:?}, read as {game:?}", key.1));
+        return decoder;
+    }
+    drop(all);
+    let decoder = read();
+    if decoder != 0 {
+        if let Some(k) = taken(sound, print) {
+            let mut all = KEPT_MUSIC.lock().unwrap_or_else(|e| e.into_inner());
+            let kept = all.get_or_insert_with(HashMap::new);
+            kept.insert(key, k);
+            save(kept);
         }
-        decoder
-    })
+    }
+    decoder
 }
 
 /// Where the game reads the file from, and what tells the file as it is.

@@ -247,14 +247,13 @@ unsafe fn raw_bytes<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
 /// space and the dynasty): the heir's name in family-first order when their
 /// dynasty is marked with `¿` or their culture writes it so, else the suffix
 /// appended as the game does.
-#[called_by_game]
-extern "C" fn heir_name(name: *mut u8, suffix: *const u8, len: usize, heir: usize) {
+fn heir_name(name: *mut u8, suffix: *const u8, len: usize, heir: usize) {
     if name.is_null() {
         return;
     }
     unsafe {
         let suffix = raw_bytes(suffix, len);
-        let reordered = eu4_harmony_core_base::guarded("heir name", || {
+        let reordered = (|| {
             let family = suffix.strip_prefix(b" ")?;
             let given = game_string::text(name);
             let text = [given, suffix].concat();
@@ -264,7 +263,7 @@ extern "C" fn heir_name(name: *mut u8, suffix: *const u8, len: usize, heir: usiz
             let m = eu4_harmony_core_native::memory()?;
             let order = person_order(m, heir)?;
             reordered(lang::player(), order, &text, given, family)
-        });
+        })();
         match reordered {
             Some(text) => game_string::assign(name, &text),
             None => game_string::append(name as usize, suffix),
@@ -276,17 +275,14 @@ extern "C" fn heir_name(name: *mut u8, suffix: *const u8, len: usize, heir: usiz
 /// (`given + " "`) gets `family` appended (`0x3142f7`): reorders when `family`
 /// carries the legacy `¿` marker or `culture` writes family name first, else
 /// appends as the game does.
-#[called_by_game]
-extern "C" fn leader_name(name: *mut u8, family: *const u8, len: usize, culture: usize) {
+fn leader_name(name: *mut u8, family: *const u8, len: usize, culture: usize) {
     if name.is_null() {
         return;
     }
     unsafe {
         let family = raw_bytes(family, len);
-        let reordered = eu4_harmony_core_base::guarded("leader name", || {
-            let order = eu4_harmony_core_native::memory().and_then(|m| culture_order(m, culture));
-            leader_reordered_name(lang::player(), order, game_string::text(name), family)
-        });
+        let order = eu4_harmony_core_native::memory().and_then(|m| culture_order(m, culture));
+        let reordered = leader_reordered_name(lang::player(), order, game_string::text(name), family);
         match reordered {
             Some(text) => game_string::assign(name, &text),
             None => game_string::append(name as usize, family),
@@ -294,37 +290,31 @@ extern "C" fn leader_name(name: *mut u8, family: *const u8, len: usize, culture:
     }
 }
 
-resume!(LEADER_RESUME: LEADER_DONE = 0x3142fc);
-
-/// Replaces `call append` (0x932f0) at `0x3142f7` in `0x313f40` where the
-/// leader, advisor or envoy family name (`rdx`, `r8` bytes) is appended to
-/// `rcx`; the culture (`CCulture*`) is in `r14`.
-#[unsafe(naked)]
-extern "C" fn leader_name_stub() {
-    std::arch::naked_asm!(
-        call_rust!("mov r9, r14", call leader),
-        "jmp qword ptr [rip + {done}]",
-        leader = sym leader_name,
-        done = sym LEADER_DONE,
-    );
+mid_hook! {
+    /// Replaces `call append` (0x932f0) at `0x3142f7` in `0x313f40` where the
+    /// leader, advisor or envoy family name (`rdx`, `r8` bytes) is appended to
+    /// `rcx`; the culture (`CCulture*`) is in `r14`.
+    LEADER_NAME_HOOK(ctx) -> Done = 0x3142fc => {
+        leader_name(ctx.rcx as *mut u8, ctx.rdx as *const u8, ctx.r8, ctx.r14);
+        Exit::Done
+    }
 }
 
 /// Where a generated mercenary company leader's given name in `name` gets
 /// `suffix` (`" " + family`) appended (`0x868c0f` in `0x868a20`): reorders
 /// when `family` carries `¿` or `culture` writes family name first, else
 /// appends as the game does.
-#[called_by_game]
-extern "C" fn merc_leader_name(name: *mut u8, suffix: *const u8, len: usize, culture: usize) {
+fn merc_leader_name(name: *mut u8, suffix: *const u8, len: usize, culture: usize) {
     if name.is_null() {
         return;
     }
     unsafe {
         let suffix = raw_bytes(suffix, len);
-        let reordered = eu4_harmony_core_base::guarded("mercenary leader name", || {
+        let reordered = (|| {
             let family = suffix.strip_prefix(b" ")?;
             let order = eu4_harmony_core_native::memory().and_then(|m| culture_order(m, culture));
             leader_reordered_name(lang::player(), order, game_string::text(name), family)
-        });
+        })();
         match reordered {
             Some(text) => game_string::assign(name, &text),
             None => game_string::append(name as usize, suffix),
@@ -332,19 +322,14 @@ extern "C" fn merc_leader_name(name: *mut u8, suffix: *const u8, len: usize, cul
     }
 }
 
-resume!(MERC_LEADER_RESUME: MERC_LEADER_DONE = 0x868c14);
-
-/// Replaces `call append` (0x932f0) at `0x868c0f` in `0x868a20` where `" " +
-/// family` (`rdx`, `r8` bytes) is appended to `rcx`; the culture (`CCulture*`)
-/// is in `r14`.
-#[unsafe(naked)]
-extern "C" fn merc_leader_name_stub() {
-    std::arch::naked_asm!(
-        call_rust!("mov r9, r14", call leader),
-        "jmp qword ptr [rip + {done}]",
-        leader = sym merc_leader_name,
-        done = sym MERC_LEADER_DONE,
-    );
+mid_hook! {
+    /// Replaces `call append` (0x932f0) at `0x868c0f` in `0x868a20` where `" " +
+    /// family` (`rdx`, `r8` bytes) is appended to `rcx`; the culture (`CCulture*`)
+    /// is in `r14`.
+    MERC_LEADER_NAME_HOOK(ctx) -> Done = 0x868c14 => {
+        merc_leader_name(ctx.rcx as *mut u8, ctx.rdx as *const u8, ctx.r8, ctx.r14);
+        Exit::Done
+    }
 }
 
 type DynastyGetName = unsafe extern "C" fn(usize, *mut u8, usize) -> *mut u8;
@@ -381,8 +366,7 @@ extern "C" fn dynasty_get_name(dynasty: usize, out: *mut u8, arg: usize) -> *mut
 /// before truncating on a UTF-8 character boundary, trims trailing spaces so
 /// single-character dynasties stay upright and centered, and always NUL-pads
 /// the slot so `0xfd5b70`'s `strlen` never reads into uninitialized stack bytes.
-#[called_by_game]
-unsafe extern "C" fn copy_dynasty_map_name(dst: *mut u8, src: *const u8, count: usize) -> *mut u8 {
+unsafe fn copy_dynasty_map_name(dst: *mut u8, src: *const u8, count: usize) -> *mut u8 {
     if dst.is_null() || count == 0 {
         return dst;
     }
@@ -392,42 +376,31 @@ unsafe extern "C" fn copy_dynasty_map_name(dst: *mut u8, src: *const u8, count: 
     dst
 }
 
-resume!(DYNASTY_MAP_RESUME: DYNASTY_MAP_DONE = 0x10ab981);
-
-/// Replaces `call strncpy` (`0x1a4b410`) at `0x10ab97c` in `0x10a9be0`.
-#[unsafe(naked)]
-extern "C" fn dynasty_map_name_stub() {
-    std::arch::naked_asm!(
-        call_rust!(call copy -> rax),
-        "jmp qword ptr [rip + {done}]",
-        copy = sym copy_dynasty_map_name,
-        done = sym DYNASTY_MAP_DONE,
-    );
+mid_hook! {
+    /// Replaces `call strncpy` (`0x1a4b410`) at `0x10ab97c` in `0x10a9be0`.
+    DYNASTY_MAP_NAME_HOOK(ctx) -> Done = 0x10ab981 => {
+        ctx.rax = unsafe { copy_dynasty_map_name(ctx.rcx as *mut u8, ctx.rdx as *const u8, ctx.r8) } as usize;
+        Exit::Done
+    }
 }
 
-macro_rules! heir_stub {
-    ($stub:ident, $done:ident, $resume:ident, $rva:expr) => {
-        resume!($resume: $done = $rva);
-
-        /// Replaces `call append` (0x932f0) of the heir's given name in
-        /// `rcx` with " " + dynasty (`rdx`, `r8` bytes); the heir is in `rbx`.
-        #[unsafe(naked)]
-        extern "C" fn $stub() {
-            std::arch::naked_asm!(
-                call_rust!("mov r9, rbx", call heir),
-                "jmp qword ptr [rip + {done}]",
-                heir = sym heir_name,
-                done = sym $done,
-            );
+macro_rules! heir_hook {
+    ($hook:ident, $rva:expr) => {
+        mid_hook! {
+            /// Replaces `call append` (0x932f0) of the heir's given name in
+            /// `rcx` with " " + dynasty (`rdx`, `r8` bytes); the heir is in `rbx`.
+            $hook(ctx) -> Done = $rva => {
+                heir_name(ctx.rcx as *mut u8, ctx.rdx as *const u8, ctx.r8, ctx.rbx);
+                Exit::Done
+            }
         }
     };
 }
 
-heir_stub!(heir_succeeds_stub, SUCCEEDS_DONE, SUCCEEDS_RESUME, 0x31925c);
-heir_stub!(heir_regency_stub, REGENCY_DONE, REGENCY_RESUME, 0x319329);
+heir_hook!(HEIR_SUCCEEDS_HOOK, 0x31925c);
+heir_hook!(HEIR_REGENCY_HOOK, 0x319329);
 
 pub fn points() -> Vec<Point> {
-    let stub = |f: extern "C" fn()| f as *const () as usize;
     vec![
         Point::replace(0xa4b2c0usize, "48 89 5c 24 18 48 89 54 24 10 55 56 57 48 8b ec", "person's full name", full_name as FullName, &ORIGINAL_FULL_NAME),
         // How 0xa4b2c0 joins them: the given name, a space, the dynasty's name.
@@ -441,19 +414,19 @@ pub fn points() -> Vec<Point> {
         // The ruler's death lines: the heir (rbx) was the given name's owner.
         Point::keep(0x3191fausize, "48 8b cb", "heir for the death lines"),
         Point::keep(0x319252usize, "48 8d 4c 24 40", "heir name for succession"),
-        Point::jump(0x319257usize, "e8 94 a0 d7 ff", "heir name and dynasty for succession", stub(heir_succeeds_stub), &SUCCEEDS_RESUME),
+        Point::mid_hook(0x319257usize, "e8 94 a0 d7 ff", "heir name and dynasty for succession", &HEIR_SUCCEEDS_HOOK),
         Point::keep(0x31931fusize, "48 8d 4c 24 40", "heir name for regency"),
-        Point::jump(0x319324usize, "e8 c7 9f d7 ff", "heir name and dynasty for regency", stub(heir_regency_stub), &REGENCY_RESUME),
+        Point::mid_hook(0x319324usize, "e8 c7 9f d7 ff", "heir name and dynasty for regency", &HEIR_REGENCY_HOOK),
         // Generated leaders, advisors and envoys (0x313f40): given + " " gets family appended; culture is in r14.
         Point::keep(0x313f68usize, "4d 8b f0", "generated leader culture saved"),
         Point::keep(0x3142causize, "49 8b d6 e8 be f1 47 00", "generated leader culture lookup"),
         Point::keep(0x3142f2usize, "48 8d 4c 24 30", "generated leader given name"),
-        Point::jump(0x3142f7usize, "e8 f4 ef d7 ff", "generated leader family name append", stub(leader_name_stub), &LEADER_RESUME),
+        Point::mid_hook(0x3142f7usize, "e8 f4 ef d7 ff", "generated leader family name append", &LEADER_NAME_HOOK),
         // Generated mercenary company leaders (0x868a20): given gets " " + family appended; culture is in r14.
         Point::keep(0x868a49usize, "4c 8b f1", "mercenary leader culture saved"),
         Point::keep(0x868b61usize, "49 8b d6 48 8d 8b 28 25 00 00 e8 20 a9 f2 ff", "mercenary leader culture lookup"),
         Point::keep(0x868c0busize, "48 8d 4d e0", "mercenary leader given name"),
-        Point::jump(0x868c0fusize, "e8 dc a6 82 ff", "mercenary leader family name append", stub(merc_leader_name_stub), &MERC_LEADER_RESUME),
+        Point::mid_hook(0x868c0fusize, "e8 dc a6 82 ff", "mercenary leader family name append", &MERC_LEADER_NAME_HOOK),
         // `[...Dynasty.GetName]` scope property.
         Point::replace(
             0x5b9be0usize,
@@ -465,7 +438,7 @@ pub fn points() -> Vec<Point> {
         // Dynasty map mode labels (0x10a9be0): dynasty name copied into the 45-byte map label slot.
         Point::keep(0x10ab959usize, "49 8d 57 08", "dynasty map label source").uses(&[DYNASTY_NAME]),
         Point::keep(0x10ab976usize, "41 b8 2d 00 00 00", "dynasty map label capacity"),
-        Point::jump(0x10ab97cusize, "e8 8f fa 99 00", "dynasty map label copy", stub(dynasty_map_name_stub), &DYNASTY_MAP_RESUME),
+        Point::mid_hook(0x10ab97cusize, "e8 8f fa 99 00", "dynasty map label copy", &DYNASTY_MAP_NAME_HOOK),
     ]
 }
 

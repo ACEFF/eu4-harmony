@@ -27,7 +27,7 @@ steps:
    eu4-harmony game time advance <days>; answer what stops it with
    question.list and question.answer.
 5. Read what the mod did: its log, eu4-harmony/logs/extension-<id>.log in that
-   Documents folder, and the startup report beside it, report.txt, which
+   user folder, and the startup report beside it, report.txt, which
    says whether the extension loaded and how long its handlers ran. For
    the screen, eu4-harmony game screenshot --out shot.png. Done when each
    handler you changed has run and the log shows no error.

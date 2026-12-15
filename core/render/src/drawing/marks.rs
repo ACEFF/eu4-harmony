@@ -10,7 +10,6 @@
 //! readers and writers continue to use its arrays, including during Present.
 //! See docs/game/interface/map-drawing-reads.md, "The frame's temporary highlights".
 use super::{is_prepared_draw, on_main};
-use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::points::Point;
 use std::cell::RefCell;
@@ -26,7 +25,7 @@ const TEMPORARY: u8 = 4;
 // The classifier reads no field beyond its two display flags at +0x30c/d.
 const READER_SIZE: usize = 0x310;
 const READER_BEGINS: usize = 0x12ddac7;
-resume!(READER_RESUME: READER_GOES_ON = 0x12ddad7);
+const READER_GOES_ON: usize = 0x12ddad7;
 
 pub(super) fn points() -> Vec<Point> {
     vec![
@@ -42,13 +41,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0xe1b030, "48 8b 41 08 45 33 d2 4c 63 41 14", "temporary province highlight bit cleared")
             .uses(&[PROVINCES - MARKS, PROVINCE_COUNT - MARKS]),
         // The reader starts after the visibility writes and before the border loop.
-        Point::jump(
-            READER_BEGINS,
-            "41 0f b6 83 0d 03 00 00 41 0f b6 93 0c 03 00 00",
-            "prepared temporary map highlights read by borders",
-            reader_stub as *const () as usize,
-            &READER_RESUME,
-        ),
+        Point::mid_hook(READER_BEGINS, "41 0f b6 83 0d 03 00 00 41 0f b6 93 0c 03 00 00", "prepared temporary map highlights read by borders", &READER_HOOK),
         Point::keep(0x12ddb0c, "49 8b 83 c0 00 00 00 0f b7 39 0f b7 71 02 44 0f b6 34 07 44 0f b6 24 06", "border classifier province flags")
             .uses(&[PROVINCES]),
         Point::keep(0x12ddba8, "41 8b 9b 00 03 00 00", "border classifier country highlight limit").uses(&[COUNTRY_LIMIT]),
@@ -177,8 +170,7 @@ fn prepared_reader(m: &Memory, idler: usize, reader: &mut Reader, kept: &Kept) -
     Ok(true)
 }
 
-#[called_by_game]
-extern "C" fn border_reader(idler: usize) -> usize {
+fn border_reader(idler: usize) -> usize {
     if !is_prepared_draw() {
         return idler;
     }
@@ -198,16 +190,14 @@ extern "C" fn border_reader(idler: usize) -> usize {
     })
 }
 
-#[unsafe(naked)]
-extern "C" fn reader_stub() {
-    std::arch::naked_asm!(
-        call_rust!("mov rcx, r11", call border_reader -> r11),
-        "movzx eax, byte ptr [r11 + 0x30d]",
-        "movzx edx, byte ptr [r11 + 0x30c]",
-        "jmp qword ptr [rip + {goes_on}]",
-        border_reader = sym border_reader,
-        goes_on = sym READER_GOES_ON,
-    );
+mid_hook! {
+    READER_HOOK(ctx) -> Done = READER_GOES_ON => {
+        let r11 = border_reader(ctx.r11);
+        ctx.r11 = r11;
+        ctx.set_eax(u32::from(unsafe { *((r11 + 0x30d) as *const u8) }));
+        ctx.set_edx(u32::from(unsafe { *((r11 + 0x30c) as *const u8) }));
+        Exit::Done
+    }
 }
 
 #[cfg(test)]

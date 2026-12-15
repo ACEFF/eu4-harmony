@@ -1,6 +1,5 @@
 //! A parameterized scripted trigger's or effect's use given its arguments in
-//! one pass (docs/game/scripts/parameterized-script.md, docs/plans/README.md#performance,
-//! S12).
+//! one pass (docs/game/scripts/parameterized-script.md).
 //!
 //! `0xdb0860` makes the text of one use of a definition with parameters:
 //! the definition's text, its blocks resolved (`0xdb1410`), then each
@@ -22,9 +21,9 @@
 //! is. It is the speed-up `script-parameters` (`crate::speed`): checked, the
 //! game's function makes the text too and the two are compared; left to
 //! the game, nothing is installed.
-use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::game_string;
-use eu4_harmony_core_native::points::{Function, Point};
+use eu4_harmony_core_native::mid_hook::Replace;
+use eu4_harmony_core_native::points::Point;
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
 use std::cell::RefCell;
 
@@ -43,7 +42,6 @@ const ARGUMENT: usize = 0x40;
 const VALUE: usize = 0x20;
 
 type Substitute = unsafe extern "C" fn(usize, usize, usize, usize);
-static ORIGINAL: Function<Substitute> = Function::new();
 
 /// A parameter: its name and the two places.
 #[derive(Clone, Copy, Debug)]
@@ -109,59 +107,52 @@ unsafe fn items(list: usize, size: usize) -> Option<impl Iterator<Item = usize>>
     Some((0..count as usize).map(move |i| items + i * size))
 }
 
-/// Gives the use's text its values in one pass: 0 when done, or the game's
-/// function to run instead.
-#[called_by_game]
-extern "C" fn substituted(definition: usize, text: usize, arguments: usize, parameters: usize) -> usize {
-    let original = ORIGINAL.address();
+/// Gives the use's text its values in one pass: [`Replace::Return`] when done,
+/// or [`Replace::Original`] to tail-jump into the game's function unchanged.
+fn substituted(definition: usize, text: usize, arguments: usize, parameters: usize) -> Replace {
     if text == 0 || arguments == 0 || parameters == 0 {
-        return original;
+        return Replace::Original;
     }
     let checked = speed::checked(&SPEED_UP);
     MADE.try_with(|made| {
         let Ok(mut made) = made.try_borrow_mut() else {
-            return original;
+            return Replace::Original;
         };
         let made = &mut *made;
         unsafe {
-            let Some(arg_iter) = items(arguments, ARGUMENT) else { return original };
-            let Some(param_iter) = items(parameters, PARAMETER) else { return original };
+            let Some(arg_iter) = items(arguments, ARGUMENT) else { return Replace::Original };
+            let Some(param_iter) = items(parameters, PARAMETER) else { return Replace::Original };
             let given: Vec<(&[u8], &[u8])> = arg_iter.map(|a| (game_string::text(a as *const u8), game_string::text((a + VALUE) as *const u8))).collect();
             let found: Vec<Parameter> = param_iter
                 .map(|p| Parameter { name: game_string::text(p as *const u8), start: *((p + START) as *const i32), end: *((p + END) as *const i32) })
                 .collect();
             if !substitute(game_string::text(text as *const u8), &found, &given, made) {
-                return original;
+                return Replace::Original;
             }
             if checked {
                 // The game's own text is the one kept.
-                ORIGINAL.get()(definition, text, arguments, parameters);
+                let original: Substitute = SUBSTITUTE_HOOK.original();
+                original(definition, text, arguments, parameters);
                 let game = game_string::text(text as *const u8);
                 speed::compared(&SPEED_UP, game == made.as_slice(), || {
                     format!("{} parameters: the pass made {:?}, the game {:?}", found.len(), String::from_utf8_lossy(made), String::from_utf8_lossy(game))
                 });
-                return 0;
+                return Replace::Return;
             }
             game_string::truncate(text as *mut u8, 0);
             game_string::append(text, made);
         }
-        0
+        Replace::Return
     })
-    .unwrap_or(original)
+    .unwrap_or(Replace::Original)
 }
 
-/// Replaces `0xdb1800`: its arguments go to [`substituted`] as they came,
-/// and the game's function runs when that answers it.
-#[unsafe(naked)]
-unsafe extern "C" fn substitute_stub(_: usize, _: usize, _: usize, _: usize) {
-    std::arch::naked_asm!(
-        call_rust!(called, call substituted -> r11, "test r11, r11"),
-        "jz 2f",
-        "jmp r11",
-        "2:",
-        "ret",
-        substituted = sym substituted,
-    );
+replace_hook! {
+    /// Replaces `0xdb1800`: its arguments go to [`substituted`] as they came,
+    /// and the game's function runs unchanged when that returns [`Replace::Original`].
+    SUBSTITUTE_HOOK(ctx) => {
+        substituted(ctx.rcx, ctx.rdx, ctx.r8, ctx.r9)
+    }
 }
 
 /// Checked, the game's function makes each use's text too, which is kept,
@@ -171,12 +162,11 @@ pub const SPEED_UP: SpeedUp = SpeedUp::new("script-parameters", "loading", point
 fn points() -> Vec<Point> {
     use game_string::{CAPACITY, SIZE};
     vec![
-        Point::replace(
+        Point::replace_hook(
             SUBSTITUTE,
             "4c 89 4c 24 20 4c 89 44 24 18 48 89 54 24 10 48 89 4c 24 08 55 53 56 57 41 54 41 55 41 56 41 57",
             "script parameters' substitution",
-            substitute_stub as Substitute,
-            &ORIGINAL,
+            &SUBSTITUTE_HOOK,
         ),
         // From the last parameter to the first, 0x28 bytes each.
         Point::keep(0xdb1844usize, "41 8b 41 14 83 e8 01 0f 88 b0 03 00 00 4c 63 e0", "script parameters counted").uses(&[COUNT]),

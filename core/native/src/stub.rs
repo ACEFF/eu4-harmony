@@ -1,6 +1,18 @@
 //! Calling Rust from a naked stub: a jump point lands in the
 //! middle of a game function, where any register may be live and the stack
-//! may sit anywhere. Every stub calls Rust through [`call_rust!`], which:
+//! may sit anywhere.
+//!
+//! For new mid-function hooks (`Point::jump`), prefer [`crate::mid_hook!`] and
+//! [`crate::points::Point::mid_hook`], which expose typed [`crate::mid_hook::MidContext`]
+//! accessors (`frame_addr`, `stack_addr`, 32-bit zero-extending setters, and
+//! restricted arithmetic flags) without hand-written assembly or `stub_cache`
+//! lookups. For passthrough `Point::replace` wrappers that either return early
+//! or tail-jump to the original function with all registers and stack arguments
+//! intact, prefer [`crate::replace_hook!`] and [`crate::points::Point::replace_hook`].
+//! Reserve `call_rust!` for existing legacy jump stubs and specialized
+//! multi-entry assembly tables (`call_rust!(called, ...)`).
+//!
+//! Every legacy stub calls Rust through [`call_rust!`], which:
 //!
 //! - keeps `rbp` and makes it a frame pointer: the game's `rbp` is at
 //!   `[rbp]` and the entry `rsp` is `rbp + 8`;

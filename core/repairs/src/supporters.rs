@@ -55,14 +55,8 @@ pub(super) fn points() -> Vec<Point> {
             refresh as Refresh,
             &ORIGINAL_REFRESH,
         ),
-        Point::jump(
-            WALK,
-            "48 8b 9e a0 19 00 00 48 85 db 0f 84 a0 01 00 00",
-            "subject relation's end walks the supporters",
-            walk_stub as *const () as usize,
-            &WALK_RESUME,
-        )
-        .uses(&[country::SUPPORT_INDEPENDENCE]),
+        Point::mid_hook(WALK, "48 8b 9e a0 19 00 00 48 85 db 0f 84 a0 01 00 00", "subject relation's end walks the supporters", &WALK_HOOK)
+            .uses(&[country::SUPPORT_INDEPENDENCE]),
         Point::keep(WALK_FIRST, "0f 1f 00 48 8b 03", "subject relation's end at the first supporter"),
         // `mov rax, [r14 + 0x18]` the subject, `lea rdx, [relation.cpp:1248]`,
         // `call 0x93fe30`: the refresh that frees the list.
@@ -72,7 +66,7 @@ pub(super) fn points() -> Vec<Point> {
             "subject refreshed in the walk",
         ),
         Point::keep(WALK_NEXT, "48 8b 43 10 48 8b d8 48 85 c0 74 3b", "subject relation's end takes the next supporter"),
-        Point::jump(WALKED, "44 0f b6 bd f8 00 00 00", "subject relation's end past the supporters", walked_stub as *const () as usize, &WALKED_RESUME),
+        Point::mid_hook(WALKED, "44 0f b6 bd f8 00 00 00", "subject relation's end past the supporters", &WALKED_HOOK),
     ]
 }
 
@@ -133,8 +127,7 @@ unsafe extern "C" fn refresh(country: usize, label: usize) {
 /// test switch `game-ends-dependencies` its refreshes are the game's, and
 /// with the heap census's quarantine on, what the walk frees is kept and
 /// filled, so that a walk reading the freed list fails there at once.
-#[called_by_game]
-extern "C" fn walk_begins(subject: usize) {
+fn walk_begins(subject: usize) {
     LettingGo::begin("subject relation's end");
     let listed = listed(subject);
     if game_ends_dependencies() {
@@ -145,8 +138,7 @@ extern "C" fn walk_begins(subject: usize) {
 }
 
 /// The walk is over: the subject's refresh that waited is done.
-#[called_by_game]
-extern "C" fn walk_ended() {
+fn walk_ended() {
     LettingGo::end();
     if game_ends_dependencies() {
         return;
@@ -191,39 +183,29 @@ fn game_ends_dependencies() -> bool {
     super::config().game_ends_dependencies
 }
 
-resume!(WALK_RESUME: WALK_EMPTY_AT = PAST_WALK, WALK_FIRST_AT = WALK_FIRST);
-resume!(WALKED_RESUME: WALKED_AT = PAST_WALK);
-
-/// Replaces the start of the walk: the list's first node, and the walk
-/// marked when there is one.
-#[unsafe(naked)]
-extern "C" fn walk_stub() {
-    std::arch::naked_asm!(
-        "mov rbx, [rsi + {list}]",
-        "test rbx, rbx",
-        "jnz 2f",
-        "jmp qword ptr [rip + {empty}]",
-        "2:",
-        call_rust!("mov rcx, rsi", call walk_begins),
-        "jmp qword ptr [rip + {first}]",
-        list = const country::SUPPORT_INDEPENDENCE,
-        walk_begins = sym walk_begins,
-        empty = sym WALK_EMPTY_AT,
-        first = sym WALK_FIRST_AT,
-    );
+mid_hook! {
+    /// Replaces the start of the walk: the list's first node, and the walk
+    /// marked when there is one.
+    WALK_HOOK(ctx) -> Empty = PAST_WALK, First = WALK_FIRST => {
+        let head = unsafe { *((ctx.rsi + country::SUPPORT_INDEPENDENCE) as *const usize) };
+        ctx.rbx = head;
+        if head == 0 {
+            return Exit::Empty;
+        }
+        walk_begins(ctx.rsi);
+        Exit::First
+    }
 }
 
-/// Replaces the first instruction past the walk, `movzx r15d, byte ptr
-/// [rbp + 0xf8]`: the walk ended first.
-#[unsafe(naked)]
-extern "C" fn walked_stub() {
-    std::arch::naked_asm!(
-        call_rust!(call walk_ended),
-        "movzx r15d, byte ptr [rbp + 0xf8]",
-        "jmp qword ptr [rip + {next}]",
-        walk_ended = sym walk_ended,
-        next = sym WALKED_AT,
-    );
+mid_hook! {
+    /// Replaces the first instruction past the walk, `movzx r15d, byte ptr
+    /// [rbp + 0xf8]`: the walk ended first.
+    WALKED_HOOK(ctx) -> Done = PAST_WALK => {
+        walk_ended();
+        let flag = unsafe { *(ctx.frame_addr(0xf8) as *const u8) };
+        ctx.set_r15d(u32::from(flag));
+        Exit::Done
+    }
 }
 
 #[cfg(test)]

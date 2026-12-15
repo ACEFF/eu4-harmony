@@ -1,4 +1,4 @@
-﻿//! Game-world read and command primitives shared by `capabilities` and `dev`:
+//! Game-world read and command primitives shared by `capabilities` and `dev`:
 //! world/country context, caller/view/result types, command posting, player
 //! state, script conditions, content registries, modifiers, envoys, and power
 //! spendings. Depends only on `base` and `native`.

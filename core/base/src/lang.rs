@@ -10,7 +10,7 @@
 //! one of [`Language::ALL`], else English (ADR player-language-in-the-settings).
 //! The game's own language, from its settings, plays no part: players of a
 //! language the game lacks run it in English, with a language mod.
-use eu4_harmony_loc::Language;
+pub use eu4_harmony_loc::Language;
 use std::path::Path;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::OnceLock;

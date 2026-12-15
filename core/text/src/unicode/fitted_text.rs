@@ -23,7 +23,6 @@
 //! broken there skips nothing (0x159fba1).
 use super::glyphs::Glyph;
 use super::{breaks, text_loops};
-use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::objects::text::font::{OWN_GLYPHS, SCALE_FROM_GLYPHS};
 use eu4_harmony_core_native::points::Point;
@@ -41,13 +40,6 @@ const WRAP_BREAK_TEST: usize = 0x159f85b;
 const WRAP_BREAK_TESTED: usize = 0x159f871;
 const WRAP_LINE_START: usize = 0x159fba1;
 const WRAP_LINE_STARTED: usize = 0x159fbac;
-
-resume!(FIT_GLYPH_RESUME: FIT_FOUND_AT = FIT_FOUND);
-resume!(FIT_STEP_RESUME: FIT_NEXT_AT = FIT_NEXT);
-resume!(WRAP_GLYPH_RESUME: WRAP_FOUND_AT = WRAP_FOUND);
-resume!(WRAP_STEP_RESUME: WRAP_NEXT_AT = WRAP_NEXT);
-resume!(WRAP_BREAK_RESUME: WRAP_BREAK_TESTED_AT = WRAP_BREAK_TESTED);
-resume!(WRAP_LINE_RESUME: WRAP_LINE_STARTED_AT = WRAP_LINE_STARTED);
 
 /// What a loop's lookup saw, for its step: between the two the loop's index
 /// stays on the character's first byte, where the game's own code cuts and
@@ -78,8 +70,7 @@ thread_local! {
 
 /// The glyph for the character at `text[index]`, from the font whose own
 /// table is at `table`.
-#[called_by_game]
-extern "C" fn glyph(table: usize, text: *const u8, index: usize) -> *const Glyph {
+fn glyph(table: usize, text: *const u8, index: usize) -> *const Glyph {
     let (glyph, len) = unsafe { text_loops::glyph_at(table - OWN_GLYPHS, text.add(index)) };
     LOOKED_UP.set(LookedUp { text: text as usize, index, rest: len - 1 });
     glyph
@@ -87,130 +78,80 @@ extern "C" fn glyph(table: usize, text: *const u8, index: usize) -> *const Glyph
 
 /// How many bytes the step at `index` of `string` (a `std::string*`) skips
 /// besides its own.
-#[called_by_game]
-extern "C" fn rest(string: *const u8, index: u32) -> u32 {
+fn rest(string: *const u8, index: u32) -> u32 {
     let text = unsafe { game_string::text(string) }.as_ptr() as usize;
     LOOKED_UP.replace(LookedUp::default()).rest_at(text, index as usize) as u32
 }
 
-/// Replaces `movzx eax, byte [rdx+rax]; mov r15, [r14+rax*8]`.
-#[unsafe(naked)]
-extern "C" fn fit_glyph_stub() {
-    std::arch::naked_asm!(
-        call_rust!(
-            "mov r8, rdx",
-            "mov rdx, rax",
-            "mov rcx, r14",
-            call glyph -> r15,
-        ),
-        "jmp qword ptr [rip + {found}]",
-        glyph = sym glyph,
-        found = sym FIT_FOUND_AT,
-    );
+mid_hook! {
+    /// Replaces `movzx eax, byte [rdx+rax]; mov r15, [r14+rax*8]`.
+    FIT_GLYPH_HOOK(ctx) -> Found = FIT_FOUND => {
+        ctx.r15 = glyph(ctx.r14, ctx.rax as *const u8, ctx.rdx) as usize;
+        Exit::Found
+    }
 }
 
-/// Replaces `inc edi; mov edx, edi; mov r10d, [rbx+0x10]`.
-#[unsafe(naked)]
-extern "C" fn fit_step_stub() {
-    std::arch::naked_asm!(
-        call_rust!(
-            "mov rcx, rbx",
-            "mov edx, edi",
-            call rest,
-            "add edi, dword ptr [rsp + 0x48]",
-        ),
-        "inc edi",
-        "mov edx, edi",
-        "mov r10d, dword ptr [rbx + 0x10]",
-        "jmp qword ptr [rip + {next}]",
-        rest = sym rest,
-        next = sym FIT_NEXT_AT,
-    );
+mid_hook! {
+    /// Replaces `inc edi; mov edx, edi; mov r10d, [rbx+0x10]`.
+    FIT_STEP_HOOK(ctx) -> Next = FIT_NEXT => {
+        let next = ctx.edi().wrapping_add(rest(ctx.rbx as *const u8, ctx.edi())).wrapping_add(1);
+        ctx.set_edi(next);
+        ctx.set_edx(next);
+        ctx.set_r10d(unsafe { *((ctx.rbx + 0x10) as *const u32) });
+        Exit::Next
+    }
 }
 
-/// Replaces `movzx eax, byte [rax+rdx]; mov r12, [r8+rax*8]`.
-#[unsafe(naked)]
-extern "C" fn wrap_glyph_stub() {
-    std::arch::naked_asm!(
-        call_rust!(
-            "mov rcx, r8",
-            "mov r8, rdx",
-            "mov rdx, rax",
-            call glyph -> r12,
-        ),
-        "jmp qword ptr [rip + {found}]",
-        glyph = sym glyph,
-        found = sym WRAP_FOUND_AT,
-    );
+mid_hook! {
+    /// Replaces `movzx eax, byte [rax+rdx]; mov r12, [r8+rax*8]`.
+    WRAP_GLYPH_HOOK(ctx) -> Found = WRAP_FOUND => {
+        ctx.r12 = glyph(ctx.r8, ctx.rax as *const u8, ctx.rdx) as usize;
+        Exit::Found
+    }
 }
 
-/// Replaces `inc ebx; mov esi, ebx; mov ecx, [rdi+0x10]`.
-#[unsafe(naked)]
-extern "C" fn wrap_step_stub() {
-    std::arch::naked_asm!(
-        call_rust!(
-            "mov rcx, rdi",
-            "mov edx, ebx",
-            call rest,
-            "add ebx, dword ptr [rsp + 0x48]",
-        ),
-        "inc ebx",
-        "mov esi, ebx",
-        "mov ecx, dword ptr [rdi + 0x10]",
-        "jmp qword ptr [rip + {next}]",
-        rest = sym rest,
-        next = sym WRAP_NEXT_AT,
-    );
+mid_hook! {
+    /// Replaces `inc ebx; mov esi, ebx; mov ecx, [rdi+0x10]`.
+    WRAP_STEP_HOOK(ctx) -> Next = WRAP_NEXT => {
+        let next = ctx.ebx().wrapping_add(rest(ctx.rdi as *const u8, ctx.ebx())).wrapping_add(1);
+        ctx.set_ebx(next);
+        ctx.set_esi(next);
+        ctx.set_ecx(unsafe { *((ctx.rdi + 0x10) as *const u32) });
+        Exit::Next
+    }
 }
 
-/// Replaces `cmp byte [rax+rdx], ' '; jne; xorps xmm8, xmm8; mov eax, esi;
-/// cmovne eax, r14d; mov r14d, eax; mov r15d, eax`: the text is at `rax`
-/// (`std::string*` in `rdi`), the character at `esi`. Keeps `rcx` and `rdx`.
-#[unsafe(naked)]
-extern "C" fn wrap_break_stub() {
-    std::arch::naked_asm!(
-        "cmp byte ptr [rax + rdx], 0x20",
-        "je 3f",
-        call_rust!(
-            "mov rcx, rdi",
-            "mov edx, esi",
-            call after => bool,
-        ),
-        "je 4f",
-        "3:",
-        "xorps xmm8, xmm8",
-        "mov r14d, esi",
-        "4:",
-        "mov r15d, r14d",
-        "jmp qword ptr [rip + {tested}]",
-        after = sym breaks::after_in,
-        tested = sym WRAP_BREAK_TESTED_AT,
-    );
+mid_hook! {
+    /// Replaces `cmp byte [rax+rdx], ' '; jne; xorps xmm8, xmm8; mov eax, esi;
+    /// cmovne eax, r14d; mov r14d, eax; mov r15d, eax`: the text is at `rax`
+    /// (`std::string*` in `rdi`), the character at `esi`. Keeps `rcx` and `rdx`.
+    WRAP_BREAK_HOOK(ctx) -> Tested = WRAP_BREAK_TESTED => {
+        let is_space = unsafe { *((ctx.rax + ctx.rdx) as *const u8) } == b' ';
+        if is_space || unsafe { breaks::after_in(ctx.rdi as *const u8, ctx.esi()) } {
+            ctx.xmm[8] = [0; 16];
+            ctx.set_r14d(ctx.esi());
+        }
+        ctx.set_r15d(ctx.r14d());
+        Exit::Tested
+    }
 }
 
 /// Where the next line starts when the text of the `std::string` at `string`
 /// breaks at `at`: past a space there, or at the character there.
-#[called_by_game]
-extern "C" fn next_line_start(string: *const u8, at: u32) -> u32 {
+fn next_line_start(string: *const u8, at: u32) -> u32 {
     at + (unsafe { game_string::text(string) }.get(at as usize) == Some(&b' ')) as u32
 }
 
-/// Replaces `lea r12d, [r15+1]; mov [rbp+0x128], r12d`, where a line broken
-/// at offset `r15d` starts the next line past the space there; a line broken
-/// before a character keeps it.
-#[unsafe(naked)]
-extern "C" fn wrap_line_stub() {
-    std::arch::naked_asm!(
-        call_rust!(
-            "mov rcx, rdi",
-            "mov edx, r15d",
-            call start -> r12d,
-        ),
-        "mov dword ptr [rbp + 0x128], r12d",
-        "jmp qword ptr [rip + {started}]",
-        start = sym next_line_start,
-        started = sym WRAP_LINE_STARTED_AT,
-    );
+mid_hook! {
+    /// Replaces `lea r12d, [r15+1]; mov [rbp+0x128], r12d`, where a line broken
+    /// at offset `r15d` starts the next line past the space there; a line broken
+    /// before a character keeps it.
+    WRAP_LINE_HOOK(ctx) -> Started = WRAP_LINE_STARTED => {
+        let start = next_line_start(ctx.rdi as *const u8, ctx.r15d());
+        ctx.set_r12d(start);
+        unsafe { *(ctx.frame_addr(0x128) as *mut u32) = start };
+        Exit::Started
+    }
 }
 
 pub fn points() -> Vec<Point> {
@@ -218,35 +159,23 @@ pub fn points() -> Vec<Point> {
         // 0x159ec30: the text's data pointer is in rax and the offset in rdx
         // at the lookup; the font's table in r14.
         Point::keep(0x159ef48usize, "f3 41 0f 10 b6 48 08 00 00", "fitted text glyph scale").uses(&[SCALE_FROM_GLYPHS]),
-        Point::jump(FIT_GLYPH, "0f b6 04 02 4d 8b 3c c6", "fitted text glyph", fit_glyph_stub as *const () as usize, &FIT_GLYPH_RESUME),
+        Point::mid_hook(FIT_GLYPH, "0f b6 04 02 4d 8b 3c c6", "fitted text glyph", &FIT_GLYPH_HOOK),
         Point::keep(FIT_FOUND, "4d 85 ff", "fitted text glyph found"),
-        Point::jump(FIT_STEP, "ff c7 8b d7 44 8b 53 10", "fitted text next byte", fit_step_stub as *const () as usize, &FIT_STEP_RESUME),
+        Point::mid_hook(FIT_STEP, "ff c7 8b d7 44 8b 53 10", "fitted text next byte", &FIT_STEP_HOOK),
         Point::keep(FIT_NEXT, "41 3b fa", "fitted text end test"),
         // 0x159f510: the same with the table in r8.
         Point::keep(0x159f87dusize, "4c 8b 45 b8 f3 41 0f 10 b0 48 08 00 00", "wrapped text glyph scale").uses(&[SCALE_FROM_GLYPHS]),
-        Point::jump(WRAP_GLYPH, "0f b6 04 10 4d 8b 24 c0", "wrapped text glyph", wrap_glyph_stub as *const () as usize, &WRAP_GLYPH_RESUME),
+        Point::mid_hook(WRAP_GLYPH, "0f b6 04 10 4d 8b 24 c0", "wrapped text glyph", &WRAP_GLYPH_HOOK),
         Point::keep(WRAP_FOUND, "4d 85 e4", "wrapped text glyph found"),
-        Point::jump(WRAP_STEP, "ff c3 8b f3 8b 4f 10", "wrapped text next byte", wrap_step_stub as *const () as usize, &WRAP_STEP_RESUME),
+        Point::mid_hook(WRAP_STEP, "ff c3 8b f3 8b 4f 10", "wrapped text next byte", &WRAP_STEP_HOOK),
         Point::keep(WRAP_NEXT, "44 0f b6 8d 48 01 00 00", "wrapped text flags"),
         // Where it remembers the last place a line may break, and where a
         // line broken there starts the next.
         Point::keep(0x159f849usize, "48 8b c7 48 8b 4f 18 48 83 f9 10 72 03 48 8b 07 8b d6", "wrapped text break test source"),
-        Point::jump(
-            WRAP_BREAK_TEST,
-            "80 3c 10 20 75 04 45 0f 57 c0 8b c6 41 0f 45 c6 44 8b f0 44 8b f8",
-            "wrapped text break test",
-            wrap_break_stub as *const () as usize,
-            &WRAP_BREAK_RESUME,
-        ),
+        Point::mid_hook(WRAP_BREAK_TEST, "80 3c 10 20 75 04 45 0f 57 c0 8b c6 41 0f 45 c6 44 8b f0 44 8b f8", "wrapped text break test", &WRAP_BREAK_HOOK),
         Point::keep(WRAP_BREAK_TESTED, "48 8b c7", "wrapped text break tested"),
         Point::keep(0x159fae4usize, "45 8b cf e8 04 50 16 00", "wrapped text line up to the break"),
-        Point::jump(
-            WRAP_LINE_START,
-            "45 8d 67 01 44 89 a5 28 01 00 00",
-            "wrapped text next line start",
-            wrap_line_stub as *const () as usize,
-            &WRAP_LINE_RESUME,
-        ),
+        Point::mid_hook(WRAP_LINE_START, "45 8d 67 01 44 89 a5 28 01 00 00", "wrapped text next line start", &WRAP_LINE_HOOK),
         Point::keep(WRAP_LINE_STARTED, "45 8b f7", "wrapped text line started"),
     ]
 }

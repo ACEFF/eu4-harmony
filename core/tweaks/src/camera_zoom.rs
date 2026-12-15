@@ -105,10 +105,12 @@ const CAMERA_TILT_SCALE: f32 = 0.3;
 const MAP_PLANE_Y: f32 = 19.0;
 /// Maximum cursor drift (in pixels per axis) that still reuses the current
 /// zoom world anchor across rapid consecutive wheel ticks.
-const ANCHOR_CURSOR_TOLERANCE: i32 = 2;
+const ANCHOR_CURSOR_TOLERANCE: i32 = 4;
 /// Maximum goal displacement (in map units per axis) before treating the
 /// camera as moved by something other than our zoom (panning or `look_at`).
-const GOAL_MATCH_TOLERANCE: f32 = 0.5;
+/// Kept well below single-frame low-altitude pan steps at 144+ Hz (~0.4 units)
+/// so simultaneous pan+zoom never straddles the threshold and flips glide rates.
+const GOAL_MATCH_TOLERANCE: f32 = 0.05;
 
 static ZOOM_SMOOTHING: AtomicU32 = AtomicU32::new(DEFAULT_ZOOM_SMOOTHING);
 static ZOOM_STEP: AtomicU32 = AtomicU32::new(DEFAULT_ZOOM_STEP);
@@ -709,8 +711,8 @@ mod tests {
         let goal = [500.0, 800.0, 600.0];
         let anchor = Anchor { cursor: [960, 540], world_pt: [500.0, 19.0, 630.0] };
         s.record_zoom(cam, goal, Some(anchor));
-        // Steady cursor reuses anchor; moving cursor > 2 px invalidates it.
-        assert_eq!(s.cached_anchor(cam, goal, [962, 539]), Some(anchor.world_pt));
+        // Steady cursor (up to 4 px hand jitter) reuses anchor; moving > 4 px invalidates it.
+        assert_eq!(s.cached_anchor(cam, goal, [964, 537]), Some(anchor.world_pt));
         assert_eq!(s.cached_anchor(cam, goal, [965, 540]), None);
         // Active glide with matching goal stays boosted.
         assert!(s.check_glide(cam, goal));
@@ -730,7 +732,10 @@ mod tests {
         // Settling on a real frame clears zoom_active and anchor.
         s.after_glide(cam, 0.016, false, edge_clamped);
         assert!(!s.zoom_active && s.anchor.is_none());
-        // External camera jump clears zoom_active immediately.
+        // External camera jump or small high-refresh-rate pan step clears zoom_active immediately.
+        s.record_zoom(cam, goal, Some(anchor));
+        assert!(!s.check_glide(cam, [500.3, 800.0, 600.0]));
+        assert!(!s.zoom_active);
         s.record_zoom(cam, goal, Some(anchor));
         assert!(!s.check_glide(cam, [900.0, 800.0, 600.0]));
         assert!(!s.zoom_active);

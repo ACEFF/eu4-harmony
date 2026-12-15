@@ -5,8 +5,8 @@
 use super::LettingGo;
 use eu4_harmony_core_native::{
     hooks::Call,
-    objects::gui::transparency_mask,
-    points::{GameFunction, Point},
+    objects::{application::functions::VECTOR_U32_DTOR, gui::transparency_mask},
+    points::Point,
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -16,7 +16,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// frees its buffer and leaves it empty.
 const BIT_VECTOR_RESIZE: usize = 0x6e05c0;
 const MASK_RESIZED: usize = 0x16c302d;
-const WORDS_DESTRUCTOR: GameFunction<1> = GameFunction::at(0x943e0);
 
 /// The bytes of transparency masks let go since the last world reset.
 static MASK_BYTES: AtomicUsize = AtomicUsize::new(0);
@@ -48,8 +47,8 @@ fn mask_resizing(call: &mut Call) {
             return Ok(0);
         }
         let _letting_go = LettingGo::new("transparency mask");
-        WORDS_DESTRUCTOR.call(&m, [mask + transparency_mask::WORDS])?;
-        m.write(mask + transparency_mask::BITS, &0usize.to_le_bytes())?;
+        VECTOR_U32_DTOR.call(&m, [mask + transparency_mask::WORDS])?;
+        m.write_in_process(mask + transparency_mask::BITS, &0usize.to_le_bytes())?;
         eu4_harmony_core_base::Result::Ok(capacity - begin)
     })();
     match let_go {
@@ -68,7 +67,5 @@ pub(super) fn points() -> Vec<Point> {
             .uses(&[transparency_mask::BITS]),
         Point::keep(0x16c3025usize, "49 8b cf e8 93 d5 01 ff 4d 8b 6e 18", "transparency mask resized for a texture"),
         Point::keep(0x16c3079usize, "49 8b 0f 8b c2 48 c1 e8 05 4c 8d 14 81", "transparency mask's bits written"),
-        Point::keep(WORDS_DESTRUCTOR, "40 53 48 83 ec 20 48 8b d9 48 8b 09 48 85 c9 74 3e 48 8b 53 10 48 2b d1", "vector of u32 destructor")
-            .uses(&[transparency_mask::CAPACITY]),
     ]
 }

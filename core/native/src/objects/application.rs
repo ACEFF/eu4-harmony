@@ -7,12 +7,16 @@
 pub mod globals {
     /// `CEU4Settings` global pointer.
     pub const SETTINGS: usize = 0x242bde8;
+    /// Global `CEU4Application` pointer.
+    pub const APP: usize = 0x242bf50;
     /// Pointer to PhysFS's heap-allocated global `CRITICAL_SECTION` (`stateLock`).
     pub const PHYSFS_STATE_LOCK: usize = 0x2339238;
 }
 
 /// Shared engine functions, by RVA.
 pub mod functions {
+    use crate::points::GameFunction;
+
     /// The game's spin lock helper (`SwitchToThread`), used by parallel stages
     /// and PhysFS opens.
     pub const SPIN: usize = 0x1581820;
@@ -22,6 +26,12 @@ pub mod functions {
     /// Branch inside `CEU4Application::ResetGame` (`0x210000`) that skips
     /// `history/` reloading when `without_history` (`r13b`) is nonzero.
     pub const RESET_GAME_HISTORY_CHECK: usize = 0x210485;
+    /// MSVC `_Allocate<16>(bytes)` used by `std::vector` allocations.
+    pub const VECTOR_ALLOC: GameFunction<1> = GameFunction::at(0x950b0);
+    /// `(vec, new_buf, new_len, new_cap)`: frees old byte-vector buffer and adopts `new_buf`.
+    pub const VECTOR_ADOPT: GameFunction<4> = GameFunction::at(0x419210);
+    /// Destructor of `std::vector<u32>` (frees buffer and resets pointers).
+    pub const VECTOR_U32_DTOR: GameFunction<1> = GameFunction::at(0x943e0);
 }
 
 /// An idler, what the application's frame runs: the main menu, or a game's
@@ -59,5 +69,12 @@ pub fn points() -> Vec<Point> {
         // through its application's map.
         Point::keep(0x8152aausize, "49 8b 8d 30 03 00 00 48 8b 89 60 03 00 00 e8 b3 9f 89 00", "map manager's map")
             .uses(&[crate::objects::campaign::map_manager::APPLICATION, MAP]),
+        // Global CEU4Application pointer.
+        Point::keep(0x81590dusize, "48 8b 0d 3c 66 c1 01", "the application, in the in-game frame").uses(&[globals::APP]),
+        // Shared MSVC std::vector allocator and u32 vector destructor.
+        Point::keep(functions::VECTOR_ALLOC, "48 83 ec 28 48 81 f9 00 10 00 00 72 2a 48 8d 41 27 48 3b c1 76 36", "MSVC std::vector buffer allocator"),
+        Point::keep(functions::VECTOR_ADOPT, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 57 48 83 ec 20 48 8b", "byte vector adopt buffer"),
+        Point::keep(functions::VECTOR_U32_DTOR, "40 53 48 83 ec 20 48 8b d9 48 8b 09 48 85 c9 74 3e 48 8b 53 10 48 2b d1", "vector of u32 destructor")
+            .uses(&[crate::objects::gui::transparency_mask::CAPACITY]),
     ]
 }

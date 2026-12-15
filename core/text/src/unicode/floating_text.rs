@@ -22,94 +22,58 @@ const NEXT_BYTE: usize = 0x159c9a1;
 const DRAW_GLYPH: usize = 0x159cec5;
 const DRAW_FOUND: usize = 0x159ced4;
 
-resume!(LAYOUT_RESUME: LAYOUT_DONE = LAYOUT_FOUND);
-resume!(WORD_RESUME: END = WORD_END, NEXT = NEXT_BYTE);
-resume!(DRAW_RESUME: DRAW_DONE = DRAW_FOUND);
-
-/// Replaces `movzx eax, byte [rdi+rax]; mov r12, [r15+rax*8+0x120];
-/// test r12, r12`: the text is at `rax`, the index in `edi`, which moves over
-/// the character's other bytes; the word is at the game's `rbp+0x128`; the
-/// glyph goes to `r12`.
-#[unsafe(naked)]
-extern "C" fn layout_stub() {
-    std::arch::naked_asm!(
-        call_rust!(
-            "lea rdx, [rax + rdi]",
-            "mov rax, [rbp]",
-            "lea r8, [rax + 0x128]",
-            "lea r9, [rsp + 0x40]",
-            "mov rcx, r15",
-            call glyph -> r12,
-            "add edi, dword ptr [rsp + 0x40]",
-            "dec edi",
-        ),
-        "test r12, r12",
-        "jmp qword ptr [rip + {done}]",
-        glyph = sym text_loops::layout_char,
-        done = sym LAYOUT_DONE,
-    );
+mid_hook! {
+    /// Replaces `movzx eax, byte [rdi+rax]; mov r12, [r15+rax*8+0x120];
+    /// test r12, r12`: the text is at `rax`, the index in `edi`, which moves over
+    /// the character's other bytes; the word is at the game's `rbp+0x128`; the
+    /// glyph goes to `r12`.
+    LAYOUT_HOOK(ctx) -> Done = LAYOUT_FOUND => {
+        let mut len = 0usize;
+        let glyph = unsafe { text_loops::layout_char(ctx.r15, (ctx.rax + ctx.rdi) as *const u8, ctx.frame_addr(0x128), &mut len) } as usize;
+        ctx.r12 = glyph;
+        ctx.set_edi(ctx.edi().wrapping_add(len as u32).wrapping_sub(1));
+        ctx.set_zf(glyph == 0);
+        Exit::Done
+    }
 }
 
-/// Replaces `cmp word [r12+6], 0; jne NEXT_BYTE`: the word also ends after a
-/// character a line may break after. The text is the `std::string` at `rsi`;
-/// the character ends at `rdi + 1`.
-#[unsafe(naked)]
-extern "C" fn word_stub() {
-    std::arch::naked_asm!(
-        "cmp word ptr [r12 + 6], 0",
-        "je 3f",
-        call_rust!(
-            "mov rcx, rsi",
-            "lea edx, [rdi + 1]",
-            call after => bool,
-        ),
-        "jne 3f",
-        "jmp qword ptr [rip + {next}]",
-        "3:",
-        "jmp qword ptr [rip + {end}]",
-        after = sym breaks::after_in,
-        next = sym NEXT,
-        end = sym END,
-    );
+mid_hook! {
+    /// Replaces `cmp word [r12+6], 0; jne NEXT_BYTE`: the word also ends after a
+    /// character a line may break after. The text is the `std::string` at `rsi`;
+    /// the character ends at `rdi + 1`.
+    WORD_HOOK(ctx) -> End = WORD_END, Next = NEXT_BYTE => {
+        if unsafe { *((ctx.r12 + 6) as *const u16) } == 0 || unsafe { breaks::after_in(ctx.rsi as *const u8, ctx.edi().wrapping_add(1)) } {
+            Exit::End
+        } else {
+            Exit::Next
+        }
+    }
 }
 
-/// Replaces `movzx eax, byte [rsi+rax]; mov r13, [r15+rax*8+0x120];
-/// test r13, r13`: the text is at `rax`, the index in `esi`, which moves over
-/// the character's other bytes; the glyph goes to `r13`.
-#[unsafe(naked)]
-extern "C" fn draw_stub() {
-    std::arch::naked_asm!(
-        call_rust!(
-            "lea rdx, [rax + rsi]",
-            "mov rcx, r15",
-            "lea r8, [rsp + 0x40]",
-            call glyph -> r13,
-            "add esi, dword ptr [rsp + 0x40]",
-            "dec esi",
-        ),
-        "test r13, r13",
-        "jmp qword ptr [rip + {done}]",
-        glyph = sym text_loops::char_glyph,
-        done = sym DRAW_DONE,
-    );
+mid_hook! {
+    /// Replaces `movzx eax, byte [rsi+rax]; mov r13, [r15+rax*8+0x120];
+    /// test r13, r13`: the text is at `rax`, the index in `esi`, which moves over
+    /// the character's other bytes; the glyph goes to `r13`.
+    DRAW_HOOK(ctx) -> Done = DRAW_FOUND => {
+        let mut len = 0usize;
+        let glyph = unsafe { text_loops::char_glyph(ctx.r15, (ctx.rax + ctx.rsi) as *const u8, &mut len) } as usize;
+        ctx.r13 = glyph;
+        ctx.set_esi(ctx.esi().wrapping_add(len as u32).wrapping_sub(1));
+        ctx.set_zf(glyph == 0);
+        Exit::Done
+    }
 }
 
 pub fn points() -> Vec<Point> {
     vec![
         // The layout pass appends each byte to its word, then tests the byte.
         Point::keep(0x159c6d8usize, "0f b6 1c 07", "floating text reads a byte"),
-        Point::jump(
-            LAYOUT_GLYPH,
-            "0f b6 04 07 4d 8b a4 c7 20 01 00 00 4d 85 e4",
-            "floating text layout glyph",
-            layout_stub as *const () as usize,
-            &LAYOUT_RESUME,
-        ),
+        Point::mid_hook(LAYOUT_GLYPH, "0f b6 04 07 4d 8b a4 c7 20 01 00 00 4d 85 e4", "floating text layout glyph", &LAYOUT_HOOK),
         Point::keep(LAYOUT_FOUND, "0f 84 f0 00 00 00", "floating text null glyph"),
-        Point::jump(WORD_TEST, "66 41 83 7c 24 06 00 0f 85 ee 00 00 00", "floating text word end", word_stub as *const () as usize, &WORD_RESUME),
+        Point::mid_hook(WORD_TEST, "66 41 83 7c 24 06 00 0f 85 ee 00 00 00", "floating text word end", &WORD_HOOK),
         Point::keep(WORD_END, "44 8b a5 98 03 00 00", "floating text word ends"),
         Point::keep(NEXT_BYTE, "ff c7 3b 7e 10 0f 8c 24 fd ff ff", "floating text next byte"),
-        Point::jump(DRAW_GLYPH, "0f b6 04 06 4d 8b ac c7 20 01 00 00 4d 85 ed", "floating text draw glyph", draw_stub as *const () as usize, &DRAW_RESUME),
+        Point::mid_hook(DRAW_GLYPH, "0f b6 04 06 4d 8b ac c7 20 01 00 00 4d 85 ed", "floating text draw glyph", &DRAW_HOOK),
         Point::keep(DRAW_FOUND, "75 54", "floating text glyph found"),
         Point::keep(0x159cc76usize, "ff c6 3b 74 24 70 0f 8c 31 ff ff ff", "floating text draw next byte"),
     ]

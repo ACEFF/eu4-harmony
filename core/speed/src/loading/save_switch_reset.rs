@@ -87,13 +87,6 @@ thread_local! {
     static PENDING_RECOVER_SETUP: Cell<usize> = const { Cell::new(0) };
 }
 
-resume!(RESET_HISTORY_RESUME: RESET_HISTORY_LOAD_AT = RESET_HISTORY_LOAD, RESET_HISTORY_SKIP_AT = RESET_HISTORY_SKIP);
-resume!(RESET_COUNTRY_RESUME: RESET_COUNTRY_BODY_AT = RESET_COUNTRY_LOOP_BODY, RESET_COUNTRY_DONE_AT = RESET_COUNTRY_LOOP_DONE);
-resume!(RESET_PROV_RESUME: RESET_PROV_NEXT_AT = RESET_PROV_MOD_NEXT);
-resume!(ACTIVE_REFRESH_RESUME: ACTIVE_REFRESH_CONT_AT = ACTIVE_REFRESH_LOOP_CONT, ACTIVE_REFRESH_DONE_AT = ACTIVE_REFRESH_LOOP_DONE);
-resume!(REVERT_NAMES_RESUME: REVERT_NAMES_NEXT_AT = REVERT_MAP_NAMES_NEXT);
-resume!(ENQUEUE_LOAD_RESUME: ENQUEUE_LOAD_NEXT_AT = SETUP_ENQUEUE_LOAD_NEXT);
-
 pub const SPEED_UP: SpeedUp = SpeedUp::new("save-switch-reset", "loading", points, false);
 
 fn points() -> Vec<Point> {
@@ -126,56 +119,35 @@ fn points() -> Vec<Point> {
             setup_apply_loaded_save as SetupApplyLoadedSave,
             &ORIGINAL_APPLY_LOADED_SAVE,
         ),
-        Point::jump(
-            SETUP_ENQUEUE_LOAD_CMD,
-            "c7 40 44 bd 37 00 00",
-            "setup screen enqueues save load command",
-            enqueue_load_stub as *const () as usize,
-            &ENQUEUE_LOAD_RESUME,
-        ),
+        Point::mid_hook(SETUP_ENQUEUE_LOAD_CMD, "c7 40 44 bd 37 00 00", "setup screen enqueues save load command", &ENQUEUE_LOAD_HOOK),
         Point::keep(SETUP_ENQUEUE_LOAD_NEXT, "48 c7 40 48 ff ff 00 00 48 8d 0d 5d b3 b1 00", "setup screen continues enqueueing save load command"),
-        Point::jump(
+        Point::mid_hook(
             RESET_GAME_HISTORY_CHECK,
             "45 84 ed 0f 85 9f 00 00 00",
             "skip history reload in game reset during save-switch revert",
-            reset_history_stub as *const () as usize,
-            &RESET_HISTORY_RESUME,
+            &RESET_HISTORY_HOOK,
         ),
         Point::keep(RESET_HISTORY_LOAD, "48 8b 1d 0b fa 12 02 48 85 db 75 21", "game reset loads history"),
         Point::keep(RESET_HISTORY_SKIP, "45 33 ed 4c 89 6d 38 4c 89 6d 48", "game reset continues after history"),
-        Point::jump(
+        Point::mid_hook(
             RESET_COUNTRY_LOOP_CHECK,
             "85 c0 7e 3a 90",
             "skip country diplomatic/modifier refresh during save-switch reset",
-            reset_country_loop_stub as *const () as usize,
-            &RESET_COUNTRY_RESUME,
+            &RESET_COUNTRY_LOOP_HOOK,
         ),
         Point::keep(RESET_COUNTRY_LOOP_BODY, "48 8b 8e e8 1c 00 00 48 8d 15 5a 7c a3 01", "reset country loop body"),
         Point::keep(RESET_COUNTRY_LOOP_DONE, "41 8b fd 48 8b 86 98 1c 00 00", "reset country loop done"),
-        Point::jump(
-            RESET_PROV_MOD_CALL,
-            "e8 9a 8e 7e 00",
-            "skip province modifier rebuild during save-switch reset",
-            reset_prov_mod_stub as *const () as usize,
-            &RESET_PROV_RESUME,
-        ),
+        Point::mid_hook(RESET_PROV_MOD_CALL, "e8 9a 8e 7e 00", "skip province modifier rebuild during save-switch reset", &RESET_PROV_MOD_HOOK),
         Point::keep(RESET_PROV_MOD_NEXT, "48 8b 8e a8 1c 00 00 48 8b 4c 0b 28", "reset province loop continues to name reset"),
-        Point::jump(
+        Point::mid_hook(
             ACTIVE_REFRESH_LOOP_BODY,
             "8b cb 48 8b 85 e8 1c 00 00",
             "skip diplomatic cache refresh in BuildActiveCountries during save-switch reset",
-            active_refresh_loop_stub as *const () as usize,
-            &ACTIVE_REFRESH_RESUME,
+            &ACTIVE_REFRESH_LOOP_HOOK,
         ),
         Point::keep(ACTIVE_REFRESH_LOOP_CONT, "48 8b d6 48 8b 0c c8 e8 cb 0c 1e 00", "BuildActiveCountries refresh loop continues"),
         Point::keep(ACTIVE_REFRESH_LOOP_DONE, "89 bd 14 1d 00 00 89 bd 2c 1d 00 00", "BuildActiveCountries after refresh loop"),
-        Point::jump(
-            REVERT_MAP_NAMES_CALL,
-            "e8 47 ed f7 ff",
-            "skip map-name rebuild during save-switch revert",
-            revert_map_names_stub as *const () as usize,
-            &REVERT_NAMES_RESUME,
-        ),
+        Point::mid_hook(REVERT_MAP_NAMES_CALL, "e8 47 ed f7 ff", "skip map-name rebuild during save-switch revert", &REVERT_MAP_NAMES_HOOK),
         Point::keep(REVERT_MAP_NAMES_NEXT, "49 8b 7e f8 48 8b 87 30 03 00 00", "revert save continues after map names"),
     ]
 }
@@ -287,114 +259,85 @@ unsafe extern "C" fn setup_apply_loaded_save(setup_offset: usize, a2: usize, a3:
     });
 }
 
-#[called_by_game]
-extern "C" fn mark_load_enqueued() {
+fn mark_load_enqueued() {
     let _ = LOAD_ENQUEUED_IN_CLICK.try_with(|c| c.set(true));
 }
 
-#[called_by_game]
-extern "C" fn should_skip_refresh() -> u8 {
-    u8::from(SKIPPING_REVERT_REFRESH.try_with(Cell::get).unwrap_or(false))
+fn should_skip_refresh() -> bool {
+    SKIPPING_REVERT_REFRESH.try_with(Cell::get).unwrap_or(false)
 }
 
-#[called_by_game]
-unsafe extern "C" fn maybe_rebuild_prov_mods(prov: usize) {
-    if !SKIPPING_REVERT_REFRESH.try_with(Cell::get).unwrap_or(false) {
+fn maybe_rebuild_prov_mods(prov: usize) {
+    if !should_skip_refresh() {
         let m = eu4_harmony_core_native::hooked_memory();
         let _ = REBUILD_PROVINCE_MODIFIERS.call(&m, [prov]);
     }
 }
 
-#[called_by_game]
-unsafe extern "C" fn maybe_build_map_names(map_gfx: usize, level: u32, force: u8) {
-    if !SKIPPING_REVERT_REFRESH.try_with(Cell::get).unwrap_or(false) {
+fn maybe_build_map_names(map_gfx: usize, level: u32, force: u8) {
+    if !should_skip_refresh() {
         let m = eu4_harmony_core_native::hooked_memory();
         let _ = MAKE_NAMES.call(&m, [map_gfx, level as usize, force as usize]);
     }
 }
 
-/// Replaces `test r13b, r13b; jne 0x21052d` at `0x210485`.
-#[unsafe(naked)]
-extern "C" fn reset_history_stub() {
-    std::arch::naked_asm!(
-        "test r13b, r13b",
-        "jnz 2f",
-        call_rust!(call skip => bool),
-        "jnz 2f",
-        "jmp qword ptr [rip + {load}]",
-        "2:",
-        "jmp qword ptr [rip + {skip_to}]",
-        skip = sym should_skip_refresh,
-        load = sym RESET_HISTORY_LOAD_AT,
-        skip_to = sym RESET_HISTORY_SKIP_AT,
-    );
+mid_hook! {
+    /// Replaces `test r13b, r13b; jne 0x21052d` at `0x210485`.
+    RESET_HISTORY_HOOK(ctx) -> Load = RESET_HISTORY_LOAD, Skip = RESET_HISTORY_SKIP => {
+        if (ctx.r13 & 0xff) != 0 || should_skip_refresh() {
+            Exit::Skip
+        } else {
+            Exit::Load
+        }
+    }
 }
 
-/// Replaces `test eax, eax; jle 0x210629; nop` at `0x2105eb`.
-#[unsafe(naked)]
-extern "C" fn reset_country_loop_stub() {
-    std::arch::naked_asm!(
-        "test eax, eax",
-        "jle 2f",
-        call_rust!(call skip => bool),
-        "jnz 2f",
-        "jmp qword ptr [rip + {body}]",
-        "2:",
-        "jmp qword ptr [rip + {done}]",
-        skip = sym should_skip_refresh,
-        body = sym RESET_COUNTRY_BODY_AT,
-        done = sym RESET_COUNTRY_DONE_AT,
-    );
+mid_hook! {
+    /// Replaces `test eax, eax; jle 0x210629; nop` at `0x2105eb`.
+    RESET_COUNTRY_LOOP_HOOK(ctx) -> Body = RESET_COUNTRY_LOOP_BODY, Done = RESET_COUNTRY_LOOP_DONE => {
+        if (ctx.eax() as i32) <= 0 || should_skip_refresh() {
+            Exit::Done
+        } else {
+            Exit::Body
+        }
+    }
 }
 
-/// Replaces `call 0x9f9500` at `0x210661`.
-#[unsafe(naked)]
-extern "C" fn reset_prov_mod_stub() {
-    std::arch::naked_asm!(
-        call_rust!(call maybe_rebuild),
-        "jmp qword ptr [rip + {next}]",
-        maybe_rebuild = sym maybe_rebuild_prov_mods,
-        next = sym RESET_PROV_NEXT_AT,
-    );
+mid_hook! {
+    /// Replaces `call 0x9f9500` at `0x210661`.
+    RESET_PROV_MOD_HOOK(ctx) -> Next = RESET_PROV_MOD_NEXT => {
+        maybe_rebuild_prov_mods(ctx.rcx);
+        Exit::Next
+    }
 }
 
-/// Replaces `mov ecx, ebx; mov rax, [rbp+0x1ce8]` at `0x75f150`.
-#[unsafe(naked)]
-extern "C" fn active_refresh_loop_stub() {
-    std::arch::naked_asm!(
-        call_rust!(call skip => bool),
-        "jnz 2f",
-        "mov ecx, ebx",
-        "mov rax, [rbp + 0x1ce8]",
-        "jmp qword ptr [rip + {cont}]",
-        "2:",
-        "mov rcx, [rbp + 0x1ce8]",
-        "jmp qword ptr [rip + {done}]",
-        skip = sym should_skip_refresh,
-        cont = sym ACTIVE_REFRESH_CONT_AT,
-        done = sym ACTIVE_REFRESH_DONE_AT,
-    );
+mid_hook! {
+    /// Replaces `mov ecx, ebx; mov rax, [rbp+0x1ce8]` at `0x75f150`.
+    ACTIVE_REFRESH_LOOP_HOOK(ctx) -> Cont = ACTIVE_REFRESH_LOOP_CONT, Done = ACTIVE_REFRESH_LOOP_DONE => {
+        if should_skip_refresh() {
+            ctx.rcx = unsafe { *(ctx.frame_addr(0x1ce8) as *const usize) };
+            Exit::Done
+        } else {
+            ctx.set_ecx(ctx.ebx());
+            ctx.rax = unsafe { *(ctx.frame_addr(0x1ce8) as *const usize) };
+            Exit::Cont
+        }
+    }
 }
 
-/// Replaces `call 0x10a9be0` at `0x112ae94`.
-#[unsafe(naked)]
-extern "C" fn revert_map_names_stub() {
-    std::arch::naked_asm!(
-        call_rust!(call maybe_names),
-        "jmp qword ptr [rip + {next}]",
-        maybe_names = sym maybe_build_map_names,
-        next = sym REVERT_NAMES_NEXT_AT,
-    );
+mid_hook! {
+    /// Replaces `call 0x10a9be0` at `0x112ae94`.
+    REVERT_MAP_NAMES_HOOK(ctx) -> Next = REVERT_MAP_NAMES_NEXT => {
+        maybe_build_map_names(ctx.rcx, ctx.edx(), (ctx.r8 & 0xff) as u8);
+        Exit::Next
+    }
 }
 
-/// Replaces `mov dword ptr [rax+0x44], 0x37bd` at `0x1133815`.
-#[unsafe(naked)]
-extern "C" fn enqueue_load_stub() {
-    std::arch::naked_asm!(
-        "mov dword ptr [rax + 0x44], 0x37bd",
-        call_rust!(call mark),
-        "jmp qword ptr [rip + {next}]",
-        mark = sym mark_load_enqueued,
-        next = sym ENQUEUE_LOAD_NEXT_AT,
-    );
+mid_hook! {
+    /// Replaces `mov dword ptr [rax+0x44], 0x37bd` at `0x1133815`.
+    ENQUEUE_LOAD_HOOK(ctx) -> Next = SETUP_ENQUEUE_LOAD_NEXT => {
+        unsafe { *((ctx.rax + 0x44) as *mut u32) = 0x37bd };
+        mark_load_enqueued();
+        Exit::Next
+    }
 }

@@ -15,12 +15,13 @@ pub(super) struct Display {
 
 struct Presentation {
     target: Option<usize>,
+    truncated_text_box: Option<usize>,
     self_drawn: bool,
 }
 
 pub(crate) enum Content {
     Framework(Vec<u8>),
-    Managed(usize),
+    Managed { target: usize, truncated_text_box: Option<usize> },
 }
 
 /// Shared by presentation on the main thread and the drawing thread. A saved
@@ -37,12 +38,18 @@ impl Handoff {
     }
 
     pub fn begin(&mut self) {
-        self.presentation = Some(Presentation { target: None, self_drawn: false });
+        self.presentation = Some(Presentation { target: None, truncated_text_box: None, self_drawn: false });
     }
 
     pub fn hit(&mut self, target: usize) {
         if let Some(presentation) = &mut self.presentation {
             presentation.target = Some(target);
+        }
+    }
+
+    pub fn hit_truncated(&mut self, text_box: usize) {
+        if let Some(presentation) = &mut self.presentation {
+            presentation.truncated_text_box = Some(text_box);
         }
     }
 
@@ -56,7 +63,7 @@ impl Handoff {
             presentation.self_drawn = true;
             Some(Content::Framework(text))
         } else {
-            presentation.target.map(Content::Managed)
+            presentation.target.map(|target| Content::Managed { target, truncated_text_box: presentation.truncated_text_box })
         }
     }
 
@@ -594,11 +601,15 @@ mod tests {
     fn hit_targets_belong_only_to_the_current_presentation_call() {
         let mut state = Handoff::new();
         state.hit(9);
+        state.hit_truncated(34);
         assert!(state.content(None).is_none());
         state.begin();
         assert!(state.content(None).is_none());
         state.hit(12);
-        assert!(matches!(state.content(None), Some(Content::Managed(12))));
+        state.hit_truncated(34);
+        // Subsequent provider hit notifications keep the detected truncated text box.
+        state.hit(12);
+        assert!(matches!(state.content(None), Some(Content::Managed { target: 12, truncated_text_box: Some(34) })));
         state.end(false);
         assert!(!state.presenting());
         state.begin();

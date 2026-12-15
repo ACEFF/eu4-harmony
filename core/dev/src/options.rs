@@ -77,7 +77,7 @@ pub struct HeapCensus {
 }
 
 /// The test games' pipes have no options: the pipe is the one
-/// `-harmony_test_game` names (`core/src/remote/pipe.rs`).
+/// `-harmony_test_game` names (`core/remote/src/pipe.rs`).
 #[derive(Debug, Default, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct TestGames {}
@@ -247,7 +247,8 @@ impl Options {
         Ok(options)
     }
 
-    /// Refuses tool combinations that cannot run together.
+    /// Refuses `dev.toml` tool combinations that are mutually exclusive on
+    /// their own, independent of speed-up group resolution.
     fn validate(&self) -> Result<()> {
         if self.heap_census.enabled && self.write_watch.active() {
             return Err("[heap-census] and [write-watch] cannot both be enabled: suspended threads may hold a census lock".into());
@@ -255,14 +256,22 @@ impl Options {
         if self.crossings.enabled && (self.crossings.log_renderer_fallbacks || self.crossings.simulate_present_overlay) {
             return Err("[crossings] enabled = true cannot be combined with log-renderer-fallbacks or simulate-present-overlay: enabled runs single-threaded while those observe concurrent simulation".into());
         }
-        let drawing_left_to_game = self.test_switches.game_paths.iter().any(|name| matches!(name.as_str(), "drawing-thread" | "frames" | "all"));
-        if drawing_left_to_game && self.crossings.enabled {
+        Ok(())
+    }
+
+    /// Refuses developer tools that require the `drawing-thread` speed-up once
+    /// `SpeedUpPlan` has resolved whether it was left to the game.
+    pub fn validate_drawing_speed_up(&self, drawing_left_to_game: bool) -> Result<()> {
+        if !drawing_left_to_game {
+            return Ok(());
+        }
+        if self.crossings.enabled {
             return Err("[crossings] requires the drawing-thread speed-up and cannot run when game-paths disables it".into());
         }
-        if drawing_left_to_game && (self.crossings.log_renderer_fallbacks || self.crossings.simulate_present_overlay) {
+        if self.crossings.log_renderer_fallbacks || self.crossings.simulate_present_overlay {
             return Err("[crossings] log-renderer-fallbacks and simulate-present-overlay require the drawing-thread speed-up and cannot run when game-paths disables it".into());
         }
-        if drawing_left_to_game && self.write_watch.drawing {
+        if self.write_watch.drawing {
             return Err("[write-watch] drawing = true requires the drawing-thread speed-up and cannot run when game-paths disables it".into());
         }
         Ok(())
@@ -469,14 +478,25 @@ mod tests {
 
     #[test]
     fn drawing_tools_are_refused_when_drawing_thread_is_left_to_the_game() {
-        assert!(Options::parse("[crossings]\nenabled = true\n[test-switches]\ngame-paths = [\"drawing-thread\"]\n").is_err());
-        assert!(Options::parse("[crossings]\nenabled = true\n[test-switches]\ngame-paths = [\"frames\"]\n").is_err());
-        assert!(Options::parse("[crossings]\nlog-renderer-fallbacks = true\n[test-switches]\ngame-paths = [\"drawing-thread\"]\n").is_err());
-        assert!(Options::parse("[crossings]\nsimulate-present-overlay = true\n[test-switches]\ngame-paths = [\"drawing-thread\"]\n").is_err());
+        let crossings = Options::parse("[crossings]\nenabled = true\n").unwrap();
+        assert!(crossings.validate_drawing_speed_up(false).is_ok());
+        assert!(crossings.validate_drawing_speed_up(true).is_err());
+
+        let fallbacks = Options::parse("[crossings]\nlog-renderer-fallbacks = true\n").unwrap();
+        assert!(fallbacks.validate_drawing_speed_up(false).is_ok());
+        assert!(fallbacks.validate_drawing_speed_up(true).is_err());
+
+        let present = Options::parse("[crossings]\nsimulate-present-overlay = true\n").unwrap();
+        assert!(present.validate_drawing_speed_up(false).is_ok());
+        assert!(present.validate_drawing_speed_up(true).is_err());
+
+        let watch = Options::parse("[write-watch]\ndrawing = true\n").unwrap();
+        assert!(watch.validate_drawing_speed_up(false).is_ok());
+        assert!(watch.validate_drawing_speed_up(true).is_err());
+
         assert!(Options::parse("[crossings]\nenabled = true\nlog-renderer-fallbacks = true\n").is_err());
         assert!(Options::parse("[crossings]\nenabled = true\nsimulate-present-overlay = true\n").is_err());
         assert!(Options::parse("[crossings]\nlog-renderer-fallbacks = true\nsimulate-present-overlay = true\n").is_ok());
-        assert!(Options::parse("[write-watch]\ndrawing = true\n[test-switches]\ngame-paths = [\"all\"]\n").is_err());
     }
 
     #[test]

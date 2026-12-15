@@ -11,6 +11,7 @@ mod machine;
 mod record;
 #[cfg(test)]
 pub(crate) mod recorded;
+mod workspace;
 
 use crate::{Args, Result};
 pub use course::{Run, Starting};

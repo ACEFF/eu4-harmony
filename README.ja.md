@@ -16,7 +16,7 @@
 
 | | バニラ版 | Harmony 導入後 |
 | --- | :-: | :-: |
-| システムフォント＋無料同梱標準フォント（日本語・簡体字中国語・韓国語）とライブプレビューによる鮮明な表示（旧パッチ・ビットマップフォント Mod 不要） | ✗ | ✓ |
+| システムフォント＋無料同梱標準フォント（日本語・簡体字中国語・韓国語）とライブプレビューによる鮮明な表示——ヨーロッパ言語では標準で EU4 本来のビットマップフォントを維持（旧パッチ・ビットマップフォント Mod 不要） | ✗ | ✓ |
 | 再起動なしで数秒でメインメニューへ復帰 | ✗ | ✓ |
 | アイアンマン進行中でも別セーブを直接ロード可能 | ✗ | ✓ |
 | 速度 5 でも滑らかなマップ移動・ズームと、後半カクつきの軽減 | ✗ | ✓ |
@@ -96,7 +96,7 @@ Harmony のサブスクライブを解除し、ゲームフォルダの `version
 
 ### Harmony 対応 Mod の作成
 
-Harmony 対応 Mod は通常の Paradox Mod に `eu4-harmony/` フォルダを追加した構成です。Lua 拡張はメモリアドレスを一切触れず、安全なケイパビリティ API を通じてゲームを読み書きします：
+Harmony 対応 Mod は通常の Paradox Mod に `eu4-harmony/` フォルダを追加した構成です。Lua 拡張はメモリアドレスを一切触れず、安全なケイパビリティを通じてゲームを読み書きします：
 
 ```lua
 -- eu4-harmony/lua/main.lua：eu4-harmony/ui/ で宣言したボタンを
@@ -155,7 +155,7 @@ eu4-harmony game menu return               # メインメニューへ復帰
 
 ### ドキュメント
 
-[docs/README.md](docs/README.md) がゲーム解析メモ・開発ツール・ADR・検証記録の入り口です。用語集は [GLOSSARY.md](GLOSSARY.md)、未完了タスクは [docs/plans/README.md](docs/plans/README.md) を参照してください。
+[docs/README.md](docs/README.md) がゲーム解析メモ・開発ツール・ADR・検証記録の入り口です。用語集は [GLOSSARY.md](GLOSSARY.md)、ロードマップは [docs/roadmap.md](docs/roadmap.md) を参照してください。
 
 ### ソースからのビルド
 

@@ -72,7 +72,7 @@ const BUILD: usize = 0x13c2980;
 const STOP: usize = 0x13c3540;
 const APPLY_EVENTS_UNTIL: GameFunction<3> = GameFunction::at(0x13c3030);
 const STATE_CTOR: GameFunction<1> = GameFunction::at(0x13c36b0);
-const VECTOR_ALLOC: GameFunction<1> = GameFunction::at(0x950b0);
+use eu4_harmony_core_native::objects::application::functions::VECTOR_ALLOC;
 
 const TIMELINE_SINGLETON: usize = 0x2340118;
 const NAME_TIMER: usize = 0x245b48c;
@@ -92,25 +92,13 @@ const UPDATE_CHECK: usize = 0x8153fd;
 const UPDATE_APPLIED_AT: usize = 0x815405;
 const UPDATE_REFRESH_NAMES_AT: usize = 0x815478;
 const UPDATE_DONE_AT: usize = 0x815497;
-resume!(
-    UPDATE_RESUME:
-        UPDATE_APPLIED = UPDATE_APPLIED_AT,
-        UPDATE_REFRESH_NAMES = UPDATE_REFRESH_NAMES_AT,
-        UPDATE_DONE = UPDATE_DONE_AT
-);
 
 const BORDER_OWNERS: usize = 0x12dc261;
 const BORDER_OWNERS_RESUME_AT: usize = 0x12dc283;
-resume!(BORDER_RESUME: BORDER_OWNERS_RESUME = BORDER_OWNERS_RESUME_AT);
 
 const STATE_BORDER_OWNERS: usize = 0x12dc4a4;
 const STATE_BORDER_VALID_AT: usize = 0x12dc4c2;
 const STATE_BORDER_INVALID_AT: usize = 0x12dc4d0;
-resume!(
-    STATE_BORDER_RESUME:
-        STATE_BORDER_VALID = STATE_BORDER_VALID_AT,
-        STATE_BORDER_INVALID = STATE_BORDER_INVALID_AT
-);
 
 // --- Struct field offsets ---
 
@@ -221,19 +209,8 @@ pub(super) fn points() -> Vec<Point> {
             "48 89 5c 24 10 48 89 74 24 18 48 89 4c 24 08 57 48 83 ec 20",
             "CTimelineState::CTimelineState",
         ),
-        Point::keep(
-            VECTOR_ALLOC,
-            "48 83 ec 28 48 81 f9 00 10 00 00 72 2a 48 8d 41 27 48 3b c1 76 36",
-            "MSVC std::vector buffer allocator",
-        ),
         // Bug 1: pause and end-of-timeline name refresh checks.
-        Point::jump(
-            UPDATE_CHECK,
-            "84 c0 0f 84 92 00 00 00",
-            "timeline update branches on whether events applied",
-            update_check_stub as *const () as usize,
-            &UPDATE_RESUME,
-        ),
+        Point::mid_hook(UPDATE_CHECK, "84 c0 0f 84 92 00 00 00", "timeline update branches on whether events applied", &UPDATE_CHECK_HOOK),
         Point::keep(UPDATE_APPLIED_AT, "ba 25 00 00 00 49 8b cd e8 9e 4c ed ff", "timeline applied event path"),
         Point::keep(
             UPDATE_REFRESH_NAMES_AT,
@@ -259,21 +236,19 @@ pub(super) fn points() -> Vec<Point> {
         )
         .uses(&[globals::WORLD, world::DATE]),
         // Bug 5: border classification in timeline mode.
-        Point::jump(
+        Point::mid_hook(
             BORDER_OWNERS,
             "4c 8b 8b 68 04 00 00 4d 8b 95 68 04 00 00 49 8b c9 48 8b 93 88 04 00 00 49 8b c2 4d 8b 85 88 04 00 00",
             "province border reads live owner and tribal owner",
-            border_owners_stub as *const () as usize,
-            &BORDER_RESUME,
+            &BORDER_OWNERS_HOOK,
         )
         .uses(&[province::OWNER, PROVINCE_TRIBAL_OWNER]),
         Point::keep(BORDER_OWNERS_RESUME_AT, "41 38 bb 84 74 00 00", "after province border owners load"),
-        Point::jump(
+        Point::mid_hook(
             STATE_BORDER_OWNERS,
             "48 8b 87 68 04 00 00 48 c1 e8 38 84 c0 74 1d 49 8b 85 68 04 00 00 48 c1 e8 38 84 c0 74 0e",
             "state border check reads live province owners",
-            state_border_owners_stub as *const () as usize,
-            &STATE_BORDER_RESUME,
+            &STATE_BORDER_OWNERS_HOOK,
         )
         .uses(&[province::OWNER]),
         Point::keep(STATE_BORDER_VALID_AT, "45 84 f6 75 09 40 84 ed 75 04 b0 01 eb 02", "state border check when both owned"),
@@ -375,28 +350,14 @@ fn timeline_stopped(_: &mut Call) {
     reset_playback_state();
 }
 
-#[unsafe(naked)]
-extern "C" fn update_check_stub() {
-    std::arch::naked_asm!(
-        call_rust!(
-            "movzx ecx, al",
-            "mov rdx, r13",
-            call on_timeline_update,
-            // Compare before leaving the stub frame; `mov rsp, rbp; pop rbp` preserves flags.
-            "cmp dword ptr [rsp + 0x48], 1",
-        ),
-        "je 8f",
-        "jb 9f",
-        "jmp qword ptr [rip + {done}]",
-        "8:",
-        "jmp qword ptr [rip + {refresh}]",
-        "9:",
-        "jmp qword ptr [rip + {applied}]",
-        on_timeline_update = sym on_timeline_update,
-        applied = sym UPDATE_APPLIED,
-        refresh = sym UPDATE_REFRESH_NAMES,
-        done = sym UPDATE_DONE,
-    );
+mid_hook! {
+    UPDATE_CHECK_HOOK(ctx) -> Applied = UPDATE_APPLIED_AT, Refresh = UPDATE_REFRESH_NAMES_AT, Done = UPDATE_DONE_AT => {
+        match on_timeline_update((ctx.rax & 0xff) as u8, ctx.r13) {
+            0 => Exit::Applied,
+            1 => Exit::Refresh,
+            _ => Exit::Done,
+        }
+    }
 }
 
 fn collect_name_event_dates(events: &[RawEvent]) -> Vec<i32> {
@@ -455,8 +416,7 @@ fn mark_map_names_due(m: &Memory, idler: usize) -> Result<()> {
 
 /// Returns 0 to run `UPDATE_APPLIED`, 1 to jump to `UPDATE_REFRESH_NAMES`, or
 /// 2 to skip directly to `UPDATE_DONE`.
-#[called_by_game]
-extern "C" fn on_timeline_update(updated: u8, idler: usize) -> u32 {
+fn on_timeline_update(updated: u8, idler: usize) -> u32 {
     let m = eu4_harmony_core_native::hooked_memory();
     let applied = updated != 0;
     if applied {
@@ -529,112 +489,83 @@ fn active_timeline_state(m: &Memory, timeline: usize) -> Result<usize> {
 
 // --- Bug 5: Timeline borders ---
 
-#[unsafe(naked)]
-extern "C" fn border_owners_stub() {
-    std::arch::naked_asm!(
-        "cmp byte ptr [rsp + 0x118], 0",
-        "jne 9f",
-        call_rust!(
-            "mov rcx, rbx",
-            "mov rdx, r13",
-            "lea r8, [rsp + 0x38]",
-            "lea r9, [rsp + 0x40]",
-            call timeline_border_owners => u32,
-            "je 8f",
-            "mov r9, [rsp + 0x38]",
-            "mov rcx, r9",
-            "mov r10, [rsp + 0x40]",
-            "mov rax, r10",
-            "mov edx, {null_tag}",
-            "mov r8, rdx",
-            "8:",
-        ),
-        "je 9f",
-        "jmp qword ptr [rip + {resume}]",
-        "9:",
-        "mov r9, [rbx + {owner}]",
-        "mov r10, [r13 + {owner}]",
-        "mov rcx, r9",
-        "mov rdx, [rbx + {tribal}]",
-        "mov rax, r10",
-        "mov r8, [r13 + {tribal}]",
-        "jmp qword ptr [rip + {resume}]",
-        timeline_border_owners = sym timeline_border_owners,
-        resume = sym BORDER_OWNERS_RESUME,
-        owner = const province::OWNER,
-        tribal = const PROVINCE_TRIBAL_OWNER,
-        null_tag = const NULL_TAG as u32,
-    );
+mid_hook! {
+    BORDER_OWNERS_HOOK(ctx) -> Done = BORDER_OWNERS_RESUME_AT => {
+        let non_timeline = unsafe { *(ctx.stack_addr(0x118) as *const u8) };
+        if non_timeline == 0 {
+            if let Some((t1, t2)) = timeline_border_owners(ctx.rbx, ctx.r13) {
+                ctx.r9 = t1 as usize;
+                ctx.rcx = t1 as usize;
+                ctx.r10 = t2 as usize;
+                ctx.rax = t2 as usize;
+                ctx.rdx = NULL_TAG as usize;
+                ctx.r8 = NULL_TAG as usize;
+                return Exit::Done;
+            }
+        }
+        unsafe {
+            let owner1 = *((ctx.rbx + province::OWNER) as *const usize);
+            let owner2 = *((ctx.r13 + province::OWNER) as *const usize);
+            ctx.r9 = owner1;
+            ctx.r10 = owner2;
+            ctx.rcx = owner1;
+            ctx.rdx = *((ctx.rbx + PROVINCE_TRIBAL_OWNER) as *const usize);
+            ctx.rax = owner2;
+            ctx.r8 = *((ctx.r13 + PROVINCE_TRIBAL_OWNER) as *const usize);
+        }
+        Exit::Done
+    }
 }
 
-#[unsafe(naked)]
-extern "C" fn state_border_owners_stub() {
-    std::arch::naked_asm!(
-        "cmp byte ptr [rsp + 0x118], 0",
-        "jne 9f",
-        call_rust!(
-            "mov rcx, rdi",
-            "mov rdx, r13",
-            call timeline_border_both_owned => u32,
-        ),
-        "jl 9f",
-        "je 7f",
-        "jmp qword ptr [rip + {valid}]",
-        "9:",
-        "mov rax, [rdi + {owner}]",
-        "shr rax, {valid_shift}",
-        "test al, al",
-        "je 7f",
-        "mov rax, [r13 + {owner}]",
-        "shr rax, {valid_shift}",
-        "test al, al",
-        "je 7f",
-        "jmp qword ptr [rip + {valid}]",
-        "7:",
-        "jmp qword ptr [rip + {invalid}]",
-        timeline_border_both_owned = sym timeline_border_both_owned,
-        valid = sym STATE_BORDER_VALID,
-        invalid = sym STATE_BORDER_INVALID,
-        owner = const province::OWNER,
-        valid_shift = const tag::VALID,
-    );
+mid_hook! {
+    STATE_BORDER_OWNERS_HOOK(ctx) -> Valid = STATE_BORDER_VALID_AT, Invalid = STATE_BORDER_INVALID_AT => {
+        let non_timeline = unsafe { *(ctx.stack_addr(0x118) as *const u8) };
+        if non_timeline == 0 {
+            if let Some(both_owned) = timeline_border_both_owned(ctx.rdi, ctx.r13) {
+                return if both_owned { Exit::Valid } else { Exit::Invalid };
+            }
+        }
+        let o1 = unsafe { *((ctx.rdi + province::OWNER) as *const u64) } >> tag::VALID;
+        ctx.rax = o1 as usize;
+        if (o1 as u8) == 0 {
+            return Exit::Invalid;
+        }
+        let o2 = unsafe { *((ctx.r13 + province::OWNER) as *const u64) } >> tag::VALID;
+        ctx.rax = o2 as usize;
+        if (o2 as u8) == 0 {
+            return Exit::Invalid;
+        }
+        Exit::Valid
+    }
 }
 
-#[called_by_game]
-extern "C" fn timeline_border_owners(prov1: usize, prov2: usize, out1: *mut u64, out2: *mut u64) -> u32 {
+fn timeline_border_owners(prov1: usize, prov2: usize) -> Option<(u64, u64)> {
     let m = eu4_harmony_core_native::hooked_memory();
-    let (t1, t2) = match read_timeline_pair(&m, prov1, prov2) {
-        Ok(Some(pair)) => pair,
-        Ok(None) => return 0,
+    match read_timeline_pair(&m, prov1, prov2) {
+        Ok(Some((t1, t2))) => Some((normalize_border_tag(t1), normalize_border_tag(t2))),
+        Ok(None) => None,
         Err(e) => {
             static REPORTED: AtomicBool = AtomicBool::new(false);
             eu4_harmony_core_base::broken_invariant(&REPORTED, format_args!("repair: timeline border owners read failed, falling back to live owners: {e}"));
-            return 0;
+            None
         }
-    };
-    unsafe {
-        out1.write_unaligned(normalize_border_tag(t1));
-        out2.write_unaligned(normalize_border_tag(t2));
     }
-    1
 }
 
-#[called_by_game]
-extern "C" fn timeline_border_both_owned(prov1: usize, prov2: usize) -> i32 {
+fn timeline_border_both_owned(prov1: usize, prov2: usize) -> Option<bool> {
     let m = eu4_harmony_core_native::hooked_memory();
-    let (t1, t2) = match read_timeline_pair(&m, prov1, prov2) {
-        Ok(Some(pair)) => pair,
-        Ok(None) => return -1,
+    match read_timeline_pair(&m, prov1, prov2) {
+        Ok(Some((t1, t2))) => Some(is_tag_valid(t1) && is_tag_valid(t2)),
+        Ok(None) => None,
         Err(e) => {
             static REPORTED: AtomicBool = AtomicBool::new(false);
             eu4_harmony_core_base::broken_invariant(
                 &REPORTED,
                 format_args!("repair: timeline border ownership check failed, falling back to live owners: {e}"),
             );
-            return -1;
+            None
         }
-    };
-    i32::from(is_tag_valid(t1) && is_tag_valid(t2))
+    }
 }
 
 fn normalize_border_tag(raw: u64) -> u64 {

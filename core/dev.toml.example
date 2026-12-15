@@ -57,17 +57,21 @@ crash = false
 panic = false
 # The speed-ups left to the game, so that its own code can be measured against
 # them: their points are not installed. Each is named by its name, its group or
-# "all": pops-polling, drawing-thread, modifier-sums, regiment-upkeep,
+# "all": pops-polling, parallel-wait, drawing-thread, modifier-sums, regiment-upkeep,
 # daily-strength, country-knowledge, opinion-cache, trade-range,
 # mercenary-checks, country-modifier-reset, trade-node-presence,
-# nationalism-timeout, relation-monthly-fast, army-upkeep-cache and
-# core-loss-history (group "frames"); music, lookups, children, province-shapes,
+# nationalism-timeout, relation-monthly-fast, army-upkeep-cache,
+# core-loss-history, war-declare-batch, trade-dirty, map-name-cache,
+# triggered-modifiers and alert-refresh (group "frames"); music, lookups,
+# children, province-shapes,
 # country-distances, discovery-spread, province-modifiers, ui-texture-preload,
 # flag-atlas, token-lookup, opens, listed-folders, transfer-copy, save-input,
 # save-list-sort, stack-walks, naval-supply, save-switch-reset, save-parse,
 # distance-scratch, script-parameters, localisation, trigger-profile,
-# loading-screen and dlc-verify ("loading"); scope-names, trigger-switch and
-# scratch-buffer ("memory"); background-compression,
+# loading-screen, dlc-verify, if-else-chain, font-parse, loc-lookup,
+# picture-check-wait, zip-extract, diplomacy-slots, neighbor-paths and
+# fast-lexer ("loading"); scope-names, trigger-switch, scratch-buffer and
+# lazy-meshes ("memory"); background-compression,
 # stored-copy, parallel-saves, save-sum and update-thread ("saving");
 # ai-strategy, army-checks, support-checks, settlement-growth and threat-queries ("ai").
 game-paths = []
@@ -75,11 +79,12 @@ game-paths = []
 # same way; those that can be are music, lookups, country-distances, discovery-spread, flag-atlas,
 # token-lookup, listed-folders, save-list-sort, naval-supply, save-parse,
 # script-parameters, localisation, trigger-profile,
-# dlc-verify, parallel-saves, army-checks, support-checks, settlement-growth,
+# dlc-verify, if-else-chain, font-parse, loc-lookup, neighbor-paths, fast-lexer, parallel-saves, army-checks, support-checks, settlement-growth,
 # threat-queries, modifier-sums, regiment-upkeep, daily-strength,
 # country-knowledge, opinion-cache, trade-range, mercenary-checks,
 # country-modifier-reset, trade-node-presence, nationalism-timeout,
-# relation-monthly-fast, army-upkeep-cache and core-loss-history. Each
+# relation-monthly-fast, army-upkeep-cache, core-loss-history, trade-dirty,
+# map-name-cache, triggered-modifiers and alert-refresh. Each
 # difference is logged, and the startup report counts the answers checked and
 # those that differed.
 checked = []

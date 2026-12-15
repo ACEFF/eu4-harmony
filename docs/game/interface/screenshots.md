@@ -4,13 +4,13 @@ Baseline 1.37.5. All addresses are RVAs. What was checked in the running game is
 
 ## The frame the player sees
 
-- **Every frame the main thread draws** ends in the Present wrapper `0x16d4db0`, which calls `IDirect3DDevice9::Present(NULL, NULL, NULL, NULL)` (vtable offset `0x88`) on the renderer's device (the dependency points "frame present" and "renderer device", `framework_ui::hook`). So the back buffer 0 of swap chain 0, as it is just before that call, is what the player sees, and the framework UI is drawn into it just before. The screenshot reads it there, after the framework UI. No new place in the game is relied on, so the screenshot adds no dependency point. Tested: a screenshot in the main menu had the framework's corner button pixel for pixel as a capture of the screen had it.
+- **Every frame the main thread draws** ends in the Present wrapper `0x16d4db0`, which calls `IDirect3DDevice9::Present(NULL, NULL, NULL, NULL)` (vtable offset `0x88`) on the renderer's device (the dependency points "frame present" and "renderer device", `render::present`). So the back buffer 0 of swap chain 0, as it is just before that call, is what the player sees, and the framework UI is drawn into it just before. The screenshot reads it there, after the framework UI. No new place in the game is relied on, so the screenshot adds no dependency point. Tested: a screenshot in the main menu had the framework's corner button pixel for pixel as a capture of the screen had it.
 - **The back buffer** is 3840x2160, `D3DFMT_A8R8G8B8` (21), multisampled with `D3DMULTISAMPLE_8_SAMPLES` (8), as `settings.txt` asks. Tested, in the main menu and in a game. A multisampled surface cannot be read back as it is; `StretchRect` into a render target without multisampling resolves it. The alpha byte is not shown, so a screenshot drops it.
 - **While a save loads** another thread draws and presents the loading screen ([safe-points.md](../day/safe-points.md)), so the screenshot, which only the main thread's presents take, waits for the first frame after the load. Not tested.
 
 ## What reading it back costs the main thread
 
-The device is created multithreaded ([`framework_ui::hook`](../../../core/src/framework_ui/hook.rs)); every call below was made on the main thread, in the present hook. Tested, each with several screenshots of the 3840x2160 frame:
+The device is created multithreaded ([`render::present`](../../../core/render/src/present.rs)); every call below was made on the main thread, in the present hook. Tested, each with several screenshots of the 3840x2160 frame:
 
 - **`GetRenderTargetData` is queued, not done, by this driver**: it returned in 0.00 to 0.02 ms every time, and the wait came where the surface in system memory was next touched.
 - **Locking the surface right after the transfer was queued** waited 12 to 68 ms, both at the present after the copy and with `D3DLOCK_DONOTWAIT`, which never answered `D3DERR_WASSTILLDRAWING`: the transfer waited behind the frame the GPU was still drawing.

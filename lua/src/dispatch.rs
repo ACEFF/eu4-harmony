@@ -1,4 +1,4 @@
-﻿//! What extensions hear, and in what order: a frame's dispatch to every
+//! What extensions hear, and in what order: a frame's dispatch to every
 //! extension, the same for the running game and the fake game.
 //!
 //! At each of the game's safe frames, every extension, in its order:

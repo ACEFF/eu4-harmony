@@ -10,6 +10,8 @@ mod decompile;
 mod disasm;
 mod files;
 mod game;
+#[cfg(test)]
+mod hygiene_tests;
 mod profile;
 mod release;
 mod saves;
@@ -132,13 +134,14 @@ usage:
   cargo xtask offline-check
       Compares every dependency point's bytes with the game's eu4.exe, and
       checks that each observer forwards at least the arguments its function
-      reads: the core's ignored tests, with EU4_GAME_DIR set, in a player's
-      build and then in a developer build with every tool, whose points
-      only it declares.
-  cargo xtask miri [filter...]
+      reads: every core and xtask ignored offline check, with EU4_GAME_DIR set,
+      in a player's build and then in a developer build with every tool, whose
+      points only it declares.
+  cargo xtask miri [filter... | -p <pkg> ...]
       Runs Miri (-Zmiri-strict-provenance) on pure-Rust unsafe and state-machine
-      unit tests (modifier_set, window_input, unicode::pages, lua::watch), or on
-      the core unit tests matching the given filter(s). Requires the nightly
+      unit tests (modifier_set, window_input, unicode::pages, lua::watch), on
+      curated suites matching the given filter(s), or with explicit `-p <pkg>`
+      arguments passed through to `cargo miri test`. Requires the nightly
       toolchain with the miri and rust-src components installed.
   cargo xtask scenario
   cargo xtask scenario <name>... --owner <name> [--out <dir>] [--jobs <n>]
@@ -348,11 +351,11 @@ fn has_ignored_test(dir: &Path) -> Result<bool> {
     Ok(false)
 }
 
-/// Discovers every `core` or `core/*` crate declaring at least one `#[ignore]`
-/// game-file offline check so new extracted crates are picked up automatically.
+/// Discovers every `core/*` crate declaring at least one `#[ignore]`
+/// game-file offline check so new crates under `core/` are picked up automatically.
 fn offline_check_player_packages(repo_root: &Path) -> Result<Vec<String>> {
     let core_root = repo_root.join("core");
-    let mut crate_dirs = vec![core_root.clone()];
+    let mut crate_dirs = Vec::new();
     for entry in std::fs::read_dir(&core_root).map_err(|e| format!("cannot read {}: {e}", core_root.display()))? {
         let path = entry.map_err(|e| format!("cannot read {}: {e}", core_root.display()))?.path();
         if path.is_dir() && path.join("Cargo.toml").is_file() {
@@ -380,7 +383,8 @@ fn offline_check_player_packages(repo_root: &Path) -> Result<Vec<String>> {
 }
 
 fn offline_check(rest: &[String]) -> Result<()> {
-    let packages = offline_check_player_packages(&repo())?;
+    let root = repo();
+    let packages = offline_check_player_packages(&root)?;
     if packages.is_empty() {
         return Err("no core packages with #[ignore] offline checks were discovered".into());
     }
@@ -391,6 +395,11 @@ fn offline_check(rest: &[String]) -> Result<()> {
     }
     player_args.extend(["--", "--ignored"]);
     with_game(&player_args, rest, "the offline checks")?;
+    // Run `xtask`'s own `eu4.exe` checks via `--bin xtask` so Cargo builds only
+    // the unit-test harness and does not attempt to overwrite the running `xtask.exe`.
+    if has_ignored_test(&root.join("xtask").join("src"))? {
+        with_game(&["test", "--release", "-p", "xtask", "--bin", "xtask", "--", "--ignored"], rest, "xtask's offline checks")?;
+    }
     with_game(
         &["test", "--release", "-p", "eu4-harmony-core", "--features", "eu4-harmony-core/dev", "--", "--ignored"],
         rest,
@@ -406,9 +415,92 @@ const MIRI_SUITES: &[(&str, &str)] = &[
     ("eu4-harmony-lua", "watch::tests"),
 ];
 
-/// Runs Miri (`-Zmiri-strict-provenance`) on [`MIRI_SUITES`], or on
-/// `eu4-harmony-core --lib` filtered by `rest` when arguments are given.
+#[derive(Debug, PartialEq, Eq)]
+enum MiriPlan {
+    Custom(Vec<String>),
+    Suites(Vec<(&'static str, Vec<String>)>),
+}
+
+/// Resolves `cargo xtask miri` arguments to curated suite invocations, or
+/// forwards explicit `-p`/`--package` arguments directly to `cargo miri test`.
+fn plan_miri(rest: &[String]) -> Result<MiriPlan> {
+    if rest.is_empty() {
+        return Ok(MiriPlan::Suites(MIRI_SUITES.iter().map(|&(pkg, filter)| (pkg, vec![filter.to_string()])).collect()));
+    }
+    let (before_dd, after_dd) = match rest.iter().position(|arg| arg == "--") {
+        Some(idx) => (&rest[..idx], Some(&rest[idx + 1..])),
+        None => (rest, None),
+    };
+    if before_dd.iter().any(|arg| arg == "-p" || arg == "--package" || arg.starts_with("--package=") || (arg.starts_with("-p") && arg.len() > 2)) {
+        return Ok(MiriPlan::Custom(rest.to_vec()));
+    }
+
+    let (cargo_flags, filters): (Vec<String>, Vec<String>) = before_dd.iter().cloned().partition(|arg| arg.starts_with('-'));
+
+    let build_args = |suite_filters: &[String]| -> Vec<String> {
+        let mut args = cargo_flags.clone();
+        let mut trailing: Vec<String> = Vec::new();
+        if suite_filters.len() == 1 {
+            args.push(suite_filters[0].clone());
+        } else {
+            trailing.extend(suite_filters.iter().cloned());
+        }
+        if let Some(after) = after_dd {
+            trailing.extend(after.iter().cloned());
+        }
+        if !trailing.is_empty() {
+            args.push("--".to_string());
+            args.extend(trailing);
+        }
+        args
+    };
+
+    if filters.is_empty() {
+        return Ok(MiriPlan::Suites(MIRI_SUITES.iter().map(|&(pkg, suite)| (pkg, build_args(&[suite.to_string()]))).collect()));
+    }
+
+    let mut per_suite: Vec<(&'static str, &'static str, Vec<String>)> = Vec::new();
+    for term in &filters {
+        let mut matched_any = false;
+        for &(pkg, suite) in MIRI_SUITES {
+            let effective = if suite.contains(term.as_str()) || term.starts_with(suite) {
+                Some(term.clone())
+            } else if pkg.contains(term.as_str()) {
+                Some(suite.to_string())
+            } else {
+                None
+            };
+            if let Some(filter) = effective {
+                matched_any = true;
+                if let Some((_, _, existing)) = per_suite.iter_mut().find(|(p, s, _)| *p == pkg && *s == suite) {
+                    if !existing.contains(&filter) {
+                        existing.push(filter);
+                    }
+                } else {
+                    per_suite.push((pkg, suite, vec![filter]));
+                }
+            }
+        }
+        if !matched_any {
+            let available: Vec<String> = MIRI_SUITES.iter().map(|(pkg, suite)| format!("{pkg} ({suite})")).collect();
+            return Err(format!("no curated Miri suite matches {term:?}; pass one of [{}] or `-p <package>` explicitly", available.join(", ")));
+        }
+    }
+
+    let mut planned = Vec::new();
+    for (pkg, suite, mut suite_filters) in per_suite {
+        if suite_filters.iter().any(|f| f == suite) {
+            suite_filters = vec![suite.to_string()];
+        }
+        planned.push((pkg, build_args(&suite_filters)));
+    }
+    Ok(MiriPlan::Suites(planned))
+}
+
+/// Runs Miri (`-Zmiri-strict-provenance`) on [`MIRI_SUITES`], on curated suites
+/// matching `rest`, or with explicit `-p <package>` arguments passed through.
 fn miri(rest: &[String]) -> Result<()> {
+    let plan = plan_miri(rest)?;
     let check = std::process::Command::new("rustup").args(["run", "nightly", "cargo", "miri", "--version"]).output();
     match check {
         Ok(out) if out.status.success() => {}
@@ -426,17 +518,21 @@ fn miri(rest: &[String]) -> Result<()> {
         }
         flags.push_str("-Zmiri-strict-provenance");
     }
-    if !rest.is_empty() {
-        let mut cmd = std::process::Command::new("rustup");
-        cmd.current_dir(repo()).env("MIRIFLAGS", &flags).args(["run", "nightly", "cargo", "miri", "test", "-p", "eu4-harmony-core", "--lib"]).args(rest);
-        return run(cmd, "miri tests");
+    match plan {
+        MiriPlan::Custom(args) => {
+            let mut cmd = std::process::Command::new("rustup");
+            cmd.current_dir(repo()).env("MIRIFLAGS", &flags).args(["run", "nightly", "cargo", "miri", "test"]).args(&args);
+            run(cmd, "miri tests")
+        }
+        MiriPlan::Suites(suites) => {
+            for (package, args) in suites {
+                let mut cmd = std::process::Command::new("rustup");
+                cmd.current_dir(repo()).env("MIRIFLAGS", &flags).args(["run", "nightly", "cargo", "miri", "test", "-p", package, "--lib"]).args(&args);
+                run(cmd, &format!("miri {package} {}", args.join(" ")))?;
+            }
+            Ok(())
+        }
     }
-    for (package, filter) in MIRI_SUITES {
-        let mut cmd = std::process::Command::new("rustup");
-        cmd.current_dir(repo()).env("MIRIFLAGS", &flags).args(["run", "nightly", "cargo", "miri", "test", "-p", package, "--lib", filter]);
-        run(cmd, &format!("miri {package} {filter}"))?;
-    }
-    Ok(())
 }
 
 fn main() {
@@ -508,10 +604,45 @@ mod tests {
     }
 
     #[test]
-    fn offline_check_discovers_ignored_core_packages() {
-        let found = offline_check_player_packages(&repo()).unwrap();
+    fn offline_check_discovers_ignored_core_and_xtask_packages() {
+        let root = repo();
+        let found = offline_check_player_packages(&root).unwrap();
         assert!(found.contains(&"eu4-harmony-core".to_string()), "missing eu4-harmony-core in {found:?}");
         assert!(found.contains(&"eu4-harmony-core-text".to_string()), "missing eu4-harmony-core-text in {found:?}");
         assert!(found.contains(&"eu4-harmony-core-tweaks".to_string()), "missing eu4-harmony-core-tweaks in {found:?}");
+        assert!(has_ignored_test(&root.join("xtask").join("src")).unwrap(), "expected xtask to declare an ignored offline check");
+    }
+
+    #[test]
+    fn miri_plan_routes_filters_to_matching_suites_and_forwards_explicit_packages() {
+        assert_eq!(plan_miri(&words("modifier_set")).unwrap(), MiriPlan::Suites(vec![("eu4-harmony-core-speed", words("modifier_set"))]));
+        assert_eq!(
+            plan_miri(&words("modifier_set::tests::some_test -- --nocapture")).unwrap(),
+            MiriPlan::Suites(vec![("eu4-harmony-core-speed", words("modifier_set::tests::some_test -- --nocapture"))])
+        );
+        // Matching by package name runs the suite's curated filter, never the package name itself.
+        assert_eq!(plan_miri(&words("eu4-harmony-lua")).unwrap(), MiriPlan::Suites(vec![("eu4-harmony-lua", words("watch::tests"))]));
+        // Multiple suite filters dispatch each to its matching suite.
+        assert_eq!(
+            plan_miri(&words("modifier_set watch")).unwrap(),
+            MiriPlan::Suites(vec![("eu4-harmony-core-speed", words("modifier_set")), ("eu4-harmony-lua", words("watch"))])
+        );
+        // Multiple filters within one suite move after `--` so libtest receives them all.
+        assert_eq!(
+            plan_miri(&words("modifier_set::tests::a modifier_set::tests::b -- --nocapture")).unwrap(),
+            MiriPlan::Suites(vec![("eu4-harmony-core-speed", words("-- modifier_set::tests::a modifier_set::tests::b --nocapture"))])
+        );
+        // Libtest flags without positional filters preserve each suite's curated filter.
+        assert_eq!(
+            plan_miri(&words("-- --nocapture --test-threads 1")).unwrap(),
+            MiriPlan::Suites(vec![
+                ("eu4-harmony-core-speed", words("modifier_set::tests -- --nocapture --test-threads 1")),
+                ("eu4-harmony-core-render", words("window_input::tests -- --nocapture --test-threads 1")),
+                ("eu4-harmony-core-text", words("unicode::pages::tests -- --nocapture --test-threads 1")),
+                ("eu4-harmony-lua", words("watch::tests -- --nocapture --test-threads 1")),
+            ])
+        );
+        assert_eq!(plan_miri(&words("-p eu4-harmony-core-text --lib pages")).unwrap(), MiriPlan::Custom(words("-p eu4-harmony-core-text --lib pages")));
+        assert!(plan_miri(&words("no_such_suite")).unwrap_err().contains("no curated Miri suite matches"));
     }
 }

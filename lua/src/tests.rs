@@ -198,38 +198,60 @@ fn the_clock_tells_the_time_only_when_declared() {
     assert!(why.contains("os.date: the manifest does not declare the clock permission"), "{why}");
 }
 
+struct RemoveDirOnDrop(PathBuf);
+
+impl Drop for RemoveDirOnDrop {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 #[test]
 fn files_keep_the_extension_s_data_in_its_own_folder() {
+    let _cleanup = RemoveDirOnDrop(std::env::temp_dir().join(format!("eu4h-lua-data-{}", std::process::id())));
+    let _cleanup_no_data = RemoveDirOnDrop(std::env::temp_dir().join(format!("eu4h-lua-no-data-{}", std::process::id())));
     let manifest = "id = \"keeper\"\napi_version = \"0.3\"\npermissions = { files = true }";
+    // Keep one read-only `files.list()` at top level to verify load-time access,
+    // and split disk mutations across short handlers so parallel Windows test
+    // I/O cannot push a single Lua stretch past the 1 s wall-clock time limit.
     let e = load_one(
         "data",
         r#"
         local seen = {}
         seen[#seen + 1] = table.concat(files.list(), ",")
-        local missing, err = files.read("cache/routes.json")
-        seen[#seen + 1] = tostring(missing) .. " " .. err.code
-        seen[#seen + 1] = tostring(files.write("cache/routes.json", json.encode({ 151, 152 })))
-        files.write("cache/routes.json", "[151]")
-        files.write("notes.txt", "x")
-        seen[#seen + 1] = files.read("cache/routes.json")
-        seen[#seen + 1] = table.concat(files.list(), ",") .. " " .. table.concat(files.list("cache"), ",")
-        seen[#seen + 1] = tostring(files.remove("cache/routes.json")) .. " " .. select(2, files.remove("cache/routes.json")).code
-        seen[#seen + 1] = tostring(files.remove("cache")) .. " " .. table.concat(files.list(), ",")
-        seen[#seen + 1] = tostring(select(2, pcall(files.write, "../escape.txt", "x")))
-        seen[#seen + 1] = tostring(select(2, pcall(files.read, "nul")))
-        SEEN = table.concat(seen, " | ")
-        return {}
+        return {
+          step1 = function()
+            local missing, err = files.read("cache/routes.json")
+            seen[#seen + 1] = tostring(missing) .. " " .. err.code
+            seen[#seen + 1] = tostring(files.write("cache/routes.json", json.encode({ 151, 152 })))
+            files.write("cache/routes.json", "[151]")
+            files.write("notes.txt", "x")
+          end,
+          step2 = function()
+            seen[#seen + 1] = files.read("cache/routes.json")
+            seen[#seen + 1] = table.concat(files.list(), ",") .. " " .. table.concat(files.list("cache"), ",")
+            seen[#seen + 1] = tostring(files.remove("cache/routes.json")) .. " " .. select(2, files.remove("cache/routes.json")).code
+            seen[#seen + 1] = tostring(files.remove("cache")) .. " " .. table.concat(files.list(), ",")
+          end,
+          step3 = function()
+            seen[#seen + 1] = tostring(select(2, pcall(files.write, "../escape.txt", "x")))
+            seen[#seen + 1] = tostring(select(2, pcall(files.read, "nul")))
+            SEEN = table.concat(seen, " | ")
+          end,
+        }
         "#,
         &[("eu4-harmony/manifest.toml", manifest)],
     )
     .unwrap();
-    let folder = std::env::temp_dir().join(format!("eu4h-lua-data-{}", std::process::id())).join("data");
-    let seen = text(e.lua.globals().get("SEEN").unwrap());
+    e.handle("step1", &[]);
+    e.handle("step2", &[]);
+    let seen = text(after(&e, "step3", "SEEN"));
+    assert!(errors(&e).is_empty(), "unexpected handler errors: {:?}", errors(&e));
+    let folder = _cleanup.0.join("data");
     let parts: Vec<&str> = seen.split(" | ").collect();
     assert_eq!(parts[..7], ["", "nil not_found", "true", "[151]", "cache/,notes.txt routes.json", "true not_found", "true notes.txt"], "{seen}");
     assert!(parts[7].contains("not a relative path of file names") && parts[8].contains("not a relative path of file names"), "{seen}");
     assert_eq!(std::fs::read_to_string(folder.join("notes.txt")).unwrap(), "x");
-    let _ = std::fs::remove_dir_all(&folder);
 
     let undeclared = load_one("no-data", "WHY = select(2, pcall(files.read, 'x')) return {}", &[]).unwrap();
     let why = text(undeclared.lua.globals().get("WHY").unwrap());

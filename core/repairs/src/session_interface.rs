@@ -4,17 +4,19 @@
 //! what the map manager's destructor leaves, let go as it goes. The returns
 //! it is gone after pass for what its interface may show until then
 //! ([`super::waiting`]).
+use super::teardown::{self, InFlight};
 use super::LettingGo;
 use eu4_harmony_core_native::{
+    containers,
     hooks::Call,
     memory::Memory,
     objects::{
-        campaign::{map_manager as manager_fields, message_window},
+        campaign::{classes, globals::WORLD, map_manager as manager_fields, message_window, world},
         list,
     },
     points::{GameFunction, Point},
 };
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// `(map manager)`: the map manager's destructor, which its deleting
 /// destructor (its vtable's first slot) calls as the application's idler
@@ -28,6 +30,29 @@ const MESSAGE_ICON_HOLDER_DESTRUCTOR: GameFunction<1> = GameFunction::at(0xdf518
 /// `(map manager)`: the build of its interface, which an in-game load calls
 /// again.
 const INTERFACE_BUILD: usize = 0x81af10;
+/// `(message window, free)`: `CMessageInterfaceListItem` scalar deleting
+/// destructor (`vtable 0x1d6b528`, slot `+0x0`). Clicking a message icon
+/// (`0x123ffb0`) moves its `CMessagePopup*` at `+0x130` to `map_manager + 0x78`
+/// (`POPUPS`) and zeroes `+0x130`, but expiry (`0x8147f5`), right-click
+/// dismissal (`0x1240020`), and in-game loads leave `+0x130` non-null and
+/// `0x123ff50` never deletes it — leaking the entire popup GUI subtree (with
+/// child elements left `shown == 1`) into process-lifetime `CGui + 0x110`.
+const MESSAGE_WINDOW_DESTRUCTOR: usize = 0x123ff50;
+/// `CMessagePopup` vtable RVA (`0x8c1fcb`).
+const MESSAGE_POPUP_CLASS: usize = 0x1cc1df8;
+/// Owning `CInGameIdler` (`map_manager`) stored on `CMessagePopup` (`0x10a0607`).
+const POPUP_IDLER: usize = 0x10;
+/// `CMessageType*` stored on `CMessagePopup` (`0x8cc1ec`).
+const POPUP_MESSAGE_TYPE: usize = 0x1c8;
+/// Message popup kind `i32` on `CMessageType` (`0x8cc1f3`): kinds `3..=6`
+/// (`NewColony*`, `NewColonialCountryPopup`, `NewClientVassalPopup`,
+/// `NameHeirDialog`) post rename/name-heir commands in `~CMessagePopup`; kind
+/// `1` (`EndOfLandCombatPopup`) hides the shared 3D combat preview entities.
+const MESSAGE_TYPE_KIND: usize = 0x58;
+const LAND_COMBAT_POPUP_KIND: i32 = 1;
+const COMMAND_POSTING_POPUP_KINDS: std::ops::RangeInclusive<i32> = 3..=6;
+
+static RECLAIMED_POPUPS: AtomicUsize = AtomicUsize::new(0);
 /// The session's interface the map manager's destructor leaves, as an
 /// in-process return takes the session down
 /// (ADR return-to-the-main-menu-in-process).
@@ -39,30 +64,122 @@ struct SessionInterface {
 }
 
 /// The map manager an in-process return lets go at the idler switch.
-static LEAVING: AtomicUsize = AtomicUsize::new(0);
-/// The map manager that return lets go is gone ([`map_manager_gone`]).
-static GONE: AtomicBool = AtomicBool::new(false);
+static LEAVING: InFlight<()> = InFlight::new();
+/// The map manager currently tearing down from that return ([`map_manager_gone`]).
+static GOING: InFlight<()> = InFlight::new();
+
+/// Whether a `CMessagePopup` of `kind` (`[popup + 0x1c8] + 0x58`) can be
+/// safely deleted when its owning message list item goes, without posting
+/// gameplay rename commands or hiding an actively open 3D combat preview.
+fn popup_safe_to_delete(kind: i32, has_open_land_combat_popup: bool) -> bool {
+    if COMMAND_POSTING_POPUP_KINDS.contains(&kind) {
+        return false;
+    }
+    if kind == LAND_COMBAT_POPUP_KIND && has_open_land_combat_popup {
+        return false;
+    }
+    true
+}
+
+/// Reads a `CMessagePopup`'s message kind (`[popup + 0x1c8] + 0x58`) after
+/// checking its vtable is `MESSAGE_POPUP_CLASS`.
+fn message_popup_kind(m: &Memory, popup: usize) -> eu4_harmony_core_base::Result<Option<i32>> {
+    if popup == 0 || m.ptr(popup)? != m.at(MESSAGE_POPUP_CLASS) {
+        return Ok(None);
+    }
+    let msg_type = m.ptr(popup + POPUP_MESSAGE_TYPE)?;
+    if msg_type == 0 {
+        return Ok(None);
+    }
+    Ok(Some(m.i32(msg_type + MESSAGE_TYPE_KIND)?))
+}
+
+/// Deletes an unowned `CMessagePopup` still held at `window + POPUP` when
+/// `window` is destroyed or torn down before an in-process reset.
+fn release_message_window_popup(
+    m: &Memory,
+    window: usize,
+    manager: usize,
+    popups: &[usize],
+    protect_open_land_combat: bool,
+) -> eu4_harmony_core_base::Result<bool> {
+    let popup = m.ptr(window + message_window::POPUP)?;
+    if popup == 0 || popups.contains(&popup) {
+        return Ok(false);
+    }
+    let Some(kind) = message_popup_kind(m, popup)? else {
+        return Ok(false);
+    };
+    if m.ptr(popup + POPUP_IDLER)? != manager {
+        return Ok(false);
+    }
+    let has_open_land_combat = protect_open_land_combat
+        && kind == LAND_COMBAT_POPUP_KIND
+        && popups.iter().any(|&open| message_popup_kind(m, open).ok().flatten() == Some(LAND_COMBAT_POPUP_KIND));
+    if !popup_safe_to_delete(kind, has_open_land_combat) {
+        return Ok(false);
+    }
+    m.write_in_process(window + message_window::POPUP, &0usize.to_le_bytes())?;
+    let _letting_go = LettingGo::new("message window's popup");
+    m.call(m.vslot(popup, 0)?, &[popup, 1])?;
+    RECLAIMED_POPUPS.fetch_add(1, Ordering::Relaxed);
+    Ok(true)
+}
+
+/// As a message list item (`0x123f800`) is destroyed (`0x123ff50`) on 90-day
+/// expiry, right-click dismissal, or in-game load, delete the hidden
+/// `CMessagePopup` it still owns at `+0x130` (unless clicked open into
+/// `POPUPS`, which zeroes `+0x130` in `0x123ffb0`).
+fn message_window_going(call: &mut Call) {
+    let window = call.arg(0);
+    if window == 0 {
+        return;
+    }
+    let m = call.memory();
+    let result = (|| -> eu4_harmony_core_base::Result<()> {
+        if m.ptr(window + message_window::POPUP)? == 0 {
+            return Ok(());
+        }
+        let world = m.ptr(m.at(WORLD))?;
+        if world == 0 {
+            return Ok(());
+        }
+        let manager = m.ptr(world + world::MAP_MANAGER)?;
+        if manager == 0 || m.ptr(manager)? != m.at(classes::MAP_MANAGER) {
+            return Ok(());
+        }
+        let popups = containers::items(&m, manager + manager_fields::POPUPS, containers::MOST)?;
+        let _ = release_message_window_popup(&m, window, manager, &popups, true)?;
+        Ok(())
+    })();
+    if let Err(e) = result {
+        log_once!("repair: a message window's popup was not let go on destruction: {e}");
+    }
+}
+
+fn since_reset() -> String {
+    let n = RECLAIMED_POPUPS.swap(0, Ordering::Relaxed);
+    format!("{n} message windows' popups were deleted with them")
+}
 
 impl SessionInterface {
     /// Before an in-process return takes the session's interface down. A
     /// message window holds the popup it was made with and never lets it go,
     /// nor does anything else: the popup, its window and the sprites it
     /// shows, which keep counting as shown, would stay for the process. So
-    /// the popups of the message windows that are not closed, which the
-    /// in-game load marks as closed, go first, unless open, which go with
-    /// the other popups.
+    /// every message window's still-owned hidden popup (including items
+    /// right-click-dismissed with `CLOSING = 1` before the next frame swept
+    /// them) goes first, unless open in `POPUPS`, which go with the other
+    /// popups. All open `POPUPS` are about to be torn down before another
+    /// frame draws, so protecting an open land-combat 3D preview is
+    /// unnecessary here.
     fn before_reset(m: &Memory, manager: usize) -> eu4_harmony_core_base::Result<Self> {
-        let popups = eu4_harmony_core_native::containers::items(m, manager + manager_fields::POPUPS, eu4_harmony_core_native::containers::MOST)?;
+        let popups = containers::items(m, manager + manager_fields::POPUPS, containers::MOST)?;
         let mut node = m.ptr(manager + manager_fields::MESSAGE_WINDOWS + list::HEAD)?;
         while node != 0 {
             let window = m.ptr(node + list::ITEM)?;
-            if window != 0 && m.u8(node + list::REMOVED)? == 0 && m.u8(window + message_window::CLOSING)? == 0 {
-                let popup = m.ptr(window + message_window::POPUP)?;
-                if popup != 0 && !popups.contains(&popup) {
-                    m.write(window + message_window::POPUP, &0usize.to_le_bytes())?;
-                    let _letting_go = LettingGo::new("message window's popup");
-                    m.call(m.vslot(popup, 0)?, &[popup, 1])?;
-                }
+            if window != 0 && m.u8(node + list::REMOVED)? == 0 {
+                let _ = release_message_window_popup(m, window, manager, &popups, false)?;
             }
             node = m.ptr(node + list::NEXT)?;
         }
@@ -75,10 +192,10 @@ impl SessionInterface {
         for field in manager_fields::SESSION_WINDOWS {
             if self.popups.contains(&m.ptr(self.manager + field)?) {
                 log!("repair: the reset let the popup at {field:#x} go");
-                m.write(self.manager + field, &0usize.to_le_bytes())?;
+                m.write_in_process(self.manager + field, &0usize.to_le_bytes())?;
             }
         }
-        LEAVING.store(self.manager, Ordering::Relaxed);
+        LEAVING.push(self.manager, ());
         Ok(())
     }
 }
@@ -99,7 +216,7 @@ pub fn around_in_process_reset(m: &Memory, manager: usize, reset: &mut dyn FnMut
 /// switched the map manager out, it uses that interface.
 fn map_manager_going(call: &mut Call) {
     let manager = call.arg(0);
-    if LEAVING.compare_exchange(manager, 0, Ordering::Relaxed, Ordering::Relaxed).is_err() {
+    if LEAVING.take(manager).is_none() {
         return;
     }
     let m = call.memory();
@@ -108,7 +225,7 @@ fn map_manager_going(call: &mut Call) {
         Err(e) => log!("repair: the session's interface was not let go: {e}"),
     }
     super::map_manager_going(&m, manager);
-    GONE.store(true, Ordering::Relaxed);
+    GOING.push(manager, ());
 }
 
 /// The map manager that return lets go is gone, and its interface with it:
@@ -119,8 +236,8 @@ fn map_manager_going(call: &mut Call) {
 /// windows of them in its lists, and its destructor, at a later return, called
 /// into one the GUI's sweep had freed (a pure call), about once in ten rounds
 /// (docs/research/interface-evidence.md).
-fn map_manager_gone(_: &mut Call) {
-    if GONE.swap(false, Ordering::Relaxed) {
+fn map_manager_gone(call: &mut Call) {
+    if GOING.take(call.arg(0)).is_some() {
         super::waiting::Moment::Return.passed();
     }
 }
@@ -134,9 +251,8 @@ fn let_session_interface_go(m: &Memory, manager: usize) -> eu4_harmony_core_base
     let _letting_go = LettingGo::new("session's interface");
     let mut gone = 0;
     let mut take = |field: usize| -> eu4_harmony_core_base::Result<usize> {
-        let object = m.ptr(manager + field)?;
+        let object = teardown::take_ptr_field(m, manager, field)?;
         if object != 0 {
-            m.write(manager + field, &0usize.to_le_bytes())?;
             gone += 1;
         }
         Ok(object)
@@ -181,11 +297,10 @@ fn interface_building(call: &mut Call) {
     let manager = call.arg(0);
     let m = call.memory();
     let let_go = (|| {
-        let holder = m.ptr(manager + manager_fields::MESSAGE_ICON_HOLDER)?;
+        let holder = teardown::take_ptr_field(&m, manager, manager_fields::MESSAGE_ICON_HOLDER)?;
         if holder == 0 {
             return Ok(());
         }
-        m.write(manager + manager_fields::MESSAGE_ICON_HOLDER, &0usize.to_le_bytes())?;
         let _letting_go = LettingGo::new("message icon holder");
         let_message_icons_go(&m, holder)
     })();
@@ -194,12 +309,23 @@ fn interface_building(call: &mut Call) {
     }
 }
 
-/// The repair as the world reset sees it ([`super::REPAIRS`]): it counts
-/// nothing.
-pub(super) const REPAIR: super::Repair = super::Repair { points, ..super::Repair::NONE };
+/// The repair as the world reset sees it ([`super::REPAIRS`]).
+pub(super) const REPAIR: super::Repair = super::Repair { points, since_reset: Some(since_reset), ..super::Repair::NONE };
 
 pub(super) fn points() -> Vec<Point> {
     vec![
+        Point::observe(
+            MESSAGE_WINDOW_DESTRUCTOR,
+            "48 89 5c 24 08 57 48 83 ec 20 48 8b f9 8b da",
+            "message list item deleting destructor",
+            2,
+            Some(message_window_going),
+            None,
+        ),
+        Point::keep(0x8c1fcbusize, "48 8d 05 26 fe 3f 01 48 89 06", "message popup class vtable").uses(&[MESSAGE_POPUP_CLASS]),
+        Point::keep(0x10a0607usize, "48 8b 49 10 48 8b 01 ff 90 00 01 00 00", "message popup owning idler").uses(&[POPUP_IDLER]),
+        Point::keep(0x8cc1ecusize, "48 8b 83 c8 01 00 00 8b 48 58 83 e9 03 83 f9 02", "message popup type and kind check")
+            .uses(&[POPUP_MESSAGE_TYPE, MESSAGE_TYPE_KIND]),
         Point::observe(
             MAP_MANAGER_DESTRUCTOR,
             "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 57 41 54 41 55 41 56 41 57 48 83 ec 40 48 8b d9",
@@ -233,4 +359,23 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x81d536usize, "49 8b 8e 00 14 00 00 48 85 c9 74 05", "map manager interface build's message icon holder")
             .uses(&[manager_fields::MESSAGE_ICON_HOLDER]),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::popup_safe_to_delete;
+
+    #[test]
+    fn popup_delete_guard_skips_command_posting_and_active_land_combat_kinds() {
+        assert!(popup_safe_to_delete(0, false));
+        assert!(popup_safe_to_delete(0, true));
+        assert!(popup_safe_to_delete(1, false));
+        assert!(!popup_safe_to_delete(1, true));
+        assert!(popup_safe_to_delete(2, true));
+        assert!(!popup_safe_to_delete(3, false));
+        assert!(!popup_safe_to_delete(4, false));
+        assert!(!popup_safe_to_delete(5, false));
+        assert!(!popup_safe_to_delete(6, false));
+        assert!(popup_safe_to_delete(7, false));
+    }
 }

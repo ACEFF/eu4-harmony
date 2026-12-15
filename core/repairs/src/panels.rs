@@ -14,6 +14,7 @@
 //! windows the session's builds made without knowing their owners crashed
 //! the game (docs/research/interface-evidence.md); here
 //! only what owns a window kills it.
+use super::teardown::{self, InFlight};
 use super::LettingGo;
 use eu4_harmony_core_native::{
     hooks::Call,
@@ -38,16 +39,14 @@ fn since_reset() -> String {
 
 /// Kills the window at `owner + field`, if there is one, and forgets it there.
 fn kill_field(m: &Memory, owner: usize, field: usize) -> eu4_harmony_core_base::Result<()> {
-    let window = m.ptr(owner + field)?;
-    if window != 0 {
-        m.write(owner + field, &0usize.to_le_bytes())?;
-        kill(m, window)?;
+    if teardown::kill_window_field(m, "panel's window", owner, field)? {
+        KILLED.fetch_add(1, Ordering::Relaxed);
     }
     Ok(())
 }
 
 fn kill(m: &Memory, window: usize) -> eu4_harmony_core_base::Result<()> {
-    m.call(m.vslot(window, gui_window::KILL)?, &[window])?;
+    teardown::kill_window(m, "panel's window", window)?;
     KILLED.fetch_add(1, Ordering::Relaxed);
     Ok(())
 }
@@ -87,13 +86,13 @@ fn setup_going(call: &mut Call) {
         if m.ptr(panel)? != m.at(START_PANEL) {
             return Err(format!("{panel:#x} is not a start panel"));
         }
-        m.write(setup + SETUP_START_PANEL, &0usize.to_le_bytes())?;
+        m.write_in_process(setup + SETUP_START_PANEL, &0usize.to_le_bytes())?;
         let chooser = m.ptr(panel + START_PANEL_IRONMAN_CHOOSER)?;
         if chooser != 0 {
             if m.ptr(chooser)? != m.at(IRONMAN_CHOOSER) {
                 log_once!("repair: start panel ironman chooser {chooser:#x} has unexpected vtable; skipping delete");
             } else {
-                m.write(panel + START_PANEL_IRONMAN_CHOOSER, &0usize.to_le_bytes())?;
+                m.write_in_process(panel + START_PANEL_IRONMAN_CHOOSER, &0usize.to_le_bytes())?;
                 IRONMAN_CHOOSER_DELETE.call(m, [chooser, 1])?;
                 KILLED.fetch_add(1, Ordering::Relaxed);
             }
@@ -210,12 +209,12 @@ fn build_interface_going(call: &mut Call) {
         for i in 0..count {
             let tab = m.ptr(begin + i * 8)?;
             if tab != 0 {
-                m.write(begin + i * 8, &0usize.to_le_bytes())?;
+                m.write_in_process(begin + i * 8, &0usize.to_le_bytes())?;
                 m.call(m.vslot(tab, BUILD_TAB_DELETE_SLOT)?, &[tab, 1])?;
                 KILLED.fetch_add(1, Ordering::Relaxed);
             }
         }
-        m.write(interface + BUILD_TABS + 8, &begin.to_le_bytes())?;
+        m.write_in_process(interface + BUILD_TABS + 8, &begin.to_le_bytes())?;
         Ok(())
     });
 }
@@ -317,7 +316,7 @@ fn government_view_going(call: &mut Call) {
         if m.vslot(select, REFORM_SELECT_DELETE_SLOT)? != m.at(REFORM_SELECT_DELETE) {
             return Err(format!("{select:#x} is not a reform chooser"));
         }
-        m.write(view + GOVERNMENT_REFORM_SELECT, &0usize.to_le_bytes())?;
+        m.write_in_process(view + GOVERNMENT_REFORM_SELECT, &0usize.to_le_bytes())?;
         kill_field(m, select, REFORM_SELECT_WINDOW)?;
         REFORM_SELECT_DELETE.call(m, [select, 1])?;
         Ok(())
@@ -330,26 +329,25 @@ fn lobby_going(call: &mut Call) {
 }
 
 /// The hot join's lost window, which its destructor still hides: killed
-/// once it is done.
-static HOT_JOIN_LOST_WINDOW: AtomicUsize = AtomicUsize::new(0);
+/// once it is done, keyed by `hot_join` so nested teardowns never collide.
+static HOT_JOIN_LOST_WINDOW: InFlight<usize> = InFlight::new();
 
 fn hot_join_going(call: &mut Call) {
     let hot_join = call.arg(0);
     going(call.memory(), "the hot join's windows", |m| {
-        HOT_JOIN_LOST_WINDOW.store(m.ptr(hot_join + HOT_JOIN_LOST)?, Ordering::Relaxed);
-        let request = m.ptr(hot_join + HOT_JOIN_REQUEST)?;
-        if request != 0 {
-            m.write(hot_join + HOT_JOIN_REQUEST, &0usize.to_le_bytes())?;
-            TAKE_WINDOW_OFF.call(m, [m.ptr(hot_join + HOT_JOIN_MAP_MANAGER)?, request])?;
-            kill(m, request)?;
+        let lost = m.ptr(hot_join + HOT_JOIN_LOST)?;
+        if lost != 0 {
+            HOT_JOIN_LOST_WINDOW.push(hot_join, lost);
+        }
+        if teardown::detach_and_kill_field(m, "panel's window", hot_join, HOT_JOIN_REQUEST, HOT_JOIN_MAP_MANAGER, TAKE_WINDOW_OFF)? {
+            KILLED.fetch_add(1, Ordering::Relaxed);
         }
         Ok(())
     });
 }
 
 fn hot_join_gone(call: &mut Call) {
-    let lost = HOT_JOIN_LOST_WINDOW.swap(0, Ordering::Relaxed);
-    if lost != 0 {
+    if let Some(lost) = HOT_JOIN_LOST_WINDOW.take(call.arg(0)) {
         going(call.memory(), "the hot join's lost window", |m| kill(m, lost));
     }
 }
@@ -359,14 +357,14 @@ fn hot_join_gone(call: &mut Call) {
 /// panel's deleting destructor takes its window off the map manager's
 /// windows and kills it not, as the province view's rebuild deletes it too.
 const PROVINCE_VIEW_DELETE: usize = 0x1343bd0;
-const PROVINCE_VIEW: usize = 0x1d79470;
+pub(super) const PROVINCE_VIEW: usize = 0x1d79470;
 const PROVINCE_VIEW_COLONISATION: usize = 0x2f0;
 const COLONISATION_DELETE: GameFunction<2> = GameFunction::at(0xe31150);
 const COLONISATION: usize = 0x1d2a028;
 const COLONISATION_WINDOW: usize = 0x558;
 
 /// The colonisation panel's window, killed once the panel is gone.
-static COLONISATION_WINDOW_GOING: AtomicUsize = AtomicUsize::new(0);
+static COLONISATION_WINDOW_GOING: InFlight<usize> = InFlight::new();
 
 fn province_view_going(call: &mut Call) {
     let view = call.arg(0);
@@ -374,15 +372,7 @@ fn province_view_going(call: &mut Call) {
         if m.ptr(view)? != m.at(PROVINCE_VIEW) {
             return Ok(());
         }
-        let panel = m.ptr(view + PROVINCE_VIEW_COLONISATION)?;
-        if panel == 0 {
-            return Ok(());
-        }
-        if m.ptr(panel)? != m.at(COLONISATION) {
-            return Err(format!("{panel:#x} is not a colonisation panel"));
-        }
-        m.write(view + PROVINCE_VIEW_COLONISATION, &0usize.to_le_bytes())?;
-        COLONISATION_DELETE.call(m, [panel, 1])?;
+        teardown::delete_owned_field(m, "panel's window", view, PROVINCE_VIEW_COLONISATION, COLONISATION, "a colonisation panel", COLONISATION_DELETE)?;
         Ok(())
     });
 }
@@ -390,14 +380,16 @@ fn province_view_going(call: &mut Call) {
 fn colonisation_going(call: &mut Call) {
     let panel = call.arg(0);
     going(call.memory(), "the colonisation panel's window", |m| {
-        COLONISATION_WINDOW_GOING.store(m.ptr(panel + COLONISATION_WINDOW)?, Ordering::Relaxed);
+        let window = m.ptr(panel + COLONISATION_WINDOW)?;
+        if window != 0 {
+            COLONISATION_WINDOW_GOING.push(panel, window);
+        }
         Ok(())
     });
 }
 
 fn colonisation_gone(call: &mut Call) {
-    let window = COLONISATION_WINDOW_GOING.swap(0, Ordering::Relaxed);
-    if window != 0 {
+    if let Some(window) = COLONISATION_WINDOW_GOING.take(call.arg(0)) {
         going(call.memory(), "the colonisation panel's window", |m| kill(m, window));
     }
 }
@@ -425,7 +417,7 @@ fn summary_going(call: &mut Call) {
         if m.ptr(stats)? != m.at(STATS) {
             return Err(format!("{stats:#x} is not a summary's statistics"));
         }
-        m.write(summary + SUMMARY_STATS, &0usize.to_le_bytes())?;
+        m.write_in_process(summary + SUMMARY_STATS, &0usize.to_le_bytes())?;
         kill_field(m, stats, STATS_WINDOW)?;
         STATS_DELETE.call(m, [stats, 1])?;
         Ok(())
@@ -467,9 +459,8 @@ fn map_manager_going(m: &Memory, manager: usize) {
                 kill_field(m, panel, 0)?;
             }
         }
-        let icons = m.ptr(manager + MESSAGE_ICONS_WINDOW)?;
+        let icons = teardown::take_ptr_field(m, manager, MESSAGE_ICONS_WINDOW)?;
         if icons != 0 {
-            m.write(manager + MESSAGE_ICONS_WINDOW, &0usize.to_le_bytes())?;
             TAKE_WINDOW_OFF.call(m, [manager, icons])?;
             kill(m, icons)?;
         }

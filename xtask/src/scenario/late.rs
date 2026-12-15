@@ -19,6 +19,7 @@ use super::{
 };
 use eu4_harmony_remote::{
     camera::{Camera, CameraRequest},
+    diplomacy::{AnswerKind, CallAllies, DiplomacyRequest, Outcome as DiplomacyOutcome},
     menu::MenuRequest,
     questions::{Question, QuestionRequest},
     session::Session,
@@ -64,6 +65,9 @@ const REQUIRED_CHECKED: &[&str] = &[
     "script-parameters",
     "localisation",
     "trigger-profile",
+    "if-else-chain",
+    "font-parse",
+    "loc-lookup",
     "parallel-saves",
     "army-checks",
     "support-checks",
@@ -77,6 +81,8 @@ const REQUIRED_CHECKED: &[&str] = &[
     "country-distances",
     "flag-atlas",
     "token-lookup",
+    "neighbor-paths",
+    "fast-lexer",
     "naval-supply",
     "save-parse",
     "discovery-spread",
@@ -88,6 +94,10 @@ const REQUIRED_CHECKED: &[&str] = &[
     "relation-monthly-fast",
     "army-upkeep-cache",
     "core-loss-history",
+    "trade-dirty",
+    "map-name-cache",
+    "triggered-modifiers",
+    "alert-refresh",
 ];
 
 /// `dlc-verify` is omitted because direct `CreateProcessW` test-game launches
@@ -108,6 +118,14 @@ const CHECKED_RNG_SEED: u32 = 1444;
 /// liveness assertions.
 const LATE_LIVENESS_COUNTRIES: [&str; 7] = ["TUR", "FRA", "GBR", "RUS", "HAB", "SPA", "MNG"];
 const LATE_LIVENESS_PROVINCES: [u32; 10] = [151, 183, 236, 295, 134, 217, 1816, 50, 118, 121];
+
+/// Countries and provinces sampled for `war-declare-batch` A/B equivalence
+/// inside `checked`: attacker leader (`HAB`), defender leader (`VEN`),
+/// attacker allies (`HUN`, `PAL`), defender allies (`PAP`, `SAV`, `GEN`,
+/// `KNI`, `MLO`), defender vassal (`NAX`), attacker vassal (`BOH`), and an
+/// uninvolved neighbor (`TUR`).
+const WAR_EQUIV_COUNTRIES: [&str; 12] = ["HAB", "VEN", "HUN", "PAL", "PAP", "SAV", "GEN", "KNI", "MLO", "NAX", "BOH", "TUR"];
+const WAR_EQUIV_PROVINCES: [u32; 6] = [134, 112, 118, 101, 104, 151];
 
 /// Parses `<name>: <checked> answer(s) checked, <differed> differing from the game's`.
 fn parse_check_line(line: &str) -> Option<(String, u64, u64)> {
@@ -246,6 +264,18 @@ impl Scenario for Long {
         if let Some(checks) = record["checks"].as_array() {
             md.extend([String::new(), "### The speed-ups checked against the game".into(), String::new()]);
             md.extend(checks.iter().map(|c| format!("- {}", text(c))));
+            let war_eq = &record["vanilla_equivalence"]["war_declare_batch"];
+            if war_eq.is_object() {
+                md.push(format!(
+                    "- war-declare-batch A/B ({} attackers vs {} defenders): vanilla {} ms, Harmony {} ms, {} day0 diff(s), day5 wars match: {}",
+                    text(&war_eq["attackers"]),
+                    text(&war_eq["defenders"]),
+                    text(&war_eq["vanilla_ms"]),
+                    text(&war_eq["harmony_ms"]),
+                    war_eq["day0_diffs"].as_array().map_or(0, Vec::len),
+                    text(&war_eq["day5_wars_match"]),
+                ));
+            }
             let may: Vec<String> = record["may_differ"].as_array().into_iter().flatten().map(text).collect();
             if !may.is_empty() {
                 md.extend([String::new(), format!("Differences counted, not failed, of {}, whose differences have their reasons.", may.join(", "))]);
@@ -318,6 +348,58 @@ fn play_long_1800(game: &mut Game, parameters: &Parameters, record: &mut Value) 
     game.return_to_menu()
 }
 
+struct WarDeclareEquivalence {
+    outcome: DiplomacyOutcome,
+    called: Vec<String>,
+    attackers: usize,
+    defenders: usize,
+    elapsed_ms: f64,
+    day0: snapshot::WorldSnapshot,
+    day5_wars: Vec<(String, Vec<String>, Vec<String>)>,
+}
+
+/// Starts a fresh 1444 campaign as Austria (`HAB`), advances date to 1445.1.1,
+/// fires `qa_complex.11` (creating a subject swarm with attacker allies `HUN`
+/// and `PAL`, and defender allies `PAP`, `SAV`, `GEN`, `KNI`, `MLO` for `VEN`),
+/// declares war on `VEN` with `cb_core` and `call_allies = all`, and captures
+/// full snapshots on declaration day and after 5 simulated days.
+fn capture_war_declare_batch_equivalence(game: &mut Game) -> Played<WarDeclareEquivalence> {
+    let hab = CountryTag(*b"HAB");
+    let ven = CountryTag(*b"VEN");
+
+    let _: Session = game.ask(&MenuRequest::Start { country: Some(hab) })?;
+    let () = game.ask(&TimeRequest::Pause {})?;
+    let _ = game.console("date 1445.1.1")?;
+    let _ = game.console("event qa_complex.11")?;
+    for question in game.ask::<Vec<Question>>(&QuestionRequest::List {})? {
+        if let Some(first) = question.options.first() {
+            let () = game.ask(&QuestionRequest::Answer { question: question.id, option: first.option })?;
+        }
+    }
+
+    let began = Instant::now();
+    let outcome: DiplomacyOutcome = game.ask(&DiplomacyRequest::DeclareWar {
+        country: ven,
+        casus_belli: "cb_core".into(),
+        war_goal: None,
+        province: None,
+        target: None,
+        call_allies: Some(CallAllies::All),
+    })?;
+    let elapsed_ms = began.elapsed().as_secs_f64() * 1000.0;
+
+    let day0 = snapshot::capture(game, &WAR_EQUIV_COUNTRIES, &WAR_EQUIV_PROVINCES)?;
+    let (attackers, defenders) = day0.deterministic.countries.get("VEN").and_then(|c| c.wars.first()).map_or((0, 0), |(_, atk, def)| (atk.len(), def.len()));
+
+    game.run(5)?;
+    let day5 = snapshot::capture(game, &["VEN"], &[])?;
+    let day5_wars = day5.deterministic.countries.get("VEN").map(|c| c.wars.clone()).unwrap_or_default();
+    game.return_to_menu()?;
+
+    let called = outcome.called.clone().unwrap_or_default().into_iter().map(|t| t.to_string()).collect();
+    Ok(WarDeclareEquivalence { outcome, called, attackers, defenders, elapsed_ms, day0, day5_wars })
+}
+
 fn read_checked_report(user: &eu4_harmony_folders::UserFolder) -> Vec<(String, u64, u64)> {
     let report = std::fs::read_to_string(user.report()).unwrap_or_default();
     report
@@ -353,6 +435,8 @@ fn play_checked(game: &mut Game, parameters: &Parameters, record: &mut Value) ->
     let vanilla_1444 = snapshot::capture(game, &DEFAULT_COUNTRIES, &DEFAULT_PROVINCES)?;
     game.return_to_menu()?;
 
+    let vanilla_war = capture_war_declare_batch_equivalence(game)?;
+
     let vanilla_1800 = if !late_save.is_empty() {
         let save_name = crate::saves::save_name(&late_save);
         game.ask::<Session>(&MenuRequest::Load { save: save_name })?;
@@ -383,10 +467,44 @@ fn play_checked(game: &mut Game, parameters: &Parameters, record: &mut Value) ->
     record["vanilla_equivalence"]["cold_1444_diffs"] = json!(diff_1444);
     game.check(diff_1444.is_empty(), format!("1444.11.11 Harmony cold start differed from vanilla paths: {diff_1444:?}"))?;
     game.return_to_menu()?;
+
+    let harmony_war = capture_war_declare_batch_equivalence(game)?;
+    let diff_war_day0 = snapshot::diff_full(&vanilla_war.day0, &harmony_war.day0);
+    // `checked` keeps multi-threaded AI active (`fixed-rng-seed` without
+    // `-seed`), so paused `day0` (after `0x502e80` and all next-frame
+    // `0x53e100` ally accept/decline commands) must match 100% full fields,
+    // while `day5` verifies clean 5-day progression with identical war rosters.
+    let day5_wars_match = vanilla_war.day5_wars == harmony_war.day5_wars;
+    record["vanilla_equivalence"]["war_declare_batch"] = json!({
+        "attackers": harmony_war.attackers,
+        "defenders": harmony_war.defenders,
+        "called": harmony_war.called,
+        "vanilla_ms": rounded(vanilla_war.elapsed_ms),
+        "harmony_ms": rounded(harmony_war.elapsed_ms),
+        "day0_diffs": diff_war_day0,
+        "day5_wars_match": day5_wars_match,
+    });
+    game.check(
+        harmony_war.outcome.answer == AnswerKind::Declared,
+        format!("war-declare-batch Harmony declaration did not complete as declared: {:?}", harmony_war.outcome),
+    )?;
+    game.check(
+        harmony_war.called == vanilla_war.called,
+        format!("war-declare-batch called allies differed: vanilla={:?}, harmony={:?}", vanilla_war.called, harmony_war.called),
+    )?;
+    game.check(
+        harmony_war.attackers >= 40 && harmony_war.defenders >= 6,
+        format!("war-declare-batch test war too small: attackers={}, defenders={}", harmony_war.attackers, harmony_war.defenders),
+    )?;
+    game.check(diff_war_day0.is_empty(), format!("war-declare-batch day0 snapshot differed from vanilla paths: {diff_war_day0:?}"))?;
+    game.check(
+        day5_wars_match,
+        format!("war-declare-batch day5 war roster differed: vanilla={:?}, harmony={:?}", vanilla_war.day5_wars, harmony_war.day5_wars),
+    )?;
     let launch1_parsed = read_checked_report(&user);
 
     // Phase 1b: Second Harmony launch (now `music.txt` is populated, exercising
-    // `music` speed-up checks alongside all remaining 19 checkable speed-ups).
+    // `music` speed-up checks alongside every remaining reachable checkable speed-up).
     game.restart()?;
 
     if let Some(vanilla_1800) = &vanilla_1800 {
@@ -947,7 +1065,6 @@ mod tests {
 
         let core_dir = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("core");
         let mut checkable = BTreeSet::new();
-        collect_checkable(&core_dir.join("src"), &mut checkable);
         for entry in std::fs::read_dir(&core_dir).unwrap().map(Result::unwrap) {
             let path = entry.path();
             let sub_src = path.join("src");

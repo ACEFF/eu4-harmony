@@ -1,6 +1,6 @@
 # The GUI's drawing
 
-What the GUI's drawing does, from the in-game drawing's two calls (`0x14dd010`, `0x14dd540`, made by `0x8183b0`) down to the graphics back end's function table (`0x1fd10f8`–`0x1fd1378`, [architecture.md](../program/architecture.md), "The graphics back end"): how it walks its nodes, which node classes draw and through what, which back end slots it calls with what data, what it reads and writes as it draws, and how its calls could be recorded at the update and played by the drawing thread. T3b of [drawing-thread.md](../../plans/README.md#drawing) (the windows' drawing recorded) rests on it. Read statically from the 1.37.5 `eu4.exe` on 2026-11-11; nothing here was run. RVAs are into that build; what is inferred is marked so.
+What the GUI's drawing does, from the in-game drawing's two calls (`0x14dd010`, `0x14dd540`, made by `0x8183b0`) down to the graphics back end's function table (`0x1fd10f8`–`0x1fd1378`, [architecture.md](../program/architecture.md), "The graphics back end"): how it walks its nodes, which node classes draw and through what, which back end slots it calls with what data, what it reads and writes as it draws, and how its calls could be recorded at the update and played by the drawing thread. Recording the windows' drawing rests on it. Read statically from the 1.37.5 `eu4.exe` on 2026-11-11; nothing here was run. RVAs are into that build; what is inferred is marked so.
 
 ## The walk
 

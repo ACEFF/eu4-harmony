@@ -59,19 +59,15 @@ const DTOR: usize = 0x69ed20;
 type ExecuteFn = unsafe extern "C" fn(usize, usize, u32);
 static ORIGINAL_EXECUTE: Function<ExecuteFn> = Function::new();
 
-resume!(READ_PUSH_RESUME: READ_AFTER_PUSH_AT = READ_AFTER_PUSH);
-resume!(TOOLTIP_MATCH_RESUME: TOOLTIP_HIT_AT = TOOLTIP_MATCH_HIT, TOOLTIP_MISS_AT = TOOLTIP_MATCH_MISS);
-
 pub const SPEED_UP: SpeedUp = SpeedUp::new("trigger-switch", "memory", points, false);
 
 fn points() -> Vec<Point> {
     vec![
-        Point::jump(
+        Point::mid_hook(
             READ_PUSH_CASE,
             "48 8b 51 48 48 3b 51 50 74 76 48 8d 47 30 b9 04 00 00 00",
             "trigger_switch stores case token compactly",
-            read_push_stub as *const () as usize,
-            &READ_PUSH_RESUME,
+            &READ_PUSH_HOOK,
         ),
         Point::keep(READ_AFTER_PUSH, "48 8b 4b 38 48 8b 01 48 8d 57 30 ff 50 38", "trigger_switch continues reading child effect"),
         Point::replace(
@@ -81,12 +77,11 @@ fn points() -> Vec<Point> {
             execute_switch as ExecuteFn,
             &ORIGINAL_EXECUTE,
         ),
-        Point::jump(
+        Point::mid_hook(
             TOOLTIP_MATCH_LOOP,
             "48 8b 71 48 48 2b 71 40 48 c1 fe 03 48 b8 c1 0f fc c0 0f fc",
             "trigger_switch tooltip matches from compact case tokens",
-            tooltip_match_stub as *const () as usize,
-            &TOOLTIP_MATCH_RESUME,
+            &TOOLTIP_MATCH_HOOK,
         ),
         Point::keep(TOOLTIP_MATCH_HIT, "48 8b 45 58 4a 8b 1c f0 48 8b 03 48 8b 70 58", "trigger_switch formats matching child tooltip"),
         Point::keep(TOOLTIP_MATCH_MISS, "49 8b cf e8 9f 64 9f ff 48 8b c7", "trigger_switch finishes empty tooltip"),
@@ -146,8 +141,7 @@ impl CompactCases {
 
 static CASES: LazyLock<RwLock<HashMap<usize, CompactCases>>> = LazyLock::new(|| RwLock::new(HashMap::new()));
 
-#[called_by_game]
-unsafe extern "C" fn push_case(effect: usize, token_ptr: usize) {
+unsafe fn push_case(effect: usize, token_ptr: usize) {
     let raw = std::slice::from_raw_parts(token_ptr as *const u8, TOKEN_SIZE);
     let mut token = [0u8; TOKEN_SIZE];
     token.copy_from_slice(raw);
@@ -229,42 +223,30 @@ unsafe extern "C" fn execute_switch(effect: usize, scope: usize, flags: u32) {
     child_exec(child, scope, flags);
 }
 
-#[called_by_game]
-unsafe extern "C" fn match_case_for_tooltip(effect: usize, scope: usize) -> isize {
-    find_matching_case(effect, scope, false)
+mid_hook! {
+    /// Replaces `0x69ee12..0x69ee9f` in `CTriggerSwitchEffect::Read`: pushes the
+    /// case token at `rdi + 0x30` into the compact arena and resumes at `0x69ee9f`.
+    READ_PUSH_HOOK(ctx) -> Next = READ_AFTER_PUSH => {
+        unsafe { push_case(ctx.rbx, ctx.rdi + 0x30) };
+        Exit::Next
+    }
 }
 
-/// Replaces `0x69ee12..0x69ee9f` in `CTriggerSwitchEffect::Read`: pushes the
-/// case token at `rdi + 0x30` into the compact arena and resumes at `0x69ee9f`.
-#[unsafe(naked)]
-extern "C" fn read_push_stub() {
-    std::arch::naked_asm!(
-        call_rust!("mov rcx, rbx", "lea rdx, [rdi + 0x30]", call push),
-        "jmp qword ptr [rip + {next}]",
-        push = sym push_case,
-        next = sym READ_AFTER_PUSH_AT,
-    );
-}
-
-/// Replaces `0x69f069..0x69f0c7` in `CTriggerSwitchEffect::Tooltip`: mirrors
-/// `0x69f083` (`mov r15, [rsp+0xf0]` before jumping to hit/miss), passes the
-/// game's `rbp` (`this`, saved at `[rbp]` inside `call_rust!`) and `r12`
-/// (`scope`), stores the first matching case index in `r14`, and branches to
-/// `0x69f0c7` or `0x69f1b9`.
-#[unsafe(naked)]
-extern "C" fn tooltip_match_stub() {
-    std::arch::naked_asm!(
-        "mov r15, [rsp + 0xf0]",
-        call_rust!("mov rcx, [rbp]", "mov rdx, r12", call find -> r14),
-        "test r14, r14",
-        "js 2f",
-        "jmp qword ptr [rip + {hit}]",
-        "2:",
-        "jmp qword ptr [rip + {miss}]",
-        find = sym match_case_for_tooltip,
-        hit = sym TOOLTIP_HIT_AT,
-        miss = sym TOOLTIP_MISS_AT,
-    );
+mid_hook! {
+    /// Replaces `0x69f069..0x69f0c7` in `CTriggerSwitchEffect::Tooltip`: mirrors
+    /// `0x69f083` (`mov r15, [rsp+0xf0]` before jumping to hit/miss), passes `rbp`
+    /// (`this`) and `r12` (`scope`), stores the first matching case index in `r14`,
+    /// and branches to `0x69f0c7` or `0x69f1b9`.
+    TOOLTIP_MATCH_HOOK(ctx) -> Hit = TOOLTIP_MATCH_HIT, Miss = TOOLTIP_MATCH_MISS => {
+        ctx.r15 = unsafe { *(ctx.stack_addr(0xf0) as *const usize) };
+        let idx = unsafe { find_matching_case(ctx.rbp, ctx.r12, false) };
+        ctx.r14 = idx as usize;
+        if idx < 0 {
+            Exit::Miss
+        } else {
+            Exit::Hit
+        }
+    }
 }
 
 #[cfg(test)]

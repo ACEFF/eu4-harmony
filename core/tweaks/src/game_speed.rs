@@ -23,14 +23,10 @@
 //! drives both unit-movement smoothing and the mid-day frame interval from the
 //! configured pace (`<= 10` days/s stays smooth / `20 ms`; `> 10` days/s or
 //! unlimited switches to instant unit jumps / `50 ms`).
-use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_base::settings::GameSpeed;
 use eu4_harmony_core_native::objects::campaign::world;
 use eu4_harmony_core_native::points::Point;
 use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
-
-/// World frame-time accumulator (`f32` seconds since last posted `DailyTick`).
-const WORLD_ACCUM: usize = 0x1df8;
 
 /// Vanilla daily-step threshold table (`[2.0, 1.0, 0.5, 0.2, 0.0]`).
 const VANILLA_STEP_TABLE: usize = 0x1c33e30;
@@ -153,177 +149,109 @@ fn day_interval_at(index: i32) -> f32 {
     f32::from_bits(DAY_INTERVAL_BITS[idx].load(Ordering::Relaxed))
 }
 
-#[called_by_game]
-extern "C" fn advance_accumulator(world_ptr: usize) {
-    eu4_harmony_core_base::guarded("game speed accumulator", || {
-        if world_ptr == 0 {
-            return;
+fn advance_accumulator(world_ptr: usize) {
+    if world_ptr == 0 {
+        return;
+    }
+    let m = eu4_harmony_core_native::hooked_memory();
+    let speed = match m.i32(world_ptr + world::SPEED) {
+        Ok(v) => v,
+        Err(e) => {
+            log_once!("game-speed: cannot read world speed: {e}");
+            0
         }
-        let m = eu4_harmony_core_native::hooked_memory();
-        let speed = match m.i32(world_ptr + world::SPEED) {
-            Ok(v) => v,
-            Err(e) => {
-                log_once!("game-speed: cannot read world speed: {e}");
-                0
-            }
-        };
-        let accum = match m.u32(world_ptr + WORLD_ACCUM) {
-            Ok(bits) => f32::from_bits(bits),
-            Err(e) => {
-                log_once!("game-speed: cannot read world accumulator: {e}");
-                0.0
-            }
-        };
-        let next = next_accumulator(accum, day_interval_at(speed));
-        if let Err(e) = m.write(world_ptr + WORLD_ACCUM, &next.to_le_bytes()) {
-            log_once!("game-speed: cannot write world accumulator: {e}");
+    };
+    let accum = match m.u32(world_ptr + world::DAY_ACCUMULATOR) {
+        Ok(bits) => f32::from_bits(bits),
+        Err(e) => {
+            log_once!("game-speed: cannot read world accumulator: {e}");
+            0.0
         }
-    });
+    };
+    let next = next_accumulator(accum, day_interval_at(speed));
+    if let Err(e) = m.write(world_ptr + world::DAY_ACCUMULATOR, &next.to_le_bytes()) {
+        log_once!("game-speed: cannot write world accumulator: {e}");
+    }
 }
 
-resume!(STEP_THRESHOLD_RESUME: STEP_COMPARE_AT = STEP_COMPARE);
-
-#[unsafe(naked)]
-extern "C" fn step_threshold_stub() {
-    std::arch::naked_asm!(
-        "movsxd rax, dword ptr [rcx + {speed}]",
-        "cmp rax, 4",
-        "jbe 2f",
-        "xor eax, eax",
-        "2:",
-        "lea rcx, [rip + {intervals}]",
-        "movss xmm0, dword ptr [rcx + rax*4]",
-        "jmp qword ptr [rip + {compare}]",
-        speed = const world::SPEED,
-        intervals = sym DAY_INTERVAL_BITS,
-        compare = sym STEP_COMPARE_AT,
-    );
+#[inline]
+fn clamped_speed_index(raw: i32) -> usize {
+    if (0..=4).contains(&raw) {
+        raw as usize
+    } else {
+        0
+    }
 }
 
-resume!(STEP_RESET_RESUME: STEP_POST_AT = STEP_POST);
-
-#[unsafe(naked)]
-extern "C" fn step_reset_stub() {
-    std::arch::naked_asm!(
-        call_rust!("mov rcx, [rbp]", call advance_accumulator),
-        "jmp qword ptr [rip + {post}]",
-        advance_accumulator = sym advance_accumulator,
-        post = sym STEP_POST_AT,
-    );
+mid_hook! {
+    STEP_THRESHOLD_HOOK(ctx) -> Done = STEP_COMPARE => {
+        let idx = clamped_speed_index(unsafe { *((ctx.rcx + world::SPEED) as *const i32) });
+        ctx.rax = idx;
+        ctx.set_xmm_f32(0, f32::from_bits(DAY_INTERVAL_BITS[idx].load(Ordering::Relaxed)));
+        Exit::Done
+    }
 }
 
-resume!(MID_DAY_RESUME: MID_DAY_NEXT_AT = MID_DAY_NEXT);
-
-#[unsafe(naked)]
-extern "C" fn mid_day_interval_stub() {
-    std::arch::naked_asm!(
-        "cmp rax, 4",
-        "jbe 2f",
-        "xor eax, eax",
-        "2:",
-        "lea rcx, [rip + {intervals}]",
-        "mulss xmm6, dword ptr [rcx + rax*4]",
-        "jmp qword ptr [rip + {next}]",
-        intervals = sym MID_DAY_INTERVAL_BITS,
-        next = sym MID_DAY_NEXT_AT,
-    );
+mid_hook! {
+    STEP_RESET_HOOK(ctx) -> Done = STEP_POST => {
+        advance_accumulator(ctx.rbp);
+        Exit::Done
+    }
 }
 
-resume!(UNIT_SMOOTH_GRACE_RESUME: UNIT_GRACE_KEEP_AT = UNIT_SMOOTH_GRACE_KEEP, UNIT_GRACE_SKIP_AT = UNIT_SMOOTH_GRACE_SKIP);
-
-#[unsafe(naked)]
-extern "C" fn unit_smooth_grace_stub() {
-    std::arch::naked_asm!(
-        "push rax",
-        "push rcx",
-        "movsxd rax, dword ptr [rax + {speed}]",
-        "cmp rax, 4",
-        "jbe 2f",
-        "xor eax, eax",
-        "2:",
-        "lea rcx, [rip + {smoothing}]",
-        "cmp byte ptr [rcx + rax], 0",
-        "pop rcx",
-        "pop rax",
-        "je 3f",
-        "jmp qword ptr [rip + {keep}]",
-        "3:",
-        "jmp qword ptr [rip + {skip}]",
-        speed = const world::SPEED,
-        smoothing = sym UNIT_SMOOTHING,
-        keep = sym UNIT_GRACE_KEEP_AT,
-        skip = sym UNIT_GRACE_SKIP_AT,
-    );
+mid_hook! {
+    MID_DAY_INTERVAL_HOOK(ctx) -> Done = MID_DAY_NEXT => {
+        let idx = if ctx.rax <= 4 { ctx.rax } else { 0 };
+        ctx.rax = idx;
+        let factor = f32::from_bits(MID_DAY_INTERVAL_BITS[idx].load(Ordering::Relaxed));
+        ctx.set_xmm_f32(6, ctx.xmm_f32(6) * factor);
+        Exit::Done
+    }
 }
 
-resume!(UNIT_SMOOTH_FLOOR_RESUME: UNIT_FLOOR_NEXT_AT = UNIT_SMOOTH_FLOOR_NEXT);
+mid_hook! {
+    UNIT_SMOOTH_GRACE_HOOK(ctx) -> Keep = UNIT_SMOOTH_GRACE_KEEP, Skip = UNIT_SMOOTH_GRACE_SKIP => {
+        let idx = clamped_speed_index(unsafe { *((ctx.rax + world::SPEED) as *const i32) });
+        if UNIT_SMOOTHING[idx].load(Ordering::Relaxed) != 0 {
+            Exit::Keep
+        } else {
+            Exit::Skip
+        }
+    }
+}
 
-#[unsafe(naked)]
-extern "C" fn unit_smooth_floor_stub() {
-    std::arch::naked_asm!(
-        "push rax",
-        "push rcx",
-        "movsxd rax, dword ptr [r9 + {speed}]",
-        "cmp rax, 4",
-        "jbe 2f",
-        "xor eax, eax",
-        "2:",
-        "lea rcx, [rip + {smoothing}]",
-        "cmp byte ptr [rcx + rax], 0",
-        "pop rcx",
-        "pop rax",
-        "jne 3f",
-        "movaps xmm1, xmm9",
-        "jmp qword ptr [rip + {next}]",
-        "3:",
-        "xorps xmm1, xmm1",
-        "jmp qword ptr [rip + {next}]",
-        speed = const world::SPEED,
-        smoothing = sym UNIT_SMOOTHING,
-        next = sym UNIT_FLOOR_NEXT_AT,
-    );
+mid_hook! {
+    UNIT_SMOOTH_FLOOR_HOOK(ctx) -> Done = UNIT_SMOOTH_FLOOR_NEXT => {
+        let idx = clamped_speed_index(unsafe { *((ctx.r9 + world::SPEED) as *const i32) });
+        if UNIT_SMOOTHING[idx].load(Ordering::Relaxed) != 0 {
+            ctx.xmm[1] = [0; 16];
+        } else {
+            ctx.xmm[1] = ctx.xmm[9];
+        }
+        Exit::Done
+    }
 }
 
 pub fn points() -> Vec<Point> {
     vec![
-        Point::jump(
-            STEP_THRESHOLD,
-            "48 63 81 08 1e 00 00 48 8d 0d 19 c3 4d 01 f3 0f 10 04 81",
-            "game speed daily step threshold",
-            step_threshold_stub as *const () as usize,
-            &STEP_THRESHOLD_RESUME,
-        )
-        .uses(&[world::SPEED, VANILLA_STEP_TABLE]),
+        Point::mid_hook(STEP_THRESHOLD, "48 63 81 08 1e 00 00 48 8d 0d 19 c3 4d 01 f3 0f 10 04 81", "game speed daily step threshold", &STEP_THRESHOLD_HOOK)
+            .uses(&[world::SPEED, VANILLA_STEP_TABLE]),
         Point::keep(STEP_COMPARE, "0f 2f c2 0f 87 fd 01 00 00", "game speed daily step compare"),
-        Point::jump(STEP_RESET, "89 b5 f8 1d 00 00", "game speed accumulator reset", step_reset_stub as *const () as usize, &STEP_RESET_RESUME)
-            .uses(&[WORLD_ACCUM]),
+        Point::mid_hook(STEP_RESET, "89 b5 f8 1d 00 00", "game speed accumulator reset", &STEP_RESET_HOOK).uses(&[world::DAY_ACCUMULATOR]),
         Point::keep(STEP_POST, "49 8b cc 49 8b 04 24", "game speed daily tick dispatch"),
         Point::keep(0x769f4busize, "48 63 86 08 1e 00 00", "mid-day frame check reads game speed").uses(&[world::SPEED]),
-        Point::jump(
-            MID_DAY_INTERVAL,
-            "f3 41 0f 59 b4 85 18 3e c3 01",
-            "mid-day frame interval by speed",
-            mid_day_interval_stub as *const () as usize,
-            &MID_DAY_RESUME,
-        )
-        .uses(&[VANILLA_MID_DAY_TABLE]),
+        Point::mid_hook(MID_DAY_INTERVAL, "f3 41 0f 59 b4 85 18 3e c3 01", "mid-day frame interval by speed", &MID_DAY_INTERVAL_HOOK)
+            .uses(&[VANILLA_MID_DAY_TABLE]),
         Point::keep(MID_DAY_NEXT, "48 8b 0d 36 f5 bd 01", "mid-day frame clock read"),
-        Point::jump(
-            UNIT_SMOOTH_GRACE,
-            "83 b8 08 1e 00 00 03 0f 8f b1 00 00 00",
-            "unit movement grace period speed check",
-            unit_smooth_grace_stub as *const () as usize,
-            &UNIT_SMOOTH_GRACE_RESUME,
-        )
-        .uses(&[world::SPEED]),
+        Point::mid_hook(UNIT_SMOOTH_GRACE, "83 b8 08 1e 00 00 03 0f 8f b1 00 00 00", "unit movement grace period speed check", &UNIT_SMOOTH_GRACE_HOOK)
+            .uses(&[world::SPEED]),
         Point::keep(UNIT_SMOOTH_GRACE_KEEP, "4c 39 b6 c0 00 00 00", "unit movement grace period kept"),
         Point::keep(UNIT_SMOOTH_GRACE_SKIP, "45 32 db 45 85 ff", "unit movement grace period skipped"),
-        Point::jump(
+        Point::mid_hook(
             UNIT_SMOOTH_FLOOR,
             "41 83 b9 08 1e 00 00 04 7c 06 41 0f 28 c9 eb 03 0f 57 c9",
             "unit movement progress floor speed check",
-            unit_smooth_floor_stub as *const () as usize,
-            &UNIT_SMOOTH_FLOOR_RESUME,
+            &UNIT_SMOOTH_FLOOR_HOOK,
         )
         .uses(&[world::SPEED]),
         Point::keep(UNIT_SMOOTH_FLOOR_NEXT, "0f 2f c8 76 0a", "unit movement progress floor compare"),

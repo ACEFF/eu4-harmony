@@ -11,9 +11,9 @@ name = "eu4_harmony_core_macros"
 proc-macro = true
 
 [dependencies]
-proc-macro2 = "=1.0.107"
-quote = "=1.0.47"
-syn = { version = "=2.0.119", features = ["full"] }
+proc-macro2 = { workspace = true }
+quote = { workspace = true }
+syn = { workspace = true }
 
 [lints]
 workspace = true

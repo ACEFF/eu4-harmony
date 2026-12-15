@@ -132,23 +132,14 @@ unsafe extern "C" fn daily(achievements: usize, scope: usize) {
 // before comparing with the script's expected yes/no. Keeping both the
 // bypass and comparison in the game preserves `ironman = no` and negation.
 const SCRIPT_IRONMAN: usize = 0xcc6dc3;
-resume!(SCRIPT_IRONMAN_RESUME: SCRIPT_IRONMAN_COMPARE = 0xcc6dca);
+const SCRIPT_IRONMAN_COMPARE: usize = 0xcc6dca;
 
-#[called_by_game]
-extern "C" fn script_ironman(actual: u8) -> u8 {
-    ironman_for_script(actual, OUTSIDE_IRONMAN.load(Ordering::Relaxed))
-}
-
-#[unsafe(naked)]
-extern "C" fn script_ironman_stub() {
-    std::arch::naked_asm!(
-        "movzx eax, byte ptr [rax + {ironman}]",
-        call_rust!("mov ecx, eax", call script_ironman -> rax),
-        "jmp qword ptr [rip + {compare}]",
-        ironman = const world::IRONMAN,
-        script_ironman = sym script_ironman,
-        compare = sym SCRIPT_IRONMAN_COMPARE,
-    );
+mid_hook! {
+    SCRIPT_IRONMAN_HOOK(ctx) -> Done = SCRIPT_IRONMAN_COMPARE => {
+        let actual = unsafe { *((ctx.rax + world::IRONMAN) as *const u8) };
+        ctx.rax = usize::from(ironman_for_script(actual, OUTSIDE_IRONMAN.load(Ordering::Relaxed)));
+        Exit::Done
+    }
 }
 
 type Check = unsafe extern "C" fn(usize, usize, u8, u8) -> u8;
@@ -173,45 +164,27 @@ unsafe extern "C" fn checksum_known(achievements: usize, vanilla: u8) -> usize {
     unsafe { ORIGINAL_CHECKSUM_KNOWN.get()(achievements, answer as u8) }
 }
 
-resume!(CAN_BE_EARNED_RESUME: CAN_BE_EARNED_YES = CAN_BE_EARNED_IRONMAN, CAN_BE_EARNED_NO = CAN_BE_EARNED_NOT_IRONMAN);
-
-/// The setup's `cmp byte ptr [rsi + 0x280], 0; je`, with achievements
-/// outside ironman taken as the checkbox set.
-#[unsafe(naked)]
-extern "C" fn can_be_earned_stub() {
-    std::arch::naked_asm!(
-        "cmp byte ptr [rip + {outside}], 0",
-        "jne 2f",
-        "cmp byte ptr [rsi + {ironman}], 0",
-        "jne 2f",
-        "jmp qword ptr [rip + {no}]",
-        "2:",
-        "jmp qword ptr [rip + {yes}]",
-        outside = sym OUTSIDE_IRONMAN,
-        ironman = const PANEL_IRONMAN,
-        yes = sym CAN_BE_EARNED_YES,
-        no = sym CAN_BE_EARNED_NO,
-    );
+mid_hook! {
+    /// The setup's `cmp byte ptr [rsi + 0x280], 0; je`, with achievements
+    /// outside ironman taken as the checkbox set.
+    CAN_BE_EARNED_HOOK(ctx) -> Yes = CAN_BE_EARNED_IRONMAN, No = CAN_BE_EARNED_NOT_IRONMAN => {
+        if OUTSIDE_IRONMAN.load(Ordering::Relaxed) || unsafe { *((ctx.rsi + PANEL_IRONMAN) as *const u8) } != 0 {
+            Exit::Yes
+        } else {
+            Exit::No
+        }
+    }
 }
 
-resume!(REASONS_RESUME: REASONS_YES = REASONS_IRONMAN, REASONS_NO = REASONS_NOT_IRONMAN);
-
-/// The same, before the setup lists why achievements cannot be earned.
-#[unsafe(naked)]
-extern "C" fn reasons_stub() {
-    std::arch::naked_asm!(
-        "cmp byte ptr [rip + {outside}], 0",
-        "jne 2f",
-        "cmp byte ptr [rsi + {ironman}], 0",
-        "jne 2f",
-        "jmp qword ptr [rip + {no}]",
-        "2:",
-        "jmp qword ptr [rip + {yes}]",
-        outside = sym OUTSIDE_IRONMAN,
-        ironman = const PANEL_IRONMAN,
-        yes = sym REASONS_YES,
-        no = sym REASONS_NO,
-    );
+mid_hook! {
+    /// The same, before the setup lists why achievements cannot be earned.
+    REASONS_HOOK(ctx) -> Yes = REASONS_IRONMAN, No = REASONS_NOT_IRONMAN => {
+        if OUTSIDE_IRONMAN.load(Ordering::Relaxed) || unsafe { *((ctx.rsi + PANEL_IRONMAN) as *const u8) } != 0 {
+            Exit::Yes
+        } else {
+            Exit::No
+        }
+    }
 }
 
 pub fn points() -> Vec<Point> {
@@ -225,8 +198,7 @@ pub fn points() -> Vec<Point> {
             &ORIGINAL_BUILD_TRACKED,
         ),
         Point::replace(DAILY, "48 89 5c 24 20 55 48 83 ec 20 80 79 03 00", "daily achievements", daily as Daily, &ORIGINAL_DAILY),
-        Point::jump(SCRIPT_IRONMAN, "0f b6 80 d0 24 00 00", "achievement script ironman", script_ironman_stub as *const () as usize, &SCRIPT_IRONMAN_RESUME)
-            .uses(&[world::IRONMAN]),
+        Point::mid_hook(SCRIPT_IRONMAN, "0f b6 80 d0 24 00 00", "achievement script ironman", &SCRIPT_IRONMAN_HOOK).uses(&[world::IRONMAN]),
         Point::keep(0xcc6dcausize, "38 41 68 0f 94 c0 c3", "script ironman expected value and result"),
         // The check hands its third argument on as `0x96900`'s fourth, which
         // passes ironman or not when it is set.
@@ -245,12 +217,10 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x977ccusize, "40 88 79 02", "game checksum answer kept without the platform").uses(&[achievements::VANILLA_GAME_CHECKSUM]),
         // The save checksum's salt follows the same answer.
         Point::keep(0x5ce788usize, "80 78 03 00 75 1b 80 78 02 00 74 06 80 78 01 00 75 0f", "save checksum salt").uses(&[achievements::VANILLA_GAME_CHECKSUM]),
-        Point::jump(CAN_BE_EARNED, "80 be 80 02 00 00 00 74 76", "setup achievements text", can_be_earned_stub as *const () as usize, &CAN_BE_EARNED_RESUME)
-            .uses(&[PANEL_IRONMAN]),
+        Point::mid_hook(CAN_BE_EARNED, "80 be 80 02 00 00 00 74 76", "setup achievements text", &CAN_BE_EARNED_HOOK).uses(&[PANEL_IRONMAN]),
         Point::keep(CAN_BE_EARNED_IRONMAN, "84 c0 74 72", "setup achievements can be earned"),
         Point::keep(CAN_BE_EARNED_NOT_IRONMAN, "45 33 c9 45 33 c0", "setup achievements cannot be earned"),
-        Point::jump(REASONS, "80 be 80 02 00 00 00 74 2d", "setup achievement reasons", reasons_stub as *const () as usize, &REASONS_RESUME)
-            .uses(&[PANEL_IRONMAN]),
+        Point::mid_hook(REASONS, "80 be 80 02 00 00 00 74 2d", "setup achievement reasons", &REASONS_HOOK).uses(&[PANEL_IRONMAN]),
         Point::keep(REASONS_IRONMAN, "e8 86 f1 cd fe", "setup achievement reasons listed"),
         Point::keep(REASONS_NOT_IRONMAN, "48 8b 8e 90 02 00 00", "setup achievement reasons skipped"),
     ]

@@ -244,7 +244,7 @@ fn clear_due_relations(m: &Memory, waiting: &Waiting<Left>, deleted: &AtomicUsiz
             kept.fetch_add(1, Ordering::Relaxed);
             continue;
         }
-        m.write(relation + PERMITTED, &[1u8])?;
+        m.write_in_process(relation + PERMITTED, &[1u8])?;
         waiting::delete_by_its_class(m, relation, "diplomatic history's relation")?;
         deleted.fetch_add(1, Ordering::Relaxed);
     }

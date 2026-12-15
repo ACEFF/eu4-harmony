@@ -22,6 +22,9 @@ pub mod classes {
     /// enable method and state.
     pub const BACKGROUND: usize = 0x1d954b0;
     pub const TEXT_BOX: usize = 0x1d8fd10;
+    /// A text box's graphical node (`0x15f3b40`), which tracks truncation and
+    /// hit-test geometry.
+    pub const TEXT_RENDERER: usize = 0x1da1d40;
     /// A button's click signal.
     pub const SIGNAL: usize = 0x1d581f8;
     /// What a signal calls: a [`super::callback`].
@@ -63,8 +66,16 @@ pub mod manager {
 
 /// The scene, at [`manager::SCENE`].
 pub mod scene {
+    /// Current frame's prepared GUI draw-order node vector (`std::vector<Node*>`).
+    pub const DRAW_LIST: usize = 0x298;
     /// The screen's width and height in GUI units, i32 each.
     pub const SIZE: usize = 0x490;
+    /// Client cursor pixels to GUI units, f32 each (`0x14debe0`).
+    pub const CURSOR_SCALE_X: usize = 0x4d8;
+    pub const CURSOR_SCALE_Y: usize = 0x4dc;
+    /// GUI units to scissor-clip pixels, f32 each (`0x14dda50`).
+    pub const CLIP_SCALE_X: usize = 0x4e0;
+    pub const CLIP_SCALE_Y: usize = 0x4e4;
     /// Start of the first GUI scene's prepared draw/hit/owner list rebuild in
     /// `0x14dd010`, immediately after `functions::SETUP_RENDER_STATE`.
     pub const FIRST_SCENE_WALK_START: usize = 0x14dd051;
@@ -72,6 +83,8 @@ pub mod scene {
 
 /// What buttons and text boxes share.
 pub mod element {
+    /// Nonzero once the element is marked dead, u8.
+    pub const DEAD: usize = 0xc4;
     /// Whether it shows, u8.
     pub const VISIBLE: usize = 0xc5;
     /// Its animations, a vector of entries of 16 bytes: the animation, and
@@ -179,10 +192,11 @@ pub mod window {
     pub const SUBWINDOWS_END: usize = 0x960;
     pub const SUBWINDOW_ENTRY: usize = 0x28;
     pub const SUBWINDOW_PTR: usize = 0x20;
-    /// Methods, by vtable offset: the button, text box or icon of a name (a
-    /// NUL-terminated string), and the start of its teardown.
+    /// Methods, by vtable offset: the button, text box, edit box or icon of a
+    /// name (a NUL-terminated string), and the start of its teardown.
     pub const FIND_BUTTON: usize = 0x68;
     pub const FIND_TEXT: usize = 0x98;
+    pub const FIND_EDIT_BOX: usize = 0xb8;
     pub const FIND_ICON: usize = 0xc8;
     pub const KILL: usize = 0x130;
     /// The method that answers its [`super::list_box`] of a name, given as a
@@ -263,11 +277,41 @@ pub mod main_menu {
 
 /// A text box, [`classes::TEXT_BOX`].
 pub mod text_box {
-    /// Its text, a `std::string`.
+    /// Its graphical text renderer ([`classes::TEXT_RENDERER`]).
+    pub const RENDERER: usize = 0x118;
+    /// Its full, un-truncated text, a `std::string`.
     pub const TEXT: usize = 0x170;
+    /// Its scrollbar element, or null when the text box does not scroll.
+    pub const SCROLLBAR: usize = 0x1a0;
     /// Its animation, made with it and kept by it alone: on its element's
     /// [`super::element::ANIMATIONS`] while it plays, off them while not.
     pub const ANIMATION: usize = 0x210;
+}
+
+/// A text box's graphical node, [`classes::TEXT_RENDERER`].
+pub mod text_renderer {
+    /// Accumulated scene transform translation, f32 each (`0x14dd010`/`0x15f44e0`).
+    pub const WORLD_TX: usize = 0xdc;
+    pub const WORLD_TY: usize = 0xe0;
+    /// Owning GUI element pointer (for a text box, its [`classes::TEXT_BOX`]).
+    pub const OWNER: usize = 0x118;
+    /// Active scissor clip box `[left, top, right, bottom]` in clip pixels, i16 each.
+    pub const CLIP_RECT: usize = 0x128;
+    /// Whether [`CLIP_RECT`] clips hits and drawing, u8.
+    pub const CLIP_ENABLED: usize = 0x130;
+    /// Oriented local position `[x, y]`, i32 each.
+    pub const POS: usize = 0x220;
+    /// Box bounds `maxWidth` and `maxHeight` in GUI units, i32 each.
+    pub const WIDTH: usize = 0x238;
+    pub const HEIGHT: usize = 0x23c;
+    /// Orientation enum (0..=8), u32 (`0x152dce0`).
+    pub const ORIENTATION: usize = 0x240;
+    /// Parent reference size `[width, height]` used by orientation resolution, i32 each.
+    pub const PARENT_SIZE: usize = 0x24c;
+    /// Whether hits pass through (`alwaystransparent = yes`), u8.
+    pub const TRANSPARENT: usize = 0x270;
+    /// Set to 1 by `0x159f510` when `0x15f42c0` ellipsizes the text (`...`), u8.
+    pub const TRUNCATED: usize = 0x281;
 }
 
 /// A texture's transparency mask, which the texture handler keeps by the
@@ -382,8 +426,9 @@ pub mod edit_box {
     pub const INSET_Y: [usize; 2] = [0x290, 0x244];
     pub const SHIFT_HOLDER: usize = 0x1e0;
     pub const SHIFT: usize = 0x32604;
-    /// Methods, by vtable offset: its place on screen (x, y), and the text
-    /// node's method that updates its displayed string.
+    /// Methods, by vtable offset: release keyboard focus, its place on screen
+    /// (x, y), and the text node's method that updates its displayed string.
+    pub const BLUR: usize = 0xc0;
     pub const PLACE: usize = 0xd8;
     pub const TEXT_NODE_SET_TEXT: usize = 0x1b8;
 }
@@ -430,12 +475,20 @@ pub mod functions {
 
     pub const FIND_BUTTON: GameFunction<2> = GameFunction::at(0x1548700);
     pub const FIND_TEXT: GameFunction<2> = GameFunction::at(0x1548d30);
+    pub const FIND_EDIT_BOX: GameFunction<2> = GameFunction::at(0x1549070);
     pub const FIND_ICON: GameFunction<2> = GameFunction::at(0x15492e0);
     pub const ELEMENT_NAME: GameFunction<1> = GameFunction::at(0xfbf480);
+    /// `(window + window::GUI)`: reads an ordinary window's instance or
+    /// definition name (`std::string*`, slot [`super::element::NAME`] on
+    /// [`super::classes::WINDOW_GUI`]).
+    pub const WINDOW_NAME: GameFunction<1> = GameFunction::at(0x154ad60);
     pub const CLICKED: usize = 0x836570;
     pub const DOUBLE_CLICKED: usize = 0x836590;
     pub const RIGHT_CLICK: usize = 0x836530;
     pub const SELECTED_ARMY: usize = 0x129270;
+    pub const EDIT_BOX_SHOW: usize = 0x1534030;
+    pub const EDIT_BOX_HIDE: usize = 0x15340a0;
+    pub const EDIT_BOX_BLUR: usize = 0x15353f0;
     pub const EDIT_BOX_PLACE: usize = 0x15357a0;
     pub const EDITOR_SELECT_LEFT: usize = 0x1538560;
     pub const EDITOR_SELECT_RIGHT: usize = 0x1538670;
@@ -551,8 +604,14 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x1450645usize, "48 8d 4b f0 e8 b2 f4 ff ff", "army panel rebuild"),
         Point::keep(FIND_BUTTON, "49 c7 c0 ff ff ff ff 66 0f 1f 84 00 00 00 00 00", "window button by name"),
         Point::keep(FIND_TEXT, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 48", "window text box by name"),
+        Point::keep(FIND_EDIT_BOX, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 57 48 83 ec 60 48 8b", "window edit box by name"),
         Point::keep(FIND_ICON, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 48", "window icon by name"),
         Point::keep(ELEMENT_NAME, "48 8b 89 b0 00 00 00 48 8b 01 48 ff 60 40", "element name"),
+        Point::keep(WINDOW_NAME, "48 8d 81 28 0a 00 00 48 83 78 18 10 48 8b d0 72 03 48 8b 10 80 3a 00 75 0e", "window name"),
+        Point::keep(EDIT_BOX_SHOW, "40 53 48 83 ec 20 80 b9 00 03 00 00 00 48 8b d9 75 57 c6 81 c5 00 00 00 01", "edit box show")
+            .uses(&[element::VISIBLE]),
+        Point::keep(EDIT_BOX_HIDE, "40 53 48 83 ec 20 c6 81 c5 00 00 00 00 48 8b d9 48 8b 89 e8 01 00 00", "edit box hide")
+            .uses(&[element::VISIBLE, edit_box::TEXT_NODE]),
         Point::keep(EDIT_BOX_PLACE, "48 89 5c 24 18 57 48 83 ec 30 48 8b d9 0f 29 74", "edit box place"),
         Point::keep(EDITOR_CARET_MOVED, "40 53 48 83 ec 20 48 8d 99 38 ff ff ff 48 8b 89", "editor caret moved"),
         // Edit box.
@@ -623,13 +682,19 @@ pub fn points() -> Vec<Point> {
         // Methods the framework calls or compares.
         Point::method(classes::WINDOW, window::FIND_BUTTON, FIND_BUTTON.rva(), "window button method"),
         Point::method(classes::WINDOW, window::FIND_TEXT, FIND_TEXT.rva(), "window text box method"),
+        Point::method(classes::WINDOW, window::FIND_EDIT_BOX, FIND_EDIT_BOX.rva(), "window edit box method"),
         Point::method(classes::WINDOW, window::FIND_ICON, FIND_ICON.rva(), "window icon method"),
         Point::method(classes::BUTTON, element::NAME, ELEMENT_NAME.rva(), "button name method"),
         Point::method(classes::TEXT_BOX, element::NAME, ELEMENT_NAME.rva(), "text box name method"),
+        Point::method(classes::EDIT_BOX, element::NAME, ELEMENT_NAME.rva(), "edit box name method"),
+        Point::method(classes::WINDOW_GUI, element::NAME, WINDOW_NAME.rva(), "window name method"),
         Point::method(classes::CALLBACK, callback::CLICKED_METHOD, CLICKED, "callback clicked method"),
         Point::method(classes::CALLBACK, callback::DOUBLE_CLICK_METHOD, DOUBLE_CLICKED, "callback double click method"),
         Point::method(classes::CALLBACK, callback::RIGHT, RIGHT_CLICK, "callback right click method"),
         Point::method(classes::ARMY_PANEL, army_panel::SELECTED_ARMY, SELECTED_ARMY, "army panel army method"),
+        Point::method(classes::EDIT_BOX, element::SHOW, EDIT_BOX_SHOW, "edit box show method"),
+        Point::method(classes::EDIT_BOX, element::HIDE, EDIT_BOX_HIDE, "edit box hide method"),
+        Point::method(classes::EDIT_BOX, edit_box::BLUR, EDIT_BOX_BLUR, "edit box blur method"),
         Point::method(classes::EDIT_BOX, edit_box::PLACE, EDIT_BOX_PLACE, "edit box place method"),
         Point::method(classes::EDITOR, editor::SELECT_LEFT, EDITOR_SELECT_LEFT, "editor select left method"),
         Point::method(classes::EDITOR, editor::SELECT_RIGHT, EDITOR_SELECT_RIGHT, "editor select right method"),
@@ -741,5 +806,43 @@ pub fn points() -> Vec<Point> {
         Point::keep(PLACED, "48 8b 81 78 01 00 00 48 89 02 48 8b c2 c3", "element place"),
         Point::method(classes::BUTTON, element::PLACE, BUTTON_PLACE.rva(), "button place method"),
         Point::method(classes::BUTTON, element::PLACED, PLACED.rva(), "button placed method"),
+        // Read-only text box truncation flag, hit geometry, and scene draw-order lookup.
+        Point::keep(0x15f3ba5usize, "48 8d 05 94 e1 7a 00 48 89 07", "text renderer class").uses(&[classes::TEXT_RENDERER]),
+        Point::keep(0x152b3f9usize, "48 8b 89 a0 01 00 00 48 85 c9 0f 84 db 02 00 00 4c 8b 87 18 01 00 00", "text box scrollbar and renderer")
+            .uses(&[text_box::SCROLLBAR, text_box::RENDERER]),
+        Point::keep(0x15f4309usize, "4c 8d b7 81 02 00 00 41 c6 06 00", "text renderer truncated flag").uses(&[text_renderer::TRUNCATED]),
+        Point::keep(
+            0x14dec10usize,
+            "66 41 0f 6e 48 04 0f 5b c9 f3 0f 59 89 dc 04 00 00 66 41 0f 6e 00 0f 5b c0 f3 0f 59 81 d8 04 00 00 f3 0f 11 45 30 f3 0f 11 4d 34 0f 57 c9 f3 0f 7f 4d c8 48 89 7d d8 48 8d 91 98 02 00 00",
+            "scene cursor scale and draw list",
+        )
+        .uses(&[scene::CURSOR_SCALE_Y, scene::CURSOR_SCALE_X, scene::DRAW_LIST]),
+        Point::keep(
+            0x14dec94usize,
+            "48 8b 82 18 01 00 00 48 85 c0 74 16 80 b8 c5 00 00 00 00 74 0d 80 b8 c4 00 00 00 00",
+            "scene hit node owner visible and dead flags",
+        )
+        .uses(&[text_renderer::OWNER, element::VISIBLE, element::DEAD]),
+        Point::keep(
+            0x14ddac4usize,
+            "80 bb 30 01 00 00 00 0f 84 80 00 00 00 49 8b 04 24 48 89 84 24 88 00 00 00 0f bf 83 28 01 00 00 f3 0f 10 94 24 88 00 00 00 f3 41 0f 59 97 e0 04 00 00 f3 0f 10 8c 24 8c 00 00 00 f3 41 0f 59 8f e4 04 00 00",
+            "scene node scissor clip test",
+        )
+        .uses(&[text_renderer::CLIP_ENABLED, text_renderer::CLIP_RECT, scene::CLIP_SCALE_X, scene::CLIP_SCALE_Y]),
+        Point::keep(
+            0x15f44efusize,
+            "8b 91 40 02 00 00 4c 8d 89 20 02 00 00 4c 8d 81 4c 02 00 00",
+            "text renderer hit orientation position and parent size",
+        )
+        .uses(&[text_renderer::ORIENTATION, text_renderer::POS, text_renderer::PARENT_SIZE]),
+        Point::keep(0x15f4519usize, "f3 44 0f 2c 9f e0 00 00 00", "text renderer hit world y").uses(&[text_renderer::WORLD_TY]),
+        Point::keep(0x15f4530usize, "f3 0f 2c 97 dc 00 00 00", "text renderer hit world x").uses(&[text_renderer::WORLD_TX]),
+        Point::keep(
+            0x15f4552usize,
+            "8b 8f 38 02 00 00 03 ca 41 3b c8 7e 5e 41 0f b7 d1 3b f2 7d 56 8b 8f 3c 02 00 00",
+            "text renderer hit width and height",
+        )
+        .uses(&[text_renderer::WIDTH, text_renderer::HEIGHT]),
+        Point::keep(0x15f45a1usize, "80 bf 70 02 00 00 00", "text renderer alwaystransparent flag").uses(&[text_renderer::TRANSPARENT]),
     ]
 }

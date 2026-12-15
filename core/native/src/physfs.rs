@@ -38,6 +38,8 @@ type SeekFn = unsafe extern "C" fn(Handle, u64) -> i32;
 type TellFn = unsafe extern "C" fn(Handle) -> i64;
 type EofFn = unsafe extern "C" fn(Handle) -> i32;
 type GetRealDirFn = unsafe extern "C" fn(*const c_char) -> *const c_char;
+type GetSearchPathFn = unsafe extern "C" fn() -> *mut *mut c_char;
+type FreeListFn = unsafe extern "C" fn(*mut c_void);
 type CloseFn = unsafe extern "C" fn(Handle) -> i32;
 type MountMemoryFn = unsafe extern "C" fn(*const c_void, u64, Option<unsafe extern "C" fn(*mut c_void)>, *const c_char, *const c_char, i32) -> i32;
 
@@ -49,6 +51,8 @@ static ORIG_SEEK: Function<SeekFn> = Function::new();
 static ORIG_TELL: Function<TellFn> = Function::new();
 static ORIG_EOF: Function<EofFn> = Function::new();
 static GET_REAL_DIR: Function<GetRealDirFn> = Function::new();
+static GET_SEARCH_PATH: Function<GetSearchPathFn> = Function::new();
+static FREE_LIST: Function<FreeListFn> = Function::new();
 static CLOSE: Function<CloseFn> = Function::new();
 static MOUNT_MEMORY: Function<MountMemoryFn> = Function::new();
 
@@ -514,36 +518,29 @@ fn snapshot(input: &mut (impl std::io::Read + std::io::Seek)) -> std::io::Result
     result
 }
 
-/// Whether `buf[..match_start]` ends with `}` once trailing ASCII whitespace is
-/// ignored. The game's `0x170ada0` (`read a token`) consumes one lookahead token
-/// after a bare `}` without setting its peeked flag, so `0xb28ee0` skips a
-/// `start_date=` or `institutions=` that immediately follows `}`.
-fn preceded_by_close_brace(buf: &[u8], match_start: usize) -> bool {
-    buf[..match_start].iter().rev().find(|b| !b.is_ascii_whitespace()).is_some_and(|&b| b == b'}')
-}
-
-fn find_header_stop(buf: &[u8], start_at: usize) -> Option<usize> {
-    const MARKERS: [&[u8]; 5] = [b"\nstart_date=", b"\tstart_date=", b"\ninstitutions=", b"\tinstitutions=", b"\nchecksum="];
+/// Finds the byte offset immediately after the first top-level plain-text save
+/// header stop marker (`start_date=` or `checksum=`, the two keys that break
+/// out of `0xb28ee0`) starting at column 0 (`\n` or `\r\n`).
+///
+/// Only scans the window overlapping `start_at` in one pass over newline
+/// positions instead of repeating substring scans across the buffer.
+pub fn find_plain_meta_stop(buf: &[u8], start_at: usize) -> Option<usize> {
+    const MARKERS: [&[u8]; 2] = [b"start_date=", b"checksum="];
     let from = start_at.saturating_sub(16);
-    let hay = &buf[from..];
-    let mut best: Option<usize> = None;
-    for marker in MARKERS {
-        let mut offset = 0;
-        while offset + marker.len() <= hay.len() {
-            if let Some(rel) = hay[offset..].windows(marker.len()).position(|w| w == marker) {
-                let match_start = from + offset + rel;
-                let match_end = match_start + marker.len();
-                if marker == b"\nchecksum=" || !preceded_by_close_brace(buf, match_start) {
-                    best = Some(best.map_or(match_end, |b| b.min(match_end)));
-                    break;
+    let mut i = from;
+    while i < buf.len() {
+        if buf[i] == b'\n' {
+            let line_start = i + 1;
+            let rest = &buf[line_start..];
+            for marker in MARKERS {
+                if rest.starts_with(marker) {
+                    return Some(line_start + marker.len());
                 }
-                offset += rel + 1;
-            } else {
-                break;
             }
         }
+        i += 1;
     }
-    best
+    None
 }
 
 fn prefix_snapshot(input: &mut (impl std::io::Read + std::io::Seek), max_bytes: usize) -> std::io::Result<Option<(Vec<u8>, bool)>> {
@@ -559,22 +556,27 @@ fn prefix_snapshot(input: &mut (impl std::io::Read + std::io::Seek), max_bytes: 
         if &header != b"EU4txt" {
             return Ok(None);
         }
-        let mut data = Vec::with_capacity(64 * 1024);
+        // Most save headers finish within 2-10 KiB (before `start_date=`), so
+        // read an initial 16 KiB block before escalating to 64 KiB chunks.
+        let mut data = Vec::with_capacity(16 * 1024);
         data.extend_from_slice(&header);
         let mut chunk = [0u8; 64 * 1024];
+        let mut first = true;
         loop {
             let prev_len = data.len();
             let remaining = max_bytes.saturating_sub(prev_len);
             if remaining == 0 {
                 return Ok(None);
             }
-            let want = chunk.len().min(remaining);
+            let block = if first { 16 * 1024 } else { chunk.len() };
+            first = false;
+            let want = block.min(remaining);
             let n = input.read(&mut chunk[..want])?;
             if n == 0 {
                 return Ok(Some((data, true)));
             }
             data.extend_from_slice(&chunk[..n]);
-            if let Some(stop_end) = find_header_stop(&data, prev_len) {
+            if let Some(stop_end) = find_plain_meta_stop(&data, prev_len) {
                 // Ensure the full token after `start_date=`/`checksum=` fits in the buffer.
                 if data.len() - stop_end >= 64 {
                     return Ok(Some((data, false)));
@@ -588,6 +590,27 @@ fn prefix_snapshot(input: &mut (impl std::io::Read + std::io::Seek), max_bytes: 
     })();
     input.seek(SeekFrom::Start(position))?;
     result
+}
+
+/// Returns every mount root currently on PhysFS's search path, in priority order.
+pub fn search_path() -> Vec<String> {
+    if GET_SEARCH_PATH.address() == 0 || FREE_LIST.address() == 0 {
+        return Vec::new();
+    }
+    let list = unsafe { GET_SEARCH_PATH.get()() };
+    if list.is_null() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut cur = list;
+    unsafe {
+        while !(*cur).is_null() {
+            out.push(CStr::from_ptr(*cur).to_string_lossy().into_owned());
+            cur = cur.add(1);
+        }
+        FREE_LIST.get()(list.cast());
+    }
+    out
 }
 
 /// Reads the whole of a file in the game's file system, as the game sees it
@@ -696,6 +719,8 @@ pub fn points() -> Vec<Point> {
         Point::replace(c"PHYSFS_eof", "40 57 48 83 ec 20 80 79 08 00 74 41 48 8b 41 28", "PhysFS end of file", eof_detour as EofFn, &ORIG_EOF),
         Point::observe(c"PHYSFS_close", "48 89 5c 24 08 57 48 83 ec 20 48 8b f9 48 8b 0d", "PhysFS close", 1, Some(close_before), None).recorded(CLOSE.slot()),
         Point::keep(c"PHYSFS_getRealDir", "48 83 ec 28 e8 37 38 00 00 48 85 c0 74 09 48 8b", "PhysFS real directory").recorded(GET_REAL_DIR.slot()),
+        Point::keep(c"PHYSFS_getSearchPath", "40 57 41 54 48 83 ec 38 0f 57 c0 b9 08 00 00 00", "PhysFS search path").recorded(GET_SEARCH_PATH.slot()),
+        Point::keep(c"PHYSFS_freeList", "48 85 c9 74 44 57 48 83 ec 20 48 8b 01 48 8b f9", "PhysFS free list").recorded(FREE_LIST.slot()),
         Point::keep(c"PHYSFS_mountMemory", "48 89 6c 24 18 56 57 41 56 48 83 ec 20 49 8b f9", "PhysFS mount from memory").recorded(MOUNT_MEMORY.slot()),
         Point::keep(SET_ERROR, "85 c9 74 7f 57 48 83 ec 20 8b f9 48 89 5c 24 30", "PhysFS sets its error"),
     ]
@@ -928,21 +953,17 @@ mod tests {
     }
 
     #[test]
-    fn prefix_snapshot_skips_brace_preceded_markers_and_stops_on_reachable_stop_token() {
-        let mut save = b"EU4txt\ndate=1820.7.1\nrevolution={\n}\n\nstart_date=1444.11.11\n".to_vec();
-        save.extend(std::iter::repeat_n(b' ', 70 * 1024));
-        save.extend_from_slice(b"origin={}\ninstitutions={1}\n");
-        save.extend(std::iter::repeat_n(b' ', 70 * 1024));
-        save.extend_from_slice(b"previous_controller=\"AUH\"\n\t\tinstitutions={\n\t\t\t100.000\n\t\t}\n");
-        let expected_min_len = save.len();
+    fn prefix_snapshot_stops_at_top_level_start_date_and_ignores_indented_markers() {
+        let mut save = b"EU4txt\ndate=1820.7.1\nrevolution={\n\tstart_date=1444.11.11\n}\n\nstart_date=1444.11.11\n".to_vec();
+        let stop_at = save.len();
         save.extend(std::iter::repeat_n(b'x', 200 * 1024));
 
         let mut cursor = Cursor::new(save.as_slice());
         cursor.set_position(12);
         let (prefix, reached_eof) = super::prefix_snapshot(&mut cursor, 4 * 1024 * 1024).unwrap().unwrap();
         assert!(!reached_eof);
-        assert!(prefix.len() >= expected_min_len);
-        assert!(prefix.len() < save.len());
+        assert!(prefix.len() >= stop_at);
+        assert!(prefix.len() <= 16 * 1024 + 128);
         assert_eq!(cursor.position(), 12);
     }
 }

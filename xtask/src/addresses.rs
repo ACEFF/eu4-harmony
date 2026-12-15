@@ -337,7 +337,7 @@ fn what_rva(repo: &Path, index: &Index, image: Option<&Image>, rva: u64, brief: 
         }
     }
     let mut files = Vec::new();
-    for folder in ["analysis/src", "core/src", "xtask/src"] {
+    for folder in ["analysis/src", "xtask/src"] {
         collect(&repo.join(folder), &mut files);
     }
     let core_dir = repo.join("core");

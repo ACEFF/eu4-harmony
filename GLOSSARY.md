@@ -157,7 +157,7 @@ A defect of the game's own that the framework puts right where the game goes wro
 _Avoid_: fix, patch, workaround (where players see them, as on the front page, "bugs fixed" is fine)
 
 **Speed-up**:
-One change the framework makes to how the game does its work so that the game runs faster, such as music it knows without reading it at startup, a save's provinces written on several threads, or exact per-search caching of invariant army checks, preserving the game's answers as required by ADR speed-ups-preserve-game-answers. Each lives in `core/speed/src/` (or `core/render/src/` for rendering) and is declared once with a name and a group in `core/src/app/speed_registry.rs`; a developer build can leave any to the game, or check its answers against the game's.
+One change the framework makes to how the game does its work so that the game runs faster, such as music it knows without reading it at startup, a save's provinces written on several threads, or exact per-search caching of invariant army checks, preserving the game's answers as required by ADR speed-ups-preserve-game-answers. Each lives in `core/speed/src/` (listed in `core/speed/src/lib.rs`) or `core/render/src/` for rendering, composed in `core/app/src/speed_registry.rs`; a developer build can leave any to the game, or check its answers against the game's.
 _Avoid_: optimization, fast path, patch
 
 ### Capabilities

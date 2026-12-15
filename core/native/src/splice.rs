@@ -1,7 +1,7 @@
-//! Turns the discovered mods' UI declarations into per-file splice text and
-//! the list of elements the UI layer binds at runtime.
-use eu4_harmony_core_base::{mods::DiscoveredMod, pdx, Result};
-pub use eu4_harmony_manifest::ui::{prefix, ButtonSlotSource, ElementKind};
+//! Turns the framework's and mods' `.gui`/`.yml` declarations into per-file
+//! splice plans and the list of elements the UI layer binds at runtime.
+use eu4_harmony_core_base::{pdx, Result};
+pub use eu4_harmony_manifest::ui::{prefix, read_fragments, ButtonSlotSource, ElementKind};
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
@@ -24,12 +24,11 @@ pub struct Element {
 
 /// Dynamic file-aware edit callback receiving `(normalized_path, file_text)`.
 pub type DynamicEditFn = Arc<dyn Fn(&str, &str) -> Result<String> + Send + Sync>;
+type WantsFn = Arc<dyn Fn(&[u8]) -> bool + Send + Sync>;
 
 /// A change to one game file.
 #[derive(Clone)]
 pub enum Addition {
-    /// Text inserted before the closing brace of the named `windowType`.
-    Window { window: String, text: String },
     /// Text appended to the end of the file.
     Append(String),
     /// What `edit` makes of the file; `what` names it when it fails.
@@ -42,7 +41,6 @@ pub enum Addition {
 impl fmt::Debug for Addition {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Window { window, text } => f.debug_struct("Window").field("window", window).field("text", text).finish(),
             Self::Append(text) => f.debug_tuple("Append").field(text).finish(),
             Self::Edit { what, .. } => f.debug_struct("Edit").field("what", what).finish_non_exhaustive(),
             Self::DynamicEdit { what, .. } => f.debug_struct("DynamicEdit").field("what", what).finish_non_exhaustive(),
@@ -66,7 +64,7 @@ struct Everywhere {
     start: &'static str,
     end: &'static str,
     /// Whether the file's bytes are for it.
-    wants: fn(&[u8]) -> bool,
+    wants: WantsFn,
     addition: Addition,
 }
 
@@ -74,6 +72,10 @@ impl Everywhere {
     fn has_path(&self, normalized: &str) -> bool {
         normalized.starts_with(self.start) && normalized.ends_with(self.end)
     }
+}
+
+fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
 }
 
 impl Plan {
@@ -94,16 +96,50 @@ impl Plan {
     /// `start` and ends with `end` and whose bytes `wants`; a file it does
     /// not want is never decoded for it.
     pub fn add_to_every(&mut self, start: &'static str, end: &'static str, wants: fn(&[u8]) -> bool, addition: Addition) {
-        self.everywhere.push(Everywhere { start, end, wants, addition });
+        self.everywhere.push(Everywhere { start, end, wants: Arc::new(wants), addition });
+    }
+
+    /// Splices `text` into the named `windowType` across any `interface/*.gui`
+    /// file that defines it (regardless of whether a UI overhaul mod moved the
+    /// window out of its vanilla `.gui` file).
+    pub fn splice_gui_window(&mut self, window: impl Into<String>, what: &'static str, text: String) {
+        self.edit_gui_window(window, what, move |_path, _file, _tokens, _block| Ok(text.clone()));
+    }
+
+    /// Matches the named `windowType` across any `interface/*.gui` file,
+    /// prefiltering raw bytes before decoding, tokenizing and locating its
+    /// [`pdx::Block`], and splicing the text returned by `make_addition`.
+    pub fn edit_gui_window<F>(&mut self, window: impl Into<String>, what: &'static str, make_addition: F)
+    where
+        F: Fn(&str, &str, &[pdx::Token], pdx::Block) -> Result<String> + Send + Sync + 'static,
+    {
+        let window: Arc<str> = Arc::from(window.into());
+        let needle: Arc<[u8]> = Arc::from(window.as_bytes());
+        let wants: WantsFn = Arc::new(move |data| contains_bytes(data, &needle));
+        let edit: DynamicEditFn = Arc::new(move |path, text| {
+            if !text.contains(window.as_ref()) {
+                return Ok(text.to_string());
+            }
+            let tokens = pdx::tokenize(text);
+            let Some(block) = pdx::find_window(text, &tokens, window.as_ref()) else {
+                return Ok(text.to_string());
+            };
+            let added = make_addition(path, text, &tokens, block)?;
+            if added.is_empty() {
+                return Ok(text.to_string());
+            }
+            let at = tokens[block.close].start;
+            let mut out = String::with_capacity(text.len() + added.len());
+            out.push_str(&text[..at]);
+            out.push_str(&added);
+            out.push_str(&text[at..]);
+            Ok(out)
+        });
+        self.everywhere.push(Everywhere { start: "interface/", end: ".gui", wants, addition: Addition::DynamicEdit { what, edit } });
     }
 
     pub fn add(&mut self, normalized: &str, addition: Addition) {
         self.by_file.entry(normalized.to_string()).or_default().push(addition);
-    }
-
-    /// Adds `addition` before every other addition to the file.
-    pub fn add_first(&mut self, normalized: &str, addition: Addition) {
-        self.by_file.entry(normalized.to_string()).or_default().insert(0, addition);
     }
 }
 
@@ -119,7 +155,6 @@ pub fn apply_for_path(path: &str, text: &str, additions: &[Addition]) -> Result<
     let mut text = text.to_string();
     for addition in additions {
         match addition {
-            Addition::Window { window, text: added } => text = pdx::splice_window(&text, window, added)?,
             Addition::Append(added) => {
                 text.push('\n');
                 text.push_str(added);
@@ -140,7 +175,6 @@ pub fn apply_best_effort(path: &str, text: &str, additions: &[Addition]) -> (Str
     let mut errors = Vec::new();
     for addition in additions {
         let next = match addition {
-            Addition::Window { window, text: added } => pdx::splice_window(&current, window, added),
             Addition::Append(added) => {
                 current.push('\n');
                 current.push_str(added);
@@ -157,51 +191,9 @@ pub fn apply_best_effort(path: &str, text: &str, additions: &[Addition]) -> (Str
     (current, errors)
 }
 
-/// Button-area fragments collected per host window during [`build`], ready for
-/// `interface::ui` to splice with each active `.gui` file's adapted button area.
-pub struct BuiltUi {
-    pub notes: Vec<String>,
-    pub slots: HashMap<&'static str, i32>,
-    pub button_areas: HashMap<&'static str, Vec<ButtonSlotSource>>,
-}
-
-/// `include(i)` decides whether mod `i` takes part (its extension loaded, or it has none).
-/// Returns [`BuiltUi`] so `interface` can splice button-area frames and slots
-/// against each active `.gui` file's layout.
-pub fn build(mods: &[DiscoveredMod], include: impl Fn(usize) -> bool, plan: &mut Plan) -> BuiltUi {
-    let mut notes = Vec::new();
-    // Button-area slots taken, by window.
-    let mut slots: HashMap<&'static str, i32> = HashMap::new();
-    let mut button_areas: HashMap<&'static str, Vec<ButtonSlotSource>> = HashMap::new();
-    for (index, m) in mods.iter().enumerate() {
-        if !include(index) {
-            continue;
-        }
-        let report = eu4_harmony_manifest::ui::read_fragments(&m.dir, &m.manifest.id, &m.layout.ui, &mut slots);
-        for problem in report.problems {
-            let detail = problem.strip_prefix("eu4-harmony/").unwrap_or(&problem);
-            notes.push(format!("{}: {detail}", m.manifest.id));
-        }
-        for e in report.elements {
-            plan.elements.push(Element { owner: index, window: e.window, host: e.host, name: e.name, prefixed: e.prefixed, kind: e.kind, in_area: e.in_area });
-        }
-        for fragment in report.fragments {
-            if let Some(slot_source) = fragment.button_slot {
-                if let Some(window) = eu4_harmony_core_base::hosts::window(&fragment.window_name) {
-                    button_areas.entry(window.name).or_default().push(slot_source);
-                }
-            } else {
-                plan.add(fragment.window_file, Addition::Window { window: fragment.window_name, text: fragment.text });
-            }
-        }
-    }
-    plan.slots = slots.values().sum::<i32>() as usize;
-    BuiltUi { notes, slots, button_areas }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{apply, prefix, Addition, Plan};
+    use super::{apply, apply_for_path, prefix, Addition, Plan};
 
     #[test]
     fn additions_to_every_file_follow_the_file_s_own() {
@@ -220,15 +212,40 @@ mod tests {
     }
 
     #[test]
+    fn splice_gui_window_matches_relocated_files_and_skips_comments_and_other_windows() {
+        let mut plan = Plan::default();
+        plan.splice_gui_window("single_unitpanel", "mod fragment", " iconType = { name = \"x\" } ".into());
+
+        // Matches even if a UI overhaul mod moved the host window into a custom file name.
+        let relocated = "guiTypes = { windowType = { name = \"single_unitpanel\" } }";
+        let additions = plan.for_file("interface/custom_overhaul_units.gui", relocated.as_bytes());
+        assert_eq!(additions.len(), 1);
+        let out = apply_for_path("interface/custom_overhaul_units.gui", relocated, &additions).unwrap();
+        assert!(out.contains("iconType = { name = \"x\" } }"), "{out}");
+
+        // Files without the window name are never selected.
+        let unrelated = "guiTypes = { windowType = { name = \"other\" } }";
+        assert!(plan.for_file("interface/other.gui", unrelated.as_bytes()).is_empty());
+
+        // Files mentioning the name only inside a comment are left unchanged.
+        let commented = "guiTypes = { # single_unitpanel\n\twindowType = { name = \"other\" } }";
+        let comment_adds = plan.for_file("interface/commented.gui", commented.as_bytes());
+        assert_eq!(apply_for_path("interface/commented.gui", commented, &comment_adds).unwrap(), commented);
+    }
+
+    #[test]
     fn prefix_is_identifier_safe() {
         assert_eq!(prefix("regional-combat"), "eu4harmony_regional_combat_");
         assert_eq!(prefix("Hello.World"), "eu4harmony_hello_world_");
     }
 
     #[test]
-    fn appends_follow_window_splices_in_order() {
+    fn appends_and_best_effort_edits_apply_in_order() {
         let file = "guiTypes = { windowType = { name = \"w\" } }";
-        let out = apply(file, &[Addition::Append("spriteTypes = {}".into()), Addition::Window { window: "w".into(), text: " X ".into() }]).unwrap();
+        let mut plan = Plan::default();
+        plan.add("interface/test.gui", Addition::Append("spriteTypes = {}".into()));
+        plan.splice_gui_window("w", "test window", " X ".into());
+        let out = apply_for_path("interface/test.gui", file, &plan.for_file("interface/test.gui", file.as_bytes())).unwrap();
         assert!(out.ends_with("\nspriteTypes = {}"));
         assert!(out.contains(" X }"));
         let edited = apply(file, &[Addition::Edit { what: "upper", edit: |t| Ok(t.to_uppercase()) }]).unwrap();
@@ -236,11 +253,10 @@ mod tests {
         let failed = apply(file, &[Addition::Edit { what: "nothing", edit: |_| Err("no".into()) }]);
         assert_eq!(failed.unwrap_err(), "nothing: no");
 
-        let (partial, errors) = super::apply_best_effort(
-            "interface/test.gui",
-            file,
-            &[Addition::Window { window: "missing".into(), text: " M ".into() }, Addition::Window { window: "w".into(), text: " OK ".into() }],
-        );
+        let mut best_effort_plan = Plan::default();
+        best_effort_plan.edit_gui_window("w", "failing edit", |_, _, _, _| Err("boom".into()));
+        best_effort_plan.splice_gui_window("w", "ok splice", " OK ".into());
+        let (partial, errors) = super::apply_best_effort("interface/test.gui", file, &best_effort_plan.for_file("interface/test.gui", file.as_bytes()));
         assert_eq!(errors.len(), 1);
         assert!(partial.contains(" OK }"), "{partial}");
     }

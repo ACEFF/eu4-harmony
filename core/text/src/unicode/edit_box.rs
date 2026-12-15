@@ -70,18 +70,6 @@ static SDL_FREE: Function<Free> = Function::new();
 static ORIGINAL_FIT: Function<Fit> = Function::new();
 static ORIGINAL_REMOVE: Function<RemoveChars> = Function::new();
 
-resume!(LEFT_RESUME: LEFT_AT_LINE_START = LEFT_LINE_START, LEFT_DONE = LEFT_MOVED);
-resume!(RIGHT_RESUME: RIGHT_DONE = RIGHT_SET);
-resume!(BACKSPACE_RESUME: BACKSPACE_DONE = BACKSPACE_ERASE);
-resume!(DELETE_RESUME: DELETE_DONE = DELETE_ERASE);
-resume!(CLICK_RESUME: CLICKED = CLICK_DONE);
-resume!(INSERT_RESUME: INSERT_DONE = INSERT_CUT_DONE);
-resume!(APPEND_RESUME: APPEND_DONE = APPEND_CUT_DONE);
-resume!(PREPEND_RESUME: PREPEND_DONE = PREPEND_CUT_DONE);
-resume!(PASTE_RESUME: PASTED = PASTE_GOT);
-resume!(COPY_RESUME: COPIED = COPY_DONE);
-resume!(KEY_RESUME: KEY_NEXT_AT = KEY_NEXT, KEY_HANDLED_AT = KEY_HANDLED);
-
 // What the edit box operations do to the text, worked out without the game.
 
 /// The column Left moves to, from `column` on the line starting at byte
@@ -180,24 +168,21 @@ fn erase(inner: usize, at: usize, count: usize) -> eu4_harmony_core_base::Result
 }
 
 /// The column Left moves to from a column that is not 0.
-#[called_by_game]
-extern "C" fn left_column(inner: usize) -> u32 {
+fn left_column(inner: usize) -> u32 {
     let (line, column) = unsafe { caret(inner) };
     let line_start = index_of(inner, line, 0).unwrap_or_else(|e| eu4_harmony_core_base::fatal(&format!("edit box left: {e}")));
     left_column_in(unsafe { text(inner) }, line_start, column) as u32
 }
 
 /// The index Right moves to from `index`.
-#[called_by_game]
-extern "C" fn right_index(inner: usize, index: u32) -> u32 {
+fn right_index(inner: usize, index: u32) -> u32 {
     right_index_in(unsafe { text(inner) }, index as usize) as u32
 }
 
 /// Before Backspace erases the byte before `index` and calls Left: erases
 /// the rest of the character that byte ends and moves the caret back by as
 /// many bytes. Returns where the game's own erase then goes.
-#[called_by_game]
-extern "C" fn backspace_prepare(inner: usize, index: u32) -> u32 {
+fn backspace_prepare(inner: usize, index: u32) -> u32 {
     let span = backspace_in(unsafe { text(inner) }, index as usize);
     if span.len > 1 {
         if let Err(e) = erase(inner, span.start, span.len - 1) {
@@ -211,8 +196,7 @@ extern "C" fn backspace_prepare(inner: usize, index: u32) -> u32 {
 
 /// Before Delete erases the byte at `index`: erases the rest of the
 /// character it starts. Returns `index`.
-#[called_by_game]
-extern "C" fn delete_prepare(inner: usize, index: u32) -> u32 {
+fn delete_prepare(inner: usize, index: u32) -> u32 {
     let len = delete_in(unsafe { text(inner) }, index as usize);
     if len > 1 {
         if let Err(e) = erase(inner, index as usize + 1, len - 1) {
@@ -224,8 +208,7 @@ extern "C" fn delete_prepare(inner: usize, index: u32) -> u32 {
 
 /// A click's byte column in a line (`std::string*`), moved back to the start
 /// of the character it falls in.
-#[called_by_game]
-extern "C" fn line_column(line: *const u8, column: u32) -> u32 {
+fn line_column(line: *const u8, column: u32) -> u32 {
     game_text::floor_boundary(unsafe { game_string::text(line) }, column as usize) as u32
 }
 
@@ -255,8 +238,7 @@ fn snap_caret(call: &mut Call) {
 }
 
 /// How many bytes of a `std::string` to keep when it is cut to `count`.
-#[called_by_game]
-extern "C" fn cut(string: *const u8, count: u32) -> u32 {
+fn cut(string: *const u8, count: u32) -> u32 {
     game_text::floor_boundary(unsafe { game_string::text(string) }, count as usize) as u32
 }
 
@@ -298,8 +280,7 @@ type SetText = unsafe extern "C" fn(*const u8) -> i32;
 type Free = unsafe extern "C" fn(*mut u8);
 
 /// SDL's clipboard text in the game's encoding, NUL-terminated.
-#[called_by_game]
-extern "C" fn paste_text() -> *const u8 {
+fn paste_text() -> *const u8 {
     unsafe {
         let (get, free) = (GET_CLIPBOARD.get(), SDL_FREE.get());
         let utf8 = get();
@@ -316,8 +297,7 @@ extern "C" fn paste_text() -> *const u8 {
 }
 
 /// Puts the selection (`text`, in the game's encoding) on SDL's clipboard.
-#[called_by_game]
-extern "C" fn copy_text(text: *const u8) -> i32 {
+fn copy_text(text: *const u8) -> i32 {
     unsafe {
         let set = SET_CLIPBOARD.get();
         let mut utf8 = game_text::to_utf8(game_text::up_to_nul(text, 1 << 20)).into_bytes();
@@ -326,181 +306,125 @@ extern "C" fn copy_text(text: *const u8) -> i32 {
     }
 }
 
-/// Replaces `movzx eax, word [rcx+0x54]; mov rdi, rcx; test ax, ax; je;
-/// dec ax; mov [rcx+0x54], ax`.
-#[unsafe(naked)]
-extern "C" fn left_stub() {
-    std::arch::naked_asm!(
-        "mov rdi, rcx",
-        "movzx eax, word ptr [rcx + {caret_column}]",
-        "test ax, ax",
-        "jnz 2f",
-        "jmp qword ptr [rip + {line_start}]",
-        "2:",
-        call_rust!(
-            "mov rcx, rdi",
-            call column -> eax,
-        ),
-        "mov word ptr [rdi + {caret_column}], ax",
-        "jmp qword ptr [rip + {done}]",
-        caret_column = const COLUMN,
-        line_start = sym LEFT_AT_LINE_START,
-        column = sym left_column,
-        done = sym LEFT_DONE,
-    );
+mid_hook! {
+    /// Replaces `movzx eax, word [rcx+0x54]; mov rdi, rcx; test ax, ax; je;
+    /// dec ax; mov [rcx+0x54], ax`.
+    LEFT_HOOK(ctx) -> AtLineStart = LEFT_LINE_START, Done = LEFT_MOVED => {
+        ctx.rdi = ctx.rcx;
+        let col = unsafe { *((ctx.rcx + COLUMN) as *const u16) };
+        ctx.set_eax(col as u32);
+        if col == 0 {
+            Exit::AtLineStart
+        } else {
+            let next = left_column(ctx.rdi);
+            ctx.set_eax(next);
+            unsafe { *((ctx.rdi + COLUMN) as *mut u16) = next as u16 };
+            Exit::Done
+        }
+    }
 }
 
-/// Replaces `mov ebx, 0x63; mov ecx, ebx`, where the key handler goes on to
-/// its Ctrl shortcuts once no plain key matched (key code at `[rsi]`,
-/// modifiers at `[rsi+8]`, 4 for Shift; the editor in `rdi`). Shift with
-/// Left or Right selects a character with the editor's own methods
-/// [`SELECT_LEFT`] and [`SELECT_RIGHT`], which the game never called, so
-/// those keys used to fall through to the map.
-#[unsafe(naked)]
-extern "C" fn shift_arrow_stub() {
-    std::arch::naked_asm!(
-        "cmp dword ptr [rsi + 8], 4",
-        "jne 2f",
-        "mov eax, dword ptr [rsi]",
-        "cmp eax, 0x40000050",
-        "je 3f",
-        "cmp eax, 0x4000004f",
-        "jne 2f",
-        "mov rax, qword ptr [rdi]",
-        "mov rcx, rdi",
-        "call qword ptr [rax + {right}]",
-        "jmp qword ptr [rip + {handled}]",
-        "3:",
-        "mov rax, qword ptr [rdi]",
-        "mov rcx, rdi",
-        "call qword ptr [rax + {left}]",
-        "jmp qword ptr [rip + {handled}]",
-        "2:",
-        "mov ebx, 0x63",
-        "mov ecx, ebx",
-        "jmp qword ptr [rip + {next}]",
-        left = const SELECT_LEFT,
-        right = const SELECT_RIGHT,
-        handled = sym KEY_HANDLED_AT,
-        next = sym KEY_NEXT_AT,
-    );
+mid_hook! {
+    /// Replaces `mov ebx, 0x63; mov ecx, ebx`, where the key handler goes on to
+    /// its Ctrl shortcuts once no plain key matched (key code at `[rsi]`,
+    /// modifiers at `[rsi+8]`, 4 for Shift; the editor in `rdi`). Shift with
+    /// Left or Right selects a character with the editor's own methods
+    /// [`SELECT_LEFT`] and [`SELECT_RIGHT`], which the game never called, so
+    /// those keys used to fall through to the map.
+    SHIFT_ARROW_HOOK(ctx) -> Next = KEY_NEXT, Handled = KEY_HANDLED => {
+        if unsafe { *((ctx.rsi + 8) as *const u32) } == 4 {
+            let key = unsafe { *(ctx.rsi as *const u32) };
+            if key == 0x4000_0050 || key == 0x4000_004f {
+                let slot = if key == 0x4000_0050 { SELECT_LEFT } else { SELECT_RIGHT };
+                unsafe {
+                    let vtable = *(ctx.rdi as *const usize);
+                    let f: unsafe extern "C" fn(usize) = std::mem::transmute(*((vtable + slot) as *const usize));
+                    f(ctx.rdi);
+                }
+                return Exit::Handled;
+            }
+        }
+        ctx.set_ebx(0x63);
+        ctx.set_ecx(0x63);
+        Exit::Next
+    }
 }
 
-/// Replaces `mov rcx, rdi; lea edx, [rax+1]` before SetCaretFromIndex.
-#[unsafe(naked)]
-extern "C" fn right_stub() {
-    std::arch::naked_asm!(
-        call_rust!(
-            "mov rcx, rdi",
-            "mov edx, eax",
-            call index -> edx,
-        ),
-        "mov rcx, rdi",
-        "jmp qword ptr [rip + {done}]",
-        index = sym right_index,
-        done = sym RIGHT_DONE,
-    );
+mid_hook! {
+    /// Replaces `mov rcx, rdi; lea edx, [rax+1]` before SetCaretFromIndex.
+    RIGHT_HOOK(ctx) -> Done = RIGHT_SET => {
+        ctx.set_edx(right_index(ctx.rdi, ctx.eax()));
+        ctx.rcx = ctx.rdi;
+        Exit::Done
+    }
 }
 
-/// Replaces `mov rcx, rdi; lea edx, [rax-1]` before EraseAt.
-#[unsafe(naked)]
-extern "C" fn backspace_stub() {
-    std::arch::naked_asm!(
-        call_rust!(
-            "mov rcx, rdi",
-            "mov edx, eax",
-            call prepare -> edx,
-        ),
-        "mov rcx, rdi",
-        "jmp qword ptr [rip + {done}]",
-        prepare = sym backspace_prepare,
-        done = sym BACKSPACE_DONE,
-    );
+mid_hook! {
+    /// Replaces `mov rcx, rdi; lea edx, [rax-1]` before EraseAt.
+    BACKSPACE_HOOK(ctx) -> Done = BACKSPACE_ERASE => {
+        ctx.set_edx(backspace_prepare(ctx.rdi, ctx.eax()));
+        ctx.rcx = ctx.rdi;
+        Exit::Done
+    }
 }
 
-/// Replaces `mov edx, eax; mov rcx, rbx` before EraseAt.
-#[unsafe(naked)]
-extern "C" fn delete_stub() {
-    std::arch::naked_asm!(
-        call_rust!(
-            "mov rcx, rbx",
-            "mov edx, eax",
-            call prepare -> edx,
-        ),
-        "mov rcx, rbx",
-        "jmp qword ptr [rip + {done}]",
-        prepare = sym delete_prepare,
-        done = sym DELETE_DONE,
-    );
+mid_hook! {
+    /// Replaces `mov edx, eax; mov rcx, rbx` before EraseAt.
+    DELETE_HOOK(ctx) -> Done = DELETE_ERASE => {
+        ctx.set_edx(delete_prepare(ctx.rbx, ctx.eax()));
+        ctx.rcx = ctx.rbx;
+        Exit::Done
+    }
 }
 
-/// Replaces `mov [r15+0x56], ax; mov [r15+0x54], si`: line in `ax`, byte
-/// column in `si`, the line's record (`std::string` first) in `rdi`.
-#[unsafe(naked)]
-extern "C" fn click_stub() {
-    std::arch::naked_asm!(
-        call_rust!(
-            "mov rcx, rdi",
-            "mov edx, esi",
-            call column -> esi,
-        ),
-        "mov word ptr [r15 + {caret_line}], ax",
-        "mov word ptr [r15 + {caret_column}], si",
-        "jmp qword ptr [rip + {done}]",
-        caret_line = const LINE,
-        caret_column = const COLUMN,
-        column = sym line_column,
-        done = sym CLICKED,
-    );
+mid_hook! {
+    /// Replaces `mov [r15+0x56], ax; mov [r15+0x54], si`: line in `ax`, byte
+    /// column in `si`, the line's record (`std::string` first) in `rdi`.
+    CLICK_HOOK(ctx) -> Done = CLICK_DONE => {
+        let col = line_column(ctx.rdi as *const u8, ctx.esi());
+        ctx.set_esi(col);
+        unsafe {
+            *((ctx.r15 + LINE) as *mut u16) = ctx.rax as u16;
+            *((ctx.r15 + COLUMN) as *mut u16) = col as u16;
+        }
+        Exit::Done
+    }
 }
 
 /// The three length cuts replace `cmp edx, ecx; cmovle ecx, edx; mov r8d,
 /// ecx`, with the text being cut (`std::string*`) in `rdi` or `rbx`.
-macro_rules! cut_stub {
-    ($name:ident, $text:literal, $done:ident) => {
-        #[unsafe(naked)]
-        extern "C" fn $name() {
-            std::arch::naked_asm!(
-                "cmp edx, ecx",
-                "cmovle ecx, edx",
-                call_rust!(
-                    "mov edx, ecx",
-                    $text,
-                    call cut -> ecx,
-                ),
-                "mov r8d, ecx",
-                "jmp qword ptr [rip + {done}]",
-                cut = sym cut,
-                done = sym $done,
-            );
+macro_rules! cut_hook {
+    ($name:ident, $field:ident, $done:expr) => {
+        mid_hook! {
+            $name(ctx) -> Done = $done => {
+                let count = (ctx.ecx() as i32).min(ctx.edx() as i32) as u32;
+                let kept = cut(ctx.$field as *const u8, count);
+                ctx.set_ecx(kept);
+                ctx.set_r8d(kept);
+                Exit::Done
+            }
         }
     };
 }
-cut_stub!(insert_cut_stub, "mov rcx, rdi", INSERT_DONE);
-cut_stub!(append_cut_stub, "mov rcx, rbx", APPEND_DONE);
-cut_stub!(prepend_cut_stub, "mov rcx, rbx", PREPEND_DONE);
+cut_hook!(INSERT_CUT_HOOK, rdi, INSERT_CUT_DONE);
+cut_hook!(APPEND_CUT_HOOK, rbx, APPEND_CUT_DONE);
+cut_hook!(PREPEND_CUT_HOOK, rbx, PREPEND_CUT_DONE);
 
-/// Replaces `call SDL_GetClipboardText`: the text goes to `rax`.
-#[unsafe(naked)]
-extern "C" fn paste_stub() {
-    std::arch::naked_asm!(
-        call_rust!(call text -> rax),
-        "jmp qword ptr [rip + {done}]",
-        text = sym paste_text,
-        done = sym PASTED,
-    );
+mid_hook! {
+    /// Replaces `call SDL_GetClipboardText`: the text goes to `rax`.
+    PASTE_HOOK(ctx) -> Done = PASTE_GOT => {
+        ctx.rax = paste_text() as usize;
+        Exit::Done
+    }
 }
 
-/// Replaces `call SDL_SetClipboardText` (text in `rcx`); the result goes to
-/// `rax`.
-#[unsafe(naked)]
-extern "C" fn copy_stub() {
-    std::arch::naked_asm!(
-        call_rust!(call copy -> rax),
-        "jmp qword ptr [rip + {done}]",
-        copy = sym copy_text,
-        done = sym COPIED,
-    );
+mid_hook! {
+    /// Replaces `call SDL_SetClipboardText` (text in `rcx`); the result goes to
+    /// `rax`.
+    COPY_HOOK(ctx) -> Done = COPY_DONE => {
+        ctx.set_eax(copy_text(ctx.rcx as *const u8) as u32);
+        Exit::Done
+    }
 }
 
 pub fn points() -> Vec<Point> {
@@ -508,27 +432,26 @@ pub fn points() -> Vec<Point> {
         Point::keep(LINE_COL_TO_INDEX, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 48", "editor line and column to index"),
         Point::keep(SET_CARET, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 18 4c", "editor caret from index"),
         Point::keep(ERASE_AT, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 18 4c", "editor erase at"),
-        Point::jump(LEFT, "0f b7 41 54 48 8b f9 66 85 c0 74 09 66 ff c8 66 89 41 54", "editor left", left_stub as *const () as usize, &LEFT_RESUME)
-            .uses(&[COLUMN]),
+        Point::mid_hook(LEFT, "0f b7 41 54 48 8b f9 66 85 c0 74 09 66 ff c8 66 89 41 54", "editor left", &LEFT_HOOK).uses(&[COLUMN]),
         Point::keep(LEFT_LINE_START, "48 8b 01 48 89 5c 24 30", "editor left at line start"),
         Point::keep(LEFT_MOVED, "0f b7 47 54 48 8d 4f 70", "editor left moved").uses(&[COLUMN]),
-        Point::jump(RIGHT, "48 8b cf 8d 50 01", "editor right", right_stub as *const () as usize, &RIGHT_RESUME),
+        Point::mid_hook(RIGHT, "48 8b cf 8d 50 01", "editor right", &RIGHT_HOOK),
         Point::keep(RIGHT_SET, "e8 2f e9 ff ff", "editor right sets the caret"),
-        Point::jump(BACKSPACE, "48 8b cf 8d 50 ff", "editor backspace", backspace_stub as *const () as usize, &BACKSPACE_RESUME),
+        Point::mid_hook(BACKSPACE, "48 8b cf 8d 50 ff", "editor backspace", &BACKSPACE_HOOK),
         Point::keep(BACKSPACE_ERASE, "e8 26 1d 00 00 48 8b 07 48 8b cf ff 90 d8 00 00 00", "editor backspace erases and moves left"),
-        Point::jump(DELETE, "8b d0 48 8b cb", "editor delete", delete_stub as *const () as usize, &DELETE_RESUME),
+        Point::mid_hook(DELETE, "8b d0 48 8b cb", "editor delete", &DELETE_HOOK),
         Point::keep(DELETE_ERASE, "e8 c8 1b 00 00", "editor delete erases"),
-        Point::jump(CLICK, "66 41 89 47 56 66 41 89 77 54", "editor click", click_stub as *const () as usize, &CLICK_RESUME).uses(&[LINE, COLUMN]),
+        Point::mid_hook(CLICK, "66 41 89 47 56 66 41 89 77 54", "editor click", &CLICK_HOOK).uses(&[LINE, COLUMN]),
         Point::keep(CLICK_DONE, "4c 8d 5c 24 60", "editor click done"),
         // The click loop's line record: its length is the string size at +0x10.
         Point::keep(0x153645busize, "8b 47 10", "editor click line length"),
         Point::observe(UP, "40 56 48 83 ec 20 0f b7 41 56 48 8b f1 66 85 c0", "editor up", 1, None, Some(snap_caret)).uses(&[LINE]),
         Point::observe(DOWN, "48 89 5c 24 18 56 48 83 ec 20 48 8b f1 48 8d 15", "editor down", 1, None, Some(snap_caret)),
-        Point::jump(INSERT_CUT, "3b d1 0f 4e ca 44 8b c1", "editor insert length cut", insert_cut_stub as *const () as usize, &INSERT_RESUME),
+        Point::mid_hook(INSERT_CUT, "3b d1 0f 4e ca 44 8b c1", "editor insert length cut", &INSERT_CUT_HOOK),
         Point::keep(INSERT_CUT_DONE, "4c 39 47 10", "editor insert cut done"),
-        Point::jump(APPEND_CUT, "3b d1 0f 4e ca 44 8b c1", "editor append length cut", append_cut_stub as *const () as usize, &APPEND_RESUME),
+        Point::mid_hook(APPEND_CUT, "3b d1 0f 4e ca 44 8b c1", "editor append length cut", &APPEND_CUT_HOOK),
         Point::keep(APPEND_CUT_DONE, "4c 39 43 10", "editor append cut done"),
-        Point::jump(PREPEND_CUT, "3b d1 0f 4e ca 44 8b c1", "editor prepend length cut", prepend_cut_stub as *const () as usize, &PREPEND_RESUME),
+        Point::mid_hook(PREPEND_CUT, "3b d1 0f 4e ca 44 8b c1", "editor prepend length cut", &PREPEND_CUT_HOOK),
         Point::keep(PREPEND_CUT_DONE, "4c 39 43 10", "editor prepend cut done"),
         Point::replace(FIT_PREFIX, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 48", "editor line fit", fit_prefix as Fit, &ORIGINAL_FIT),
         Point::replace(
@@ -538,9 +461,9 @@ pub fn points() -> Vec<Point> {
             remove_chars as RemoveChars,
             &ORIGINAL_REMOVE,
         ),
-        Point::jump(PASTE_GET, "e8 3b b2 1f 00", "editor paste reads the clipboard", paste_stub as *const () as usize, &PASTE_RESUME),
+        Point::mid_hook(PASTE_GET, "e8 3b b2 1f 00", "editor paste reads the clipboard", &PASTE_HOOK),
         Point::keep(PASTE_GOT, "48 c7 44 24 20 00 00 00 00", "editor paste copies the text"),
-        Point::jump(COPY_SET, "e8 b7 c1 1f 00", "editor copy writes the clipboard", copy_stub as *const () as usize, &COPY_RESUME),
+        Point::mid_hook(COPY_SET, "e8 b7 c1 1f 00", "editor copy writes the clipboard", &COPY_HOOK),
         Point::keep(COPY_DONE, "48 8d 4c 24 20", "editor copy done"),
         // The key handler (0x15366c0): plain Home and End called the methods
         // that select to the line's start and end, whose "select" argument is
@@ -548,7 +471,7 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x15366dausize, "40 b5 01 8b 02 85 c0", "editor key handled flag and key code"),
         Point::write(0x15369d9usize, "ff 90 d8 01 00 00", "editor Home moves", "ff 90 e0 01 00 00"),
         Point::write(0x1536a26usize, "ff 90 e8 01 00 00", "editor End moves", "ff 90 f0 01 00 00"),
-        Point::jump(KEY_UNMATCHED, "bb 63 00 00 00 8b cb", "editor Shift with Left or Right", shift_arrow_stub as *const () as usize, &KEY_RESUME),
+        Point::mid_hook(KEY_UNMATCHED, "bb 63 00 00 00 8b cb", "editor Shift with Left or Right", &SHIFT_ARROW_HOOK),
         Point::keep(KEY_NEXT, "e8 ff 43 51 00", "editor Ctrl+C key"),
         Point::keep(KEY_HANDLED, "40 0f b6 c5", "editor key handled"),
         // The methods that select a character to the left and to the right.

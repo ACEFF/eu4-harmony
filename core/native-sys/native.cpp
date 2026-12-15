@@ -180,6 +180,14 @@ extern "C" unsigned eu4h_read(const void* source, void* target, size_t count) {
         return GetExceptionCode();
     }
 }
+extern "C" unsigned eu4h_write(void* target, const void* source, size_t count) {
+    __try {
+        std::memcpy(target, source, count);
+        return 0;
+    } __except (read_fault(GetExceptionCode())) {
+        return GetExceptionCode();
+    }
+}
 extern "C" __declspec(noinline) Word eu4h_test_access_violation() {
     return *reinterpret_cast<volatile Word*>(1);
 }

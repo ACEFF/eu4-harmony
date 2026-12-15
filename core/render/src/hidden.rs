@@ -153,11 +153,6 @@ const MINIMIZE_WINDOW: usize = 0x1735340;
 /// Starts `CrashReporter.exe` and waits for it.
 const START_CRASH_REPORTER: usize = 0x164f950;
 
-resume!(WINDOW_MADE_RESUME: WINDOW_MADE_AT = WINDOW_MADE_NEXT);
-resume!(INIT_SHOWS_RESUME: INIT_SHOWS_AT = INIT_SHOWS_NEXT);
-resume!(SUPPRESS_RESUME: SUPPRESS_AT = SUPPRESS_STORED_NEXT);
-resume!(CRASH_MINIMIZES_RESUME: CRASH_MINIMIZES_AT = CRASH_MINIMIZES_NEXT);
-
 type WarpCursor = unsafe extern "C" fn(usize, *const [i32; 2]);
 type MinimizeWindow = unsafe extern "C" fn(usize);
 type StartCrashReporter = unsafe extern "C" fn(usize, usize) -> usize;
@@ -168,13 +163,11 @@ static ORIGINAL_REPORTER: Function<StartCrashReporter> = Function::new();
 
 pub fn points() -> Vec<Point> {
     vec![
-        Point::jump(WINDOW_MADE, "ba 00 00 ff 2f", "window flags", window_made_stub as *const () as usize, &WINDOW_MADE_RESUME),
-        Point::jump(INIT_SHOWS, "ff 15 68 69 6a 00", "init shows the window", init_shows_stub as *const () as usize, &INIT_SHOWS_RESUME)
-            .uses(&[SHOW_WINDOW_IMPORT]),
-        Point::jump(SUPPRESS_STORED, "88 05 f6 0f ae 01", "suppress error messages", suppress_stub as *const () as usize, &SUPPRESS_RESUME)
-            .uses(&[SUPPRESS_ERROR_MESSAGES]),
+        Point::mid_hook(WINDOW_MADE, "ba 00 00 ff 2f", "window flags", &WINDOW_MADE_HOOK),
+        Point::mid_hook(INIT_SHOWS, "ff 15 68 69 6a 00", "init shows the window", &INIT_SHOWS_HOOK).uses(&[SHOW_WINDOW_IMPORT]),
+        Point::mid_hook(SUPPRESS_STORED, "88 05 f6 0f ae 01", "suppress error messages", &SUPPRESS_HOOK).uses(&[SUPPRESS_ERROR_MESSAGES]),
         Point::replace(WARP_CURSOR, "40 53 48 83 ec 20 48 8b 05 cb b0 d1 00", "warp cursor", warp as WarpCursor, &ORIGINAL_WARP).uses(&[SDL_WINDOW_HOLDER]),
-        Point::jump(CRASH_MINIMIZES, "e8 a5 0c 0e 00", "crash minimizes the window", crash_minimizes_stub as *const () as usize, &CRASH_MINIMIZES_RESUME),
+        Point::mid_hook(CRASH_MINIMIZES, "e8 a5 0c 0e 00", "crash minimizes the window", &CRASH_MINIMIZES_HOOK),
         Point::keep(MINIMIZE_WINDOW, "48 ff 25 41 bc 87 00", "SDL minimize window").recorded(MINIMIZE.slot()),
         Point::replace(
             START_CRASH_REPORTER,
@@ -190,8 +183,7 @@ pub fn points() -> Vec<Point> {
 /// `SDL_WINDOW_SHOWN` when starting hidden. A full screen device needs the
 /// focus, which a hidden game never has, so a hidden start in full screen ends
 /// the game.
-#[called_by_game]
-extern "C" fn window_flags(flags: u32) -> u32 {
+fn window_flags(flags: u32) -> u32 {
     let is_fullscreen = flags & SDL_WINDOW_FULLSCREEN != 0;
     FULLSCREEN.store(is_fullscreen, Ordering::Relaxed);
     if !hidden() {
@@ -203,23 +195,20 @@ extern "C" fn window_flags(flags: u32) -> u32 {
     flags & !SDL_WINDOW_SHOWN | SDL_WINDOW_HIDDEN
 }
 
-/// [`window_flags`] for the flags at the game's `[rsp+0x28]`, which is
-/// `[rbp+0x30]` in the frame; rax is the game's and stays.
-#[unsafe(naked)]
-extern "C" fn window_made_stub() {
-    std::arch::naked_asm!(
-        call_rust!("mov ecx, [rbp + 0x30]", call window_flags, "push rax", "mov eax, [rsp + 0x50]", "mov [rbp + 0x30], eax", "pop rax"),
-        "mov edx, 0x2fff0000",
-        "jmp qword ptr [rip + {next}]",
-        window_flags = sym window_flags,
-        next = sym WINDOW_MADE_AT,
-    );
+mid_hook! {
+    /// Applies [`window_flags`] to the flags at `[rsp + 0x28]` and replays
+    /// `mov edx, SDL_WINDOWPOS_CENTERED`.
+    WINDOW_MADE_HOOK(ctx) -> Done = WINDOW_MADE_NEXT => {
+        let slot = ctx.stack_addr(0x28) as *mut u32;
+        unsafe { *slot = window_flags(*slot) };
+        ctx.set_edx(0x2fff_0000);
+        Exit::Done
+    }
 }
 
 /// Init's `ShowWindow`: while the game is hidden, cloaked first and without
 /// the focus.
-#[called_by_game]
-extern "C" fn init_shows(window: usize, command: i32) {
+fn init_shows(window: usize, command: i32) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOWNOACTIVATE};
     if hidden() {
         conceal(window as _, true);
@@ -230,22 +219,18 @@ extern "C" fn init_shows(window: usize, command: i32) {
     }
 }
 
-#[unsafe(naked)]
-extern "C" fn init_shows_stub() {
-    std::arch::naked_asm!(
-        call_rust!(call init_shows),
-        "jmp qword ptr [rip + {next}]",
-        init_shows = sym init_shows,
-        next = sym INIT_SHOWS_AT,
-    );
+mid_hook! {
+    INIT_SHOWS_HOOK(ctx) -> Done = INIT_SHOWS_NEXT => {
+        init_shows(ctx.rcx, ctx.edx() as i32);
+        Exit::Done
+    }
 }
 
 /// Stores whether the game's error messages are left out: as the command
 /// line asks, and always in an unattended run. Also runs Harmony's early proxy
 /// sync here (step 3 of `main`, outside the loader lock and before Steam,
 /// worker pools or the game window are created).
-#[called_by_game]
-extern "C" fn suppress(asked: u8) {
+fn suppress(asked: u8) {
     let on = asked != 0 || switches::unattended();
     unsafe { *(eu4_harmony_core_native::hooked_memory().at(SUPPRESS_ERROR_MESSAGES) as *mut u8) = on as u8 };
     eu4_harmony_core_base::guarded("proxy sync", || {
@@ -255,14 +240,11 @@ extern "C" fn suppress(asked: u8) {
     });
 }
 
-#[unsafe(naked)]
-extern "C" fn suppress_stub() {
-    std::arch::naked_asm!(
-        call_rust!("movzx ecx, al", call suppress),
-        "jmp qword ptr [rip + {next}]",
-        suppress = sym suppress,
-        next = sym SUPPRESS_AT,
-    );
+mid_hook! {
+    SUPPRESS_HOOK(ctx) -> Done = SUPPRESS_STORED_NEXT => {
+        suppress((ctx.rax & 0xff) as u8);
+        Exit::Done
+    }
 }
 
 /// The input device moves Windows' cursor; while the game is hidden, it
@@ -282,21 +264,17 @@ unsafe extern "C" fn warp(device: usize, at: *const [i32; 2]) {
 
 /// After a crash, the window is minimized only when it is shown: minimizing a
 /// hidden window puts it on the taskbar.
-#[called_by_game]
-extern "C" fn crash_minimizes(window: usize) {
+fn crash_minimizes(window: usize) {
     if !hidden() {
         unsafe { MINIMIZE.get()(window) };
     }
 }
 
-#[unsafe(naked)]
-extern "C" fn crash_minimizes_stub() {
-    std::arch::naked_asm!(
-        call_rust!(call crash_minimizes),
-        "jmp qword ptr [rip + {next}]",
-        crash_minimizes = sym crash_minimizes,
-        next = sym CRASH_MINIMIZES_AT,
-    );
+mid_hook! {
+    CRASH_MINIMIZES_HOOK(ctx) -> Done = CRASH_MINIMIZES_NEXT => {
+        crash_minimizes(ctx.rcx);
+        Exit::Done
+    }
 }
 
 /// The crash reporter is a program with a window: an unattended run does not

@@ -12,7 +12,7 @@ Start with the account that answers the question; other pages link to it rather 
 | Measured behavior and measurement limits | [Performance](performance.md) |
 | Logs or publication | [Logs](logs.md), [releases](releases.md) |
 | Why a costly decision was made | [ADRs](adr/) |
-| Open work | [Backlog](plans/README.md) |
+| Direction, boundaries and non-goals | [Roadmap](roadmap.md) |
 | Durable experiments and incident evidence | [Research evidence](research/README.md) |
 | Project language and contribution rules | [Glossary](../GLOSSARY.md), [AGENTS](../AGENTS.md) |
 

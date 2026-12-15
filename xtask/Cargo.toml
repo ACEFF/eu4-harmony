@@ -10,6 +10,8 @@ description = "The repository's development commands, run as cargo xtask: instal
 eu4-harmony-analysis = { path = "../analysis" }
 eu4-harmony-client = { path = "../client" }
 eu4-harmony-core-base = { path = "../core/base" }
+eu4-harmony-core-render = { path = "../core/render" }
+eu4-harmony-core-repairs = { path = "../core/repairs" }
 eu4-harmony-folders = { path = "../folders" }
 eu4-harmony-logging = { path = "../logging" }
 eu4-harmony-manifest = { path = "../manifest" }
@@ -56,8 +58,7 @@ windows-sys = { workspace = true, features = [
 # The pipe tests' own server, which stands in for the game in the scenario
 # runner's tests.
 eu4-harmony-client = { path = "../client", features = ["testing"] }
-# Typed repair and speed-up metadata for release-coverage anti-drift tests.
-eu4-harmony-core-repairs = { path = "../core/repairs" }
+# Typed speed-up metadata for release-coverage anti-drift tests.
 eu4-harmony-core-speed = { path = "../core/speed" }
 # Holding a DLL loaded, as a test game holds the game folder's version.dll.
 windows-sys = { workspace = true, features = ["Win32_System_LibraryLoader"] }

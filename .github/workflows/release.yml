@@ -93,7 +93,7 @@ jobs:
       # Do not inherit ordinary CI's optimization overrides: these files are
       # the actual optimized player build, with no development features.
       - name: Build and check both player packages
-        run: cargo xtask release --out target/dist --no-workshop
+        run: cargo run --release --locked -p xtask -- release --out target/dist --no-workshop
       - uses: actions/upload-artifact@v7
         with:
           name: release-packages

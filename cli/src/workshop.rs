@@ -5,8 +5,8 @@ use crate::{game_dir, Args, Result};
 use eu4_harmony_folders::APP_ID;
 use eu4_harmony_manifest::Descriptor;
 use eu4_harmony_steam_ugc::{
-    format_preview_line, format_unix_utc, normalize_description, parse_descriptor_tags, plan_dependency_ops, plan_preview_ops, ItemDetails, ItemUpdate,
-    ProgressPrinter, SteamUgc, Visibility, LEGAL_AGREEMENT_URL, STEAM_TITLE_MAX_BYTES,
+    create_and_upload, inspect_item, normalize_description, parse_descriptor_tags, sync_page, upload_existing, workshop_item_url, ConsoleObserver,
+    CreateRequest, LocalizedText, PageSpec, SteamUgc, SyncPageRequest, UploadRequest, Visibility, STEAM_TITLE_MAX_BYTES,
 };
 use std::{
     collections::BTreeMap,
@@ -80,24 +80,6 @@ struct ResolvedConfig {
     descriptions: BTreeMap<String, PathBuf>,
 }
 
-/// One language's validated title and/or description to submit.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct LocalizedEntry {
-    language: String,
-    title: Option<String>,
-    description: Option<String>,
-}
-
-/// Validated page payload ready to submit to Steam.
-#[derive(Clone, Debug)]
-struct PagePayload {
-    cover: Option<PathBuf>,
-    slides: Option<Vec<PathBuf>>,
-    tags: Option<Vec<String>>,
-    required_items: Option<Vec<u64>>,
-    localized: Vec<LocalizedEntry>,
-}
-
 /// Descriptor fields read from `<content_dir>/descriptor.mod`.
 #[derive(Clone, Debug, Default)]
 struct DescriptorMeta {
@@ -113,7 +95,7 @@ fn app_id() -> Result<u32> {
 
 fn cmd_upload(args: &Args) -> Result<()> {
     let creating = args.flag("create");
-    let sync_page = args.flag("sync-page");
+    let sync_page_flag = args.flag("sync-page");
     let explicit_id = parse_opt_id(args.value("id"))?;
     if creating && explicit_id.is_some() {
         return Err("--create and --id cannot be used together".into());
@@ -136,144 +118,53 @@ fn cmd_upload(args: &Args) -> Result<()> {
 
     let change_note = args.value("note").map(str::to_string).or_else(|| creating.then(|| "Created.".to_string()));
     let cover = resolve_upload_cover(args.value("preview"), &config, &content_dir, &descriptor)?;
-    let page = if sync_page { Some(build_page_payload(&config, cover.as_deref(), Some(&descriptor))?) } else { None };
+    let page = if sync_page_flag { Some(build_page_spec(&config, cover.as_deref(), Some(&descriptor))?) } else { None };
 
     let game_dir = game_dir(args)?;
     let app = app_id()?;
     let steam = SteamUgc::connect(&game_dir, app)?;
-    let current_user = steam.steam_id();
-    println!("connected to Steam client as SteamID {current_user}");
+    println!("connected to Steam client as SteamID {}", steam.steam_id());
+    let mut observer = ConsoleObserver::new();
 
     if creating {
-        let created = steam.create_item(app)?;
-        let new_id = created.published_file_id;
-        persist_created_id(&config, &content_dir, new_id)?;
-        if created.needs_legal_agreement {
-            warn_legal_agreement();
-        }
-
-        let initial_visibility = visibility.unwrap_or(Visibility::Private);
-        let fallback_title = descriptor.name.as_deref().unwrap_or("EU4 Mod");
-        let mut progress = ProgressPrinter::new();
-
-        if let Some(ref page) = page {
-            let preview_ops = page.slides.as_deref().map(|s| plan_preview_ops(&[], s)).unwrap_or_default();
-            let primary = page.localized.first();
-            let primary_title = primary.and_then(|e| e.title.as_deref()).unwrap_or(fallback_title);
-            println!("uploading initial content ({})...", Visibility::label(initial_visibility as i32));
-            let outcome = steam.update_item(
-                app,
-                new_id,
-                &ItemUpdate {
-                    language: primary.map(|e| e.language.as_str()),
-                    title: Some(primary_title),
-                    description: primary.and_then(|e| e.description.as_deref()),
-                    visibility: Some(initial_visibility),
-                    tags: page.tags.as_deref(),
-                    content_dir: Some(&content_dir),
-                    preview_file: page.cover.as_deref(),
-                    preview_ops: &preview_ops,
-                    change_note: change_note.as_deref(),
-                },
-                |p| progress.report(p),
-            )?;
-            if outcome.needs_legal_agreement {
-                warn_legal_agreement();
-            }
-            if page.localized.len() > 1 {
-                sync_secondary_languages(&steam, app, new_id, &page.localized[1..])?;
-            }
-            if let Some(ref desired) = page.required_items {
-                sync_dependencies(&steam, new_id, &[], desired)?;
-            }
-        } else {
-            println!("uploading initial content ({})...", Visibility::label(initial_visibility as i32));
-            let outcome = steam.update_item(
-                app,
-                new_id,
-                &ItemUpdate {
-                    language: None,
-                    title: Some(fallback_title),
-                    description: None,
-                    visibility: Some(initial_visibility),
-                    tags: None,
-                    content_dir: Some(&content_dir),
-                    preview_file: cover.as_deref(),
-                    preview_ops: &[],
-                    change_note: change_note.as_deref(),
-                },
-                |p| progress.report(p),
-            )?;
-            if outcome.needs_legal_agreement {
-                warn_legal_agreement();
-            }
-        }
-
+        let report = create_and_upload(
+            &steam,
+            app,
+            &CreateRequest {
+                content_dir: &content_dir,
+                cover: cover.as_deref(),
+                fallback_title: descriptor.name.as_deref().unwrap_or("EU4 Mod"),
+                visibility,
+                change_note: change_note.as_deref(),
+                page: page.as_ref(),
+            },
+            |new_id| persist_created_id(&config, &content_dir, new_id),
+            &mut observer,
+        )?;
         println!(
-            "created Workshop item {new_id} ({}): https://steamcommunity.com/sharedfiles/filedetails/?id={new_id}",
-            Visibility::label(initial_visibility as i32)
+            "created Workshop item {} ({}): {}",
+            report.published_file_id,
+            Visibility::label(report.visibility as i32),
+            workshop_item_url(report.published_file_id)
         );
         return Ok(());
     }
 
     let id = existing_id.expect("checked above");
-    let existing = steam.query_item(id, Some("english"))?;
-    report_owner_check(current_user, &existing);
-
-    let mut progress = ProgressPrinter::new();
-    if let Some(ref page) = page {
-        let preview_ops = page.slides.as_deref().map(|s| plan_preview_ops(&existing.additional_previews, s)).unwrap_or_default();
-        let primary = page.localized.first();
-        println!("uploading {} to Workshop item {id} (with page sync)...", content_dir.display());
-        let outcome = steam.update_item(
-            app,
-            id,
-            &ItemUpdate {
-                language: primary.map(|e| e.language.as_str()),
-                title: primary.and_then(|e| e.title.as_deref()),
-                description: primary.and_then(|e| e.description.as_deref()),
-                visibility,
-                tags: page.tags.as_deref(),
-                content_dir: Some(&content_dir),
-                preview_file: page.cover.as_deref(),
-                preview_ops: &preview_ops,
-                change_note: change_note.as_deref(),
-            },
-            |p| progress.report(p),
-        )?;
-        if outcome.needs_legal_agreement {
-            warn_legal_agreement();
-        }
-        if page.localized.len() > 1 {
-            sync_secondary_languages(&steam, app, id, &page.localized[1..])?;
-        }
-        if let Some(ref desired) = page.required_items {
-            sync_dependencies(&steam, id, &existing.required_items, desired)?;
-        }
-    } else {
-        println!("uploading {} to Workshop item {id}...", content_dir.display());
-        let outcome = steam.update_item(
-            app,
-            id,
-            &ItemUpdate {
-                language: None,
-                title: None,
-                description: None,
-                visibility,
-                tags: None,
-                content_dir: Some(&content_dir),
-                preview_file: cover.as_deref(),
-                preview_ops: &[],
-                change_note: change_note.as_deref(),
-            },
-            |p| progress.report(p),
-        )?;
-        if outcome.needs_legal_agreement {
-            warn_legal_agreement();
-        }
-    }
-
-    println!("uploaded Workshop item {id}: https://steamcommunity.com/sharedfiles/filedetails/?id={id}");
+    upload_existing(
+        &steam,
+        app,
+        &UploadRequest {
+            published_file_id: id,
+            content_dir: &content_dir,
+            cover: cover.as_deref(),
+            visibility,
+            change_note: change_note.as_deref(),
+            page: page.as_ref(),
+        },
+        &mut observer,
+    )?;
+    println!("uploaded Workshop item {id}: {}", workshop_item_url(id));
     Ok(())
 }
 
@@ -290,9 +181,8 @@ fn cmd_sync_page(args: &Args) -> Result<()> {
         .ok_or("no Workshop item id found: pass --id <id>, set published_file_id in --config, or pass a mod folder with remote_file_id")?;
 
     let cover = resolve_sync_cover(args.value("preview"), &config)?;
-    let page = build_page_payload(&config, cover.as_deref(), descriptor.as_ref())?;
-    let has_item_update = !page.localized.is_empty() || page.cover.is_some() || page.slides.is_some() || page.tags.is_some() || visibility.is_some();
-    if !has_item_update && page.required_items.is_none() {
+    let page = build_page_spec(&config, cover.as_deref(), descriptor.as_ref())?;
+    if page.is_empty(visibility) {
         return Err(
             "nothing to sync: pass --config <workshop.toml>, --preview <file>, --visibility <level>, or a mod folder with tags in descriptor.mod".into()
         );
@@ -301,46 +191,11 @@ fn cmd_sync_page(args: &Args) -> Result<()> {
     let game_dir = game_dir(args)?;
     let app = app_id()?;
     let steam = SteamUgc::connect(&game_dir, app)?;
-    let current_user = steam.steam_id();
-    println!("connected to Steam client as SteamID {current_user}");
+    println!("connected to Steam client as SteamID {}", steam.steam_id());
+    let mut observer = ConsoleObserver::new();
+    sync_page(&steam, app, &SyncPageRequest { published_file_id: id, visibility, page: &page }, &mut observer)?;
 
-    let existing = steam.query_item(id, Some("english"))?;
-    report_owner_check(current_user, &existing);
-
-    if has_item_update {
-        let preview_ops = page.slides.as_deref().map(|s| plan_preview_ops(&existing.additional_previews, s)).unwrap_or_default();
-        let primary = page.localized.first();
-        println!("syncing page for Workshop item {id} ({} language(s), {} preview op(s))...", page.localized.len(), preview_ops.len());
-        let mut progress = ProgressPrinter::new();
-        let outcome = steam.update_item(
-            app,
-            id,
-            &ItemUpdate {
-                language: primary.map(|e| e.language.as_str()),
-                title: primary.and_then(|e| e.title.as_deref()),
-                description: primary.and_then(|e| e.description.as_deref()),
-                visibility,
-                tags: page.tags.as_deref(),
-                content_dir: None,
-                preview_file: page.cover.as_deref(),
-                preview_ops: &preview_ops,
-                change_note: None,
-            },
-            |p| progress.report(p),
-        )?;
-        if outcome.needs_legal_agreement {
-            warn_legal_agreement();
-        }
-        if page.localized.len() > 1 {
-            sync_secondary_languages(&steam, app, id, &page.localized[1..])?;
-        }
-    }
-
-    if let Some(ref desired) = page.required_items {
-        sync_dependencies(&steam, id, &existing.required_items, desired)?;
-    }
-
-    println!("synced Workshop page for item {id}: https://steamcommunity.com/sharedfiles/filedetails/?id={id}");
+    println!("synced Workshop page for item {id}: {}", workshop_item_url(id));
     Ok(())
 }
 
@@ -358,112 +213,10 @@ fn cmd_status(args: &Args) -> Result<()> {
     let game_dir = game_dir(args)?;
     let app = app_id()?;
     let steam = SteamUgc::connect(&game_dir, app)?;
-    let current_user = steam.steam_id();
-    let details = steam.query_item(id, Some("english"))?;
-
-    if let Some(ref ch) = config.channel {
-        println!("channel:     {ch}");
-    }
-    println!("item id:     {}", details.published_file_id);
-    println!("url:         https://steamcommunity.com/sharedfiles/filedetails/?id={}", details.published_file_id);
-    println!("signed in:   {current_user}");
-    println!(
-        "owner:       {} ({})",
-        details.owner_steam_id,
-        if details.owner_steam_id == current_user { "matches signed-in account" } else { "differs from signed-in account" }
-    );
-
-    let extra_langs: Vec<String> = config
-        .titles
-        .keys()
-        .chain(config.descriptions.keys())
-        .filter(|l| l.as_str() != "english")
-        .cloned()
-        .collect::<std::collections::BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    if extra_langs.is_empty() {
-        println!("title (en):  {}", details.title);
-    } else {
-        println!("titles:");
-        println!("  english:   {}", details.title);
-        for lang in &extra_langs {
-            if let Ok(loc) = steam.query_item(id, Some(lang)) {
-                println!("  {lang:<10} {}", loc.title);
-            }
-        }
-    }
-    println!("visibility:  {}", Visibility::label(details.visibility_raw));
-    println!("tags:        {}", if details.tags.is_empty() { "(none)".into() } else { details.tags.join(", ") });
-    println!(
-        "required:    {}",
-        if details.required_items.is_empty() { "(none)".into() } else { details.required_items.iter().map(u64::to_string).collect::<Vec<_>>().join(", ") }
-    );
-    println!("created:     {} ({})", format_unix_utc(details.time_created), details.time_created);
-    println!("updated:     {} ({})", format_unix_utc(details.time_updated), details.time_updated);
-    println!("description: {} UTF-8 bytes", details.description.len());
-    println!("previews:    {} additional", details.additional_previews.len());
-    for preview in &details.additional_previews {
-        println!("  [{}] {}", preview.index, format_preview_line(preview));
-    }
+    let extra_langs: Vec<String> = config.titles.keys().chain(config.descriptions.keys()).cloned().collect();
+    let status = inspect_item(&steam, id, &extra_langs)?;
+    print!("{}", status.format(config.channel.as_deref()));
     Ok(())
-}
-
-fn sync_secondary_languages(steam: &SteamUgc, app: u32, id: u64, rest: &[LocalizedEntry]) -> Result<()> {
-    for entry in rest {
-        println!("syncing {} text...", entry.language);
-        let outcome = steam.update_item(
-            app,
-            id,
-            &ItemUpdate {
-                language: Some(&entry.language),
-                title: entry.title.as_deref(),
-                description: entry.description.as_deref(),
-                visibility: None,
-                tags: None,
-                content_dir: None,
-                preview_file: None,
-                preview_ops: &[],
-                change_note: None,
-            },
-            |_| {},
-        )?;
-        if outcome.needs_legal_agreement {
-            warn_legal_agreement();
-        }
-    }
-    Ok(())
-}
-
-fn sync_dependencies(steam: &SteamUgc, parent_id: u64, existing: &[u64], desired: &[u64]) -> Result<()> {
-    let (to_add, to_remove) = plan_dependency_ops(existing, desired);
-    for child in &to_add {
-        println!("adding required Workshop item {child}...");
-        steam.add_dependency(parent_id, *child)?;
-    }
-    for child in &to_remove {
-        println!("removing required Workshop item {child}...");
-        steam.remove_dependency(parent_id, *child)?;
-    }
-    if to_add.is_empty() && to_remove.is_empty() {
-        println!("required Workshop items already match ({} item(s))", desired.len());
-    }
-    Ok(())
-}
-
-fn report_owner_check(current_user: u64, details: &ItemDetails) {
-    if details.owner_steam_id == current_user {
-        println!("verified item {} (owner {current_user}, {})", details.published_file_id, Visibility::label(details.visibility_raw));
-    } else {
-        eprintln!(
-            "warning: item {} is owned by SteamID {}, while desktop Steam is signed in as {} (uploads require owner or contributor access)",
-            details.published_file_id, details.owner_steam_id, current_user
-        );
-    }
-}
-
-fn warn_legal_agreement() {
-    eprintln!("note: Steam requires accepting the Workshop Legal Agreement: {LEGAL_AGREEMENT_URL}");
 }
 
 fn parse_opt_id(raw: Option<&str>) -> Result<Option<u64>> {
@@ -730,7 +483,7 @@ fn require_existing_file(path: PathBuf, label: &str) -> Result<Option<PathBuf>> 
     Ok(Some(path))
 }
 
-fn build_page_payload(config: &ResolvedConfig, cover: Option<&Path>, descriptor: Option<&DescriptorMeta>) -> Result<PagePayload> {
+fn build_page_spec(config: &ResolvedConfig, cover: Option<&Path>, descriptor: Option<&DescriptorMeta>) -> Result<PageSpec> {
     let mut languages: Vec<String> =
         config.titles.keys().chain(config.descriptions.keys()).cloned().collect::<std::collections::BTreeSet<_>>().into_iter().collect();
     if let Some(pos) = languages.iter().position(|l| l == "english") {
@@ -758,7 +511,7 @@ fn build_page_payload(config: &ResolvedConfig, cover: Option<&Path>, descriptor:
             }
             None => None,
         };
-        localized.push(LocalizedEntry { language: lang, title, description });
+        localized.push(LocalizedText { language: lang, title, description });
     }
 
     let slides = match config.slides {
@@ -778,7 +531,7 @@ fn build_page_payload(config: &ResolvedConfig, cover: Option<&Path>, descriptor:
         None => descriptor.filter(|d| !d.tags.is_empty()).map(|d| d.tags.clone()),
     };
 
-    Ok(PagePayload { cover: cover.map(Path::to_path_buf), slides, tags, required_items: config.required_items.clone(), localized })
+    Ok(PageSpec { cover: cover.map(Path::to_path_buf), slides, tags, required_items: config.required_items.clone(), localized })
 }
 
 fn persist_created_id(config: &ResolvedConfig, content_dir: &Path, new_id: u64) -> Result<()> {

@@ -24,7 +24,7 @@ use eu4_harmony_core_native::game_text;
 use eu4_harmony_core_native::hooks::Call;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{
-    gui::{classes, edit_box, editor, element},
+    gui::{classes, edit_box, editor, element, functions::EDIT_BOX_BLUR},
     text::font,
 };
 use eu4_harmony_core_native::points::{Function, GameFunction, Point};
@@ -38,7 +38,6 @@ const CARET_PIXEL_OFFSET: usize = 0x1536060;
 const SELECTION_PIXEL_OFFSET: usize = 0x1535eb0;
 const EDIT_BOX_CLICK: usize = 0x1534560;
 const EDIT_BOX_FOCUS: usize = 0x1535250;
-const EDIT_BOX_BLUR: usize = 0x15353f0;
 const EDIT_BOX_DESTROY: usize = 0x1533d90;
 
 /// Small right-edge breathing room (in GUI units) kept for the caret sprite
@@ -58,6 +57,9 @@ static ORIGINAL_CARET_OFFSET: Function<PixelOffset> = Function::new();
 static ORIGINAL_SELECTION_OFFSET: Function<PixelOffset> = Function::new();
 static ORIGINAL_CLICK: Function<EditBoxClick> = Function::new();
 
+static VIEWS: LazyLock<Mutex<EditBoxViews>> = LazyLock::new(|| Mutex::new(EditBoxViews::default()));
+
+/// Per-box viewport and truncation state tracked across hooks.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct BoxState {
     scroll_byte: usize,
@@ -65,9 +67,115 @@ struct BoxState {
     truncated: bool,
 }
 
-static STATE: LazyLock<Mutex<HashMap<usize, BoxState>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+/// Snapshot of a single-line `CEditBox` read at the start of a refresh.
+#[derive(Clone, Copy, Debug)]
+struct ViewSnapshot<'a> {
+    full_text: &'a [u8],
+    focused: bool,
+    caret_col: usize,
+    box_width: i32,
+}
 
-// Pure single-line layout and tooltip merging, unit-tested without the game.
+/// Result of refreshing one single-line edit box.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RefreshOutcome {
+    displayed: Vec<u8>,
+    scroll_changed: bool,
+}
+
+/// Pixel position inside an editor's client area, clamped to `u16` GUI units.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PixelPos {
+    x: u16,
+    y: u16,
+}
+
+/// Font origin offset (`CBitmapFont::OFFSET_X/Y`) applied to caret and
+/// selection pixel positions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct FontOffset {
+    x: i32,
+    y: i32,
+}
+
+/// Inputs needed to compute a caret or selection pixel position inside a
+/// single-line editor.
+#[derive(Clone, Copy, Debug)]
+struct PixelOffsetQuery<'a> {
+    full_text: &'a [u8],
+    col: usize,
+    box_width: i32,
+    extra_x: i32,
+    font_offset: FontOffset,
+}
+
+/// Output of ellipsizing an unfocused single-line string, carrying the exact
+/// `visible_end` byte offset in `full_text` without re-deriving it from `"..."`.
+struct Ellipsized {
+    displayed: Vec<u8>,
+    visible_end: usize,
+    truncated: bool,
+}
+
+/// Cohesive state machine for all active single-line `CEditBox` presentations.
+///
+/// The game hooks lock `VIEWS` only around state reads/writes and run font
+/// width callbacks outside the lock so game callbacks can never re-enter a
+/// held mutex.
+#[derive(Default)]
+struct EditBoxViews {
+    boxes: HashMap<usize, BoxState>,
+}
+
+impl EditBoxViews {
+    fn get(&self, id: usize) -> Option<BoxState> {
+        self.boxes.get(&id).copied()
+    }
+
+    fn set(&mut self, id: usize, state: BoxState) {
+        self.boxes.insert(id, state);
+    }
+
+    fn on_blur(&mut self, id: usize) {
+        if let Some(state) = self.boxes.get_mut(&id) {
+            state.scroll_byte = 0;
+        }
+    }
+
+    fn forget(&mut self, id: usize) {
+        self.boxes.remove(&id);
+    }
+
+    fn is_truncated(&self, id: usize) -> bool {
+        self.boxes.get(&id).is_some_and(|s| s.truncated)
+    }
+
+    #[cfg(test)]
+    fn refresh(&mut self, id: usize, view: &ViewSnapshot<'_>, measure: &mut impl FnMut(&[u8]) -> i32) -> RefreshOutcome {
+        let prev = self.get(id);
+        let (next, outcome) = compute_refresh(prev, view, measure);
+        self.set(id, next);
+        outcome
+    }
+
+    #[cfg(test)]
+    fn pixel_offset(&self, id: usize, query: &PixelOffsetQuery<'_>, measure: &mut impl FnMut(&[u8]) -> i32) -> PixelPos {
+        compute_pixel_offset(self.get(id), query, measure)
+    }
+
+    #[cfg(test)]
+    fn click_column(&self, id: usize, full_text: &[u8], rel_x: i32, measure: &mut impl FnMut(&[u8]) -> i32) -> usize {
+        compute_click_column(self.get(id), full_text, rel_x, measure)
+    }
+
+    #[cfg(test)]
+    fn tooltip_for(&self, id: usize, full_text: &[u8], existing: &mut dyn FnMut() -> Vec<u8>) -> Option<Vec<u8>> {
+        if !self.is_truncated(id) || full_text.is_empty() || full_text.contains(&b'\n') {
+            return None;
+        }
+        merge_tooltip(full_text, &existing())
+    }
+}
 
 /// Character boundary byte offsets of `text`, from `0` through `text.len()`.
 fn char_boundaries(text: &[u8]) -> Vec<usize> {
@@ -82,10 +190,11 @@ fn char_boundaries(text: &[u8]) -> Vec<usize> {
 }
 
 /// Truncates `text` with `"..."` to fit within `max_width` on a `game_text`
-/// character boundary. Returns `(displayed_bytes, truncated)`.
-pub fn ellipsize(text: &[u8], max_width: i32, measure: &mut impl FnMut(&[u8]) -> i32) -> (Vec<u8>, bool) {
+/// character boundary, returning both the displayed bytes and the exact
+/// `visible_end` offset in `text`.
+fn ellipsize(text: &[u8], max_width: i32, measure: &mut impl FnMut(&[u8]) -> i32) -> Ellipsized {
     if text.is_empty() || max_width <= 0 || measure(text) <= max_width {
-        return (text.to_vec(), false);
+        return Ellipsized { displayed: text.to_vec(), visible_end: text.len(), truncated: false };
     }
     let ellipsis = b"...";
     let bounds = char_boundaries(text);
@@ -100,7 +209,8 @@ pub fn ellipsize(text: &[u8], max_width: i32, measure: &mut impl FnMut(&[u8]) ->
                 hi = mid - 1;
             }
         }
-        return (text[..bounds[lo]].to_vec(), true);
+        let end = bounds[lo];
+        return Ellipsized { displayed: text[..end].to_vec(), visible_end: end, truncated: true };
     }
     let mut lo = 0usize;
     let mut hi = bounds.len() - 2; // full text did not fit
@@ -116,23 +226,17 @@ pub fn ellipsize(text: &[u8], max_width: i32, measure: &mut impl FnMut(&[u8]) ->
             hi = mid - 1;
         }
     }
+    let end = bounds[lo];
     buf.clear();
-    buf.extend_from_slice(&text[..bounds[lo]]);
+    buf.extend_from_slice(&text[..end]);
     buf.extend_from_slice(ellipsis);
-    (buf, true)
+    Ellipsized { displayed: buf, visible_end: end, truncated: true }
 }
 
 /// Computes the focused horizontal viewport `(scroll_byte, visible_end)` that
 /// keeps `caret` visible within `box_width - caret_margin`, snapping to
 /// `game_text` character boundaries and pulling left when trailing text fits.
-pub fn scroll_viewport(
-    text: &[u8],
-    caret: usize,
-    prev_scroll: usize,
-    box_width: i32,
-    caret_margin: i32,
-    measure: &mut impl FnMut(&[u8]) -> i32,
-) -> (usize, usize) {
+fn scroll_viewport(text: &[u8], caret: usize, prev_scroll: usize, box_width: i32, caret_margin: i32, measure: &mut impl FnMut(&[u8]) -> i32) -> (usize, usize) {
     if text.is_empty() || box_width <= 0 {
         return (0, text.len());
     }
@@ -177,12 +281,48 @@ pub fn scroll_viewport(
     (scroll, visible_end)
 }
 
-/// Maps a click's horizontal offset `rel_x` within the displayed slice
-/// `visible` (starting at `scroll_byte`) to the nearest `game_text` character
-/// boundary in the full string.
-pub fn click_column(visible: &[u8], scroll_byte: usize, rel_x: i32, measure: &mut impl FnMut(&[u8]) -> i32) -> usize {
+fn clamp_bounds(text: &[u8], state: Option<BoxState>) -> (usize, usize) {
+    match state {
+        Some(s) => {
+            let scroll = game_text::floor_boundary(text, s.scroll_byte.min(text.len()));
+            let end = game_text::floor_boundary(text, s.visible_end.min(text.len())).max(scroll);
+            (scroll, end)
+        }
+        None => (0, text.len()),
+    }
+}
+
+fn compute_refresh(prev: Option<BoxState>, view: &ViewSnapshot<'_>, measure: &mut impl FnMut(&[u8]) -> i32) -> (BoxState, RefreshOutcome) {
+    let caret_col = view.caret_col.min(view.full_text.len());
+    let (displayed, next) = if view.focused {
+        let prev_scroll = prev.map_or(0, |s| s.scroll_byte);
+        let (scroll, end) = scroll_viewport(view.full_text, caret_col, prev_scroll, view.box_width, CARET_MARGIN, measure);
+        (view.full_text[scroll..end].to_vec(), BoxState { scroll_byte: scroll, visible_end: end, truncated: false })
+    } else {
+        let ell = ellipsize(view.full_text, view.box_width, measure);
+        (ell.displayed, BoxState { scroll_byte: 0, visible_end: ell.visible_end, truncated: ell.truncated })
+    };
+    let scroll_changed = view.focused && prev.map(|s| s.scroll_byte) != Some(next.scroll_byte);
+    (next, RefreshOutcome { displayed, scroll_changed })
+}
+
+fn compute_pixel_offset(state: Option<BoxState>, query: &PixelOffsetQuery<'_>, measure: &mut impl FnMut(&[u8]) -> i32) -> PixelPos {
+    let (scroll, visible_end) = clamp_bounds(query.full_text, state);
+    let col = query.col.min(query.full_text.len());
+    let raw_x = if col <= scroll {
+        0
+    } else {
+        let end = col.min(visible_end);
+        measure(&query.full_text[scroll..end]).min(query.box_width)
+    };
+    PixelPos { x: (raw_x + query.extra_x + query.font_offset.x).clamp(0, u16::MAX as i32) as u16, y: query.font_offset.y.clamp(0, u16::MAX as i32) as u16 }
+}
+
+fn compute_click_column(state: Option<BoxState>, full_text: &[u8], rel_x: i32, measure: &mut impl FnMut(&[u8]) -> i32) -> usize {
+    let (scroll, visible_end) = clamp_bounds(full_text, state);
+    let visible = &full_text[scroll..visible_end];
     if rel_x <= 0 || visible.is_empty() {
-        return scroll_byte;
+        return scroll;
     }
     let mut best_off = 0usize;
     let mut best_dist = rel_x;
@@ -198,47 +338,16 @@ pub fn click_column(visible: &[u8], scroll_byte: usize, rel_x: i32, measure: &mu
             break;
         }
     }
-    scroll_byte + best_off
+    scroll + best_off
 }
 
 /// Merges `full_text` into a tooltip's existing main text without duplicating
 /// it. Returns `None` when no change is needed.
-pub fn merge_tooltip(full_text: &[u8], existing_main: &[u8]) -> Option<Vec<u8>> {
-    let color = game_text::color_state(full_text);
-    let body = &full_text[..color.complete_len];
-    let plain_full = game_text::plain(body);
-    if plain_full.is_empty() {
-        return None;
-    }
-    if existing_main.is_empty() {
-        let mut out = Vec::with_capacity(body.len() + if color.unclosed { 2 } else { 0 });
-        out.extend_from_slice(body);
-        if color.unclosed {
-            out.extend_from_slice(b"\xa7!");
-        }
-        return Some(out);
-    }
-    let plain_existing = game_text::plain(existing_main);
-    if plain_existing.contains(&plain_full) {
-        return None;
-    }
-    let mut out = Vec::with_capacity(body.len() + existing_main.len() + 6);
-    if !color.has_color {
-        out.extend_from_slice(b"\xa7Y");
-        out.extend_from_slice(body);
-        out.extend_from_slice(b"\xa7!\n");
-    } else {
-        out.extend_from_slice(body);
-        if color.unclosed {
-            out.extend_from_slice(b"\xa7!");
-        }
-        out.push(b'\n');
-    }
-    out.extend_from_slice(existing_main);
-    Some(out)
+fn merge_tooltip(full_text: &[u8], existing_main: &[u8]) -> Option<Vec<u8>> {
+    game_text::merge_tooltip(full_text, existing_main)
 }
 
-// Game-object helpers and hooks.
+// Game-object adapters and hooks.
 
 unsafe fn font_line_height(font_ptr: usize) -> i32 {
     let raw = *((font_ptr + font::LINE_HEIGHT) as *const i32);
@@ -304,17 +413,6 @@ unsafe fn single_line_box_from_editor(inner: usize) -> Option<usize> {
     is_single_line_edit_box(edit_box).then_some(edit_box)
 }
 
-fn clamp_bounds(text: &[u8], state: Option<BoxState>) -> (usize, usize) {
-    match state {
-        Some(s) => {
-            let scroll = game_text::floor_boundary(text, s.scroll_byte.min(text.len()));
-            let end = game_text::floor_boundary(text, s.visible_end.min(text.len())).max(scroll);
-            (scroll, end)
-        }
-        None => (0, text.len()),
-    }
-}
-
 unsafe fn set_text_node_display(edit_box: usize, bytes: &[u8]) {
     let m = eu4_harmony_core_native::hooked_memory();
     let mut temp = game_string::empty();
@@ -335,32 +433,21 @@ unsafe fn set_text_node_display(edit_box: usize, bytes: &[u8]) {
 
 unsafe fn refresh_single_line(edit_box: usize) -> bool {
     let inner = edit_box + edit_box::EDITOR;
-    let full_text = game_string::text((inner + editor::TEXT) as *const u8);
-    let focused = *((edit_box + edit_box::FOCUSED) as *const u8) != 0;
-    let caret_col = (*((inner + editor::COLUMN) as *const u16) as usize).min(full_text.len());
-    let box_width = *((inner + editor::WIDTH) as *const u16) as i32;
+    let view = ViewSnapshot {
+        full_text: game_string::text((inner + editor::TEXT) as *const u8),
+        focused: *((edit_box + edit_box::FOCUSED) as *const u8) != 0,
+        caret_col: *((inner + editor::COLUMN) as *const u16) as usize,
+        box_width: *((inner + editor::WIDTH) as *const u16) as i32,
+    };
     let font_ptr = *((inner + editor::FONT) as *const usize);
     let formatting = *((inner + editor::FORMATTING) as *const u8);
     let mut measure = |slice: &[u8]| measure_width(font_ptr, slice, formatting);
 
-    let prev = STATE.lock().unwrap_or_else(|e| e.into_inner()).get(&edit_box).copied();
-    let (displayed, next) = if focused {
-        let prev_scroll = prev.map_or(0, |s| s.scroll_byte);
-        let (scroll, end) = scroll_viewport(full_text, caret_col, prev_scroll, box_width, CARET_MARGIN, &mut measure);
-        (full_text[scroll..end].to_vec(), BoxState { scroll_byte: scroll, visible_end: end, truncated: false })
-    } else {
-        let (shown, truncated) = ellipsize(full_text, box_width, &mut measure);
-        let visible_end = if truncated && shown.ends_with(b"...") && measure(b"...") <= box_width {
-            shown.len().saturating_sub(3).min(full_text.len())
-        } else {
-            shown.len().min(full_text.len())
-        };
-        (shown, BoxState { scroll_byte: 0, visible_end, truncated })
-    };
-
-    STATE.lock().unwrap_or_else(|e| e.into_inner()).insert(edit_box, next);
-    set_text_node_display(edit_box, &displayed);
-    focused && prev.map(|s| s.scroll_byte) != Some(next.scroll_byte)
+    let prev = VIEWS.lock().unwrap_or_else(|e| e.into_inner()).get(edit_box);
+    let (next, outcome) = compute_refresh(prev, &view, &mut measure);
+    VIEWS.lock().unwrap_or_else(|e| e.into_inner()).set(edit_box, next);
+    set_text_node_display(edit_box, &outcome.displayed);
+    outcome.scroll_changed
 }
 
 #[called_by_game]
@@ -386,7 +473,7 @@ unsafe extern "C" fn update_text(edit_box: usize) {
             let _ = UPDATE_CARET.call(&m, [edit_box]);
         }
     } else {
-        STATE.lock().unwrap_or_else(|e| e.into_inner()).remove(&edit_box);
+        VIEWS.lock().unwrap_or_else(|e| e.into_inner()).forget(edit_box);
         ORIGINAL_UPDATE_TEXT.get()(edit_box);
     }
 }
@@ -400,26 +487,22 @@ unsafe fn single_line_pixel_offset(
     cache_offset: usize,
     cache_key_offset: usize,
 ) -> *mut u16 {
-    let full_text = game_string::text((inner + editor::TEXT) as *const u8);
     let font_ptr = *((inner + editor::FONT) as *const usize);
     let formatting = *((inner + editor::FORMATTING) as *const u8);
-    let box_width = *((inner + editor::WIDTH) as *const u16) as i32;
-    let state = STATE.lock().unwrap_or_else(|e| e.into_inner()).get(&edit_box).copied();
-    let (scroll, visible_end) = clamp_bounds(full_text, state);
-    let col = (*((inner + col_offset) as *const u16) as usize).min(full_text.len());
-    let raw_x = if col <= scroll {
-        0
-    } else {
-        let end = col.min(visible_end);
-        measure_width(font_ptr, &full_text[scroll..end], formatting).min(box_width)
+    let query = PixelOffsetQuery {
+        full_text: game_string::text((inner + editor::TEXT) as *const u8),
+        col: *((inner + col_offset) as *const u16) as usize,
+        box_width: *((inner + editor::WIDTH) as *const u16) as i32,
+        extra_x,
+        font_offset: FontOffset { x: *((font_ptr + font::OFFSET_X) as *const i32), y: *((font_ptr + font::OFFSET_Y) as *const i32) },
     };
-    let font_x = *((font_ptr + font::OFFSET_X) as *const i32);
-    let font_y = *((font_ptr + font::OFFSET_Y) as *const i32);
-    let x = (raw_x + extra_x + font_x).clamp(0, u16::MAX as i32) as u16;
-    let y = font_y.clamp(0, u16::MAX as i32) as u16;
-    *out = x;
-    *out.add(1) = y;
-    let packed = (x as u32) | ((y as u32) << 16);
+    let state = VIEWS.lock().unwrap_or_else(|e| e.into_inner()).get(edit_box);
+    let mut measure = |slice: &[u8]| measure_width(font_ptr, slice, formatting);
+    let pos = compute_pixel_offset(state, &query, &mut measure);
+
+    *out = pos.x;
+    *out.add(1) = pos.y;
+    let packed = (pos.x as u32) | ((pos.y as u32) << 16);
     *((inner + cache_offset) as *mut u32) = packed;
     *((inner + cache_key_offset) as *mut u32) = *((inner + col_offset) as *const u32);
     out
@@ -466,10 +549,9 @@ unsafe extern "C" fn edit_box_click(edit_box: usize, pos: *mut [i32; 2]) {
             let full_text = game_string::text((inner + editor::TEXT) as *const u8);
             let font_ptr = *((inner + editor::FONT) as *const usize);
             let formatting = *((inner + editor::FORMATTING) as *const u8);
-            let state = STATE.lock().unwrap_or_else(|e| e.into_inner()).get(&edit_box).copied();
-            let (scroll, visible_end) = clamp_bounds(full_text, state);
+            let state = VIEWS.lock().unwrap_or_else(|e| e.into_inner()).get(edit_box);
             let mut measure = |slice: &[u8]| measure_width(font_ptr, slice, formatting);
-            let col = click_column(&full_text[scroll..visible_end], scroll, rel_x, &mut measure);
+            let col = compute_click_column(state, full_text, rel_x, &mut measure);
             *((inner + editor::LINE) as *mut u16) = 0;
             *((inner + editor::COLUMN) as *mut u16) = col.min(u16::MAX as usize) as u16;
         }
@@ -496,9 +578,7 @@ fn blur_after(call: &mut Call) {
         return;
     }
     let edit_box = call.arg(0);
-    if let Some(state) = STATE.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&edit_box) {
-        state.scroll_byte = 0;
-    }
+    VIEWS.lock().unwrap_or_else(|e| e.into_inner()).on_blur(edit_box);
     unsafe {
         if is_single_line_edit_box(edit_box) {
             refresh_single_line(edit_box);
@@ -507,7 +587,7 @@ fn blur_after(call: &mut Call) {
 }
 
 fn destroy_before(call: &mut Call) {
-    STATE.lock().unwrap_or_else(|e| e.into_inner()).remove(&call.arg(0));
+    VIEWS.lock().unwrap_or_else(|e| e.into_inner()).forget(call.arg(0));
 }
 
 /// Returns the merged native tooltip text when `target` is a live, visible,
@@ -516,17 +596,7 @@ fn destroy_before(call: &mut Call) {
 /// truncated, and returning `None` skips the merge so an unreadable native
 /// tooltip is never overwritten.
 pub fn merged_tooltip(m: &Memory, target: usize, existing: &mut dyn FnMut() -> Option<Vec<u8>>) -> Option<Vec<u8>> {
-    let full = truncated_tooltip(m, target)?;
-    let existing = existing()?;
-    merge_tooltip(&full, &existing)
-}
-
-/// Returns the full text of `target` when it is a live, visible, unfocused,
-/// non-password single-line `CEditBox` whose displayed text is currently
-/// ellipsized.
-fn truncated_tooltip(m: &Memory, target: usize) -> Option<Vec<u8>> {
-    let truncated = STATE.lock().unwrap_or_else(|e| e.into_inner()).get(&target).is_some_and(|s| s.truncated);
-    if !truncated {
+    if !VIEWS.lock().unwrap_or_else(|e| e.into_inner()).is_truncated(target) {
         return None;
     }
     if m.ptr(target).ok()? != m.at(classes::EDIT_BOX) {
@@ -539,7 +609,8 @@ fn truncated_tooltip(m: &Memory, target: usize) -> Option<Vec<u8>> {
     if full.is_empty() || full.contains(&b'\n') {
         return None;
     }
-    Some(full)
+    let existing = existing()?;
+    merge_tooltip(&full, &existing)
 }
 
 pub fn points() -> Vec<Point> {
@@ -578,7 +649,7 @@ pub fn points() -> Vec<Point> {
 mod tests {
     use super::*;
 
-    /// Simple deterministic width model: 16 px per CJK/non-ASCII char, 8 px per ASCII char, 4 px per `.`.
+    /// Deterministic width model: 16 px per CJK/non-ASCII char, 8 px per ASCII char, 4 px per `.`.
     fn mock_width(bytes: &[u8]) -> i32 {
         game_text::chars(bytes)
             .map(|(c, _)| match c {
@@ -590,107 +661,157 @@ mod tests {
     }
 
     #[test]
-    fn ellipsize_keeps_fitting_text_and_truncates_on_char_boundaries() {
-        let name = game_text::from_str("弗里斯兰自由佣兵团"); // 9 * 16 = 144 px
-                                                              // Fits exactly in 144 px without subtracting an extra "O" margin.
-        let (shown, truncated) = ellipsize(&name, 144, &mut mock_width);
-        assert_eq!((shown, truncated), (name.clone(), false));
-
-        // 130 px box (unitname): 7 * 16 + 3 * 4 = 124 <= 130; 8 * 16 + 12 = 140 > 130.
-        let (shown, truncated) = ellipsize(&name, 130, &mut mock_width);
-        assert_eq!((game_text::to_utf8(&shown), truncated), ("弗里斯兰自由佣...".to_string(), true));
-
-        // Ultra-narrow box smaller than "..." (12 px) still truncates cleanly.
-        let (shown, truncated) = ellipsize(b"abcdef", 10, &mut mock_width);
-        assert_eq!((shown, truncated), (b"a".to_vec(), true));
-
-        // Empty text never truncates.
-        assert_eq!(ellipsize(b"", 130, &mut mock_width), (Vec::new(), false));
-    }
-
-    #[test]
-    fn scroll_viewport_follows_caret_and_pulls_left_on_delete() {
+    fn lifecycle_unfocused_ellipsis_tooltip_focus_scroll_click_blur_and_destroy() {
+        let mut views = EditBoxViews::default();
+        let id = 0x1000;
         let name = game_text::from_str("弗里斯兰自由佣兵团"); // 9 chars, 27 bytes, 144 px
-                                                              // Caret at end (27) in 130 px box (usable = 126 px): needs scroll past 2 chars (7 * 16 = 112 <= 126).
-        let (scroll, end) = scroll_viewport(&name, 27, 0, 130, 4, &mut mock_width);
-        assert_eq!((scroll, end), (6, 27));
-        assert_eq!(game_text::to_utf8(&name[scroll..end]), "斯兰自由佣兵团");
 
-        // Moving caret left inside viewport keeps scroll stable.
-        let (scroll2, end2) = scroll_viewport(&name, 9, scroll, 130, 4, &mut mock_width);
-        assert_eq!((scroll2, end2), (6, 27));
+        // 1. Unfocused in a 130 px box: ellipsized at 7 chars (21 bytes) + "..." (124 px <= 130).
+        let out = views.refresh(id, &ViewSnapshot { full_text: &name, focused: false, caret_col: 27, box_width: 130 }, &mut mock_width);
+        assert_eq!(game_text::to_utf8(&out.displayed), "弗里斯兰自由佣...");
+        assert!(!out.scroll_changed);
+        assert!(views.is_truncated(id));
 
-        // Moving caret past left edge scrolls left to caret.
-        let (scroll3, end3) = scroll_viewport(&name, 3, scroll2, 130, 4, &mut mock_width);
-        assert_eq!((scroll3, end3), (3, 27)); // 8 * 16 = 128 <= 130
-        assert_eq!(game_text::to_utf8(&name[scroll3..end3]), "里斯兰自由佣兵团");
-
-        // Moving caret to 0 scrolls back to start and clips the right side cleanly to 130 px.
-        let (scroll4, end4) = scroll_viewport(&name, 0, scroll3, 130, 4, &mut mock_width);
-        assert_eq!((scroll4, end4), (0, 24)); // 8 * 16 = 128 <= 130
-        assert_eq!(game_text::to_utf8(&name[scroll4..end4]), "弗里斯兰自由佣兵");
-
-        // Deleting chars at the end pulls viewport back left when text now fits.
-        let shorter = game_text::from_str("弗里斯兰自由佣"); // 7 * 16 = 112 <= 126
-        assert_eq!(scroll_viewport(&shorter, shorter.len(), 6, 130, 4, &mut mock_width), (0, shorter.len()));
-    }
-
-    #[test]
-    fn click_column_maps_relative_x_with_scroll_offset() {
-        let name = game_text::from_str("弗里斯兰自由佣兵团");
-        let visible = &name[6..27]; // "斯兰自由佣兵团"
-                                    // Click at 0 -> start of scrolled slice (byte 6).
-        assert_eq!(click_column(visible, 6, 0, &mut mock_width), 6);
-        // Click at 7 px (closer to 0 than 16) -> byte 6; click at 9 px -> byte 9 (after "斯").
-        assert_eq!(click_column(visible, 6, 7, &mut mock_width), 6);
-        assert_eq!(click_column(visible, 6, 9, &mut mock_width), 9);
-        // Click past the right end -> byte 27.
-        assert_eq!(click_column(visible, 6, 200, &mut mock_width), 27);
-    }
-
-    #[test]
-    fn merge_tooltip_handles_empty_existing_and_duplicate_cases() {
-        let full = game_text::from_str("弗里斯兰自由佣兵团");
-        assert_eq!(merge_tooltip(&full, b""), Some(full.clone()));
-
-        let native = game_text::from_str("点击重命名军队");
-        let merged = merge_tooltip(&full, &native).unwrap();
+        // 2. While unfocused and truncated, tooltip merges without duplicating existing text.
+        let native_tip = game_text::from_str("点击重命名军队");
+        let merged = views.tooltip_for(id, &name, &mut || native_tip.clone()).unwrap();
         assert_eq!(game_text::to_utf8(&merged), "§Y弗里斯兰自由佣兵团§!\n点击重命名军队");
+        assert_eq!(views.tooltip_for(id, &name, &mut || game_text::from_str("§G弗里斯兰自由佣兵团§!（佣兵）")), None);
 
-        // Already contains the full name (even inside color codes): no duplication.
-        let already = game_text::from_str("§G弗里斯兰自由佣兵团§!（佣兵）");
-        assert_eq!(merge_tooltip(&full, &already), None);
+        // 3. Focusing scrolls to keep caret at end (27) visible and reports scroll_changed.
+        let out = views.refresh(id, &ViewSnapshot { full_text: &name, focused: true, caret_col: 27, box_width: 130 }, &mut mock_width);
+        assert_eq!(game_text::to_utf8(&out.displayed), "斯兰自由佣兵团");
+        assert!(out.scroll_changed);
+        assert!(!views.is_truncated(id));
+        // Focused box suppresses truncated tooltip without even evaluating `existing`.
+        let mut evaluated = false;
+        assert_eq!(
+            views.tooltip_for(id, &name, &mut || {
+                evaluated = true;
+                Vec::new()
+            }),
+            None
+        );
+        assert!(!evaluated);
 
-        // Full text containing `§` is prepended without extra `§Y...§!` wrapping.
+        // 4. Click mapping uses the active scroll offset (byte 6 = "斯").
+        assert_eq!(views.click_column(id, &name, 0, &mut mock_width), 6);
+        assert_eq!(views.click_column(id, &name, 7, &mut mock_width), 6);
+        assert_eq!(views.click_column(id, &name, 9, &mut mock_width), 9);
+        assert_eq!(views.click_column(id, &name, 200, &mut mock_width), 27);
+
+        // 5. Pixel offsets for caret and selection reflect scroll, extra_x, and font origin.
+        let caret_pos = views.pixel_offset(
+            id,
+            &PixelOffsetQuery { full_text: &name, col: 9, box_width: 130, extra_x: 0, font_offset: FontOffset { x: 2, y: 5 } },
+            &mut mock_width,
+        );
+        assert_eq!(caret_pos, PixelPos { x: 18, y: 5 }); // "斯" = 16 + font_x 2
+        let sel_pos = views.pixel_offset(
+            id,
+            &PixelOffsetQuery { full_text: &name, col: 27, box_width: 130, extra_x: 3, font_offset: FontOffset { x: 1, y: 2 } },
+            &mut mock_width,
+        );
+        assert_eq!(sel_pos, PixelPos { x: 116, y: 2 }); // 7 * 16 = 112 + extra 3 + font_x 1
+
+        // 6. Moving caret inside viewport keeps scroll stable (`scroll_changed == false`).
+        let out = views.refresh(id, &ViewSnapshot { full_text: &name, focused: true, caret_col: 9, box_width: 130 }, &mut mock_width);
+        assert!(!out.scroll_changed);
+        assert_eq!(game_text::to_utf8(&out.displayed), "斯兰自由佣兵团");
+
+        // 7. Moving caret to 0 scrolls back to start and clips the right edge cleanly.
+        let out = views.refresh(id, &ViewSnapshot { full_text: &name, focused: true, caret_col: 0, box_width: 130 }, &mut mock_width);
+        assert!(out.scroll_changed);
+        assert_eq!(game_text::to_utf8(&out.displayed), "弗里斯兰自由佣兵");
+
+        // 8. Deleting trailing chars pulls a scrolled viewport back to 0 when text fits.
+        views.refresh(id, &ViewSnapshot { full_text: &name, focused: true, caret_col: 27, box_width: 130 }, &mut mock_width);
+        let shorter = game_text::from_str("弗里斯兰自由佣"); // 7 * 16 = 112 <= 126
+        let out = views.refresh(id, &ViewSnapshot { full_text: &shorter, focused: true, caret_col: shorter.len(), box_width: 130 }, &mut mock_width);
+        assert!(out.scroll_changed);
+        assert_eq!(out.displayed, shorter);
+
+        // 9. Blur resets scroll and restores unfocused ellipsis; destroy clears tracked state.
+        views.refresh(id, &ViewSnapshot { full_text: &name, focused: true, caret_col: 27, box_width: 130 }, &mut mock_width);
+        views.on_blur(id);
+        let out = views.refresh(id, &ViewSnapshot { full_text: &name, focused: false, caret_col: 27, box_width: 130 }, &mut mock_width);
+        assert_eq!(game_text::to_utf8(&out.displayed), "弗里斯兰自由佣...");
+        assert!(views.is_truncated(id));
+
+        views.forget(id);
+        assert!(!views.is_truncated(id));
+        assert_eq!(views.tooltip_for(id, &name, &mut || native_tip.clone()), None);
+    }
+
+    #[test]
+    fn exact_fit_ultra_narrow_box_stale_bounds_and_formatted_tooltip() {
+        let mut views = EditBoxViews::default();
+        let id = 0x2000;
+        let name = game_text::from_str("弗里斯兰自由佣兵团"); // 144 px
+
+        // Exact 144 px fit does not truncate (no vanilla "O" margin subtracted).
+        let out = views.refresh(id, &ViewSnapshot { full_text: &name, focused: false, caret_col: 0, box_width: 144 }, &mut mock_width);
+        assert_eq!(out.displayed, name);
+        assert!(!views.is_truncated(id));
+
+        // Ultra-narrow box smaller than "..." (12 px) truncates without ellipsis and tracks exact visible_end.
+        let out = views.refresh(id, &ViewSnapshot { full_text: b"abcdef", focused: false, caret_col: 0, box_width: 10 }, &mut mock_width);
+        assert_eq!(out.displayed, b"a");
+        assert!(views.is_truncated(id));
+        assert_eq!(views.get(id), Some(BoxState { scroll_byte: 0, visible_end: 1, truncated: true }));
+
+        // Text that naturally ends with "..." keeps exact visible_end instead of guessing from suffix.
+        let dotted = b"ab..."; // 2*8 + 3*4 = 28 px
+        let out = views.refresh(id, &ViewSnapshot { full_text: dotted, focused: false, caret_col: 0, box_width: 24 }, &mut mock_width);
+        assert_eq!(out.displayed, b"a...");
+        assert_eq!(views.get(id).unwrap().visible_end, 1);
+
+        // Pixel offset and click safely clamp when text shrinks underneath stale state.
+        views.refresh(id, &ViewSnapshot { full_text: &name, focused: true, caret_col: 27, box_width: 130 }, &mut mock_width);
+        let tiny = b"xy";
+        assert_eq!(views.click_column(id, tiny, 50, &mut mock_width), 2);
+        assert_eq!(
+            views.pixel_offset(
+                id,
+                &PixelOffsetQuery { full_text: tiny, col: 2, box_width: 130, extra_x: 0, font_offset: FontOffset::default() },
+                &mut mock_width
+            ),
+            PixelPos { x: 0, y: 0 }
+        );
+
+        // Tooltip with existing formatting avoids double `§Y...§!` wrapping, and empty existing uses full text directly.
         let formatted = game_text::from_str("§R特殊§!名称");
-        let merged_fmt = merge_tooltip(&formatted, &native).unwrap();
-        assert_eq!(game_text::to_utf8(&merged_fmt), "§R特殊§!名称\n点击重命名军队");
+        views.refresh(id, &ViewSnapshot { full_text: &formatted, focused: false, caret_col: 0, box_width: 40 }, &mut mock_width);
+        let native = game_text::from_str("说明");
+        let merged = views.tooltip_for(id, &formatted, &mut || native.clone()).unwrap();
+        assert_eq!(game_text::to_utf8(&merged), "§R特殊§!名称\n说明");
+        assert_eq!(views.tooltip_for(id, &formatted, &mut Vec::new), Some(formatted));
 
         // Mixed-color text keeps its own formatting without prepending `§Y`.
         let mixed = game_text::from_str("士气 §G+10%§!");
         let merged_mixed = merge_tooltip(&mixed, &native).unwrap();
-        assert_eq!(game_text::to_utf8(&merged_mixed), "士气 §G+10%§!\n点击重命名军队");
+        assert_eq!(game_text::to_utf8(&merged_mixed), "士气 §G+10%§!\n说明");
 
         // UTF-8 characters containing raw byte `0xA7` (such as `大` = `E5 A4 A7`)
         // are not mistaken for `§` color codes and still get the `§Y...§!` wrapper.
         let cjk_0xa7 = game_text::from_str("大明第一军团");
         assert!(cjk_0xa7.contains(&0xa7));
         let merged_cjk = merge_tooltip(&cjk_0xa7, &native).unwrap();
-        assert_eq!(game_text::to_utf8(&merged_cjk), "§Y大明第一军团§!\n点击重命名军队");
+        assert_eq!(game_text::to_utf8(&merged_cjk), "§Y大明第一军团§!\n说明");
 
         // Unclosed color codes are closed before both existing text and any
         // native delayed text that follows an empty main string.
         let unclosed = game_text::from_str("§R赤字");
         let merged_unclosed = merge_tooltip(&unclosed, &native).unwrap();
-        assert_eq!(game_text::to_utf8(&merged_unclosed), "§R赤字§!\n点击重命名军队");
+        assert_eq!(game_text::to_utf8(&merged_unclosed), "§R赤字§!\n说明");
         let empty_unclosed = merge_tooltip(&unclosed, b"").unwrap();
         assert_eq!(game_text::to_utf8(&empty_unclosed), "§R赤字§!");
 
         // A dangling trailing `§` is trimmed so it cannot swallow `§!` or `\n`.
         let dangling = merge_tooltip(b"\xa7Rfoo\xa7", &native).unwrap();
-        assert_eq!(game_text::to_utf8(&dangling), "§Rfoo§!\n点击重命名军队");
+        assert_eq!(game_text::to_utf8(&dangling), "§Rfoo§!\n说明");
         let plain_dangling = merge_tooltip(b"foo\xa7", &native).unwrap();
-        assert_eq!(game_text::to_utf8(&plain_dangling), "§Yfoo§!\n点击重命名军队");
+        assert_eq!(game_text::to_utf8(&plain_dangling), "§Yfoo§!\n说明");
         assert_eq!(merge_tooltip(b"foo\xa7", b""), Some(b"foo".to_vec()));
         assert_eq!(merge_tooltip(b"foo\xa7", b"foo"), None);
         assert_eq!(merge_tooltip(b"\xa7", &native), None);

@@ -309,6 +309,7 @@ impl Widget {
     fn id(&self) -> Option<&'static str> {
         match self.kind() {
             Self::Button { id, .. } | Self::Dropdown { id, .. } | Self::Toggle { id, .. } | Self::Choice { id, .. } | Self::Slider { id, .. } => Some(*id),
+            Self::Labeled { control, .. } => control.id(),
             _ => None,
         }
     }
@@ -470,6 +471,12 @@ pub enum Action {
     Switched(&'static str, bool),
     Slid(&'static str, u32),
     Closed,
+}
+
+/// Vertically centers an item of height `item_h` inside a strip of height
+/// `strip_h` starting at `y`.
+fn center_y(y: f32, strip_h: f32, item_h: f32) -> f32 {
+    y + ((strip_h - item_h) / 2.0).round()
 }
 
 pub const TEXT_SIZE: f32 = 16.0;
@@ -2097,7 +2104,7 @@ impl Window {
         let text_color = if enabled { TEXT } else { DISABLED_TEXT };
         let label = options.get(selected).map_or("", String::as_str);
         let face = self.option_faces.get(id).and_then(|f| f.get(selected)).and_then(Clone::clone);
-        let y = r.y + ((r.h - TEXT_SIZE) / 2.0).round() - 2.0;
+        let y = center_y(r.y, r.h, TEXT_SIZE);
         let caret_color = if enabled { MUTED_TEXT } else { DISABLED_TEXT };
         if let Some(face) = face {
             let shown = elide_with(measure, Some(&face), label, TEXT_SIZE, (r.w - 30.0).max(16.0));
@@ -2151,7 +2158,7 @@ impl Window {
             };
             let text = elide(measure, option, (segment.w - 10.0).max(12.0));
             let x = segment.x + ((segment.w - measure.width(&text, TEXT_SIZE)) / 2.0).round();
-            out.push(Command::text(x, segment.y + ((segment.h - TEXT_SIZE) / 2.0).round() - 2.0, text, TEXT_SIZE, text_color));
+            out.push(Command::text(x, center_y(segment.y, segment.h, TEXT_SIZE), text, TEXT_SIZE, text_color));
         }
     }
 
@@ -2199,7 +2206,7 @@ impl Window {
         let text = format.text(min, value);
         let tw = measure.width(&text, TEXT_SIZE);
         let tx = (r.x + r.w - tw).max(track.x + track.w + SLIDER_GAP);
-        out.push(Command::text(tx, r.y + ((r.h - TEXT_SIZE) / 2.0).round() - 2.0, text, TEXT_SIZE, if enabled { MUTED_TEXT } else { DISABLED_TEXT }));
+        out.push(Command::text(tx, center_y(r.y, r.h, TEXT_SIZE), text, TEXT_SIZE, if enabled { MUTED_TEXT } else { DISABLED_TEXT }));
     }
 
     fn draw_button(out: &mut Vec<Command>, measure: &dyn Measure, r: Rect, label: &str, style: ButtonStyle, enabled: bool, hovered: bool) {
@@ -2223,7 +2230,7 @@ impl Window {
         }
         let shown = elide(measure, label, (r.w - 14.0).max(8.0));
         let x = r.x + ((r.w - measure.width(&shown, TEXT_SIZE)) / 2.0).round();
-        out.push(Command::text(x, r.y + ((r.h - TEXT_SIZE) / 2.0).round() - 2.0, shown, TEXT_SIZE, text_color));
+        out.push(Command::text(x, center_y(r.y, r.h, TEXT_SIZE), shown, TEXT_SIZE, text_color));
     }
 
     fn draw_slot(&self, out: &mut Vec<Command>, measure: &dyn Measure, slot: Slot, allow_hover: bool) {
@@ -2239,18 +2246,18 @@ impl Window {
                     TEXT
                 };
                 let x = if style == Style::Item {
-                    out.push(Command::text(r.x + 2.0, r.y, "•".into(), TEXT_SIZE, BORDER));
+                    out.push(Command::text(r.x + 2.0, center_y(r.y, style.line(), TEXT_SIZE), "•".into(), TEXT_SIZE, BORDER));
                     r.x + INDENT
                 } else {
                     r.x
                 };
                 for (n, line) in lines.into_iter().enumerate() {
-                    out.push(Command::text(x, r.y + n as f32 * style.line(), line, style.size(), color));
+                    out.push(Command::text(x, center_y(r.y + n as f32 * style.line(), style.line(), style.size()), line, style.size(), color));
                 }
             }
             Slot::Control(i, r) if matches!(self.widget(i), Widget::PageHeader(_)) => {
                 let Widget::PageHeader(title) = self.widget(i) else { return };
-                out.push(Command::text(r.x, r.y, title.clone(), PAGE_HEADER_SIZE, TEXT));
+                out.push(Command::text(r.x, center_y(r.y, PAGE_HEADER_LINE, PAGE_HEADER_SIZE), title.clone(), PAGE_HEADER_SIZE, TEXT));
                 out.push(Command::Fill { rect: Rect { x: r.x, y: r.y + r.h - 1.0, w: r.w, h: 1.0 }, color: BORDER_SUBTLE });
             }
             Slot::Control(i, r) if matches!(self.widget(i), Widget::Divider) => {
@@ -2263,22 +2270,22 @@ impl Window {
                 out.push(Command::RoundStroke { rect: r, color: BORDER_SUBTLE, radius: RADIUS_CARD, thickness: 1.0 });
                 let tx = r.x + HERO_PAD_X;
                 let ty = r.y + HERO_PAD_Y;
-                out.push(Command::text(tx, ty, name.clone(), HEADING_SIZE, TITLE_TEXT));
+                out.push(Command::text(tx, center_y(ty, HEADING_LINE, HEADING_SIZE), name.clone(), HEADING_SIZE, TITLE_TEXT));
                 let name_w = measure.width(name, HEADING_SIZE);
                 let pill_x = tx + name_w + 10.0;
                 let max_pill_w = (r.x + r.w - HERO_PAD_X - pill_x).max(40.0);
                 let pill_w = (measure.width(version, STATUS_SIZE) + 16.0).min(max_pill_w);
                 let pill_h = 22.0;
-                let pill = Rect { x: pill_x, y: ty + 2.0, w: pill_w, h: pill_h };
+                let pill = Rect { x: pill_x, y: center_y(ty, HEADING_LINE, pill_h), w: pill_w, h: pill_h };
                 let version_shown = elide_with(measure, None, version, STATUS_SIZE, (pill_w - 16.0).max(16.0));
                 out.push(Command::RoundFill { rect: pill, color: 0x28c9a14a, radius: pill_h / 2.0 });
                 out.push(Command::RoundStroke { rect: pill, color: 0x60c9a14a, radius: pill_h / 2.0, thickness: 1.0 });
-                out.push(Command::text(pill.x + 8.0, pill.y + ((pill_h - STATUS_SIZE) / 2.0).round() - 1.0, version_shown, STATUS_SIZE, TITLE_TEXT));
+                out.push(Command::text(pill.x + 8.0, center_y(pill.y, pill_h, STATUS_SIZE), version_shown, STATUS_SIZE, TITLE_TEXT));
                 if !summary.is_empty() {
                     let inner_w = (r.w - 2.0 * HERO_PAD_X).max(80.0);
                     let sy = ty + HEADING_LINE + 8.0;
                     for (n, line) in measure.wrap(summary, TEXT_SIZE, inner_w).into_iter().enumerate() {
-                        out.push(Command::text(tx, sy + n as f32 * LINE, line, TEXT_SIZE, TEXT));
+                        out.push(Command::text(tx, center_y(sy + n as f32 * LINE, LINE, TEXT_SIZE), line, TEXT_SIZE, TEXT));
                     }
                 }
             }
@@ -2290,12 +2297,18 @@ impl Window {
                 let title_h = title_lines.len().max(1) as f32 * LINE;
                 out.push(Command::RoundFill { rect: Rect { x: r.x + 2.0, y: r.y + 3.0, w: 3.0, h: (title_h - 6.0).max(12.0) }, color: BORDER, radius: 1.5 });
                 for (n, line) in title_lines.into_iter().enumerate() {
-                    out.push(Command::text(text_x, r.y + n as f32 * LINE, line, TEXT_SIZE, TITLE_TEXT));
+                    out.push(Command::text(text_x, center_y(r.y + n as f32 * LINE, LINE, TEXT_SIZE), line, TEXT_SIZE, TITLE_TEXT));
                 }
                 if !detail.is_empty() {
                     let dy = r.y + title_h + 3.0;
                     for (n, line) in measure.wrap(detail, HIGHLIGHT_DETAIL_SIZE, text_w).into_iter().enumerate() {
-                        out.push(Command::text(text_x, dy + n as f32 * HIGHLIGHT_DETAIL_LINE, line, HIGHLIGHT_DETAIL_SIZE, TEXT));
+                        out.push(Command::text(
+                            text_x,
+                            center_y(dy + n as f32 * HIGHLIGHT_DETAIL_LINE, HIGHLIGHT_DETAIL_LINE, HIGHLIGHT_DETAIL_SIZE),
+                            line,
+                            HIGHLIGHT_DETAIL_SIZE,
+                            TEXT,
+                        ));
                     }
                 }
             }
@@ -2305,22 +2318,22 @@ impl Window {
                 out.push(Command::RoundStroke { rect: r, color: BORDER_SUBTLE, radius: RADIUS_CARD, thickness: 1.0 });
                 let tx = r.x + HERO_PAD_X;
                 let ty = r.y + HERO_PAD_Y;
-                out.push(Command::text(tx, ty, name.clone(), HEADING_SIZE, TITLE_TEXT));
+                out.push(Command::text(tx, center_y(ty, HEADING_LINE, HEADING_SIZE), name.clone(), HEADING_SIZE, TITLE_TEXT));
                 let name_w = measure.width(name, HEADING_SIZE);
                 let pill_w = measure.width(version, STATUS_SIZE) + 16.0;
                 let pill_h = 22.0;
-                let pill = Rect { x: tx + name_w + 10.0, y: ty + 2.0, w: pill_w, h: pill_h };
+                let pill = Rect { x: tx + name_w + 10.0, y: center_y(ty, HEADING_LINE, pill_h), w: pill_w, h: pill_h };
                 out.push(Command::RoundFill { rect: pill, color: 0x28c9a14a, radius: pill_h / 2.0 });
                 out.push(Command::RoundStroke { rect: pill, color: 0x60c9a14a, radius: pill_h / 2.0, thickness: 1.0 });
-                out.push(Command::text(pill.x + 8.0, pill.y + ((pill_h - STATUS_SIZE) / 2.0).round() - 1.0, version.clone(), STATUS_SIZE, TITLE_TEXT));
+                out.push(Command::text(pill.x + 8.0, center_y(pill.y, pill_h, STATUS_SIZE), version.clone(), STATUS_SIZE, TITLE_TEXT));
                 let link_y = ty + HEADING_LINE + 6.0;
                 let link_rect = Rect { x: tx, y: link_y, w: r.w - 2.0 * HERO_PAD_X, h: (r.y + r.h - HERO_PAD_Y - link_y).max(STATUS_LINE) };
                 let link_color = if hover(&link_rect) { LINK_HOVER } else { LINK };
                 for (n, line) in measure.wrap(link_label, STATUS_SIZE, link_rect.w).into_iter().enumerate() {
-                    let ly = link_y + n as f32 * STATUS_LINE;
+                    let ly = center_y(link_y + n as f32 * STATUS_LINE, STATUS_LINE, STATUS_SIZE);
                     let lw = measure.width(&line, STATUS_SIZE).min(link_rect.w);
                     out.push(Command::text(tx, ly, line, STATUS_SIZE, link_color));
-                    out.push(Command::Fill { rect: Rect { x: tx, y: ly + STATUS_SIZE + 2.0, w: lw, h: 1.0 }, color: link_color });
+                    out.push(Command::Fill { rect: Rect { x: tx, y: ly + STATUS_SIZE, w: lw, h: 1.0 }, color: link_color });
                 }
             }
             Slot::Control(i, r) if matches!(self.widget(i), Widget::Toggle { .. }) => {
@@ -2328,9 +2341,9 @@ impl Window {
                 let Widget::Toggle { label, on, .. } = self.widget(i) else { return };
                 let text_color = if enabled { TEXT } else { DISABLED_TEXT };
                 let lines = measure.wrap(label, TEXT_SIZE, self.toggle_text());
-                let top = r.y + ((r.h - lines.len().max(1) as f32 * LINE) / 2.0).round();
+                let top = center_y(r.y, r.h, lines.len().max(1) as f32 * LINE);
                 for (n, line) in lines.into_iter().enumerate() {
-                    out.push(Command::text(r.x, top + 2.0 + n as f32 * LINE, line, TEXT_SIZE, text_color));
+                    out.push(Command::text(r.x, center_y(top + n as f32 * LINE, LINE, TEXT_SIZE), line, TEXT_SIZE, text_color));
                 }
                 Self::draw_toggle_switch(out, Self::switch(r), *on, enabled, hover(&r));
             }
@@ -2341,13 +2354,13 @@ impl Window {
                 let layout = Self::labeled_rects(measure, r, label, status.as_deref(), control);
                 let label_color = if enabled { TEXT } else { DISABLED_TEXT };
                 for (n, line) in layout.label_lines.iter().enumerate() {
-                    out.push(Command::text(r.x, layout.left_y + n as f32 * LINE, line.clone(), TEXT_SIZE, label_color));
+                    out.push(Command::text(r.x, center_y(layout.left_y + n as f32 * LINE, LINE, TEXT_SIZE), line.clone(), TEXT_SIZE, label_color));
                 }
                 if !layout.status_lines.is_empty() {
                     let sy = layout.left_y + layout.label_lines.len().max(1) as f32 * LINE + 2.0;
                     let status_color = if enabled { MUTED_TEXT } else { DISABLED_TEXT };
                     for (n, line) in layout.status_lines.iter().enumerate() {
-                        out.push(Command::text(r.x, sy + n as f32 * STATUS_LINE, line.clone(), STATUS_SIZE, status_color));
+                        out.push(Command::text(r.x, center_y(sy + n as f32 * STATUS_LINE, STATUS_LINE, STATUS_SIZE), line.clone(), STATUS_SIZE, status_color));
                     }
                 }
                 let cr = layout.control;
@@ -2395,14 +2408,14 @@ impl Window {
                 let sub = Self::font_group_rects(r, size_slider.is_some(), outline_toggle.is_some());
                 let role_shown = elide(measure, role_label, sub.role.w - 4.0);
                 let role_color = if enabled { TITLE_TEXT } else { DISABLED_TEXT };
-                out.push(Command::text(sub.role.x, sub.role.y + ((sub.role.h - TEXT_SIZE) / 2.0).round() - 2.0, role_shown, TEXT_SIZE, role_color));
+                out.push(Command::text(sub.role.x, center_y(sub.role.y, sub.role.h, TEXT_SIZE), role_shown, TEXT_SIZE, role_color));
                 self.draw_dropdown_box(out, measure, sub.family, family_id, families, *family_selected, enabled, hover(&sub.family));
                 let weight_active = enabled && *weight_enabled;
                 self.draw_dropdown_box(out, measure, sub.weight, weight_id, weights, *weight_selected, weight_active, weight_active && hover(&sub.weight));
                 out.push(Command::RoundFill { rect: sub.preview, color: PREVIEW_BG, radius: RADIUS_INNER });
                 let preview_active = enabled && preview_face.is_some();
                 let shown = elide_with(measure, preview_face.as_ref(), preview_text, *preview_size, (sub.preview.w - 20.0).max(16.0));
-                let ty = sub.preview.y + ((sub.preview.h - *preview_size) / 2.0).round() - 2.0;
+                let ty = center_y(sub.preview.y, sub.preview.h, *preview_size);
                 out.push(Command::Text {
                     x: sub.preview.x + 10.0,
                     y: ty,
@@ -2418,7 +2431,7 @@ impl Window {
                     let label_shown = elide(measure, &slider.label, (sr.label.w - 4.0).max(24.0));
                     out.push(Command::text(
                         sr.label.x,
-                        sr.label.y + ((sr.label.h - TEXT_SIZE) / 2.0).round() - 2.0,
+                        center_y(sr.label.y, sr.label.h, TEXT_SIZE),
                         label_shown,
                         TEXT_SIZE,
                         if active { TEXT } else { DISABLED_TEXT },
@@ -2473,19 +2486,13 @@ impl Window {
                     };
                     let tw = measure.width(&val_label, TEXT_SIZE);
                     let tx = (sr.value.x + sr.value.w - tw).max(sr.value.x);
-                    out.push(Command::text(tx, sr.value.y + ((sr.value.h - TEXT_SIZE) / 2.0).round() - 2.0, val_label, TEXT_SIZE, val_color));
+                    out.push(Command::text(tx, center_y(sr.value.y, sr.value.h, TEXT_SIZE), val_label, TEXT_SIZE, val_color));
                 }
                 if let (Some(or), Some((_, toggle_label, on))) = (sub.outline, outline_toggle) {
                     let outline_active = enabled && *outline_enabled;
                     out.push(Command::Fill { rect: Rect { x: or.x, y: or.y - 4.0, w: or.w, h: 1.0 }, color: BORDER_SUBTLE });
                     let label_shown = elide(measure, toggle_label, (or.w - SWITCH_W - 12.0).max(40.0));
-                    out.push(Command::text(
-                        or.x,
-                        or.y + ((or.h - TEXT_SIZE) / 2.0).round() - 2.0,
-                        label_shown,
-                        TEXT_SIZE,
-                        if outline_active { TEXT } else { DISABLED_TEXT },
-                    ));
+                    out.push(Command::text(or.x, center_y(or.y, or.h, TEXT_SIZE), label_shown, TEXT_SIZE, if outline_active { TEXT } else { DISABLED_TEXT }));
                     Self::draw_toggle_switch(out, Self::switch(or), *on, outline_active, outline_active && hover(&or));
                 }
             }
@@ -2546,7 +2553,7 @@ impl Window {
             // Clean integrated title bar: subtle vertical gold mark + hairline rule.
             Command::Fill { rect: Rect { x: bounds.x + 1.0, y: bounds.y + TITLE - 1.0, w: bounds.w - 2.0, h: 1.0 }, color: BORDER_SUBTLE },
             Command::RoundFill { rect: Rect { x: bounds.x + 18.0, y: bounds.y + ((TITLE - 14.0) / 2.0).round(), w: 3.0, h: 14.0 }, color: BORDER, radius: 1.5 },
-            Command::text(bounds.x + 28.0, bounds.y + ((TITLE - TEXT_SIZE) / 2.0).round() - 2.0, self.title.clone(), TEXT_SIZE, TITLE_TEXT),
+            Command::text(bounds.x + 28.0, center_y(bounds.y, TITLE, TEXT_SIZE), self.title.clone(), TEXT_SIZE, TITLE_TEXT),
         ];
 
         // Full-bleed left sidebar pane with inset rounded nav pills.
@@ -2573,7 +2580,7 @@ impl Window {
                 } else {
                     MUTED_TEXT
                 };
-                out.push(Command::text(row.x + 12.0, row.y + ((row.h - TEXT_SIZE) / 2.0).round() - 2.0, text, TEXT_SIZE, color));
+                out.push(Command::text(row.x + 12.0, center_y(row.y, row.h, TEXT_SIZE), text, TEXT_SIZE, color));
             }
             let (shown, all) = (self.side_shown(), side.items.len());
             if let Some(thumb) = side.scroll.thumb(area.x + area.w - SCROLL_BAR, area.y, area.h, all, shown, 20.0) {
@@ -2590,7 +2597,7 @@ impl Window {
             let close_w = measure.width("×", TEXT_SIZE);
             out.push(Command::text(
                 close.x + ((close.w - close_w) / 2.0).round(),
-                close.y + ((close.h - TEXT_SIZE) / 2.0).round() - 2.0,
+                center_y(close.y, close.h, TEXT_SIZE),
                 "×".into(),
                 TEXT_SIZE,
                 if hover(&close) { TEXT } else { MUTED_TEXT },
@@ -2657,7 +2664,7 @@ impl Window {
                     let color = if index == selected { TITLE_TEXT } else { TEXT };
                     out.push(Command::Text {
                         x: row.x + 8.0,
-                        y: row.y + ((DROPDOWN_ROW - TEXT_SIZE) / 2.0).round() - 2.0,
+                        y: center_y(row.y, DROPDOWN_ROW, TEXT_SIZE),
                         text: shown,
                         size: TEXT_SIZE,
                         color,
@@ -3633,5 +3640,67 @@ mod tests {
         let bottom_pad_y = list.y + list.h - 1.0;
         assert!(list.contains(list.x + 8.0, bottom_pad_y));
         assert_eq!(w.mouse_down(&Mono, list.x + 8.0, bottom_pad_y), None);
+    }
+
+    #[test]
+    fn strip_centered_widgets_align_headings_pills_highlights_and_page_headers() {
+        let mut w = Window::new(
+            "Test",
+            vec![
+                Widget::PageHeader("Édition".into()),
+                Widget::ReleaseHeader { name: "Harmony".into(), version: "v1.3.8".into(), summary: "Summary".into() },
+                Widget::Highlight { title: "Title".into(), detail: "Detail".into() },
+                Widget::AboutHero { name: "Harmony".into(), version: "v1.3.8".into(), link_label: "GitHub".into(), link_id: "github" },
+            ],
+            560.0,
+        );
+        w.center(&Mono, 1280.0, 800.0);
+        let vp = w.body_viewport(&Mono);
+        let cmds = w.draw(&Mono);
+
+        // PageHeader text sits centered inside PAGE_HEADER_LINE with top headroom inside viewport.
+        let header_y = cmds.iter().find_map(|c| match c {
+            Command::Text { text, y, .. } if text == "Édition" => Some(*y),
+            _ => None,
+        });
+        assert_eq!(header_y, Some(center_y(vp.y, PAGE_HEADER_LINE, PAGE_HEADER_SIZE)));
+
+        // Every ReleaseHeader / AboutHero heading shares its vertical centerline with its version pill.
+        let headings: Vec<f32> = cmds
+            .iter()
+            .filter_map(|c| match c {
+                Command::Text { text, y, size, .. } if text == "Harmony" && *size == HEADING_SIZE => Some(*y + 0.5 * *size),
+                _ => None,
+            })
+            .collect();
+        let pills: Vec<f32> = cmds
+            .iter()
+            .filter_map(|c| match c {
+                Command::Text { text, y, size, .. } if text == "v1.3.8" && *size == STATUS_SIZE => Some(*y + 0.5 * *size),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(headings.len(), 2);
+        assert_eq!(pills.len(), 2);
+        for (h_mid, p_mid) in headings.iter().zip(&pills) {
+            assert!((h_mid - p_mid).abs() <= 0.5, "heading center {h_mid} vs pill center {p_mid}");
+        }
+
+        // Highlight title shares its vertical centerline with its left gold accent bar.
+        let title_mid = cmds
+            .iter()
+            .find_map(|c| match c {
+                Command::Text { text, y, size, .. } if text == "Title" => Some(*y + 0.5 * *size),
+                _ => None,
+            })
+            .unwrap();
+        let bar_mid = cmds
+            .iter()
+            .find_map(|c| match c {
+                Command::RoundFill { rect, color, .. } if *color == BORDER && (rect.w - 3.0).abs() < 1e-3 && rect.y > vp.y => Some(rect.y + 0.5 * rect.h),
+                _ => None,
+            })
+            .unwrap();
+        assert!((title_mid - bar_mid).abs() <= 0.5, "highlight title {title_mid} vs accent bar {bar_mid}");
     }
 }

@@ -40,15 +40,64 @@ impl Skipped {
     }
 }
 
-/// The playset the game started with, as [`discover`] read it.
-static PLAYSET: OnceLock<Vec<String>> = OnceLock::new();
+/// Where an enabled mod's files live, as its `.mod` descriptor states.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PlaysetLocation {
+    Path(PathBuf),
+    Archive(String),
+}
+
+/// Summary of one enabled mod in the active playset (including non-Harmony
+/// mods), kept for troubleshooting diagnostics.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlaysetEntry {
+    pub descriptor: String,
+    pub readable: bool,
+    pub name: Option<String>,
+    pub remote_file_id: Option<String>,
+    pub location: Option<PlaysetLocation>,
+}
+
+/// The playset the game started with and its resolved descriptor metadata,
+/// recorded together by [`discover`].
+static PLAYSET: OnceLock<(Vec<String>, Vec<PlaysetEntry>)> = OnceLock::new();
 
 /// The mods the game started with: the playset's descriptors as the launcher
 /// names them in `dlc_load.json` (`mod/ugc_2976470733.mod`), which the game
 /// reads as it starts, read by [`discover`] at startup; none when it could
 /// not be read, as the game then has none.
 pub fn playset() -> &'static [String] {
-    PLAYSET.get().map_or(&[], Vec::as_slice)
+    PLAYSET.get().map_or(&[], |(raw, _)| raw.as_slice())
+}
+
+/// Resolved metadata (display name, Workshop ID, location) for each enabled
+/// mod recorded by [`discover`] at startup.
+pub fn playset_entries() -> &'static [PlaysetEntry] {
+    PLAYSET.get().map_or(&[], |(_, entries)| entries.as_slice())
+}
+
+/// Resolves human-readable metadata for each descriptor entry in `enabled`
+/// relative to `user_dir`.
+pub fn describe_playset(user_dir: &Path, enabled: &[String]) -> Vec<PlaysetEntry> {
+    enabled
+        .iter()
+        .map(|entry| {
+            let descriptor_file = user_dir.join(entry.replace('/', "\\"));
+            let Ok(bytes) = std::fs::read(&descriptor_file) else {
+                return PlaysetEntry { descriptor: entry.clone(), readable: false, name: None, remote_file_id: None, location: None };
+            };
+            let text = String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+            entry_from_descriptor(entry.clone(), &parse_descriptor(&text, user_dir))
+        })
+        .collect()
+}
+
+fn entry_from_descriptor(descriptor: String, parsed: &Descriptor) -> PlaysetEntry {
+    let trimmed = parsed.name.trim();
+    let name = (!trimmed.is_empty()).then(|| trimmed.to_string());
+    let location =
+        parsed.path.as_ref().map(|p| PlaysetLocation::Path(p.clone())).or_else(|| parsed.archive.as_ref().map(|a| PlaysetLocation::Archive(a.clone())));
+    PlaysetEntry { descriptor, readable: true, name, remote_file_id: parsed.remote_file_id.clone(), location }
 }
 
 /// Returns the enabled mods that carry a manifest, in playset order, plus
@@ -56,19 +105,21 @@ pub fn playset() -> &'static [String] {
 pub fn discover(user_dir: &Path) -> Result<(Vec<DiscoveredMod>, Vec<Skipped>)> {
     let dlc_load = user_dir.join("dlc_load.json");
     let enabled = if dlc_load.exists() { Playset::read(&dlc_load)?.enabled() } else { Vec::new() };
-    let _ = PLAYSET.set(enabled.clone());
     let mut mods = Vec::new();
     let mut notes = Vec::new();
-    for entry in enabled {
+    let mut entries = Vec::with_capacity(enabled.len());
+    for entry in &enabled {
         let descriptor_file = user_dir.join(entry.replace('/', "\\"));
         let text = match std::fs::read(&descriptor_file) {
             Ok(bytes) => String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()),
             Err(e) => {
+                entries.push(PlaysetEntry { descriptor: entry.clone(), readable: false, name: None, remote_file_id: None, location: None });
                 notes.push(Skipped::other(format!("{}: cannot read descriptor: {e}", descriptor_file.display())));
                 continue;
             }
         };
         let descriptor = parse_descriptor(&text, user_dir);
+        entries.push(entry_from_descriptor(entry.clone(), &descriptor));
         let Some(dir) = descriptor.path.clone() else {
             match &descriptor.archive {
                 Some(a) => notes.push(Skipped::other(format!("{}: archive mods are not supported ({a})", descriptor.name))),
@@ -97,6 +148,7 @@ pub fn discover(user_dir: &Path) -> Result<(Vec<DiscoveredMod>, Vec<Skipped>)> {
         }
         mods.push(DiscoveredMod { descriptor, dir, manifest, layout });
     }
+    let _ = PLAYSET.set((enabled, entries));
     Ok((mods, notes))
 }
 
@@ -108,7 +160,7 @@ mod tests {
     fn descriptor_resolves_relative_and_absolute_paths() {
         let user = Path::new("C:\\u");
         let d = parse_descriptor("name=\"X\"\nversion=\"1.2\"\npath=\"mod/x\"\nremote_file_id=\"1\"\n", user);
-        assert_eq!((d.name.as_str(), d.version.as_deref()), ("X", Some("1.2")));
+        assert_eq!((d.name.as_str(), d.version.as_deref(), d.remote_file_id.as_deref()), ("X", Some("1.2"), Some("1")));
         assert_eq!(d.path.unwrap(), Path::new("C:\\u").join("mod/x"));
         let d = parse_descriptor("path=\"E:/Steam/workshop/1\"\n", user);
         assert!(d.version.is_none());

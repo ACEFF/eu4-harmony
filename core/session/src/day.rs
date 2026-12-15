@@ -48,6 +48,7 @@ fn daily_before(_call: &mut Call) {
 
 fn daily_after(call: &mut Call) {
     DAILY_DEPTH.fetch_update(Ordering::AcqRel, Ordering::Acquire, |d| Some(d.saturating_sub(1))).ok();
+    eu4_harmony_core_native::speed_up::note_world_state_changed();
     if let Some(h) = HOOKS.get() {
         (h.on_end)(call);
     }

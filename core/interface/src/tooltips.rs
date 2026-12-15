@@ -1,10 +1,12 @@
 //! One native tooltip presentation seam. The game still picks its element,
 //! times delayed text, lays out colors and line breaks, rebuilds only changed
 //! text, and places the tooltip within the screen. Framework-owned targets
-//! replace the final content (research/panel-entry-text.md), and ellipsized
-//! single-line edit boxes merge their full text into the main string while
-//! keeping any native delayed text and flags intact.
+//! replace the final content (research/panel-entry-text.md), while ellipsized
+//! single-line edit boxes and ellipsized read-only text boxes (including
+//! `alwaystransparent = yes` overlays) merge their full text into the main
+//! string while keeping any native delayed text and flags intact.
 use super::tooltip_state::{self, with_handoff, Content, Handoff};
+use super::truncated_text::{self, ClientCursor};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{game_string, hooks::Call, memory::Memory, points::Point};
 pub use tooltip_state::{clear, discard_late, draw_late};
@@ -33,8 +35,22 @@ fn hit_after(call: &mut Call) {
         && !call.faulted()
         && call.caller() == call.memory().at(HIT_RETURN)
     {
-        match call.memory().ptr(call.arg(1) + HIT_ELEMENT) {
-            Ok(element) => tooltip_state::hit(element),
+        let m = call.memory();
+        match m.ptr(call.arg(1) + HIT_ELEMENT) {
+            Ok(element) => {
+                tooltip_state::hit(element);
+                let cursor_ptr = call.arg(2);
+                if cursor_ptr != 0 {
+                    if let Some(truncated) = m
+                        .i32(cursor_ptr)
+                        .and_then(|x| m.i32(cursor_ptr + 4).map(|y| ClientCursor { x, y }))
+                        .ok()
+                        .and_then(|cursor| truncated_text::find_at(&m, call.arg(0), cursor, element))
+                    {
+                        tooltip_state::hit_truncated(truncated);
+                    }
+                }
+            }
             Err(e) => log_once!("tooltips: cannot read hit element during tooltip presentation: {e}"),
         }
     }
@@ -56,18 +72,21 @@ fn content_before(call: &mut Call) {
             }
             Some(text)
         }
-        Some(Content::Managed(target)) => {
+        Some(Content::Managed { target, truncated_text_box }) => {
             let managed = crate::windows::managed_tooltip(target).or_else(|| crate::ui::managed_tooltip(target)).or_else(|| super::multiplayer_tooltip(target));
             if managed.is_none() {
-                if let Some(merged) = super::edit_box_tooltip(&m, target, &mut || match game_string::read(&m, aggregate) {
+                let mut read_main = || match game_string::read(&m, aggregate) {
                     Ok(text) => Some(text),
                     Err(e) => {
-                        log_once!("edit box tooltip read failed: {e}");
+                        log_once!("tooltip merge: failed to read native main string: {e}");
                         None
                     }
-                }) {
+                };
+                if let Some(merged) = super::edit_box_tooltip(&m, target, &mut read_main)
+                    .or_else(|| truncated_text_box.and_then(|tb| truncated_text::resolve_tooltip(&m, tb, &mut read_main)))
+                {
                     if let Err(e) = replace_main(&m, aggregate, &merged) {
-                        log!("edit box tooltip merge failed: {e}");
+                        log!("tooltip merge failed: {e}");
                     }
                 }
                 return;

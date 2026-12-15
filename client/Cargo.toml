@@ -3,6 +3,7 @@ name = "eu4-harmony-client"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 description = "Reaching the running game from outside it: remote control's pipe, the hidden start, and the backup of the player's files"
 
 [lib]

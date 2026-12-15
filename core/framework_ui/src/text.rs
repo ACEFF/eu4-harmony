@@ -6,7 +6,7 @@
 use super::widgets::{Measure, Rect};
 use eu4_harmony_core_base::settings::{self, Settings};
 use eu4_harmony_core_fonts::atlas::Page;
-use eu4_harmony_core_fonts::system_font::{Face, SystemFonts};
+use eu4_harmony_core_fonts::system_font::{Face, SystemFonts, DEFAULT_LINE_METRICS};
 use eu4_harmony_core_fonts::tone::Tone;
 use eu4_harmony_loc::Language;
 use std::cell::{Cell, RefCell};
@@ -49,6 +49,9 @@ struct Cache {
     /// scale_bits)` so per-frame drawing and mouse-move hit-testing do not
     /// re-open ICU break iterators on every call.
     wraps: HashMap<(String, u32, u32, u32), Vec<String>>,
+    /// Cached optical centers per explicit override face for the current
+    /// language, avoiding per-frame allocations and mutex locks on `SystemFonts`.
+    optical_centers: HashMap<Face, f32>,
     /// The log said once that a frame needed more glyphs than the page holds.
     told: bool,
 }
@@ -56,6 +59,7 @@ struct Cache {
 pub struct UiFont {
     fonts: SystemFonts,
     face: RefCell<Face>,
+    default_optical_center: Cell<f32>,
     language: Cell<Language>,
     cache: RefCell<Cache>,
     /// Pixels per GUI unit.
@@ -77,11 +81,17 @@ impl UiFont {
         Ok(Self::from_parts(fonts, &face, settings.language()))
     }
 
+    fn query_optical_center(fonts: &SystemFonts, face: &Face, language: Language) -> f32 {
+        fonts.optical_line_metrics(face, language).unwrap_or(DEFAULT_LINE_METRICS).optical_center
+    }
+
     fn from_parts(fonts: SystemFonts, face: &Face, language: Language) -> Self {
         let face = if fonts.has_family(&face.family) { face.clone() } else { Face::new(settings::LAST_RESORT, face.weight) };
+        let default_optical_center = Self::query_optical_center(&fonts, &face, language);
         Self {
             fonts,
             face: RefCell::new(face),
+            default_optical_center: Cell::new(default_optical_center),
             language: Cell::new(language),
             cache: RefCell::new(Cache {
                 glyphs: HashMap::new(),
@@ -90,6 +100,7 @@ impl UiFont {
                 dirty: true,
                 overflowed: false,
                 wraps: HashMap::new(),
+                optical_centers: HashMap::new(),
                 told: false,
             }),
             scale: Cell::new(1.0),
@@ -112,15 +123,31 @@ impl UiFont {
         let ui_settings = Settings { language: Some(language), body_font: custom_body.cloned(), ..Settings::default() };
         let next = ui_settings.ui_face(|family| self.fonts.has_family(family));
         let next = if self.fonts.has_family(&next.family) { next } else { Face::new(settings::LAST_RESORT, next.weight) };
+        self.default_optical_center.set(Self::query_optical_center(&self.fonts, &next, language));
         *self.face.borrow_mut() = next;
         let mut cache = self.cache.borrow_mut();
         cache.glyphs.clear();
         cache.wraps.clear();
+        cache.optical_centers.clear();
         cache.page = Page::new(PAGE, PAGE);
         cache.pixels.fill(0);
         cache.dirty = true;
         cache.overflowed = false;
         cache.told = false;
+    }
+
+    fn optical_center_for(&self, face: Option<&Face>) -> f32 {
+        match face {
+            None => self.default_optical_center.get(),
+            Some(face) => {
+                if let Some(&center) = self.cache.borrow().optical_centers.get(face) {
+                    return center;
+                }
+                let center = Self::query_optical_center(&self.fonts, face, self.language.get());
+                self.cache.borrow_mut().optical_centers.insert(face.clone(), center);
+                center
+            }
+        }
     }
 
     /// The glyph for `c` in `face` (or the UI's default face when `None`) at `size` pixels.
@@ -168,12 +195,14 @@ impl UiFont {
         Some(Placed { x: spot.0, y: spot.1, w: bitmap.width, h: bitmap.height, left: bitmap.left, top: bitmap.top, advance: bitmap.advance })
     }
 
-    /// The glyphs of one line of text whose top-left is at (x, y), all in GUI
-    /// units; the quads are in pixels.
+    /// The glyphs of one line of text whose visual box of height `size` starts
+    /// at `(x, y)` in GUI units; the quads are in pixels, vertically centered
+    /// around `y + 0.5 * size` by the face's optical ink center.
     fn layout(&self, face: Option<&Face>, text: &str, size: f32, x: f32, y: f32) -> Vec<Quad> {
         let scale = self.scale.get();
         let size = (size * scale).round();
-        let baseline = (y * scale).round() + (size * 0.95).round();
+        let optical_center = self.optical_center_for(face);
+        let baseline = (y * scale).round() + (size * (0.5 + optical_center)).round();
         let mut pen = (x * scale).round();
         let mut out = Vec::new();
         for c in text.chars() {
@@ -329,11 +358,16 @@ mod tests {
         if !eu4_harmony_core_fonts::system_font::chinese_installed() {
             return;
         }
-        let font = UiFont::new(&Face::regular("Microsoft YaHei")).unwrap();
+        let yahei = Face::regular("Microsoft YaHei");
+        let font = UiFont::new(&yahei).unwrap();
+        font.set_language(Language::SimpChinese, Some(&yahei));
         let quads = font.layout(None, "汉字", 18.0, 100.0, 50.0);
         assert_eq!(quads.len(), 2);
         assert!(quads[1].screen.x > quads[0].screen.x);
-        assert!(quads.iter().all(|q| q.screen.y >= 50.0 && q.screen.y < 50.0 + 18.0));
+        assert!(quads.iter().all(|q| {
+            let mid = q.screen.y + 0.5 * q.screen.h;
+            (mid - (50.0 + 9.0)).abs() <= 1.5
+        }));
         let page = font.take_page().expect("new glyphs dirty the page");
         let q = quads[0].page;
         let covered = (0..q.h as u32)
@@ -342,6 +376,32 @@ mod tests {
             .count();
         assert!(covered > 20);
         assert!(font.take_page().is_none());
+
+        // Non-1.0 GUI scales and explicit face overrides keep glyphs centered in their scaled box.
+        for scale in [1.25f32, 1.5, 2.0] {
+            font.set_scale(scale);
+            let scaled = font.layout(Some(&yahei), "永国", 16.0, 40.0, 20.0);
+            let target_mid = (20.0 * scale).round() + 0.5 * (16.0 * scale).round();
+            assert!(scaled.iter().all(|q| ((q.screen.y + 0.5 * q.screen.h) - target_mid).abs() <= 1.5), "scale={scale}: {scaled:?}");
+        }
+    }
+
+    #[test]
+    fn layout_centers_latin_text_across_scales() {
+        let Ok(fonts) = SystemFonts::new() else { return };
+        if !fonts.has_family("Segoe UI") {
+            return;
+        }
+        let ui = Face::regular("Segoe UI");
+        let font = UiFont::from_parts(fonts, &ui, Language::English);
+        for scale in [1.0f32, 1.5, 2.0] {
+            font.set_scale(scale);
+            let quads = font.layout(None, "Hx", 16.0, 10.0, 30.0);
+            assert_eq!(quads.len(), 2);
+            let avg_mid = 0.5 * ((quads[0].screen.y + 0.5 * quads[0].screen.h) + (quads[1].screen.y + 0.5 * quads[1].screen.h));
+            let target_mid = (30.0 * scale).round() + 0.5 * (16.0 * scale).round();
+            assert!((avg_mid - target_mid).abs() <= 1.5, "scale={scale}: avg_mid={avg_mid} target={target_mid}");
+        }
     }
 
     /// Whether every quad of a frame, of characters all different, draws a

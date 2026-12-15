@@ -1,4 +1,4 @@
-﻿//! The fake game: the Lua host's other host (`eu4_harmony_lua::Host`), a
+//! The fake game: the Lua host's other host (`eu4_harmony_lua::Host`), a
 //! data store and session controller in place of the running game, for
 //! `eu4-harmony test`.
 //!

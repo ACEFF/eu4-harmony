@@ -77,9 +77,6 @@ static RESIZE_U16_VEC_FN: Function<ResizeU16Vec> = Function::new();
 static RECALC_PREP_FN: Function<RecalcPrepCountry> = Function::new();
 static DAILY_BEFORE_LOOP_FN: Function<DailyBeforeLoopFn> = Function::new();
 
-resume!(RECALC_LOOP_RESUME: RECALC_LOOP_AFTER = RECALC_LOOP_END);
-resume!(DAILY_BATCH_RESUME: DAILY_BATCH_AFTER = DAILY_BEFORE_LOOP_NEXT);
-
 pub const SPEED_UP: SpeedUp = SpeedUp::new("country-distances", "loading", points, true);
 
 fn points() -> Vec<Point> {
@@ -91,23 +88,16 @@ fn points() -> Vec<Point> {
             rebuild_distances as Rebuild,
             &ORIGINAL_REBUILD,
         ),
-        Point::jump(
+        Point::mid_hook(
             RECALC_LOOP_START,
             "48 8b 87 e8 1c 00 00 48 8b 0c d8 e8 20 30 bb ff",
             "batch country distance rebuild loop in Recalculating cached data",
-            recalc_distances_loop_stub as *const () as usize,
-            &RECALC_LOOP_RESUME,
+            &RECALC_DISTANCES_LOOP_HOOK,
         ),
         Point::keep(RECALC_LOOP_END, "48 8d 8f d0 15 00 00 e8 6c f3 f8 ff", "Recalculating cached data continues after country distances"),
         Point::keep(RECALC_PREP_COUNTRY, "48 89 5c 24 08 57 b8 a0 70 00 00 e8 b0 a5 70 01 48 2b e0", "country pre-distance recalc helper")
             .recorded(RECALC_PREP_FN.slot()),
-        Point::jump(
-            DAILY_BEFORE_LOOP_CALL,
-            "e8 90 71 65 00",
-            "batch dirty country distances before daily countries loop",
-            daily_batch_distances_stub as *const () as usize,
-            &DAILY_BATCH_RESUME,
-        ),
+        Point::mid_hook(DAILY_BEFORE_LOOP_CALL, "e8 90 71 65 00", "batch dirty country distances before daily countries loop", &DAILY_BATCH_DISTANCES_HOOK),
         Point::keep(DAILY_BEFORE_LOOP_NEXT, "90 ba 01 00 00 00 48 8b 8c 24 a0 00 00 00", "daily countries phase continues before loop"),
         Point::keep(DAILY_BEFORE_LOOP_TARGET, "40 53 48 83 ec 20 83 79 28 00 48 8b d9 0f 8e 82 00 00 00", "daily countries pre-loop helper")
             .recorded(DAILY_BEFORE_LOOP_FN.slot()),
@@ -1270,121 +1260,110 @@ unsafe fn run_batch_rebuild(world: usize, active_order: &[usize], run_pre_rebuil
 /// Replaces `0x776200..0x776228` in `0x7760b0`: runs `0x329230` for every
 /// country and then executes a single parallel batch distance rebuild instead
 /// of calling `0x2d0b30` serially per country.
-#[called_by_game]
-unsafe extern "C" fn batch_recalc_distances_loop(world: usize, count: usize) {
-    eu4_harmony_core_base::guarded("batch country distances", || {
-        let begin = read_usize(world + 0x1ce8);
+unsafe fn batch_recalc_distances_loop(world: usize, count: usize) {
+    let begin = read_usize(world + 0x1ce8);
+    for i in 0..count {
+        let c = read_usize(begin + i * 8);
+        RECALC_PREP_FN.get()(c);
+    }
+    let active: Vec<usize> = (0..count).collect();
+    if speed::checked(&SPEED_UP) {
         for i in 0..count {
             let c = read_usize(begin + i * 8);
-            RECALC_PREP_FN.get()(c);
+            ORIGINAL_REBUILD.get()(c, 0);
         }
-        let active: Vec<usize> = (0..count).collect();
-        if speed::checked(&SPEED_UP) {
-            for i in 0..count {
-                let c = read_usize(begin + i * 8);
-                ORIGINAL_REBUILD.get()(c, 0);
-            }
-            if let Some(expected) = run_batch_rebuild(world, &active, false, false) {
-                let mut mismatch: Option<(usize, usize, u16, u16, u16, u16)> = None;
-                for (src_ci, dst_ci, exp_near, exp_any) in expected {
-                    let src = read_usize(begin + src_ci * 8);
-                    let dst = read_usize(begin + dst_ci * 8);
-                    let dst_slot = ((read_u64(dst + 0x20) >> 32) as i16) as u16 as usize;
-                    let got_near = *(read_usize(src + 0x2398) as *const u16).add(dst_slot);
-                    let got_any = *(read_usize(src + 0x23b0) as *const u16).add(dst_slot);
-                    if got_near != exp_near || got_any != exp_any {
-                        mismatch = Some((src_ci, dst_ci, exp_near, got_near, exp_any, got_any));
-                        break;
-                    }
+        if let Some(expected) = run_batch_rebuild(world, &active, false, false) {
+            let mut mismatch: Option<(usize, usize, u16, u16, u16, u16)> = None;
+            for (src_ci, dst_ci, exp_near, exp_any) in expected {
+                let src = read_usize(begin + src_ci * 8);
+                let dst = read_usize(begin + dst_ci * 8);
+                let dst_slot = ((read_u64(dst + 0x20) >> 32) as i16) as u16 as usize;
+                let got_near = *(read_usize(src + 0x2398) as *const u16).add(dst_slot);
+                let got_any = *(read_usize(src + 0x23b0) as *const u16).add(dst_slot);
+                if got_near != exp_near || got_any != exp_any {
+                    mismatch = Some((src_ci, dst_ci, exp_near, got_near, exp_any, got_any));
+                    break;
                 }
-                speed::compared(&SPEED_UP, mismatch.is_none(), || {
-                    let (s, d, en, gn, ea, ga) = mismatch.unwrap();
-                    format!("batch country-distances ({s}->{d}): fast=({en},{ea}) game=({gn},{ga})")
-                });
             }
-            return;
+            speed::compared(&SPEED_UP, mismatch.is_none(), || {
+                let (s, d, en, gn, ea, ga) = mismatch.unwrap();
+                format!("batch country-distances ({s}->{d}): fast=({en},{ea}) game=({gn},{ga})")
+            });
         }
-        if run_batch_rebuild(world, &active, true, true).is_none() {
-            for i in 0..count {
-                let c = read_usize(begin + i * 8);
-                ORIGINAL_REBUILD.get()(c, 0);
-            }
+        return;
+    }
+    if run_batch_rebuild(world, &active, true, true).is_none() {
+        for i in 0..count {
+            let c = read_usize(begin + i * 8);
+            ORIGINAL_REBUILD.get()(c, 0);
         }
-    });
+    }
 }
 
 /// Runs right before `0x75b0d0`'s daily country loop (`0x2ee280`). On normal
 /// days at most a couple of countries have dirty distance flags (`+0x2888`), so
 /// this is a quick scan; during new-game initialization (`0x773b20 -> 0x75bbe0`),
 /// all ~679 active countries are dirty and get rebuilt in one parallel batch.
-#[called_by_game]
-unsafe extern "C" fn batch_dirty_daily_countries(world: usize) {
-    eu4_harmony_core_base::guarded("batch daily country distances", || {
-        if speed::checked(&SPEED_UP) || world == 0 {
+unsafe fn batch_dirty_daily_countries(world: usize) {
+    if speed::checked(&SPEED_UP) || world == 0 {
+        return;
+    }
+    if read_u8(world + 0x7485) != 0 {
+        return;
+    }
+    let active_ptr = read_usize(world + 0x1d08);
+    let active_count = read_i32(world + 0x1d14);
+    if active_ptr == 0 || active_count < DAILY_BATCH_THRESHOLD as i32 {
+        return;
+    }
+    let world_begin = read_usize(world + 0x1ce8);
+    let world_end = read_usize(world + 0x1cf0);
+    let total = world_end.saturating_sub(world_begin) / 8;
+    if total == 0 {
+        return;
+    }
+    let active_slice = std::slice::from_raw_parts(active_ptr as *const usize, active_count as usize);
+    let mut dirty_ptrs: Vec<usize> = Vec::new();
+    for &c in active_slice {
+        if c != 0 && read_u8(c + 0x2888) != 0 {
+            dirty_ptrs.push(c);
+        }
+    }
+    if dirty_ptrs.len() < DAILY_BATCH_THRESHOLD {
+        return;
+    }
+    // Map each dirty country pointer to its index in `world+0x1ce8`.
+    let world_slice = std::slice::from_raw_parts(world_begin as *const usize, total);
+    let mut ptr_to_ci = std::collections::HashMap::with_capacity(total);
+    for (ci, &p) in world_slice.iter().enumerate() {
+        ptr_to_ci.insert(p, ci);
+    }
+    let mut active_order = Vec::with_capacity(dirty_ptrs.len());
+    for p in dirty_ptrs {
+        if let Some(&ci) = ptr_to_ci.get(&p) {
+            active_order.push(ci);
+        } else {
             return;
         }
-        if read_u8(world + 0x7485) != 0 {
-            return;
-        }
-        let active_ptr = read_usize(world + 0x1d08);
-        let active_count = read_i32(world + 0x1d14);
-        if active_ptr == 0 || active_count < DAILY_BATCH_THRESHOLD as i32 {
-            return;
-        }
-        let world_begin = read_usize(world + 0x1ce8);
-        let world_end = read_usize(world + 0x1cf0);
-        let total = world_end.saturating_sub(world_begin) / 8;
-        if total == 0 {
-            return;
-        }
-        let active_slice = std::slice::from_raw_parts(active_ptr as *const usize, active_count as usize);
-        let mut dirty_ptrs: Vec<usize> = Vec::new();
-        for &c in active_slice {
-            if c != 0 && read_u8(c + 0x2888) != 0 {
-                dirty_ptrs.push(c);
-            }
-        }
-        if dirty_ptrs.len() < DAILY_BATCH_THRESHOLD {
-            return;
-        }
-        // Map each dirty country pointer to its index in `world+0x1ce8`.
-        let world_slice = std::slice::from_raw_parts(world_begin as *const usize, total);
-        let mut ptr_to_ci = std::collections::HashMap::with_capacity(total);
-        for (ci, &p) in world_slice.iter().enumerate() {
-            ptr_to_ci.insert(p, ci);
-        }
-        let mut active_order = Vec::with_capacity(dirty_ptrs.len());
-        for p in dirty_ptrs {
-            if let Some(&ci) = ptr_to_ci.get(&p) {
-                active_order.push(ci);
-            } else {
-                return;
-            }
-        }
-        let _ = run_batch_rebuild(world, &active_order, true, true);
-    });
+    }
+    let _ = run_batch_rebuild(world, &active_order, true, true);
 }
 
-#[unsafe(naked)]
-extern "C" fn daily_batch_distances_stub() {
-    std::arch::naked_asm!(
-        "call qword ptr [rip + {orig}]",
-        call_rust!("mov rcx, rdi", call batch_dirty_daily_countries),
-        "jmp qword ptr [rip + {next}]",
-        orig = sym DAILY_BEFORE_LOOP_FN,
-        batch_dirty_daily_countries = sym batch_dirty_daily_countries,
-        next = sym DAILY_BATCH_AFTER,
-    );
+mid_hook! {
+    DAILY_BATCH_DISTANCES_HOOK(ctx) -> Next = DAILY_BEFORE_LOOP_NEXT => {
+        unsafe {
+            DAILY_BEFORE_LOOP_FN.get()(ctx.rcx);
+            batch_dirty_daily_countries(ctx.rdi);
+        }
+        Exit::Next
+    }
 }
 
-#[unsafe(naked)]
-extern "C" fn recalc_distances_loop_stub() {
-    std::arch::naked_asm!(
-        call_rust!("mov rcx, rdi", "mov rdx, rsi", call batch_recalc_distances_loop),
-        "jmp qword ptr [rip + {next}]",
-        batch_recalc_distances_loop = sym batch_recalc_distances_loop,
-        next = sym RECALC_LOOP_AFTER,
-    );
+mid_hook! {
+    RECALC_DISTANCES_LOOP_HOOK(ctx) -> Next = RECALC_LOOP_END => {
+        unsafe { batch_recalc_distances_loop(ctx.rdi, ctx.rsi) };
+        Exit::Next
+    }
 }
 
 #[cfg(test)]

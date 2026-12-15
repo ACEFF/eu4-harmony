@@ -16,7 +16,6 @@
 //! plays the same days in either order if no agent reads what another of
 //! its country wrote that day.
 use super::options::{self, AgentsOrder};
-use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::points::Point;
 
 // In the top agent's step `0x14b370`, once it has thought, the walk of its
@@ -53,27 +52,21 @@ unsafe fn walk_list(list: usize, from: usize, step: usize, day: usize) {
 }
 
 /// The two walks, in the switch's order.
-#[called_by_game]
-unsafe extern "C" fn walk(top: usize, day: usize) {
+unsafe fn walk(top: usize, day: usize) {
     let (from, step) = if order() == AgentsOrder::Reversed { (LAST, PREVIOUS) } else { (0, NEXT) };
     for list in [CHILDREN, ARMIES] {
         unsafe { walk_list(top + list, from, step, day) };
     }
 }
 
-resume!(WALKED_RESUME: WALKED_AT = WALKED);
-
-/// Replaces the two walks: `rdi` is the top agent, `rbp` the day's
-/// argument; the registers the step uses after them (`rdi`, `rsi`, `rbp`)
-/// stay as they were.
-#[unsafe(naked)]
-extern "C" fn walks_stub() {
-    std::arch::naked_asm!(
-        call_rust!("mov rcx, rdi", "mov rdx, [rbp]", call walk),
-        "jmp qword ptr [rip + {walked}]",
-        walk = sym walk,
-        walked = sym WALKED_AT,
-    );
+mid_hook! {
+    /// Replaces the two walks: `rdi` is the top agent, `rbp` the day's
+    /// argument; the registers the step uses after them (`rdi`, `rsi`, `rbp`)
+    /// stay as they were.
+    WALKS_HOOK(ctx) -> Walked = WALKED => {
+        unsafe { walk(ctx.rdi, ctx.rbp) };
+        Exit::Walked
+    }
 }
 
 /// Whether the switch asks for the framework's walks, which then installs
@@ -89,7 +82,7 @@ pub fn chosen() -> bool {
 /// The framework's walks.
 pub fn points() -> Vec<Point> {
     vec![
-        Point::jump(WALKS, "48 8b 5f 40 48 85 db 74 1a", "top agent's walk of its agents", walks_stub as *const () as usize, &WALKED_RESUME).uses(&[CHILDREN]),
+        Point::mid_hook(WALKS, "48 8b 5f 40 48 85 db 74 1a", "top agent's walk of its agents", &WALKS_HOOK).uses(&[CHILDREN]),
         Point::keep(ARMIES_WALK, "48 8b 9f 50 0c 00 00", "top agent's walk of its armies' agents").uses(&[ARMIES]),
         Point::keep(WALKED, "8b d6 48 8b cf", "top agent's step after its walks"),
     ]

@@ -25,6 +25,7 @@
 //! Checked mode (`speed::checked`) runs vanilla `0x38b070` on the country and
 //! compares the resulting `CTradeNode*` vector element-for-element against our
 //! computed list.
+use crate::campaign_cache::{tag_idx, verify_or_cache_identity_relations, WorldEpoch};
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::objects::campaign::{
     country::{
@@ -32,12 +33,9 @@ use eu4_harmony_core_native::objects::campaign::{
         TAG as COUNTRY_TAG,
     },
     globals::WORLD,
-    tag,
 };
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
-use std::cell::RefCell;
-use std::collections::HashMap;
 
 const UPDATE_TRADE_NODES: usize = 0x38b070;
 const DUMMY_TRADE_NODE: usize = 0xb60b80;
@@ -67,33 +65,6 @@ const COUNTRY_TRADE_NODES_CAP: usize = 0x2378;
 
 type UpdateTradeNodesFn = unsafe extern "C" fn(usize);
 static ORIGINAL_UPDATE_TRADE_NODES: Function<UpdateTradeNodesFn> = Function::new();
-
-#[derive(Default)]
-struct IdentityCache {
-    world_gen: u64,
-    world_ptr: usize,
-    verified: HashMap<usize, (usize, usize)>,
-}
-
-impl IdentityCache {
-    #[inline]
-    fn sync(&mut self, world_gen: u64, world_ptr: usize) {
-        if self.world_gen != world_gen || self.world_ptr != world_ptr {
-            self.verified.clear();
-            self.world_gen = world_gen;
-            self.world_ptr = world_ptr;
-        }
-    }
-}
-
-thread_local! {
-    static IDENTITY_CACHE: RefCell<IdentityCache> = RefCell::new(IdentityCache::default());
-}
-
-#[inline]
-fn tag_idx(t: u64) -> i16 {
-    (t >> tag::INDEX) as i16
-}
 
 /// Small stack-backed list of active partner indices, avoiding per-call heap
 /// allocation for the common case of `<= 16` transfer partners.
@@ -131,22 +102,6 @@ impl SmallPartners {
             None => &self.inline[..self.len],
         }
     }
-}
-
-/// Verifies that every relation slot `i` in `country + 0x1510..+0x1518` points
-/// to `diplo` and carries target index `i`.
-#[inline]
-unsafe fn verify_identity_relations(diplo: usize, rel_begin: usize, rel_count: usize) -> bool {
-    for i in 0..rel_count {
-        let slot = rel_begin + i * COUNTRY_RELATION_SIZE;
-        if unsafe { *(slot as *const usize) } != diplo {
-            return false;
-        }
-        if tag_idx(unsafe { *((slot + COUNTRY_RELATION_OTHER) as *const u64) }) != i as i16 {
-            return false;
-        }
-    }
-    true
 }
 
 /// Collects active trade-power transfer partner indices from `diplo + 0xe0`,
@@ -248,26 +203,11 @@ unsafe extern "C" fn update_trade_nodes_hook(country: usize) {
 
     let world_gen = super::world_generation();
     let checked = speed::checked(&SPEED_UP);
-    let layout = (rel_begin, rel_count);
-    let is_identity = IDENTITY_CACHE.with(|cell| {
-        let mut cache = cell.borrow_mut();
-        cache.sync(world_gen, world);
-        if cache.verified.get(&diplo).copied() == Some(layout) {
-            if checked {
-                let still_ok = unsafe { verify_identity_relations(diplo, rel_begin, rel_count) };
-                speed::compared(&SPEED_UP, still_ok, || format!("trade-node-presence: identity map broken for diplo={diplo:#x}"));
-                return still_ok;
-            }
-            return true;
-        }
-        if unsafe { verify_identity_relations(diplo, rel_begin, rel_count) } {
-            cache.verified.insert(diplo, layout);
-            true
-        } else {
-            cache.verified.remove(&diplo);
-            false
-        }
-    });
+    let is_identity = unsafe {
+        verify_or_cache_identity_relations(WorldEpoch::new(world_gen, world), diplo, rel_begin, rel_count, checked, |still_ok| {
+            speed::compared(&SPEED_UP, still_ok, || format!("trade-node-presence: identity map broken for diplo={diplo:#x}"));
+        })
+    };
     if !is_identity {
         return unsafe { ORIGINAL_UPDATE_TRADE_NODES.get()(country) };
     }
@@ -380,6 +320,7 @@ fn points() -> Vec<Point> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use eu4_harmony_core_native::objects::campaign::tag;
 
     #[test]
     fn node_matches_checks_self_and_partners() {

@@ -35,6 +35,14 @@ While the AI runs (`world+0x7484`, checked at `0x2ee4cc`), the daily update call
 `0x37c730` (`country.cpp`, "UpdateEstates", "EstateAdd %s %d %d", " crownland changed to "), 1.39 ms: `0x723120` (0.70 ms), `0x7b2940` (0.48 ms, the strings "REFORM", "REFORM_DESELECTED") and `0x71e000` (estates.cpp, "PRIVILEGE_NO_LONGER_VALID", "_EFFECTS", "_NO_EFFECT"). Their time goes to the script's conditions: the "or" (`0xb985b0`, true when any child is) and "nor" (`0xb98910`, true when none is) blocks of [triggers.md](../scripts/triggers.md), through `0xd135c0` → `0x7a6020`. So each day every country checks its estates' privileges and its reforms against their conditions, to take back what is no longer allowed.
 
 
+## Trade-route relation dirty scan
+
+`0x2ee070` (`CCountry::UpdateTradeRoutes`, called once per living country from `0x2ee280`) scans every 72-byte `CRelation` slot in `country+0x1510..+0x1518` to test bit 2 (`0x04`) of `rel+0x46` (`0x2ee0c0`). When `[world+0x74c8]` (the active `CSaveGame*` pointer, non-null only while loading a save in `0x74b8a0` / `0x5cdc60`) is null, it clears bit 2; if any slot had bit 2 set, it clears fleet trade routes.
+
+Exhaustive binary inspection shows:
+- Every one of the 37 `or byte ptr [rel+0x46], 4` sites in `eu4.exe` (including leaf `0xa6fe20`), as well as `0xa6ae80` (`CRelation::Transfer` via `0x28ad30`), immediately writes `country+0x2884 = 1` on both endpoint countries. `CCountry` ctor (`0x2c9960`) and `CCountry::Clear` (`0x2e1a30`) also initialize `country+0x2884 = 1`; `CRelation::ReadMember` (`0xa65920`) runs only during save loading.
+- The sole reader and clearer of `country+0x2884` in `eu4.exe` is `CDiplomacyView::UpdateDiplomaticListbox` (`0xf01dc0`), which tests `cmp byte ptr [country+0x2884], 0` at `0xf01df3` and clears it to `0` at `0xf01e09`.
+
 ## Not verified
 
 - `0x38b1f0`, `0xa855b0`, `0x90f740` → `0x91c2f0`, `0x723120`'s and `0x7b2940`'s own work beyond their strings and the conditions they evaluate.

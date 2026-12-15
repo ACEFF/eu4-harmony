@@ -1,0 +1,45 @@
+[package]
+name = "eu4-harmony-core-remote"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "EU4 Harmony remote-control engine and Windows named-pipe transport"
+
+[lib]
+name = "eu4_harmony_core_remote"
+
+[dependencies]
+eu4-harmony-core-base = { path = "../base" }
+eu4-harmony-core-capabilities = { path = "../capabilities" }
+eu4-harmony-folders = { path = "../../folders" }
+eu4-harmony-remote = { path = "../../remote" }
+serde_json = { workspace = true }
+windows-sys = { workspace = true, features = [
+    "Wdk_Storage_FileSystem",
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+eu4-harmony-core-base = { path = "../base", features = ["testing"] }
+eu4-harmony-core-capabilities = { path = "../capabilities", features = ["testing"] }
+eu4-harmony-core-native = { path = "../native" }
+eu4-harmony-core-render = { path = "../render" }
+eu4-harmony-core-session = { path = "../session" }
+
+[features]
+# Serves remote control on the test game's own pipe, the one
+# -harmony_test_game names, so that test games run side by side
+# (src/pipe.rs, docs/dev-tools.md#test-games).
+dev-test-games = []
+# Accepts developer remote requests alongside player requests.
+dev = ["dev-test-games"]
+
+[lints]
+workspace = true

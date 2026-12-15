@@ -54,7 +54,6 @@ pub struct ButtonSlotSource {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RenderedFragment {
     pub window_name: String,
-    pub window_file: &'static str,
     pub text: String,
     pub button_slot: Option<ButtonSlotSource>,
 }
@@ -126,7 +125,7 @@ pub fn read_fragments(root: &Path, id: &str, ui: &[UiFragment], slots: &mut Hash
                 in_area: fragment.area.is_some(),
             });
         }
-        report.fragments.push(RenderedFragment { window_name: fragment.into.clone(), window_file: window.file, text: rendered.text, button_slot });
+        report.fragments.push(RenderedFragment { window_name: fragment.into.clone(), text: rendered.text, button_slot });
     }
     report
 }

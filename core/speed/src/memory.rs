@@ -8,6 +8,9 @@
 //! - `scratch_buffer`: reserves `CApplication`'s 140 MiB scratch buffer with
 //!   `VirtualAlloc(MEM_RESERVE)` and commits/decommits the contiguous 140 MiB
 //!   block on demand around its scoped callers.
+//! - `lazy_meshes`: defers `CPdxMeshType::Load` (`0x1589060`) at startup
+//!   (`0x14dc390`) until first instantiation or direct mesh-type access.
+pub mod lazy_meshes;
 pub mod scope_names;
 pub mod scratch_buffer;
 pub mod trigger_switch;
@@ -18,3 +21,9 @@ pub(crate) const TOKEN_TEXT_OFFSET: usize = 0x04;
 pub(crate) const TOKEN_TEXT_CAP: usize = 0x200;
 /// Offset of `CToken::is_quoted` (`u8`) immediately following `char[512]`.
 pub(crate) const TOKEN_QUOTED_OFFSET: usize = 0x204;
+
+/// Ensures the reserved 140 MiB application scratch region is committed for
+/// the duration of `f` when `ptr` points inside it.
+pub(crate) fn with_scratch_for_ptr<R>(ptr: usize, f: impl FnOnce() -> R) -> R {
+    scratch_buffer::with_scratch_for_ptr(ptr, f)
+}

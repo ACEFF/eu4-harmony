@@ -19,28 +19,12 @@
 //! Temporary glyphs (ADR built-in-unicode-module) take code points from U+F0000
 //! up for as long as one draw call runs, so text shaped as a whole can travel
 //! through the game's per-character code as ordinary characters.
+pub use eu4_harmony_core_native::objects::text::{FontGlyph as Glyph, HighGlyph};
 use std::cell::RefCell;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, LazyLock, Mutex, RwLock, Weak};
-
-/// A glyph as the game stores it.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct Glyph {
-    pub x: u16,
-    pub y: u16,
-    pub width: u16,
-    pub height: u16,
-    pub x_offset: i16,
-    pub y_offset: i16,
-    pub advance: i16,
-    /// Whether kerning pairs start with this glyph; the game reads it.
-    pub kerned: u8,
-    pub page: u8,
-}
-const _: () = assert!(std::mem::size_of::<Glyph>() == 16);
 
 /// The first code point temporary glyphs use.
 pub const TEMPORARY: u32 = 0xF0000;
@@ -75,6 +59,10 @@ struct Font {
 static FONTS: LazyLock<RwLock<HashMap<usize, Font>>> = LazyLock::new(Default::default);
 /// Every set some font holds, by a hash of its glyphs.
 static SETS: LazyLock<Mutex<HashMap<u64, Vec<Weak<Set>>>>> = LazyLock::new(Default::default);
+/// Pre-parsed `.fnt` glyph sets cached by normalized virtual path so fonts
+/// sharing the same `.fnt` file bind their `Arc<Set>` in O(1) without
+/// re-sorting or re-hashing 20,000+ entries.
+static SETS_BY_PATH: LazyLock<Mutex<HashMap<String, Weak<Set>>>> = LazyLock::new(Default::default);
 
 thread_local! {
     // Boxed: the game holds pointers to these glyphs, which must not move
@@ -109,6 +97,43 @@ pub fn seal(font: usize) {
         font.seen = HashSet::new();
         font.set = Some(shared(std::mem::take(&mut font.loading)));
     }
+}
+
+/// Binds a pre-parsed set of above-0xFF glyphs directly to `font`, reusing an
+/// existing shared `Arc<Set>` keyed by `path` when available without
+/// re-allocating or re-sorting `entries`.
+pub fn install_preparsed(font: usize, path: &str, entries: &[HighGlyph]) {
+    let set = {
+        let mut by_path = SETS_BY_PATH.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(existing) = by_path.get(path).and_then(Weak::upgrade) {
+            existing
+        } else {
+            let pairs: Vec<(u32, Glyph)> = entries.iter().map(|e| (e.scalar, e.glyph)).collect();
+            let built = shared(pairs);
+            by_path.insert(path.to_string(), Arc::downgrade(&built));
+            built
+        }
+    };
+    let mut fonts = FONTS.write().unwrap_or_else(|e| e.into_inner());
+    let entry = fonts.entry(font).or_default();
+    entry.loading.clear();
+    entry.seen.clear();
+    entry.set = Some(set);
+}
+
+/// Returns whether the glyphs currently stored for `font` match `entries`
+/// (ignoring ordering), used by `font-parse`'s `checked` verification mode.
+pub fn matches_preparsed(font: usize, entries: &[HighGlyph]) -> bool {
+    let fonts = FONTS.read().unwrap_or_else(|e| e.into_inner());
+    let Some(entry) = fonts.get(&font) else {
+        return entries.is_empty();
+    };
+    let mut actual: Vec<(u32, Glyph)> =
+        if let Some(set) = &entry.set { set.scalars.iter().copied().zip(set.glyphs.iter().copied()).collect() } else { entry.loading.clone() };
+    actual.sort_unstable_by_key(|&(s, _)| s);
+    let mut expected: Vec<(u32, Glyph)> = entries.iter().map(|e| (e.scalar, e.glyph)).collect();
+    expected.sort_unstable_by_key(|&(s, _)| s);
+    actual == expected
 }
 
 /// Adds the glyph for `scalar` to the font at `font`. Returns false, keeping
@@ -280,5 +305,21 @@ mod tests {
             assert_eq!(unsafe { *get(table, second) }.x, 8);
         }
         assert!(get(table, first).is_null());
+    }
+
+    #[test]
+    fn preparsed_install_shares_set_by_path_and_matches_native_order() {
+        let (a, b) = (0x7000_0120, 0x8000_0120);
+        let entries = [HighGlyph { scalar: 0x6587, glyph: glyph(20) }, HighGlyph { scalar: 0x4e2d, glyph: glyph(10) }];
+        install_preparsed(a, "gfx/fonts/test_preparsed.fnt", &entries);
+        install_preparsed(b, "gfx/fonts/test_preparsed.fnt", &entries);
+        assert_eq!(get(a, 0x4e2d), get(b, 0x4e2d));
+        assert!(matches_preparsed(a, &entries));
+        let reversed = [entries[1], entries[0]];
+        assert!(matches_preparsed(a, &reversed));
+        let different = [HighGlyph { scalar: 0x4e2d, glyph: glyph(99) }];
+        assert!(!matches_preparsed(a, &different));
+        forget(a);
+        forget(b);
     }
 }

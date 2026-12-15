@@ -3,7 +3,6 @@
 //! stream sums its bytes otherwise than the memory stream the save was
 //! written from, so such a save never matched and turned achievements off.
 //! The file is summed as the save was.
-use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::points::Point;
 use eu4_harmony_core_native::save_sum::SaveSum;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -26,8 +25,7 @@ static FILE_STREAM_SUM_AT: AtomicUsize = AtomicUsize::new(0);
 /// A file's stream's sum of `count` of its bytes (-1 for all), as the memory
 /// stream the save was written from summed them; the game's own sum when
 /// the file cannot be read.
-#[called_by_game]
-unsafe extern "C" fn file_stream_sum(stream: usize, count: i32) -> u32 {
+fn file_stream_sum(stream: usize, count: i32) -> u32 {
     let m = eu4_harmony_core_native::hooked_memory();
     let mut sum = SaveSum::default();
     let read = m
@@ -43,27 +41,23 @@ unsafe extern "C" fn file_stream_sum(stream: usize, count: i32) -> u32 {
     }
 }
 
-resume!(SAVE_CHECKSUM_SUM_RESUME: SAVE_CHECKSUM_SUM_NEXT = SAVE_CHECKSUM_SUM_DONE);
-
-/// Replaces the save checksum's sum of the stream's bytes: a file's stream
-/// is summed by [`file_stream_sum`], any other by its own method.
-#[unsafe(naked)]
-extern "C" fn save_checksum_sum_stub() {
-    std::arch::naked_asm!(
-        "mov rcx, rbx",
-        "cmp r12, qword ptr [rip + {file_sum}]",
-        "jne 2f",
-        call_rust!(call sum -> eax),
-        "jmp 3f",
-        "2:",
-        "call r12",
-        "3:",
-        "mov byte ptr [rbp - 0x38], 0",
-        "jmp qword ptr [rip + {next}]",
-        file_sum = sym FILE_STREAM_SUM_AT,
-        sum = sym file_stream_sum,
-        next = sym SAVE_CHECKSUM_SUM_NEXT,
-    );
+mid_hook! {
+    /// Replaces the save checksum's sum of the stream's bytes: a file's stream
+    /// is summed by [`file_stream_sum`], any other by its own method.
+    SAVE_CHECKSUM_SUM_HOOK(ctx) -> Done = SAVE_CHECKSUM_SUM_DONE => {
+        let stream = ctx.rbx;
+        let count = ctx.edx() as i32;
+        ctx.rcx = stream;
+        let sum = if ctx.r12 == FILE_STREAM_SUM_AT.load(Ordering::Relaxed) {
+            file_stream_sum(stream, count)
+        } else {
+            let method: unsafe extern "C" fn(usize, i32, usize, usize) -> u32 = unsafe { std::mem::transmute(ctx.r12) };
+            unsafe { method(stream, count, ctx.r8, ctx.r9) }
+        };
+        ctx.set_eax(sum);
+        unsafe { *(ctx.frame_addr(-0x38) as *mut u8) = 0 };
+        Exit::Done
+    }
 }
 
 /// The repair as the world reset sees it ([`super::REPAIRS`]): it counts
@@ -75,13 +69,7 @@ pub(super) fn points() -> Vec<Point> {
         // The save checksum calls the stream's sum, its method at +0x98; a
         // file's stream sums its file, which it keeps at +0x38, from a holder.
         Point::keep(0x14e33d5usize, "4c 8b a0 98 00 00 00", "save checksum stream sum method").uses(&[FILE_STREAM_SUM_METHOD]),
-        Point::jump(
-            SAVE_CHECKSUM_SUM,
-            "48 8b cb 41 ff d4 c6 45 c8 00",
-            "save checksum stream sum",
-            save_checksum_sum_stub as *const () as usize,
-            &SAVE_CHECKSUM_SUM_RESUME,
-        ),
+        Point::mid_hook(SAVE_CHECKSUM_SUM, "48 8b cb 41 ff d4 c6 45 c8 00", "save checksum stream sum", &SAVE_CHECKSUM_SUM_HOOK),
         Point::keep(SAVE_CHECKSUM_SUM_DONE, "45 33 e4 4c 89 64 24 70", "save checksum after the sum"),
         Point::method(FILE_STREAM, FILE_STREAM_SUM_METHOD, FILE_STREAM_SUM, "file stream sum method"),
         Point::keep(FILE_STREAM_SUM, "48 8b 49 38 e9 a7 ed ff ff", "file stream sum").uses(&[FILE_STREAM_FILE]).recorded(&FILE_STREAM_SUM_AT),

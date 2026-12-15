@@ -61,6 +61,9 @@ const AUDITED_SAFE_DAY_CROSSINGS: &[(u32, &str)] = &[
     (0x10a10f0, "read-only vtable+0x2f0 visibility predicate called by 0x1054a20"),
     (0x10b3b20, "read-only single-field getter returning *(param_1 + 0x220)"),
     (0x16a32d0, "pdx_audio.cpp sound-table hash lookup (pure audio subsystem; touches no L1 graphics or GUI state)"),
+    (0x16a64e0, "CPdxAudioVoice base constructor called by 0x16a7d00 (pure audio subsystem; touches no L1 graphics or GUI state)"),
+    (0x16a7d00, "CPdxAudioSDL::PlaySound audio slot allocation and playback under audio mutex/SDL_LockAudioDevice (pure audio subsystem; touches no L1 graphics or GUI state)"),
+    (0x16a7f00, "CPdxAudioSDL stereo pan buffer scaling called by 0x16a7d00 (pure audio subsystem; touches no L1 graphics or GUI state)"),
     (0x16a9e10, "pdx_audiosound_sdl.cpp WAV loader / SDL_ConvertAudio (pure audio subsystem; touches no L1 graphics or GUI state)"),
     (0x14e3f00, "save stream header/token writer and checksum calculator in DO_AUTOSAVE (touches only save stream, no graphics or GUI state)"),
 ];
@@ -441,118 +444,23 @@ fn is_guarded_day_crossing(raw_rvas: &[u32], primaries: &[u32], guarded: &BTreeS
         || primaries.first().is_some_and(|leaf| allowlist.iter().any(|(allowed, _)| allowed == leaf))
 }
 
-/// Collects half-open mid-function code ranges deferred by
-/// `core/render/src/drawing/deferred.rs` (such as `SAVE_POST_UI..SAVE_POST_SKIP`
-/// inside `0x5cbee0`) so only calls originating inside the deferred block are
-/// accepted without masking the rest of the enclosing function.
+/// Collects half-open mid-function code ranges deferred by `core/render`
+/// (such as `SAVE_POST_UI..SAVE_POST_SKIP` inside `0x5cbee0`) so only calls
+/// originating inside the deferred block are accepted without masking the rest
+/// of the enclosing function.
 fn declared_guarded_ranges() -> Vec<(u32, u32)> {
-    let mut ranges = Vec::new();
-    let deferred_src = include_str!("../../../core/render/src/drawing/deferred.rs");
-    if let (Some(lo), Some(hi)) = (parse_const_hex(deferred_src, "SAVE_POST_UI"), parse_const_hex(deferred_src, "SAVE_POST_SKIP")) {
-        ranges.push((lo, hi));
-    }
-    ranges
+    eu4_harmony_core_render::drawing::guarded_crossing_ranges().to_vec()
 }
 
-/// Collects every function RVA guarded by `core/render/src/drawing/crossings.rs`
-/// (`CROSSINGS_AT`, `PLACE_RESET`, `UNIT_DESTROYED`) and
-/// `core/render/src/drawing/deferred.rs` directly from source so the audit
-/// cannot drift from the runtime hook tables.
+/// Collects every function RVA guarded by `core/render` crossing/deferred
+/// hooks and suppressed on the simulation thread by `core/repairs` cursor
+/// repair directly from their typed metadata so the audit cannot drift from
+/// the runtime hook tables.
 fn declared_guarded_rvas() -> BTreeSet<u32> {
     let mut rvas = BTreeSet::new();
-
-    let crossings_src = include_str!("../../../core/render/src/drawing/crossings.rs");
-    if let Some(start) = crossings_src.find("const CROSSINGS_AT:") {
-        let table = &crossings_src[start..];
-        if let Some(end) = table.find("];") {
-            for line in table[..end].lines() {
-                if let Some(rest) = line.trim().strip_prefix("(0x") {
-                    if let Some(hex) = rest.split(',').next() {
-                        if let Ok(rva) = u32::from_str_radix(hex.trim(), 16) {
-                            rvas.insert(rva);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    for name in ["PLACE_RESET", "UNIT_DESTROYED"] {
-        if let Some(rva) = parse_const_hex(crossings_src, name) {
-            rvas.insert(rva);
-        }
-    }
-
-    let deferred_src = include_str!("../../../core/render/src/drawing/deferred.rs");
-    for name in [
-        "MAP_TEXT",
-        "DAILY_REFRESH",
-        "MONTHLY_REFRESH",
-        "OWNER_TOLD",
-        "MINIMAP",
-        "PORT_MODEL",
-        "PROVINCE_MAP_UPLOAD_FN",
-        "TEXTURE_UPLOAD_FN",
-        "TEXTURE_DESC_FN",
-        "TEXTURE_RELEASE_FN",
-        "MESH_LET_GO",
-        "SAVE_ERROR_POPUP",
-        "MESSAGE_DISPATCH",
-    ] {
-        if let Some(rva) = parse_const_hex(deferred_src, name) {
-            rvas.insert(rva);
-        }
-    }
-    // `MAP_MODE_SET` delegates to `objects::map_rva::REFRESH` (`0x821ff0`).
-    let objects_src = include_str!("../../../core/native/src/objects/mod.rs");
-    if let Some(start) = objects_src.find("pub const REFRESH:") {
-        if let Some(rest) = objects_src[start..].split("GameFunction::at(0x").nth(1) {
-            if let Some(hex) = rest.split(')').next() {
-                if let Ok(rva) = u32::from_str_radix(hex.trim(), 16) {
-                    rvas.insert(rva);
-                }
-            }
-        }
-    }
-    // `SHOW_EVENT` (`0x828c00`) is shared in `objects::campaign::functions` and deferred in `deferred.rs`.
-    if deferred_src.contains("SHOW_EVENT") {
-        let campaign_src = include_str!("../../../core/native/src/objects/campaign.rs");
-        if let Some(start) = campaign_src.find("pub const SHOW_EVENT: usize = 0x") {
-            let rest = &campaign_src[start + "pub const SHOW_EVENT: usize = 0x".len()..];
-            if let Some(hex) = rest.split(';').next() {
-                if let Ok(rva) = u32::from_str_radix(hex.trim(), 16) {
-                    rvas.insert(rva);
-                }
-            }
-        }
-    }
-
-    // `core/repairs/src/cursor.rs` redirects `CMouse::SetCursor` (`0x162e410`)
-    // and suppresses all simulation-thread calls; its caller `0x4708d0`
-    // (`cursor manager set busy`, reached from `0x5cbde0` during `DO_AUTOSAVE`)
-    // still runs on the main thread during Phase 2's single-threaded scan.
-    // Safety on the simulation thread also relies on `should_offload_local_autosave`
-    // rejecting tablet mode (`OTHER_CAMERA != 0`) so `0x470980` (`tablet_busy`,
-    // called before `CMouse::SetCursor` inside `0x4708d0`) returns immediately.
-    let cursor_src = include_str!("../../../core/repairs/src/cursor.rs");
-    if cursor_src.contains("CallerThread::Simulation => HookDispatch::Ignore") {
-        if let Some(rva) = parse_const_hex(cursor_src, "MOUSE_SET_CURSOR") {
-            rvas.insert(rva);
-        }
-        rvas.insert(0x4708d0);
-    }
-
+    rvas.extend(eu4_harmony_core_render::drawing::guarded_crossing_rvas());
+    rvas.extend(eu4_harmony_core_repairs::cursor_simulation_suppressed_rvas().iter().copied());
     rvas
-}
-
-fn parse_const_hex(src: &str, name: &str) -> Option<u32> {
-    let prefix = format!("const {name}: usize = 0x");
-    for line in src.lines() {
-        if let Some(rest) = line.trim().strip_prefix(&prefix) {
-            let hex = rest.split(';').next()?.trim();
-            return u32::from_str_radix(hex, 16).ok();
-        }
-    }
-    None
 }
 
 #[cfg(test)]

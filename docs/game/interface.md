@@ -3,6 +3,7 @@
 Window lifetime and scene traversal, accepted input, text, fonts, the camera and rendering state.
 
 - [The map camera](interface/camera.md)
+- [Top-bar alerts (`CAlertManager`)](interface/alerts.md)
 - [Map preparation and drawing boundaries](interface/drawing-boundaries.md)
 - [Windows of the framework's own, the game's big panels and the panel button strip: a static study](interface/extension-windows.md)
 - [Font page textures](interface/font-textures.md)

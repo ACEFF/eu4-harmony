@@ -19,7 +19,7 @@ use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::gui::functions::SET_POSITION as WINDOW_SET_POSITION;
 use eu4_harmony_core_native::points::Point;
 use std::cell::RefCell;
-use std::sync::atomic::AtomicU32;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Instant;
 
 /// Inside `0x6ea380`, right after `movss xmm6, [0x1dc1528]` (`0.1f`):
@@ -27,7 +27,6 @@ use std::time::Instant;
 /// `idler + 0x90` (`0x6ea491: movaps xmm1, xmm6; call [rax + 0x238]`).
 const SLIDE_LENGTH: usize = 0x6ea41f;
 const SLIDE_LENGTH_TAKEN: usize = 0x6ea429;
-resume!(SLIDE_LENGTH_RESUME: SLIDE_LENGTH_TAKEN_AT = SLIDE_LENGTH_TAKEN);
 
 /// `CInGameIdler` frame-time (`f32`) read by `0x6ea380` at `0x6ea41f`.
 const IDLER_SLIDE_TIME: usize = 0x310;
@@ -70,14 +69,7 @@ thread_local! {
 
 pub(super) fn points() -> Vec<Point> {
     vec![
-        Point::jump(
-            SLIDE_LENGTH,
-            "f3 41 0f 5d b4 24 10 03 00 00",
-            "the window slide update's frame length",
-            slide_length_stub as *const () as usize,
-            &SLIDE_LENGTH_RESUME,
-        )
-        .uses(&[IDLER_SLIDE_TIME]),
+        Point::mid_hook(SLIDE_LENGTH, "f3 41 0f 5d b4 24 10 03 00 00", "the window slide update's frame length", &SLIDE_LENGTH_HOOK).uses(&[IDLER_SLIDE_TIME]),
         Point::keep(SLIDE_LENGTH_TAKEN, "0f 57 c0 f3 0f 7f 45 d7", "after the window slide update's frame length"),
         Point::keep(0x6ea438, "49 8b 9c 24 90 00 00 00", "the idler's sliding windows list").uses(&[IDLER_SLIDE_WINDOWS]),
         Point::keep(0x6ea45c, "80 b9 f4 00 00 00 00 74 29", "a sliding window's dead flag").uses(&[WINDOW_DEAD]),
@@ -91,21 +83,18 @@ pub(super) fn points() -> Vec<Point> {
     ]
 }
 
-#[unsafe(naked)]
-extern "C" fn slide_length_stub() {
-    std::arch::naked_asm!(
-        "cmp dword ptr [rip + {active}], 0",
-        "jne 2f",
-        "minss xmm6, dword ptr [r12 + {length}]",
-        "jmp qword ptr [rip + {taken}]",
-        "2:",
-        "minss xmm6, dword ptr [rip + {own}]",
-        "jmp qword ptr [rip + {taken}]",
-        active = sym SLIDE_LENGTH_OVERRIDE,
-        length = const IDLER_SLIDE_TIME,
-        own = sym SLIDE_LENGTH_VALUE,
-        taken = sym SLIDE_LENGTH_TAKEN_AT,
-    );
+mid_hook! {
+    SLIDE_LENGTH_HOOK(ctx) -> Done = SLIDE_LENGTH_TAKEN => {
+        let rhs_bits = if SLIDE_LENGTH_OVERRIDE.load(Ordering::Relaxed) != 0 {
+            SLIDE_LENGTH_VALUE.load(Ordering::Relaxed)
+        } else {
+            unsafe { *((ctx.r12 + IDLER_SLIDE_TIME) as *const u32) }
+        };
+        let lhs = ctx.xmm_f32(6);
+        let rhs = f32::from_bits(rhs_bits);
+        ctx.set_xmm_f32(6, if lhs < rhs { lhs } else { rhs });
+        Exit::Done
+    }
 }
 
 /// Resets wall-clock slide timing on quiesce, idler switch, or shutdown.

@@ -20,7 +20,6 @@
 //!
 //! Checked mode (`speed::checked`) compares every pass's 10-byte pending array
 //! byte for byte against the game's original `0x9d56a0`.
-use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::game_heap;
 use eu4_harmony_core_native::objects::campaign::{
     countries,
@@ -101,12 +100,11 @@ pub const SPEED_UP: SpeedUp = SpeedUp::new("discovery-spread", "loading", points
 
 fn points() -> Vec<Point> {
     vec![
-        Point::jump(
+        Point::mid_hook(
             LOOP_CALLS_START,
             "48 8b cf e8 cd 15 26 00 41 b0 01 48 8b d7 49 8b ce e8 df 71 29 00",
             "new-game discovery spread four-pass province loop",
-            discovery_spread_stub as *const () as usize,
-            &LOOP_RESUME,
+            &DISCOVERY_SPREAD_HOOK,
         ),
         Point::keep(LOOP_CALLS_DONE, "4d 8b 46 28 41 8b 88 a4 01 00 00", "after new-game discovery spread"),
         Point::keep(DISCOVERY_COLLECT, "41 54 41 56 41 57 48 83 ec 40 4c 8b 15 c7 a7 96 01", "collect countries discovering a province")
@@ -322,27 +320,9 @@ unsafe fn run_province_spread(iter_ptr: usize, end_ptr: usize, prov: usize, pend
     }
 }
 
-#[called_by_game]
-unsafe extern "C" fn discovery_spread_entry(iter_ptr: usize, end_ptr: usize, prov: usize, pending: usize) {
-    eu4_harmony_core_base::guarded("discovery spread", || unsafe {
-        run_province_spread(iter_ptr, end_ptr, prov, pending);
-    });
-}
-
-resume!(LOOP_RESUME: LOOP_DONE_AT = LOOP_CALLS_DONE);
-
-#[unsafe(naked)]
-extern "C" fn discovery_spread_stub() {
-    std::arch::naked_asm!(
-        call_rust!(
-            "mov rcx, r12",
-            "mov rdx, r13",
-            "mov r8, r14",
-            "mov r9, rdi",
-            call discovery_spread_entry,
-        ),
-        "jmp qword ptr [rip + {done}]",
-        discovery_spread_entry = sym discovery_spread_entry,
-        done = sym LOOP_DONE_AT,
-    );
+mid_hook! {
+    DISCOVERY_SPREAD_HOOK(ctx) -> Done = LOOP_CALLS_DONE => {
+        unsafe { run_province_spread(ctx.r12, ctx.r13, ctx.r14, ctx.rdi) };
+        Exit::Done
+    }
 }

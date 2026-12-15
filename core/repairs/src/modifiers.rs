@@ -1,6 +1,7 @@
 //! What a country's modifiers leak as they go or are made again, in play
 //! too: the sets of modifiers they copy, which they alone own. Those they
 //! are copied over from their own set still lists, and go with them.
+use super::teardown::InFlight;
 use super::LettingGo;
 use eu4_harmony_core_native::{
     hooks::Call,
@@ -8,10 +9,7 @@ use eu4_harmony_core_native::{
     objects::campaign::{classes, functions::MODIFIERS_DESTRUCTOR, modifiers},
     points::Point,
 };
-use std::sync::{
-    atomic::{AtomicUsize, Ordering},
-    Mutex,
-};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// `(modifiers, other)`: a country's modifiers copy from another's.
 const MODIFIERS_COPY: usize = 0x3296b0;
@@ -26,10 +24,10 @@ pub(super) const REPAIR: super::Repair = super::Repair { points, since_reset: So
 struct Tracker {
     /// Sets to delete once a country's modifiers finish destructing, or to
     /// queue into `waiting` once a copy finishes, keyed by the modifiers object.
-    left: Mutex<Vec<(usize, Vec<usize>)>>,
+    left: InFlight<Vec<usize>>,
     /// Sets a country's modifiers held before being copied over, still listed
     /// by their own set until those modifiers are destroyed.
-    waiting: Mutex<Vec<(usize, Vec<usize>)>>,
+    waiting: InFlight<Vec<usize>>,
     deleted: AtomicUsize,
     waiting_count: AtomicUsize,
     waited: AtomicUsize,
@@ -37,13 +35,7 @@ struct Tracker {
 
 impl Tracker {
     const fn new() -> Self {
-        Self {
-            left: Mutex::new(Vec::new()),
-            waiting: Mutex::new(Vec::new()),
-            deleted: AtomicUsize::new(0),
-            waiting_count: AtomicUsize::new(0),
-            waited: AtomicUsize::new(0),
-        }
+        Self { left: InFlight::new(), waiting: InFlight::new(), deleted: AtomicUsize::new(0), waiting_count: AtomicUsize::new(0), waited: AtomicUsize::new(0) }
     }
 
     fn since_reset(&self) -> String {
@@ -58,21 +50,13 @@ impl Tracker {
     fn keep_left(&self, modifiers: usize, sets: eu4_harmony_core_base::Result<Vec<usize>>) {
         match sets {
             Ok(sets) if sets.is_empty() => {}
-            Ok(sets) => self.left.lock().unwrap_or_else(|e| e.into_inner()).push((modifiers, sets)),
+            Ok(sets) => self.left.push(modifiers, sets),
             Err(e) => log!("repair: a country's sets of modifiers were not read: {e}"),
         }
     }
 
-    fn take(list: &Mutex<Vec<(usize, Vec<usize>)>>, modifiers: usize) -> Vec<usize> {
-        let mut guard = list.lock().unwrap_or_else(|e| e.into_inner());
-        match guard.iter().rposition(|(k, _)| *k == modifiers) {
-            Some(at) => guard.swap_remove(at).1,
-            None => Vec::new(),
-        }
-    }
-
     fn on_going(&self, m: &Memory, modifiers: usize) {
-        let waiting = Self::take(&self.waiting, modifiers);
+        let waiting = self.waiting.take_or_default(modifiers);
         if !waiting.is_empty() {
             modifiers::clear_waiting(modifiers);
         }
@@ -90,7 +74,7 @@ impl Tracker {
     }
 
     fn on_gone(&self, m: &Memory, modifiers: usize) {
-        let sets = Self::take(&self.left, modifiers);
+        let sets = self.left.take_or_default(modifiers);
         for set in sets {
             let deleted = (|| {
                 if m.ptr(set)? != m.at(classes::MODIFIER_SET) {
@@ -117,20 +101,16 @@ impl Tracker {
     }
 
     fn on_copied(&self, m: &Memory, modifiers: usize, other: usize) {
-        let lost = Self::take(&self.left, modifiers);
+        let lost = self.left.take_or_default(modifiers);
         if !lost.is_empty() {
             if super::config().check_repairs {
                 check_listed(m, modifiers, &lost);
             }
             self.waiting_count.fetch_add(lost.len(), Ordering::Relaxed);
             modifiers::mark_waiting(modifiers);
-            let mut waiting = self.waiting.lock().unwrap_or_else(|e| e.into_inner());
-            match waiting.iter_mut().find(|(k, _)| *k == modifiers) {
-                Some((_, sets)) => sets.extend(lost),
-                None => waiting.push((modifiers, lost)),
-            }
+            self.waiting.extend(modifiers, lost);
         }
-        let moved = m.ptr(other + modifiers::COPIES).and_then(|begin| m.write(other + modifiers::COPIES + 8, &begin.to_le_bytes()));
+        let moved = m.ptr(other + modifiers::COPIES).and_then(|begin| m.write_in_process(other + modifiers::COPIES + 8, &begin.to_le_bytes()));
         if let Err(e) = moved {
             log!("repair: the sets of modifiers copied were not moved: {e}");
         }

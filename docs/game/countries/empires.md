@@ -1,6 +1,6 @@
 # Empires: the Holy Roman Empire's and the Celestial Empire's reforms, decrees and incidents
 
-Baseline 1.37.5. All addresses are RVAs. Read from `eu4.exe` on 2026-11-11 with `cargo xtask disasm` and scripts over the PE file (the command vtables, the token table, the strings the checks write); what the running game showed is in the last section. What is marked _inferred_ was concluded from the shape of the code. It is what the `empire` and `celestial_empire` groups of [mod-capabilities.md](../../plans/README.md#capabilities) (M19) rest on.
+Baseline 1.37.5. All addresses are RVAs. Read from `eu4.exe` on 2026-11-11 with `cargo xtask disasm` and scripts over the PE file (the command vtables, the token table, the strings the checks write); what the running game showed is in the last section. What is marked _inferred_ was concluded from the shape of the code. It is what the `empire` and `celestial_empire` capability groups rest on.
 
 ## The empires
 

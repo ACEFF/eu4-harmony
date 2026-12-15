@@ -104,6 +104,14 @@ impl Scenario for Leak {
     }
 
     fn parameters(&self) -> &'static [Parameter] {
+        const GROWTH_ONLY: [Parameter; 6] = [
+            ROUNDS[0],
+            ROUNDS[1],
+            ROUNDS[2],
+            ROUNDS[3],
+            ROUNDS[4],
+            Parameter { name: "framework_heap_mb", default: "40", about: "maximum framework heap in MB at startup and after each round (0 disables)" },
+        ];
         const LEAK_ONLY: [Parameter; 10] = [
             ROUNDS[0],
             ROUNDS[1],
@@ -119,7 +127,7 @@ impl Scenario for Leak {
         if self.census {
             &LEAK_ONLY
         } else {
-            &ROUNDS
+            &GROWTH_ONLY
         }
     }
 
@@ -133,17 +141,19 @@ impl Scenario for Leak {
         let country = parameters.text("country");
         let tag = CountryTag::parse(&country).ok_or_else(|| super::Stop::Failed(format!("no country tag {country:?}")))?;
         let saves = [crate::saves::save_name(&parameters.text("first_save")), crate::saves::save_name(&parameters.text("second_save"))];
-        let (sites, watch, watch_sites, watch_after, quarantine) = if self.census {
+        let (sites, watch, watch_sites, watch_after, quarantine, framework_heap_mb) = if self.census {
             (
                 Some(parameters.number("sites")?),
                 parameters.number("watch")?,
                 parameters.text("watch_sites"),
                 parameters.number("watch_after")?,
                 parameters.flag("quarantine")?,
+                0u64,
             )
         } else {
-            (None, 0, String::new(), 0, false)
+            (None, 0, String::new(), 0, false, parameters.number("framework_heap_mb")? as u64)
         };
+        let framework_heap_limit = framework_heap_mb.saturating_mul(1024 * 1024);
 
         let there: Vec<Save> = game.ask(&MenuRequest::Saves {})?;
         for save in &saves {
@@ -153,6 +163,12 @@ impl Scenario for Leak {
         game.check(start.census == self.census, if self.census { "the build has no heap census" } else { "the build has the heap census, which slows it" })?;
         *record = json!({ "saves": saves, "country": country, "days": days, "startup": start, "rounds": [], "quarantine": null });
         println!("startup: {}", line(&record["startup"]));
+        if framework_heap_limit > 0 {
+            game.check(
+                start.framework_heap <= framework_heap_limit,
+                format!("framework heap at startup is {:.1} MB, over {framework_heap_mb} MB budget", start.framework_heap as f64 / 1_048_576.0),
+            )?;
+        }
         if quarantine {
             let _: Quarantine = game.ask(&MemoryRequest::Quarantine { on: Some(true) })?;
         }
@@ -171,6 +187,7 @@ impl Scenario for Leak {
             game.return_to_menu()?;
             std::thread::sleep(Duration::from_secs(5));
             let memory: Memory = game.ask(&MemoryRequest::Get {})?;
+            let round_framework_heap = memory.framework_heap;
             let mut leftovers = Value::Null;
             let mut watching = Value::Null;
             let mut quarantined = Value::Null;
@@ -232,6 +249,12 @@ impl Scenario for Leak {
             record["rounds"].as_array_mut().expect("the rounds").push(
                 json!({ "round": i, "seconds": seconds, "memory": memory, "leftovers": leftovers, "watching": watching, "quarantine": quarantined, "pages": pages, "uncounted": uncounted }),
             );
+            if framework_heap_limit > 0 {
+                game.check(
+                    round_framework_heap <= framework_heap_limit,
+                    format!("framework heap after round {i} is {:.1} MB, over {framework_heap_mb} MB budget", round_framework_heap as f64 / 1_048_576.0),
+                )?;
+            }
         }
         if quarantine {
             let kept: Quarantine = game.ask(&MemoryRequest::Quarantine { on: Some(false) })?;

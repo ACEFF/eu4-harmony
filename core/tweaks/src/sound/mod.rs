@@ -7,25 +7,26 @@
 //!   ambient volume where the map's ambient sound is worked out;
 //! - the music is mixed by the framework instead of SDL: at the game's gain,
 //!   as a fraction rather than in SDL's 128 steps, with the loudness
-//!   normalization and the music leveling (GLOSSARY) the player chose. As a
-//!   track starts, its whole file is read through the game's file system and
-//!   measured on a thread of its own; the track waits where it is until
-//!   that is done, well within a second, and each file is measured once a
-//!   game.
+//!   normalization and the music leveling (GLOSSARY) the player chose. When
+//!   loudness normalization is enabled, a track's whole file is read through
+//!   the game's file system and measured on a thread of its own; the track
+//!   waits where it is until that is done, well within a second, and each
+//!   file is measured once a game.
 //!
 //! The game mixes on SDL's audio thread (`0x16a6c20`), voice by voice, each
 //! through `SDL_MixAudioFormat`; a voice whose sound streams is music, whose
 //! gain is the voice's own volume times the master and music volumes.
 mod analysis;
+mod cache;
 pub mod loudness;
 pub mod music;
 
-use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::points::{Function, Point};
 use music::{Choices, Track};
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, LazyLock, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// The gain of a volume slider at `percent`: the square of its position, so
@@ -104,12 +105,6 @@ const AUDIO_ASKED: usize = 0x16a68ed;
 const NO_CHANGES_ALLOWED: usize = 0x16a6919;
 const AUDIO_S16LSB: u32 = 0x8010;
 
-resume!(VOLUMES_RESUME: VOLUMES_AT = VOLUMES_PUSHED_NEXT);
-resume!(AMBIENT_RESUME: AMBIENT_AT = AMBIENT_SCALED_NEXT);
-resume!(THEME_RESUME: THEME_AT = THEME_GAIN_NEXT);
-resume!(VOICE_RESUME: VOICE_AT = VOICE_MIXED_NEXT);
-resume!(REST_RESUME: REST_AT = STREAM_REST_MIXED_NEXT);
-
 type Mix = unsafe extern "C" fn(*mut i16, *const i16, u32, u32, i32);
 static ORIGINAL_MIX: Function<Mix> = Function::new();
 
@@ -121,27 +116,25 @@ pub fn points() -> Vec<Point> {
             "volumes read",
         )
         .uses(&[SETTINGS, MASTER, FACTOR, MUSIC, EFFECTS]),
-        Point::jump(VOLUMES_PUSHED, "f3 0f 59 c6 f3 0f 59 ce f3 0f 59 d6 f3 0f 59 c8", "volumes pushed", volumes_stub as *const () as usize, &VOLUMES_RESUME),
+        Point::mid_hook(VOLUMES_PUSHED, "f3 0f 59 c6 f3 0f 59 ce f3 0f 59 d6 f3 0f 59 c8", "volumes pushed", &VOLUMES_HOOK),
         Point::keep(EFFECTS_SCALED, "f3 0f 10 05 34 43 e6 00 f3 0f 59 de", "effects volume scaled"),
-        Point::jump(
+        Point::mid_hook(
             AMBIENT_SCALED,
             "f3 0f 10 98 c4 00 00 00 f3 0f 5e 1d c3 97 6d 01 f3 0f 10 88 b4 00 00 00 f3 0f 5e 0d b3 97 6d 01 f3 0f 59 d9",
             "ambient volume scaled",
-            ambient_stub as *const () as usize,
-            &AMBIENT_RESUME,
+            &AMBIENT_HOOK,
         )
         .uses(&[AMBIENT, MASTER, HUNDRED]),
-        Point::jump(
+        Point::mid_hook(
             THEME_GAIN,
             "f3 0f 10 88 b4 00 00 00 f3 0f 59 0d 46 f2 bb 01 f3 0f 10 90 c0 00 00 00 f3 0f 59 15 36 f2 bb 01 f3 0f 59 d1",
             "main theme gain",
-            theme_stub as *const () as usize,
-            &THEME_RESUME,
+            &THEME_HOOK,
         )
         .uses(&[MASTER, MUSIC, HUNDREDTH]),
         // Both call SDL_MIX.
-        Point::jump(VOICE_MIXED, "e8 11 df 08 00", "voice mixed", voice_stub as *const () as usize, &VOICE_RESUME),
-        Point::jump(STREAM_REST_MIXED, "e8 7c dd 08 00", "stream rest mixed", rest_stub as *const () as usize, &REST_RESUME),
+        Point::mid_hook(VOICE_MIXED, "e8 11 df 08 00", "voice mixed", &VOICE_HOOK),
+        Point::mid_hook(STREAM_REST_MIXED, "e8 7c dd 08 00", "stream rest mixed", &REST_HOOK),
         Point::keep(VOICE_KIND, "48 8b 43 08 83 78 0c 01", "voice kind").uses(&[SOUND, KIND]),
         Point::keep(POSITION_MOVED, "44 01 73 10", "voice moved on").uses(&[POSITION]),
         Point::keep(PATH_GIVEN, "4c 8d 47 50", "sound path").uses(&[PATH]),
@@ -155,66 +148,51 @@ pub fn points() -> Vec<Point> {
 
 /// The gains of the master (times the factor beside it), music and effects
 /// volumes, the last times 100 for the game's 0.01 after.
-#[called_by_game]
-extern "C" fn volumes(master: f32, factor: f32, music: f32, effects: f32, out: *mut [f32; 3]) {
-    unsafe { *out = [gain(master) * factor / 100.0, gain(music), gain(effects) * 100.0] };
+fn volumes(master: f32, factor: f32, music: f32, effects: f32, out: &mut [f32; 3]) {
+    *out = [gain(master) * factor / 100.0, gain(music), gain(effects) * 100.0];
 }
 
-#[unsafe(naked)]
-extern "C" fn volumes_stub() {
-    std::arch::naked_asm!(
-        call_rust!(
-            "lea rax, [rsp + 0x30]",
-            "mov [rsp + 0x20], rax",
-            call volumes,
-            "movss xmm1, [rsp + 0x30]",
-            "movss xmm2, [rsp + 0x34]",
-            "movss xmm3, [rsp + 0x38]"
-        ),
-        "jmp qword ptr [rip + {next}]",
-        volumes = sym volumes,
-        next = sym VOLUMES_AT,
-    );
+mid_hook! {
+    VOLUMES_HOOK(ctx) -> Done = VOLUMES_PUSHED_NEXT => {
+        let mut out = [0.0f32; 3];
+        volumes(ctx.xmm_f32(0), ctx.xmm_f32(1), ctx.xmm_f32(2), ctx.xmm_f32(3), &mut out);
+        ctx.set_xmm_f32(1, out[0]);
+        ctx.set_xmm_f32(2, out[1]);
+        ctx.set_xmm_f32(3, out[2]);
+        Exit::Done
+    }
 }
 
 /// The gain of the map's ambient sound, as the bits of an `f32`.
-#[called_by_game]
-extern "C" fn ambient(ambient: f32, master: f32) -> u32 {
+fn ambient(ambient: f32, master: f32) -> u32 {
     (gain(ambient) * gain(master)).to_bits()
 }
 
-#[unsafe(naked)]
-extern "C" fn ambient_stub() {
-    std::arch::naked_asm!(
-        call_rust!("movss xmm0, [rax + 0xc4]", "movss xmm1, [rax + 0xb4]", call ambient -> xmm3),
-        "jmp qword ptr [rip + {next}]",
-        ambient = sym ambient,
-        next = sym AMBIENT_AT,
-    );
+mid_hook! {
+    AMBIENT_HOOK(ctx) -> Done = AMBIENT_SCALED_NEXT => {
+        let amb = f32::from_bits(unsafe { *((ctx.rax + AMBIENT) as *const u32) });
+        let master = f32::from_bits(unsafe { *((ctx.rax + MASTER) as *const u32) });
+        ctx.set_xmm_f32(3, f32::from_bits(ambient(amb, master)));
+        Exit::Done
+    }
 }
 
 /// The gains of the master volume and of the music with it, before the
 /// main theme first plays.
-#[called_by_game]
-extern "C" fn theme(master: f32, music: f32, out: *mut [f32; 2]) {
-    unsafe { *out = [gain(master), gain(master) * gain(music)] };
+fn theme(master: f32, music: f32, out: &mut [f32; 2]) {
+    *out = [gain(master), gain(master) * gain(music)];
 }
 
-#[unsafe(naked)]
-extern "C" fn theme_stub() {
-    std::arch::naked_asm!(
-        call_rust!(
-            "movss xmm0, [rax + 0xb4]",
-            "movss xmm1, [rax + 0xc0]",
-            "lea r8, [rsp + 0x30]",
-            call theme,
-            "movss xmm1, [rsp + 0x30]",
-            "movss xmm2, [rsp + 0x34]"
-        ),
-        "jmp qword ptr [rip + {next}]",
-        theme = sym theme,
-        next = sym THEME_AT,
-    );
+mid_hook! {
+    THEME_HOOK(ctx) -> Done = THEME_GAIN_NEXT => {
+        let master = f32::from_bits(unsafe { *((ctx.rax + MASTER) as *const u32) });
+        let music = f32::from_bits(unsafe { *((ctx.rax + MUSIC) as *const u32) });
+        let mut out = [0.0f32; 2];
+        theme(master, music, &mut out);
+        ctx.set_xmm_f32(1, out[0]);
+        ctx.set_xmm_f32(2, out[1]);
+        Exit::Done
+    }
 }
 
 /// Mixes one voice's `bytes` into the device's buffer: music by the
@@ -223,75 +201,58 @@ extern "C" fn theme_stub() {
 /// call, which moves it on by `bytes` after.
 #[expect(clippy::too_many_arguments, reason = "the game's call's arguments, the voice and its gain, and which of the two calls it is")]
 fn mix(device: *mut i16, source: *const i16, format: u32, bytes: u32, volume: i32, voice: usize, gain: f32, first: bool) {
-    eu4_harmony_core_base::guarded("mix a voice", || {
-        let memory = eu4_harmony_core_native::hooked_memory();
-        let sound = match memory.ptr(voice + SOUND) {
-            Ok(s) => s,
-            Err(e) => {
-                log_once!("sound: cannot read voice sound pointer, falling back to original mixer: {e}");
-                0
-            }
-        };
-        let stream = sound != 0
-            && match memory.u32(sound + KIND) {
-                Ok(kind) => kind == STREAM,
-                Err(e) => {
-                    log_once!("sound: cannot read sound kind, falling back to original mixer: {e}");
-                    false
-                }
-            };
-        if stream && format == AUDIO_S16LSB {
-            let samples = bytes as usize / 2;
-            let (source, device) = unsafe { (std::slice::from_raw_parts(source, samples), std::slice::from_raw_parts_mut(device, samples)) };
-            if mix_music(voice, sound, source, device, f64::from(gain), first) {
-                match memory.i32(voice + POSITION) {
-                    Ok(position) => {
-                        if let Err(e) = memory.write(voice + POSITION, &(position - bytes as i32).to_le_bytes()) {
-                            log_once!("sound: cannot rewind held music voice position: {e}");
-                        }
-                    }
-                    Err(e) => log_once!("sound: cannot read held music voice position: {e}"),
-                }
-            }
-        } else {
-            unsafe { ORIGINAL_MIX.get()(device, source, format, bytes, volume) };
-        }
-    })
-}
-
-#[called_by_game]
-unsafe extern "C" fn mix_first(device: *mut i16, source: *const i16, format: u32, bytes: u32, volume: i32, voice: usize, gain: f32) {
-    mix(device, source, format, bytes, volume, voice, gain, true);
-}
-
-#[called_by_game]
-unsafe extern "C" fn mix_rest(device: *mut i16, source: *const i16, format: u32, bytes: u32, volume: i32, voice: usize, gain: f32) {
-    mix(device, source, format, bytes, volume, voice, gain, false);
-}
-
-/// Passes the game's arguments on to `$mix`, with the volume it stored for
-/// the call at its `[rsp+0x20]`, the voice in rbx and its gain in xmm6.
-macro_rules! mix_stub {
-    ($name:ident, $mix:ident, $next:ident) => {
-        #[unsafe(naked)]
-        extern "C" fn $name() {
-            std::arch::naked_asm!(
-                call_rust!(
-                    "mov eax, [rbp + 0x28]",
-                    "mov [rsp + 0x20], rax",
-                    "mov [rsp + 0x28], rbx",
-                    "movss [rsp + 0x30], xmm6",
-                    call mix
-                ),
-                "jmp qword ptr [rip + {next}]",
-                mix = sym $mix,
-                next = sym $next,
-            );
+    let memory = eu4_harmony_core_native::hooked_memory();
+    let sound = match memory.ptr(voice + SOUND) {
+        Ok(s) => s,
+        Err(e) => {
+            log_once!("sound: cannot read voice sound pointer, falling back to original mixer: {e}");
+            0
         }
     };
+    let stream = sound != 0
+        && match memory.u32(sound + KIND) {
+            Ok(kind) => kind == STREAM,
+            Err(e) => {
+                log_once!("sound: cannot read sound kind, falling back to original mixer: {e}");
+                false
+            }
+        };
+    if stream && format == AUDIO_S16LSB {
+        let samples = bytes as usize / 2;
+        let (source, device) = unsafe { (std::slice::from_raw_parts(source, samples), std::slice::from_raw_parts_mut(device, samples)) };
+        if mix_music(voice, sound, source, device, f64::from(gain), first) {
+            match memory.i32(voice + POSITION) {
+                Ok(position) => {
+                    if let Err(e) = memory.write(voice + POSITION, &(position - bytes as i32).to_le_bytes()) {
+                        log_once!("sound: cannot rewind held music voice position: {e}");
+                    }
+                }
+                Err(e) => log_once!("sound: cannot read held music voice position: {e}"),
+            }
+        }
+    } else {
+        unsafe { ORIGINAL_MIX.get()(device, source, format, bytes, volume) };
+    }
 }
-mix_stub!(voice_stub, mix_first, VOICE_AT);
-mix_stub!(rest_stub, mix_rest, REST_AT);
+
+mid_hook! {
+    /// Passes the game's arguments on to [`mix`] (first call), with the volume
+    /// at `[rsp + 0x20]`, the voice in `rbx`, and its gain in `xmm6`.
+    VOICE_HOOK(ctx) -> Done = VOICE_MIXED_NEXT => {
+        let volume = unsafe { *(ctx.stack_addr(0x20) as *const i32) };
+        mix(ctx.rcx as *mut i16, ctx.rdx as *const i16, ctx.r8d(), ctx.r9d(), volume, ctx.rbx, ctx.xmm_f32(6), true);
+        Exit::Done
+    }
+}
+
+mid_hook! {
+    /// Passes the game's arguments on to [`mix`] (streaming rest call).
+    REST_HOOK(ctx) -> Done = STREAM_REST_MIXED_NEXT => {
+        let volume = unsafe { *(ctx.stack_addr(0x20) as *const i32) };
+        mix(ctx.rcx as *mut i16, ctx.rdx as *const i16, ctx.r8d(), ctx.r9d(), volume, ctx.rbx, ctx.xmm_f32(6), false);
+        Exit::Done
+    }
+}
 
 static NORMALIZE: AtomicBool = AtomicBool::new(true);
 static LEVEL: AtomicBool = AtomicBool::new(false);
@@ -303,8 +264,11 @@ type Analysis = Arc<OnceLock<Option<f64>>>;
 /// A track playing in one of the mixer's voices.
 struct Playing {
     sound: usize,
+    path: String,
     track: Track,
-    analysis: Analysis,
+    /// Cached loudness analysis for `path`, populated lazily only when
+    /// `music_loudness` normalization is enabled.
+    analysis: Option<Analysis>,
     /// The mixer calls it was held for, waiting for its analysis.
     held: u32,
     /// The mixer call it was last mixed in.
@@ -317,6 +281,55 @@ struct State {
     /// Every file analyzed in this game, by its path in the game's files.
     analyses: HashMap<String, Analysis>,
     calls: u64,
+}
+
+/// Per-call parameters for mixing a single music chunk.
+#[derive(Clone, Copy)]
+struct MixVoice {
+    voice: usize,
+    sound: usize,
+    gain: f64,
+    first: bool,
+    choices: Choices,
+}
+
+impl State {
+    fn mix_with(
+        &mut self,
+        call: MixVoice,
+        source: &[i16],
+        device: &mut [i16],
+        path_of: impl FnOnce() -> String,
+        mut analyze: impl FnMut(String) -> Analysis,
+    ) -> bool {
+        self.calls += 1;
+        let calls = self.calls;
+        self.playing.retain(|_, p| calls - p.last < STOPPED);
+        if self.playing.get(&call.voice).is_none_or(|p| p.sound != call.sound) {
+            let path = path_of();
+            log!("music: {path} plays; the game's gain {:.4}", call.gain);
+            self.playing.insert(call.voice, Playing { sound: call.sound, path, track: Track::default(), analysis: None, held: 0, last: calls });
+        }
+        let Some(playing) = self.playing.get_mut(&call.voice) else { return false };
+        playing.last = calls;
+        if call.choices.normalize && !playing.track.known() {
+            let analysis =
+                playing.analysis.get_or_insert_with(|| self.analyses.entry(playing.path.clone()).or_insert_with(|| analyze(playing.path.clone())).clone());
+            match analysis.get() {
+                Some(Some(loudness)) => playing.track.know(*loudness),
+                None if call.first && playing.held < HOLD && !playing.track.started() => {
+                    playing.held += 1;
+                    return true;
+                }
+                _ => {}
+            }
+            if playing.held > 0 && !playing.track.started() {
+                log!("music: held {} ms for its analysis", u64::from(playing.held) * 1024 * 1000 / 44100);
+            }
+        }
+        playing.track.mix(source, device, call.gain, call.choices);
+        false
+    }
 }
 
 static STATE: LazyLock<Mutex<State>> = LazyLock::new(Mutex::default);
@@ -332,33 +345,7 @@ const HOLD: u32 = 86;
 fn mix_music(voice: usize, sound: usize, source: &[i16], device: &mut [i16], gain: f64, first: bool) -> bool {
     let choices = Choices { normalize: NORMALIZE.load(Ordering::Relaxed), level: LEVEL.load(Ordering::Relaxed) };
     let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
-    let state = &mut *state;
-    state.calls += 1;
-    let calls = state.calls;
-    state.playing.retain(|_, p| calls - p.last < STOPPED);
-    if state.playing.get(&voice).is_none_or(|p| p.sound != sound) {
-        let path = path_of(sound);
-        log!("music: {path} plays; the game's gain {gain:.4}");
-        let analysis = state.analyses.entry(path.clone()).or_insert_with(|| analyze(path)).clone();
-        state.playing.insert(voice, Playing { sound, track: Track::default(), analysis, held: 0, last: calls });
-    }
-    let Some(playing) = state.playing.get_mut(&voice) else { return false };
-    playing.last = calls;
-    if !playing.track.known() {
-        match playing.analysis.get() {
-            Some(Some(loudness)) => playing.track.know(*loudness),
-            None if first && choices.normalize && playing.held < HOLD && !playing.track.started() => {
-                playing.held += 1;
-                return true;
-            }
-            _ => {}
-        }
-        if playing.held > 0 && !playing.track.started() {
-            log!("music: held {} ms for its analysis", u64::from(playing.held) * 1024 * 1000 / 44100);
-        }
-    }
-    playing.track.mix(source, device, gain, choices);
-    false
+    state.mix_with(MixVoice { voice, sound, gain, first, choices }, source, device, || path_of(sound), analyze)
 }
 
 /// The path of a sound's file in the game's files, as the sound keeps it.
@@ -371,66 +358,7 @@ fn path_of(sound: usize) -> String {
 /// Coordinates background music-file reads against `PHYSFS_deinit` at shutdown
 /// so no detached loudness-analysis thread stays inside PhysFS while the game
 /// tears the file system down.
-struct PhysfsReadGate {
-    shutting_down: AtomicBool,
-    in_flight: Mutex<usize>,
-    done: Condvar,
-}
-
-struct PhysfsReadLease<'a>(&'a PhysfsReadGate);
-
-impl Drop for PhysfsReadLease<'_> {
-    fn drop(&mut self) {
-        let mut count = self.0.in_flight.lock().unwrap_or_else(|e| e.into_inner());
-        *count = count.saturating_sub(1);
-        if *count == 0 {
-            self.0.done.notify_all();
-        }
-    }
-}
-
-impl PhysfsReadGate {
-    const fn new() -> Self {
-        Self { shutting_down: AtomicBool::new(false), in_flight: Mutex::new(0), done: Condvar::new() }
-    }
-
-    fn try_enter(&self) -> Option<PhysfsReadLease<'_>> {
-        let mut count = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
-        if self.shutting_down.load(Ordering::Acquire) {
-            return None;
-        }
-        *count += 1;
-        Some(PhysfsReadLease(self))
-    }
-
-    fn is_shutting_down(&self) -> bool {
-        self.shutting_down.load(Ordering::Acquire)
-    }
-
-    fn begin_shutdown(&self) {
-        self.shutting_down.store(true, Ordering::Release);
-    }
-
-    fn shutdown_and_wait(&self, timeout: Duration) -> bool {
-        let mut count = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
-        self.shutting_down.store(true, Ordering::Release);
-        let deadline = Instant::now() + timeout;
-        while *count > 0 {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return false;
-            }
-            let (next, wait_res) = self.done.wait_timeout(count, remaining).unwrap_or_else(|e| e.into_inner());
-            count = next;
-            if wait_res.timed_out() && *count > 0 {
-                return false;
-            }
-        }
-        true
-    }
-}
-
-static PHYSFS_READS: PhysfsReadGate = PhysfsReadGate::new();
+static PHYSFS_READS: eu4_harmony_core_base::ShutdownGate = eu4_harmony_core_base::ShutdownGate::new();
 
 /// Stops new background music-file reads from starting during shutdown.
 pub fn begin_shutdown() {
@@ -439,9 +367,17 @@ pub fn begin_shutdown() {
 
 /// Stops new background music-file reads and waits up to `timeout` for any
 /// active `physfs::read` on an analysis thread to finish before
-/// `PHYSFS_deinit`. Returns `true` when no music thread remains inside PhysFS.
+/// `PHYSFS_deinit`. Returns `true` when no music thread remains inside PhysFS
+/// or cache persistence.
 pub fn shutdown(timeout: Duration) -> bool {
-    PHYSFS_READS.shutdown_and_wait(timeout)
+    let drained = PHYSFS_READS.shutdown_and_wait(timeout);
+    cache::clear_directories();
+    drained
+}
+
+/// Configures `<user_dir>/eu4-harmony/` for the persistent music loudness cache.
+pub fn set_folder(user_dir: &Path) {
+    cache::set_folder(user_dir);
 }
 
 /// Reads and measures the whole of the file at `path` on a thread of its
@@ -458,11 +394,28 @@ fn analyze(path: String) -> Analysis {
         .name("eu4-harmony music".into())
         .spawn(move || {
             let started = Instant::now();
-            // Hold the PhysFS read lease only across `physfs::read` so shutdown
-            // waits for file handles to close without waiting for Ogg decoding.
-            let bytes = {
+            // Hold the PhysFS read lease across fingerprinting and `physfs::read`
+            // so shutdown waits for file handles to close without waiting for
+            // Ogg decoding.
+            let (fingerprint, bytes) = {
                 let _lease = lease;
-                eu4_harmony_core_native::physfs::read(&path).map_err(|e| e.to_string())
+                let fp = cache::fingerprint(&path);
+                if let Some((ref place, print)) = fp {
+                    if let Some(cached) = cache::get(place, &path, print) {
+                        match cached {
+                            Some(loudness) => log!("music: {path} is {loudness:.1} LUFS (cached)"),
+                            None => log!("music: {path} is silent (cached)"),
+                        }
+                        let _ = result.set(cached);
+                        return;
+                    }
+                }
+                if PHYSFS_READS.is_shutting_down() {
+                    let _ = result.set(None);
+                    return;
+                }
+                let bytes = eu4_harmony_core_native::physfs::read(&path).map_err(|e| e.to_string());
+                (fp, bytes)
             };
             if PHYSFS_READS.is_shutting_down() {
                 let _ = result.set(None);
@@ -471,11 +424,22 @@ fn analyze(path: String) -> Analysis {
             let loudness = bytes.and_then(|data| analysis::loudness(&data));
             let took = started.elapsed().as_secs_f64();
             match &loudness {
-                Ok(Some(loudness)) => log!("music: {path} is {loudness:.1} LUFS, analyzed in {took:.2} s"),
+                Ok(Some(lufs)) => log!("music: {path} is {lufs:.1} LUFS, analyzed in {took:.2} s"),
                 Ok(None) => log!("music: {path} is silent"),
                 Err(e) => log!("music: {path} was not analyzed, and plays as it is: {e}"),
             }
-            let _ = result.set(loudness.ok().flatten());
+            if let Ok(measured) = loudness {
+                // Unblock audio playback before persisting to disk so file I/O
+                // never adds latency to track start.
+                let _ = result.set(measured);
+                if let Some((place, print)) = fingerprint {
+                    if let Some(_save_lease) = PHYSFS_READS.try_enter() {
+                        cache::put(place, path, print, measured);
+                    }
+                }
+            } else {
+                let _ = result.set(None);
+            }
         })
         .is_err()
     {
@@ -516,24 +480,57 @@ mod tests {
     }
 
     #[test]
-    fn physfs_read_gate_blocks_new_reads_and_waits_for_in_flight() {
-        let gate = PhysfsReadGate::new();
-        let lease = gate.try_enter().expect("active before shutdown");
-        std::thread::scope(|s| {
-            s.spawn(move || {
-                std::thread::sleep(Duration::from_millis(30));
-                drop(lease);
-            });
-            assert!(gate.shutdown_and_wait(Duration::from_secs(1)));
-        });
-        assert!(gate.try_enter().is_none(), "no new reads after shutdown");
-    }
+    fn skips_background_loudness_analysis_when_normalization_is_disabled() {
+        let mut state = State::default();
+        let src = [1000i16; 64];
+        let mut dst = [0i16; 64];
+        let mut analyzed = Vec::new();
+        let disabled = Choices { normalize: false, level: false };
 
-    #[test]
-    fn physfs_read_gate_returns_false_when_timeout_elapses() {
-        let gate = PhysfsReadGate::new();
-        let _lease = gate.try_enter().expect("active before shutdown");
-        assert!(!gate.shutdown_and_wait(Duration::from_millis(20)));
-        assert!(gate.try_enter().is_none());
+        let held = state.mix_with(
+            MixVoice { voice: 1, sound: 100, gain: 0.5, first: true, choices: disabled },
+            &src,
+            &mut dst,
+            || "music/track_a.ogg".into(),
+            |path| {
+                analyzed.push(path);
+                Analysis::default()
+            },
+        );
+        assert!(!held);
+        assert!(analyzed.is_empty(), "must not spawn analysis when music_loudness is off");
+        assert!(state.analyses.is_empty());
+
+        // Enabling music_loudness mid-track starts analysis lazily once and caches it.
+        let enabled = Choices { normalize: true, level: false };
+        let cell = Analysis::default();
+        let _ = cell.set(Some(-14.0));
+        let held = state.mix_with(
+            MixVoice { voice: 1, sound: 100, gain: 0.5, first: true, choices: enabled },
+            &src,
+            &mut dst,
+            || unreachable!("same voice+sound must reuse stored path"),
+            |path| {
+                analyzed.push(path);
+                cell.clone()
+            },
+        );
+        assert!(!held);
+        assert_eq!(analyzed, vec!["music/track_a.ogg"]);
+        assert!(state.playing.get(&1).unwrap().track.known());
+
+        // Subsequent voice playing the same path reuses the cached analysis.
+        let held = state.mix_with(
+            MixVoice { voice: 2, sound: 200, gain: 0.5, first: true, choices: enabled },
+            &src,
+            &mut dst,
+            || "music/track_a.ogg".into(),
+            |path| {
+                analyzed.push(path);
+                Analysis::default()
+            },
+        );
+        assert!(!held);
+        assert_eq!(analyzed.len(), 1);
     }
 }

@@ -19,7 +19,7 @@
 //! inline check that drains deferred background-thread requests, and suppresses
 //! cursor mutations from the framework's simulation thread (such as offloaded
 //! local autosaves calling `0x4708d0`).
-use eu4_harmony_core_base::{called_by_game, is_sim_thread, main_thread, thread_id};
+use eu4_harmony_core_base::{called_by_game, current_thread_role, main_thread, ThreadRole};
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::points::{Function, Point};
 use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
@@ -71,21 +71,10 @@ static SDL_SET_CURSOR_FN: Function<SdlSetCursor> = Function::new();
 /// thread. Negative means no pending request.
 static PENDING_CURSOR_INDEX: AtomicI32 = AtomicI32::new(-1);
 
-/// Classification of the thread calling `CMouse::SetCursor`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CallerThread {
-    /// OS main thread (or before `MAIN_THREAD` is recorded).
-    Main,
-    /// Framework simulation thread (e.g. offloaded local autosave).
-    Simulation,
-    /// Any other game background thread (e.g. startup loader).
-    OtherBackground,
-}
-
 /// Top-level dispatch decision in [`set_cursor_hook`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum HookDispatch {
-    /// Invalid mouse/index or suppressed simulation-thread call.
+    /// Invalid mouse/index or suppressed simulation-domain call.
     Ignore,
     /// Defer `idx` to the OS main thread's next `CApplication::Run` turn.
     DeferToMain(i32),
@@ -93,28 +82,18 @@ enum HookDispatch {
     ApplyOnMain,
 }
 
-fn classify_thread(current_tid: u32, main_tid: u32, is_sim: bool) -> CallerThread {
-    if is_sim {
-        CallerThread::Simulation
-    } else if main_tid == 0 || current_tid == main_tid {
-        CallerThread::Main
-    } else {
-        CallerThread::OtherBackground
-    }
-}
-
 fn is_valid_cursor_index(idx: i32) -> bool {
     usize::try_from(idx).is_ok_and(|i| i < CURSOR_COUNT)
 }
 
-fn decide_hook_dispatch(caller: CallerThread, mouse: usize, idx: i32) -> HookDispatch {
+fn decide_hook_dispatch(role: ThreadRole, mouse: usize, idx: i32) -> HookDispatch {
     if mouse == 0 || !is_valid_cursor_index(idx) {
         return HookDispatch::Ignore;
     }
-    match caller {
-        CallerThread::Simulation => HookDispatch::Ignore,
-        CallerThread::OtherBackground => HookDispatch::DeferToMain(idx),
-        CallerThread::Main => HookDispatch::ApplyOnMain,
+    match role {
+        ThreadRole::Main => HookDispatch::ApplyOnMain,
+        ThreadRole::Simulation | ThreadRole::SimParallelWorker => HookDispatch::Ignore,
+        ThreadRole::MainParallelWorker | ThreadRole::Background => HookDispatch::DeferToMain(idx),
     }
 }
 
@@ -154,8 +133,9 @@ fn apply_cursor_on_main(m: &Memory, mouse: usize, idx: i32) {
 /// slot `+0x20`).
 #[called_by_game]
 unsafe extern "C" fn set_cursor_hook(mouse: usize, idx: i32) {
-    let caller = classify_thread(thread_id(), main_thread(), is_sim_thread());
-    match decide_hook_dispatch(caller, mouse, idx) {
+    // Before bootstrap records `MAIN_THREAD`, treat early calls as main-thread.
+    let role = if main_thread() == 0 { ThreadRole::Main } else { current_thread_role() };
+    match decide_hook_dispatch(role, mouse, idx) {
         HookDispatch::Ignore => {}
         HookDispatch::DeferToMain(pending_idx) => {
             PENDING_CURSOR_INDEX.store(pending_idx, Ordering::Release);
@@ -172,8 +152,7 @@ unsafe extern "C" fn set_cursor_hook(mouse: usize, idx: i32) {
 
 /// Drains a pending background-thread cursor request on the OS main thread at
 /// the top of `CApplication::Run`.
-#[called_by_game]
-extern "C" fn drain_pending_cursor() {
+fn drain_pending_cursor() {
     let idx = PENDING_CURSOR_INDEX.swap(-1, Ordering::AcqRel);
     if idx < 0 {
         return;
@@ -191,28 +170,33 @@ extern "C" fn drain_pending_cursor() {
     apply_cursor_on_main(&m, mouse, idx);
 }
 
-resume!(APP_RUN_CURSOR_RESUME: APP_RUN_CURSOR_NEXT = APP_RUN_CURSOR_DONE);
-
-/// Replaces the per-iteration cursor stomp in `CApplication::Run`
-/// (`0x14c2dd9..0x14c2e0e`): skips directly to `0x14c2e0e` on the common path
-/// when no non-main background thread queued a cursor change.
-#[unsafe(naked)]
-extern "C" fn app_run_cursor_stub() {
-    std::arch::naked_asm!(
-        "cmp dword ptr [rip + {pending}], 0",
-        "jl 2f",
-        call_rust!(call drain),
-        "2:",
-        "jmp qword ptr [rip + {next}]",
-        pending = sym PENDING_CURSOR_INDEX,
-        drain = sym drain_pending_cursor,
-        next = sym APP_RUN_CURSOR_NEXT,
-    );
+mid_hook! {
+    /// Replaces the per-iteration cursor stomp in `CApplication::Run`
+    /// (`0x14c2dd9..0x14c2e0e`): skips directly to `0x14c2e0e` on the common path
+    /// when no non-main background thread queued a cursor change.
+    APP_RUN_CURSOR_HOOK(_ctx) -> Done = APP_RUN_CURSOR_DONE => {
+        if PENDING_CURSOR_INDEX.load(Ordering::Relaxed) >= 0 {
+            drain_pending_cursor();
+        }
+        Exit::Done
+    }
 }
 
 /// The repair as the world reset sees it ([`super::REPAIRS`]): it counts
 /// nothing.
 pub(super) const REPAIR: super::Repair = super::Repair { points, ..super::Repair::NONE };
+
+/// Cursor manager `set_busy` (`0x4708d0`, reached from `0x5cbde0` during
+/// `DO_AUTOSAVE`): safe on the simulation thread because `set_cursor_hook`
+/// suppresses `ThreadRole::Simulation` and `ThreadRole::SimParallelWorker`
+/// calls to `CMouse::SetCursor` and offloaded autosaves reject tablet mode
+/// (`OTHER_CAMERA != 0`).
+const CURSOR_MANAGER_SET_BUSY: usize = 0x4708d0;
+
+/// Function RVAs whose simulation-thread cursor mutations are suppressed by this repair.
+pub fn simulation_suppressed_rvas() -> &'static [u32] {
+    &[MOUSE_SET_CURSOR as u32, CURSOR_MANAGER_SET_BUSY as u32]
+}
 
 pub(super) fn points() -> Vec<Point> {
     vec![
@@ -236,14 +220,8 @@ pub(super) fn points() -> Vec<Point> {
             INPUT_MOUSE,
             MOUSE_SET_CURSOR_SLOT,
         ]),
-        Point::jump(
-            APP_RUN_CURSOR,
-            "48 8b 1d 00 67 e8 00",
-            "application loop cursor reapply",
-            app_run_cursor_stub as *const () as usize,
-            &APP_RUN_CURSOR_RESUME,
-        )
-        .uses(&[LAST_CURSOR_SLOT]),
+        Point::keep(CURSOR_MANAGER_SET_BUSY, "40 53 48 83 ec 30 48 8d 59 08 48 89 5c 24 20 c6 44 24 28 00 48 8b 0b 84 d2", "cursor manager set busy"),
+        Point::mid_hook(APP_RUN_CURSOR, "48 8b 1d 00 67 e8 00", "application loop cursor reapply", &APP_RUN_CURSOR_HOOK).uses(&[LAST_CURSOR_SLOT]),
         Point::keep(
             APP_RUN_CURSOR_BODY,
             "48 85 db 74 29 e8 06 17 27 00 48 8b f8 48 85 c0 74 0d 48 89 58 08 48 8b 0b ff 15 29 40 6a 00 48 8b cf e8 d9 29 27 00 48 89 1d d2 66 e8 00",
@@ -263,14 +241,6 @@ pub(super) fn points() -> Vec<Point> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn thread_classification_distinguishes_main_sim_and_other_background() {
-        assert_eq!(classify_thread(100, 100, false), CallerThread::Main);
-        assert_eq!(classify_thread(100, 0, false), CallerThread::Main);
-        assert_eq!(classify_thread(200, 100, true), CallerThread::Simulation);
-        assert_eq!(classify_thread(300, 100, false), CallerThread::OtherBackground);
-    }
 
     #[test]
     fn normal_cursor_is_applied_first_time_and_deduplicated_thereafter() {
@@ -297,16 +267,18 @@ mod tests {
     }
 
     #[test]
-    fn hook_dispatch_suppresses_sim_defers_other_background_and_guards_mouse_and_bounds() {
+    fn hook_dispatch_handles_every_thread_role_and_guards_mouse_and_bounds() {
         let mouse = 0x2000_0000usize;
-        assert_eq!(decide_hook_dispatch(CallerThread::Main, mouse, 0), HookDispatch::ApplyOnMain);
-        assert_eq!(decide_hook_dispatch(CallerThread::Simulation, mouse, 1), HookDispatch::Ignore);
-        assert_eq!(decide_hook_dispatch(CallerThread::OtherBackground, mouse, 1), HookDispatch::DeferToMain(1));
-        assert_eq!(decide_hook_dispatch(CallerThread::Main, 0, 0), HookDispatch::Ignore);
-        assert_eq!(decide_hook_dispatch(CallerThread::Main, mouse, -1), HookDispatch::Ignore);
-        assert_eq!(decide_hook_dispatch(CallerThread::Main, mouse, CURSOR_COUNT as i32), HookDispatch::Ignore);
-        assert_eq!(decide_hook_dispatch(CallerThread::OtherBackground, mouse, -1), HookDispatch::Ignore);
-        assert_eq!(decide_hook_dispatch(CallerThread::OtherBackground, mouse, CURSOR_COUNT as i32), HookDispatch::Ignore);
+        assert_eq!(decide_hook_dispatch(ThreadRole::Main, mouse, 0), HookDispatch::ApplyOnMain);
+        assert_eq!(decide_hook_dispatch(ThreadRole::Simulation, mouse, 1), HookDispatch::Ignore);
+        assert_eq!(decide_hook_dispatch(ThreadRole::SimParallelWorker, mouse, 1), HookDispatch::Ignore);
+        assert_eq!(decide_hook_dispatch(ThreadRole::MainParallelWorker, mouse, 1), HookDispatch::DeferToMain(1));
+        assert_eq!(decide_hook_dispatch(ThreadRole::Background, mouse, 1), HookDispatch::DeferToMain(1));
+        assert_eq!(decide_hook_dispatch(ThreadRole::Main, 0, 0), HookDispatch::Ignore);
+        assert_eq!(decide_hook_dispatch(ThreadRole::Main, mouse, -1), HookDispatch::Ignore);
+        assert_eq!(decide_hook_dispatch(ThreadRole::Main, mouse, CURSOR_COUNT as i32), HookDispatch::Ignore);
+        assert_eq!(decide_hook_dispatch(ThreadRole::Background, mouse, -1), HookDispatch::Ignore);
+        assert_eq!(decide_hook_dispatch(ThreadRole::Background, mouse, CURSOR_COUNT as i32), HookDispatch::Ignore);
     }
 
     #[test]

@@ -9,7 +9,7 @@ The fixed benchmark command is `cargo xtask scenario perf --owner <name>`, which
 | `perf-early` | Early game: fresh `1444.11.11` | Observe mode, fixed Ming (`MNG`) in view | Beijing (`1816`) | 30 s paused, 120 s speed 5 |
 | `perf-late` | Late game: `observer-1780.7.1` | Observe mode, rank-1 great power at start (`TUR`, read from `great_powers`) in view | Capital read from save (`151`) | 30 s paused, 120 s speed 5 |
 
-Running in observe mode with the top great power put in view ensures the AI drives every nation (avoiding an idle player country) while exercising a realistic major-power HUD, fog-of-war, outliner and capital map view. The [metric plan](plans/README.md#measurement) also defines action response, which remains unmeasured. The historical results below retain their original methods: their date-based rates and frame counts are not retrospectively redefined as the new measurements.
+Running in observe mode with the top great power put in view ensures the AI drives every nation (avoiding an idle player country) while exercising a realistic major-power HUD, fog-of-war, outliner and capital map view. Action response remains unmeasured. The historical results below retain their original methods: their date-based rates and frame counts are not retrospectively redefined as the new measurements.
 
 ### Standard baseline (2026-11-28, `643bf7a0`)
 
@@ -137,7 +137,7 @@ Measured from the framework's log, Chinese playset, to the main menu:
 
 ## The game speed plan (2026-11-04)
 
-[game-speed.md](plans/README.md#performance)'s S1 to S4, built on the branch of that date: Austria-1 (an ironman save of 1618.9.2, the player's playset), 3840x2160, vsync at 144 Hz; frames counted at the application's frame count and days at the date, 30 to 32 s each, no sampler. Before is the same save the same morning with the framework of that time ([Game speed S1 to S4](research/performance-evidence.md)).
+Speed-ups S1 to S4, built on the branch of that date: Austria-1 (an ironman save of 1618.9.2, the player's playset), 3840x2160, vsync at 144 Hz; frames counted at the application's frame count and days at the date, 30 to 32 s each, no sampler. Before is the same save the same morning with the framework of that time ([Game speed S1 to S4](research/performance-evidence.md)).
 
 | | Before | After |
 | --- | --- | --- |
@@ -163,7 +163,7 @@ Later in a game (the same day, the build of master at `c6bda5f`): Austria-37_4-1
 
 ## A save's stop (2026-11-05)
 
-[game-speed.md](plans/README.md#performance)'s S8 on its branch: Austria-37_4-1 (an ironman save of 1724, the player's playset), the same machine, loaded three times with `menu.load`, which saves it as it is loaded and as it is left; the stop is the framework's log line from the start of the local save to its end, five saves each way, in one developer build with the test switches, `game-writes-saves` on for "before" ([A save's countries and provinces on threads](research/performance-evidence.md)).
+Speed-up S8 on its branch: Austria-37_4-1 (an ironman save of 1724, the player's playset), the same machine, loaded three times with `menu.load`, which saves it as it is loaded and as it is left; the stop is the framework's log line from the start of the local save to its end, five saves each way, in one developer build with the test switches, `game-writes-saves` on for "before" ([A save's countries and provinces on threads](research/performance-evidence.md)).
 
 | | The game's code | The framework's |
 | --- | --- | --- |
@@ -200,7 +200,7 @@ Then the game state's other sections written while the pool writes the loops, th
 
 ## Parameterized script in one pass (2026-11-11)
 
-[game-speed.md](plans/README.md#performance)'s S12, one developer build with the test switches, `game-paths = ["script-parameters"]` for the game's own code; every DLC, the files in the system's cache, no other test game running ([the run](research/mechanics-evidence.md)). The uses' making is `0xdb0860`'s calls summed, timed by the call trace; the main menu is `cargo xtask game start`'s whole seconds.
+Speed-up S12, one developer build with the test switches, `game-paths = ["script-parameters"]` for the game's own code; every DLC, the files in the system's cache, no other test game running ([the run](research/mechanics-evidence.md)). The uses' making is `0xdb0860`'s calls summed, timed by the call trace; the main menu is `cargo xtask game start`'s whole seconds.
 
 | | The game's | The framework's |
 | --- | --- | --- |
@@ -211,7 +211,7 @@ Then the game state's other sections written while the pool writes the loops, th
 
 ## Localisation and the triggers' optimization profile (2026-11-14)
 
-[large-mod-startup.md](plans/README.md)'s M1 to M4, one developer build with the test switches, `game-paths = ["localisation", "trigger-profile"]` for the game's own code; every DLC, music cached, the files in the system's cache, no other game running ([the run](research/performance-evidence.md)). Seconds from the framework's log (`core.log`):
+Large-mod startup speed-ups M1 to M4, one developer build with the test switches, `game-paths = ["localisation", "trigger-profile"]` for the game's own code; every DLC, music cached, the files in the system's cache, no other game running ([the run](research/performance-evidence.md)). Seconds from the framework's log (`core.log`):
 
 | | The game's | The framework's |
 | --- | --- | --- |
@@ -225,7 +225,7 @@ Then the game state's other sections written while the pool writes the loops, th
 
 ## The events (2026-11-05)
 
-What the events of [player-actions.md](adding-a-capability.md) cost the game: `building_finished`, `battle`, `war_declared`, `peace_made`, `province_owner_changed`, `month` and `year`. `cargo xtask scenario perf` on the player build of `claude/player-actions-fu-cost-view-4c4534`: a new game as Ming, 120 s at speed 5 from 1444.11.11, about 5.4 years; with `--perf.events` naming the seven kinds, a remote client reads events of those kinds before the game runs, so they are worked out from then on, and counts what was heard at the end. The framework counts the time each piece of that work takes and logs it when the session ends (`event costs:`, since `signal costs:` in [`core/src/game/signal_costs.rs`](../core/src/game/signal_costs.rs), the events now being signals). The machine was the one under [Machine](#machine), busy with other sessions' builds.
+What the events of [player-actions.md](adding-a-capability.md) cost the game: `building_finished`, `battle`, `war_declared`, `peace_made`, `province_owner_changed`, `month` and `year`. `cargo xtask scenario perf` on the player build of `claude/player-actions-fu-cost-view-4c4534`: a new game as Ming, 120 s at speed 5 from 1444.11.11, about 5.4 years; with `--perf.events` naming the seven kinds, a remote client reads events of those kinds before the game runs, so they are worked out from then on, and counts what was heard at the end. The framework counts the time each piece of that work takes and logs it when the session ends (`event costs:`, since `signal costs:` in [`core/capabilities/src/game/signal_costs.rs`](../core/capabilities/src/game/signal_costs.rs), the events now being signals). The machine was the one under [Machine](#machine), busy with other sessions' builds.
 
 | Run | Listening | Game days a minute | CPU at speed 5 (cores) |
 | --- | --- | --- | --- |
@@ -378,7 +378,7 @@ The regional combat mod's extension was called once by the time of the report, f
 
 ## Not covered
 
-- Where the 2.5% at speed 5 goes. Since measured in part: the framework's line breaking was 1.8% of the main thread at speed 5 early in a game and 6% late ([research/main-thread.md](game/day/frame-scheduling.md)), what the game itself spends its time on is there too, and making the game faster is planned in [game-speed.md](plans/README.md#performance).
+- Where the 2.5% at speed 5 goes. Since measured in part: the framework's line breaking was 1.8% of the main thread at speed 5 early in a game and 6% late ([research/main-thread.md](game/day/frame-scheduling.md)), what the game itself spends its time on is there too, and further speed-ups are tracked in [roadmap.md](roadmap.md).
 - Frame rate and frame times: no tool for them was at hand.
 - Graphics memory.
 - Interface-heavy play (the ledger, long tooltips, many open windows), late game, and games longer than the six years each run covered.

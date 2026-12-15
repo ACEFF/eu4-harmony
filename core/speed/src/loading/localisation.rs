@@ -1,6 +1,5 @@
 //! Localisation loaded once at startup, and its `localisation/replace` pass
-//! and duplicate check made linear (docs/game/program/localisation-loading.md,
-//! docs/plans/README.md, M1).
+//! and duplicate check made linear (docs/game/program/localisation-loading.md).
 //!
 //! At startup `main` loads the whole localisation (`0x873fc0`), sets the text
 //! editor's strings, and at `0x877a79` immediately calls `0x14b4a20`, which
@@ -48,8 +47,6 @@ use std::ffi::CStr;
 const MAIN_RELOAD_CALL: usize = 0x877a79;
 const MAIN_AFTER_RELOAD: usize = 0x877a7e;
 const RELOAD_LOC: GameFunction<0> = GameFunction::at(0x14b4a20);
-/// `0x16fb7c0()`: destroys `[0x2357b20]` and clears the pointer.
-const CLEAR_STORE: usize = 0x16fb7c0;
 /// In `0x16faae0`, where a hit in `collection + 0x20` (`rax`) searches
 /// `collection + 0x38` (`r9`, base `r10`) for `(rsi = hash, r11d = file_idx)`:
 /// `mov r11d, [rsp + 0xa8]; lea r9, [r15 + 0x38]; lea ebx, [r12 + rdi]`,
@@ -63,7 +60,7 @@ const REPLACE_NOT_FOUND: usize = 0x16fac22;
 /// colliding hashes.
 const CHECK_COLLISIONS: usize = 0x16fd7a0;
 
-use eu4_harmony_core_native::game_string::LOCALISATION;
+use eu4_harmony_core_native::game_string::{CLEAR_STORE, LOCALISATION};
 /// Offsets in `[LOCALISATION]` (`+8..+0x10` collections, `+0x20` shared text
 /// arena).
 const STORE_COLLECTIONS: usize = 0x08;
@@ -95,29 +92,19 @@ pub const SPEED_UP: SpeedUp = SpeedUp::new("localisation", "loading", points, tr
 type CheckCollisions = unsafe extern "C" fn() -> u8;
 static ORIGINAL_CHECK_COLLISIONS: Function<CheckCollisions> = Function::new();
 
-resume!(MAIN_RELOAD_RESUME: MAIN_AFTER_RELOAD_AT = MAIN_AFTER_RELOAD);
-resume!(REPLACE_RESUME: REPLACE_FOUND_AT = REPLACE_FOUND, REPLACE_NOT_FOUND_AT = REPLACE_NOT_FOUND);
-
 fn points() -> Vec<Point> {
     vec![
-        Point::jump(
-            MAIN_RELOAD_CALL,
-            "e8 a2 cf c3 00",
-            "main reloads localisation right after loading it",
-            main_reload_stub as *const () as usize,
-            &MAIN_RELOAD_RESUME,
-        ),
+        Point::mid_hook(MAIN_RELOAD_CALL, "e8 a2 cf c3 00", "main reloads localisation right after loading it", &MAIN_RELOAD_HOOK),
         Point::keep(MAIN_AFTER_RELOAD, "41 b9 05 00 01 00", "main after the localisation reload"),
         Point::keep(RELOAD_LOC, "40 53 48 83 ec 40 48 8b 15 f3 30 ea 00 48 85 d2", "localisation reload").uses(&[LOCALISATION]),
         Point::observe(CLEAR_STORE, "40 55 48 83 ec 20 48 8b 2d 53 c3 c5 00 48 85 ed", "localisation store cleared", 0, Some(store_cleared), None)
             .uses(&[LOCALISATION]),
         Point::keep(REPLACE_ENTRY, "48 89 5c 24 08 44 89 4c 24 20 4c 89 44 24 18 55", "localisation entry replacement"),
-        Point::jump(
+        Point::mid_hook(
             REPLACE_SEARCH,
             "44 8b 9c 24 a8 00 00 00 4d 8d 4f 38 41 8d 1c 3c",
             "localisation replacement searches provenance records",
-            replace_search_stub as *const () as usize,
-            &REPLACE_RESUME,
+            &REPLACE_SEARCH_HOOK,
         )
         .uses(&[COL_RECORDS]),
         Point::keep(
@@ -282,8 +269,7 @@ fn store_cleared(_: &mut Call) {
 
 /// Finds `(hash, file)` in `collection + 0x38`: returns the record index, or
 /// `count` when absent (matching `edx == count` at `0x16fac22`).
-#[called_by_game]
-extern "C" fn find_record(collection: usize, hash: u64, file: u32) -> u64 {
+fn find_record(collection: usize, hash: u64, file: u32) -> u64 {
     unsafe {
         let base = *((collection + COL_RECORDS) as *const usize);
         let end = *((collection + COL_RECORDS_END) as *const usize);
@@ -313,49 +299,45 @@ extern "C" fn find_record(collection: usize, hash: u64, file: u32) -> u64 {
     }
 }
 
-/// Replaces `0x16fabb6..0x16fac22` inside `0x16faae0`.
-///
-/// On entry (at `0x16fabb6`):
-/// - `r15` = `collection`, `rax` = found entry in `collection + 0x20`,
-/// - `rsi` = 32-bit hash (zero-extended), `r12d` = key offset in arena,
-/// - `rdi` = `strlen(key) + 1`, `[rsp + 0xa8]` = `file_index`.
-///
-/// Sets:
-/// - `r11d = [rsp + 0xa8]`, `r9 = r15 + 0x38`, `ebx = r12d + edi`,
-/// - `[rax + 8] = ebx`, `r14b = 0`, `r15 = 0xaaaaaaaa_aaaaaaab`,
-/// - `r10 = [r9]`, `rdx` = found index (jumping to `0x16fac0a`) or `count`
-///   (jumping to `0x16fac22`).
-#[unsafe(naked)]
-extern "C" fn replace_search_stub() {
-    std::arch::naked_asm!(
-        "mov r11d, dword ptr [rsp + 0xa8]",
-        "lea ebx, [r12 + rdi]",
-        "mov dword ptr [rax + 8], ebx",
-        "xor r14d, r14d",
-        call_rust!(
-            "mov rcx, r15",
-            "mov rdx, rsi",
-            "mov r8d, r11d",
-            call find_record -> rax,
-        ),
-        "mov r11d, dword ptr [rsp + 0xa8]",
-        "lea r9, [r15 + 0x38]",
-        "mov r15, 0xaaaaaaaaaaaaaaab",
-        "mov r10, qword ptr [r9]",
-        "mov rdx, rax",
-        "mov rcx, qword ptr [r9 + 8]",
-        "sub rcx, r10",
-        "sar rcx, 3",
-        "imul rcx, r15",
-        "cmp edx, ecx",
-        "je 2f",
-        "jmp qword ptr [rip + {found}]",
-        "2:",
-        "jmp qword ptr [rip + {not_found}]",
-        find_record = sym find_record,
-        found = sym REPLACE_FOUND_AT,
-        not_found = sym REPLACE_NOT_FOUND_AT,
-    );
+mid_hook! {
+    /// Replaces `0x16fabb6..0x16fac22` inside `0x16faae0`.
+    ///
+    /// On entry (at `0x16fabb6`):
+    /// - `r15` = `collection`, `rax` = found entry in `collection + 0x20`,
+    /// - `rsi` = 32-bit hash (zero-extended), `r12d` = key offset in arena,
+    /// - `rdi` = `strlen(key) + 1`, `[rsp + 0xa8]` = `file_index`.
+    ///
+    /// Sets:
+    /// - `r11d = [rsp + 0xa8]`, `r9 = r15 + 0x38`, `ebx = r12d + edi`,
+    /// - `[rax + 8] = ebx`, `r14b = 0`, `r15 = 0xaaaaaaaa_aaaaaaab`,
+    /// - `r10 = [r9]`, `rdx` = found index (jumping to `0x16fac0a`) or `count`
+    ///   (jumping to `0x16fac22`).
+    REPLACE_SEARCH_HOOK(ctx) -> Found = REPLACE_FOUND, NotFound = REPLACE_NOT_FOUND => {
+        let file_idx = unsafe { *(ctx.stack_addr(0xa8) as *const u32) };
+        let ebx = ctx.r12d().wrapping_add(ctx.edi());
+        ctx.set_ebx(ebx);
+        unsafe { *((ctx.rax + 8) as *mut u32) = ebx };
+        ctx.r14 = 0;
+
+        let collection = ctx.r15;
+        let found = find_record(collection, ctx.rsi as u64, file_idx) as usize;
+        ctx.set_r11d(file_idx);
+        let r9 = collection + COL_RECORDS;
+        ctx.r9 = r9;
+        ctx.r15 = 0xaaaa_aaaa_aaaa_aaab;
+        let r10 = unsafe { *(r9 as *const usize) };
+        ctx.r10 = r10;
+        ctx.rax = found;
+        ctx.rdx = found;
+        let end = unsafe { *((r9 + 8) as *const usize) };
+        let count = ((end.wrapping_sub(r10) as isize) >> 3).wrapping_mul(0xaaaa_aaaa_aaaa_aaabu64 as isize) as usize;
+        ctx.rcx = count;
+        if ctx.edx() == ctx.ecx() {
+            Exit::NotFound
+        } else {
+            Exit::Found
+        }
+    }
 }
 
 /// Whether `category` has a logger registered in `[0x2349598]`, as `0x15632d0`
@@ -535,8 +517,7 @@ unsafe fn snapshot_store(store: usize) -> Vec<(Vec<u8>, CollectionSnap)> {
     out
 }
 
-#[called_by_game]
-extern "C" fn main_reload() {
+fn main_reload() {
     if !speed::checked(&SPEED_UP) {
         return;
     }
@@ -549,15 +530,12 @@ extern "C" fn main_reload() {
     speed::compared(&SPEED_UP, before == after, || format!("localisation store differed after main's reload: {} vs {} language(s)", before.len(), after.len()));
 }
 
-#[unsafe(naked)]
-extern "C" fn main_reload_stub() {
-    std::arch::naked_asm!(
-        call_rust!(call main_reload),
-        "mov al, 1",
-        "jmp qword ptr [rip + {after}]",
-        main_reload = sym main_reload,
-        after = sym MAIN_AFTER_RELOAD_AT,
-    );
+mid_hook! {
+    MAIN_RELOAD_HOOK(ctx) -> After = MAIN_AFTER_RELOAD => {
+        main_reload();
+        ctx.rax = (ctx.rax & !0xff) | 1;
+        Exit::After
+    }
 }
 
 #[cfg(test)]

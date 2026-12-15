@@ -289,7 +289,10 @@ pub use stream::Stream;
 pub fn inflate(data: &[u8], most: usize) -> Result<Vec<u8>> {
     use miniz_oxide::inflate::core::{decompress, inflate_flags::TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF, DecompressorOxide};
     use miniz_oxide::inflate::TINFLStatus;
-    let mut out = vec![0; most.min(data.len().saturating_mul(1032).saturating_add(258))];
+    let cap = most.min(data.len().saturating_mul(1032).saturating_add(258));
+    let mut out = Vec::new();
+    out.try_reserve_exact(cap).map_err(|_| "deflate output allocation failed".to_string())?;
+    out.resize(cap, 0);
     let mut state = Box::<DecompressorOxide>::default();
     let (status, _, written) = decompress(&mut state, data, &mut out, 0, TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF);
     match status {

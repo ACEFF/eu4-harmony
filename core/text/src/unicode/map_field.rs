@@ -1,4 +1,5 @@
-//! The names on the map drawn from distance fields (plans/map-names-distance-fields.md).
+//! The names on the map drawn from distance fields
+//! (docs/game/interface/map-name-shader.md).
 //! The map draws its names with a shader of its own, `gfx/FX/mapname.shader`,
 //! which magnifies its font's page with a linear filter, so at the closest
 //! zoom each texel of the page is spread over three or four pixels and the
@@ -42,44 +43,114 @@ pub fn spread(outline: Option<&Outline>) -> u32 {
     outline.map_or(LEAST_SPREAD, |o| o.reach() + 2).max(LEAST_SPREAD)
 }
 
+/// Reusable scratch buffers for [`field_bytes_with`], keeping SDF generation
+/// allocation-free across consecutive map glyphs.
+#[derive(Default)]
+pub struct FieldScratch {
+    coverage: Vec<u8>,
+    edges: Vec<bool>,
+    dist: distance::Scratch,
+}
+
+impl FieldScratch {
+    pub const fn new_const() -> Self {
+        Self { coverage: Vec::new(), edges: Vec::new(), dist: distance::Scratch::new() }
+    }
+
+    /// Releases all retained buffers (called on teardown or after an unusually
+    /// large glyph so framework heap stays bounded).
+    pub fn release(&mut self) {
+        self.coverage = Vec::new();
+        self.edges = Vec::new();
+        self.dist.release();
+    }
+}
+
+/// Computes `bitmap`'s signed distance field directly into `out_bytes`
+/// (A8R8G8B8, white RGB with SDF alpha) using reusable `scratch` buffers.
+///
+/// Matches [`field`] (within 1 ULP for non-power-of-two `spread` via reciprocal
+/// scaling) while avoiding intermediate `Vec<u32>` allocations, integer
+/// modulo/division in edge detection, and `sqrt()` on pixels past `spread + 0.5`
+/// where the clamped output is already 0 or 255.
+pub fn field_bytes_with(bitmap: &Bitmap, spread: u32, scratch: &mut FieldScratch) -> (Bitmap, Vec<u8>) {
+    let (width, height) = (bitmap.width + 2 * spread, bitmap.height + 2 * spread);
+    let (w, h) = (width as usize, height as usize);
+    let len = w * h;
+    scratch.coverage.clear();
+    scratch.coverage.resize(len, 0);
+    let pad = spread as usize;
+    let bw = bitmap.width as usize;
+    for y in 0..bitmap.height as usize {
+        let from = y * bw;
+        let to = (y + pad) * w + pad;
+        scratch.coverage[to..to + bw].copy_from_slice(&bitmap.alpha[from..from + bw]);
+    }
+
+    scratch.edges.clear();
+    scratch.edges.resize(len, false);
+    let cov = &scratch.coverage;
+    for y in 0..h {
+        let row = y * w;
+        for x in 0..w {
+            let i = row + x;
+            let c = cov[i];
+            if (1..=254).contains(&c) {
+                scratch.edges[i] = true;
+                continue;
+            }
+            let opposite = 255 - c;
+            let touches = (x > 0 && cov[i - 1] == opposite)
+                || (x + 1 < w && cov[i + 1] == opposite)
+                || (y > 0 && cov[i - w] == opposite)
+                || (y + 1 < h && cov[i + w] == opposite);
+            scratch.edges[i] = touches;
+        }
+    }
+
+    let (sq, idx) = distance::nearest_squared_with(&scratch.edges, width, height, &mut scratch.dist);
+    let mut alpha = vec![0u8; len];
+    let mut bytes = vec![0xffu8; len * 4];
+    let inv_range = 1.0 / (2 * spread) as f32;
+    // Since `0.5 - cov[edge] / 255.0` lies in `[-0.5, 0.5]`, any pixel with
+    // `d >= spread + 0.5` clamps strictly to 255 (inside ink) or 0 (outside),
+    // so `sqrt()` is unnecessary for the outer ~75% of the padded glyph box.
+    let clamp_dist = spread as f32 + 0.5;
+    let clamp_sq = clamp_dist * clamp_dist;
+    for i in 0..len {
+        let inside = cov[i] >= 0x80;
+        let d_sq = sq[i];
+        let a = if d_sq >= clamp_sq {
+            if inside {
+                255
+            } else {
+                0
+            }
+        } else {
+            let d = d_sq.sqrt();
+            let signed = if inside { -d } else { d } + 0.5 - cov[idx[i]] as f32 / 255.0;
+            ((0.5 - signed * inv_range).clamp(0.0, 1.0) * 255.0).round() as u8
+        };
+        alpha[i] = a;
+        bytes[i * 4 + 3] = a;
+    }
+
+    let spread_i = spread as i32;
+    (Bitmap { width, height, left: bitmap.left - spread_i, top: bitmap.top - spread_i, advance: bitmap.advance, alpha }, bytes)
+}
+
 /// The field of a glyph whose coverage is `bitmap`: a bitmap larger by
 /// `spread` on every side, whose alpha is 0.5 on the ink's edge, falling to 0
 /// `spread` texels outside it and rising to 1 as far inside, and its pixels as
 /// 0xAARRGGBB, white. The edge is found to a fraction of a texel from the
 /// coverage: it runs through the pixels the ink covers in part, at a place
 /// their coverage gives, and between whole ink and none where they touch.
+#[cfg(test)]
 pub fn field(bitmap: &Bitmap, spread: u32) -> (Bitmap, Vec<u32>) {
-    let (width, height) = (bitmap.width + 2 * spread, bitmap.height + 2 * spread);
-    let (w, h) = (width as usize, height as usize);
-    let mut coverage = vec![0u8; w * h];
-    for y in 0..bitmap.height as usize {
-        let from = y * bitmap.width as usize;
-        let to = (y + spread as usize) * w + spread as usize;
-        coverage[to..to + bitmap.width as usize].copy_from_slice(&bitmap.alpha[from..from + bitmap.width as usize]);
-    }
-    let ink = |i: usize| coverage[i] >= 0x80;
-    let edges: Vec<bool> = (0..w * h)
-        .map(|i| {
-            let (x, y) = (i % w, i / w);
-            let beside = [(x > 0).then(|| i - 1), (x + 1 < w).then(|| i + 1), (y > 0).then(|| i - w), (y + 1 < h).then(|| i + w)];
-            // Whole ink beside none: the edge between them.
-            let opposite = 255 - coverage[i];
-            (1..=254).contains(&coverage[i]) || beside.into_iter().flatten().any(|j| coverage[j] == opposite)
-        })
-        .collect();
-    let alpha: Vec<u8> = distance::nearest(&edges, width, height)
-        .into_iter()
-        .enumerate()
-        .map(|(i, (d, edge))| {
-            // The edge lies 0.5 less the edge pixel's coverage from its
-            // center, outwards.
-            let signed = if ink(i) { -d } else { d } + 0.5 - coverage[edge] as f32 / 255.0;
-            ((0.5 - signed / (2 * spread) as f32).clamp(0.0, 1.0) * 255.0).round() as u8
-        })
-        .collect();
-    let pixels = alpha.iter().map(|&a| (a as u32) << 24 | 0x00ff_ffff).collect();
-    let spread = spread as i32;
-    (Bitmap { width, height, left: bitmap.left - spread, top: bitmap.top - spread, advance: bitmap.advance, alpha }, pixels)
+    let mut scratch = FieldScratch::default();
+    let (out, bytes) = field_bytes_with(bitmap, spread, &mut scratch);
+    let pixels = bytes.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+    (out, pixels)
 }
 
 /// How the map's shader draws the names from the fields.

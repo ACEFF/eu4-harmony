@@ -1,0 +1,49 @@
+[package]
+name = "eu4-harmony-core-capabilities"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "EU4 Harmony capability layer and catalogue shared by Lua extensions and remote control"
+
+[lib]
+name = "eu4_harmony_core_capabilities"
+
+[dependencies]
+eu4-harmony-core-base = { path = "../base" }
+eu4-harmony-core-interface = { path = "../interface" }
+eu4-harmony-core-native = { path = "../native" }
+eu4-harmony-core-render = { path = "../render" }
+eu4-harmony-core-session = { path = "../session" }
+eu4-harmony-core-world = { path = "../world" }
+eu4-harmony-folders = { path = "../../folders" }
+eu4-harmony-remote = { path = "../../remote" }
+serde_json = { workspace = true, optional = true }
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+eu4-harmony-core-base = { path = "../base", features = ["testing"] }
+eu4-harmony-core-native = { path = "../native", features = ["testing"] }
+eu4-harmony-core-text = { path = "../text" }
+eu4-harmony-core-world = { path = "../world", features = ["testing"] }
+serde_json = { workspace = true }
+windows-sys = { workspace = true, features = [
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Memory",
+] }
+
+[features]
+dev = []
+testing = [
+    "eu4-harmony-core-native/testing",
+    "eu4-harmony-core-world/testing",
+    "dep:serde_json",
+    "windows-sys/Win32_System_Diagnostics_Debug",
+    "windows-sys/Win32_System_Memory",
+]
+
+[lints]
+workspace = true

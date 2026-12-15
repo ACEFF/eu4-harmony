@@ -1,6 +1,6 @@
 //! Trigger optimization profile lookup, parallel `InitGame` batch pass, and
 //! background registry teardown (docs/game/program/localisation-loading.md,
-//! docs/game/program/loading.md, docs/plans/README.md, M2).
+//! docs/game/program/loading.md).
 //!
 //! At the start of `0x208620`, `0xb9b5a0` loads `trigger_profile.txt` (~6,593
 //! trigger trees with historical costs) into `[0x242be60] + 0x48`. At the end
@@ -106,8 +106,6 @@ static ORIGINAL_FREE_REGISTERED: Function<FreeRegistered> = Function::new();
 static ORIGINAL_FREE_BUCKETS: Function<FreeSub> = Function::new();
 static ORIGINAL_FREE_LIST: Function<FreeSub> = Function::new();
 
-resume!(BATCH_RESUME: BATCH_LIST1_BODY_AT = BATCH_LIST1_BODY, BATCH_LIST2_AT = BATCH_LIST2, BATCH_DONE_AT = BATCH_DONE);
-
 fn points() -> Vec<Point> {
     vec![
         Point::replace(
@@ -123,14 +121,7 @@ fn points() -> Vec<Point> {
             "trigger optimization profile manager getter",
         )
         .recorded(ORIGINAL_GET_MANAGER.slot()),
-        Point::jump(
-            BATCH_LOOP,
-            "49 8b 75 08 48 8b 1e 48 3b de 74 2a",
-            "InitGame trigger profile and sort loops",
-            batch_stub as *const () as usize,
-            &BATCH_RESUME,
-        )
-        .uses(&[REGISTRY_LIST1]),
+        Point::mid_hook(BATCH_LOOP, "49 8b 75 08 48 8b 1e 48 3b de 74 2a", "InitGame trigger profile and sort loops", &BATCH_HOOK).uses(&[REGISTRY_LIST1]),
         Point::keep(
             BATCH_LIST1_BODY,
             "48 8b 7b 10 e8 77 57 99 00 48 8b d7 48 8b c8 e8 cc 58 99 00 48 89 47 58",
@@ -337,9 +328,9 @@ impl ProfileIndex {
     }
 
     /// Cap per-worker compound-trigger memoization map to keep parallel batch
-    /// peak memory bounded (~1.1 MiB per worker) while preserving pointer
+    /// peak memory bounded (~272 KiB per worker) while preserving pointer
     /// locality across sorted trigger chunks via rolling clears.
-    const MAX_MEMO_ENTRIES: usize = 65_536;
+    const MAX_MEMO_ENTRIES: usize = 8_192;
 
     /// Matches a live `CTrigger` against the interned profile nodes, using
     /// `scratch` stacks to avoid heap allocations and `memo` (`u32::MAX` = no
@@ -438,6 +429,7 @@ fn clear_thread_memo() {
             m.memo.clear();
             m.memo.shrink_to_fit();
             m.scratch.clear();
+            m.scratch.shrink_to_fit();
         }
     });
 }
@@ -560,56 +552,50 @@ unsafe fn process_triggers(index: &ProfileIndex, triggers: &[usize], worker_coun
     }
 }
 
-#[called_by_game]
-extern "C" fn run_batch(registry: usize) -> bool {
-    eu4_harmony_core_base::guarded("trigger profile batch", || {
-        if registry == 0 || speed::checked(&SPEED_UP) {
-            return false;
-        }
-        let manager = unsafe { ORIGINAL_GET_MANAGER.get()() };
-        let Some(index) = (unsafe { index_for(manager) }) else {
-            log_once!("trigger-profile: cannot build profile index for manager {manager:#x}; falling back to game batch");
-            return false;
-        };
-        let list1 = unsafe { *((registry + REGISTRY_LIST1) as *const usize) };
-        let list2 = unsafe { *((registry + REGISTRY_LIST2) as *const usize) };
-        let mut triggers = Vec::new();
-        if !unsafe { collect_list(list1, &mut triggers) } || !unsafe { collect_list(list2, &mut triggers) } {
-            log_once!("trigger-profile: failed to collect registered trigger lists; falling back to game batch");
-            return false;
-        }
-        // Deduplicating guarantees disjoint writes to `[trigger + 0x58]` and
-        // `[trigger + 8]` across worker chunks while improving cache locality.
-        triggers.sort_unstable();
-        triggers.dedup();
-        let workers = std::thread::available_parallelism().map_or(1, |n| n.get());
-        unsafe { process_triggers(&index, &triggers, workers) };
-        true
-    })
+fn run_batch(registry: usize) -> bool {
+    if registry == 0 || speed::checked(&SPEED_UP) {
+        return false;
+    }
+    let manager = unsafe { ORIGINAL_GET_MANAGER.get()() };
+    let Some(index) = (unsafe { index_for(manager) }) else {
+        log_once!("trigger-profile: cannot build profile index for manager {manager:#x}; falling back to game batch");
+        return false;
+    };
+    let list1 = unsafe { *((registry + REGISTRY_LIST1) as *const usize) };
+    let list2 = unsafe { *((registry + REGISTRY_LIST2) as *const usize) };
+    let mut triggers = Vec::new();
+    if !unsafe { collect_list(list1, &mut triggers) } || !unsafe { collect_list(list2, &mut triggers) } {
+        log_once!("trigger-profile: failed to collect registered trigger lists; falling back to game batch");
+        return false;
+    }
+    // Deduplicating guarantees disjoint writes to `[trigger + 0x58]` and
+    // `[trigger + 8]` across worker chunks while improving cache locality.
+    triggers.sort_unstable();
+    triggers.dedup();
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get());
+    unsafe { process_triggers(&index, &triggers, workers) };
+    true
 }
 
-/// Replaces `0x205bed..0x205c94`: runs the parallel batch pass and jumps to
-/// unlock (`0x205c94`), or replays the displaced head check when falling back
-/// to the native loops (such as under `checked = ["trigger-profile"]`).
-#[unsafe(naked)]
-extern "C" fn batch_stub() {
-    std::arch::naked_asm!(
-        call_rust!("mov rcx, r13", call run_batch => bool),
-        "jne 2f",
-        "mov rsi, [r13 + 8]",
-        "mov rbx, [rsi]",
-        "cmp rbx, rsi",
-        "je 3f",
-        "jmp qword ptr [rip + {list1_body}]",
-        "3:",
-        "jmp qword ptr [rip + {list2}]",
-        "2:",
-        "jmp qword ptr [rip + {done}]",
-        run_batch = sym run_batch,
-        list1_body = sym BATCH_LIST1_BODY_AT,
-        list2 = sym BATCH_LIST2_AT,
-        done = sym BATCH_DONE_AT,
-    );
+mid_hook! {
+    /// Replaces `0x205bed..0x205c94`: runs the parallel batch pass and jumps to
+    /// unlock (`0x205c94`), or replays the displaced head check when falling back
+    /// to the native loops (such as under `checked = ["trigger-profile"]`).
+    BATCH_HOOK(ctx) -> List1Body = BATCH_LIST1_BODY, List2 = BATCH_LIST2, Done = BATCH_DONE => {
+        if run_batch(ctx.r13) {
+            Exit::Done
+        } else {
+            let rsi = unsafe { *((ctx.r13 + REGISTRY_LIST1) as *const usize) };
+            let rbx = unsafe { *(rsi as *const usize) };
+            ctx.rsi = rsi;
+            ctx.rbx = rbx;
+            if rbx == rsi {
+                Exit::List2
+            } else {
+                Exit::List1Body
+            }
+        }
+    }
 }
 
 unsafe fn free_detached_registry(reg: usize) {
@@ -636,6 +622,9 @@ pub fn join_background_free() {
 #[called_by_game]
 unsafe extern "C" fn free_registered() {
     eu4_harmony_core_base::guarded("registered triggers free", || {
+        // Release the InitGame profile index once the trigger registry is freed
+        // (post-startup lookups remain rare and rebuild on demand if needed).
+        *BUILT.lock().unwrap_or_else(|e| e.into_inner()) = None;
         clear_thread_memo();
         let handle = BG_FREE.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(handle) = handle {

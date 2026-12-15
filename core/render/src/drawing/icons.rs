@@ -6,7 +6,6 @@
 //! camera on L1 frames and re-projects each recorded icon across the camera's
 //! active views, parking behind-camera icons off-screen.
 use super::IDLER_CAMERA;
-use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::camera::CameraViews;
 use eu4_harmony_core_native::objects::gui::globals::SCALE as GRAPHICS;
@@ -29,7 +28,6 @@ const MIN_CLIP_W: f32 = 1e-3;
 /// camera moves.
 const PLACED: usize = 0x132e5c4;
 const PLACED_GOES_ON: usize = 0x132e5cc;
-resume!(PLACED_RESUME: PLACED_GOES_ON_AT = PLACED_GOES_ON);
 /// The projection (`0x132e210`): the point times the 4×4 matrix at `+0x80`
 /// of the object it is given, the rows at `+0x80`, `+0x90`, `+0xa0` and
 /// `+0xb0`, the last times the constant at `0x1dc25c0` (all ones); x and y
@@ -68,7 +66,7 @@ static PREPARED: Mutex<Vec<Icon>> = Mutex::new(Vec::new());
 
 pub(super) fn points() -> Vec<Point> {
     vec![
-        Point::jump(PLACED, "48 8b 94 24 b8 00 00 00", "a map icon's window put at its place", placed_stub as *const () as usize, &PLACED_RESUME),
+        Point::mid_hook(PLACED, "48 8b 94 24 b8 00 00 00", "a map icon's window put at its place", &PLACED_HOOK),
         Point::keep(0x132e58c, "4c 8b 40 30", "a map icon's window's slot that puts it").uses(&[SET_PLACE]),
         Point::keep(PROJECTION, "48 83 ec 28 0f 10 81 90 00 00 00", "a map icon's projection"),
         // movups xmm0, [rcx + 0xb0]; mulps xmm0, [ones]: the matrix's last row.
@@ -82,15 +80,12 @@ pub(super) fn points() -> Vec<Point> {
     ]
 }
 
-#[unsafe(naked)]
-extern "C" fn placed_stub() {
-    std::arch::naked_asm!(
-        call_rust!("mov rcx, r14", "lea rdx, [rbp + 8]", call placed),
-        "mov rdx, qword ptr [rsp + 0xb8]",
-        "jmp qword ptr [rip + {goes_on}]",
-        placed = sym placed,
-        goes_on = sym PLACED_GOES_ON_AT,
-    );
+mid_hook! {
+    PLACED_HOOK(ctx) -> Done = PLACED_GOES_ON => {
+        placed(ctx.r14, ctx.rsp());
+        ctx.rdx = unsafe { *(ctx.stack_addr(0xb8) as *const usize) };
+        Exit::Done
+    }
 }
 
 /// Whether a map icon placement should be recorded for the drawing thread:
@@ -103,8 +98,7 @@ fn should_record(on_main: bool, drawing_on: bool, has_prepared_idler: bool, wind
 
 /// A map icon's window is put at its place, on the main thread; `frame` is
 /// the placing's stack.
-#[called_by_game]
-extern "C" fn placed(window: usize, frame: usize) {
+fn placed(window: usize, frame: usize) {
     if !should_record(super::on_main(), super::drawing_on(), super::recording_icons(), window) {
         return;
     }

@@ -14,7 +14,7 @@ The user folder's `eu4-harmony/logs/` holds:
 
 Records include a full local date and time, the process id, thread id, source, the process's run id and a monotonic system time (`up_ms`). The run id includes the process creation time, so a reused PID is not mistaken for the same run. Proxy and core records share that identity. Source files have a marked header; `.harmony-logs/` holds their ownership receipts and separate leases.
 
-A second writer of the same source in the same user folder uses a suffixed filename instead of rotating the first writer's file. This includes overlapping processes. Reading a live log does not require acquiring its lease. The usual test game's private user folder continues to use `core.log`. An exclusive file probe also avoids rotating open logs from an older writer without a lease. The proxy's policy requires this build of `version.dll`; a core update from the Workshop cannot replace the proxy already copied into the game folder.
+A second writer of the same source in the same user folder uses a suffixed filename instead of rotating the first writer's file. This includes overlapping processes. Reading a live log does not require acquiring its lease. The usual test game's private user folder continues to use `core.log`. An exclusive file probe also avoids rotating open logs from an older writer without a lease. The proxy's policy requires this build of `version.dll`; when a Workshop update ships a newer `version.dll`, the core replaces the copy in the game folder and restarts the game automatically on startup (prompting only if the game folder is not writable).
 
 ## What is written
 

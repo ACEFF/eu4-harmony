@@ -4,14 +4,15 @@
 //! holds the lock and the frame's update has finished: a text floating on the
 //! map, a message dispatched to the interface (its popup, message-list icon,
 //! map text, and message-log row), an event window shown to the player, the
-//! interface's daily and monthly refreshes,
-//! the map told of a province's new owner, the minimap drawn again, a mesh
-//! object let go; and, from the
-//! day's and the commands' code, the map mode set and a port's model. Until then the drawing thread draws on, as
+//! interface's daily and monthly refreshes, the map told of a province's new
+//! owner, the map's province and sea names rebuilt, the minimap drawn again,
+//! a mesh object let go; and, from the day's and the commands' code, the map
+//! mode set, a port's model, and a province's flag model. Until then the
+//! drawing thread draws on, as
 //! nothing changed. Done anywhere else, each would be a crossing, which holds
 //! the frame prepared back to the next update: from the commands' step before
 //! a day, through the whole day.
-use super::{drawing_on, on_main, on_sim_work, APP, APP_IDLER, APP_MAP};
+use super::{drawing_on, on_sim_work, APP, APP_IDLER, APP_MAP};
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
@@ -22,8 +23,8 @@ use eu4_harmony_core_native::objects::campaign::{
 use eu4_harmony_core_native::points::{Function, Point};
 use std::collections::HashMap;
 use std::sync::{
-    atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
-    Mutex, RwLock,
+    atomic::{AtomicBool, AtomicU64, Ordering},
+    Mutex,
 };
 
 /// Bounded queue and reentry guard for main-thread calls deferred to frame
@@ -130,61 +131,26 @@ pub(super) fn points() -> Vec<Point> {
             monthly_refresh as MonthlyRefresh,
             &ORIGINAL_MONTHLY_REFRESH,
         ),
-        Point::jump(MINIMAP, "48 8b c4 48 89 58 10", "the minimap drawn again", minimap_stub as *const () as usize, &MINIMAP_RESUME),
-        Point::jump(MAP_MODE_SET, "48 89 5c 24 08 48 89 6c 24 10", "the map mode set", map_mode_stub as *const () as usize, &MAP_MODE_RESUME),
-        Point::jump(PORT_MODEL, "48 8b c4 4c 89 40 18", "a port's model", port_model_stub as *const () as usize, &PORT_MODEL_RESUME),
-        // call MAP_MODE_SET; call PORT_MODEL: the deferred callers, known by
-        // where they return to.
+        Point::replace_hook(MINIMAP, "48 8b c4 48 89 58 10", "the minimap drawn again", &MINIMAP_HOOK),
+        Point::replace_hook(MAP_MODE_SET, "48 89 5c 24 08 48 89 6c 24 10", "the map mode set", &MAP_MODE_HOOK),
+        Point::replace_hook(PORT_MODEL, "48 8b c4 4c 89 40 18", "a port's model", &PORT_MODEL_HOOK),
+        Point::replace_hook(FLAG_MODEL, "48 89 5c 24 10 4c 89 4c 24 20 55 56 57 41 56 41 57", "a province's flag model", &FLAG_MODEL_HOOK),
+        // call MAP_MODE_SET; call PORT_MODEL; call FLAG_MODEL: the deferred
+        // callers, known by where they return to.
         Point::keep(MAP_MODE_FROM_CAPITAL - 5, "e8 5c 7e e0 ff", "a moved capital's map mode set"),
         Point::keep(PORT_MODEL_FROM_TRADE - 5, "e8 9a eb ea 00", "a center of trade's port model"),
         Point::keep(PORT_MODEL_FROM_MARKERS_A - 5, "e8 49 1e 00 00", "a port's model in the markers update, first"),
         Point::keep(PORT_MODEL_FROM_MARKERS_B - 5, "e8 13 1e 00 00", "a port's model in the markers update, second"),
         Point::keep(PORT_MODEL_FROM_MARKERS_C - 5, "e8 03 1d 00 00", "a port's model in the markers update, third"),
-        Point::keep(0x10b7e3a, "4c 8b 87 60 02 00 00", "a minimap's texture").uses(&[MINIMAP_TEXTURE]),
-        Point::jump(
-            MINIMAP_UPLOAD_CALL,
-            "45 8b c5 ff 15 02 95 f1 00",
-            "the minimap's texture uploaded",
-            minimap_upload_stub as *const () as usize,
-            &MINIMAP_UPLOAD_RESUME,
-        )
-        .uses(&[TEXTURE_UPLOAD_SLOT])
-        .recorded(&MINIMAP_UPLOAD_AT),
-        Point::keep(MINIMAP_UPLOAD_DONE, "48 8d 97 68 02 00 00", "the minimap's texture upload done"),
-        Point::keep(0x10a8c91, "48 8b 85 98 16 00 00", "the map mode color texture").uses(&[MAP_COLORS_TEXTURE]),
-        Point::jump(
-            MAP_COLORS_UPLOAD_CALL,
-            "49 8b ce ff 15 3b 86 f2 00",
-            "the map mode color texture uploaded",
-            map_colors_upload_stub as *const () as usize,
-            &MAP_COLORS_UPLOAD_RESUME,
-        )
-        .uses(&[TEXTURE_UPLOAD_SLOT])
-        .recorded(&MAP_COLORS_UPLOAD_AT),
-        Point::keep(MAP_COLORS_UPLOAD_DONE, "39 5f 7c 7e 1d", "the map mode color texture upload done"),
-        Point::replace(
-            PROVINCE_MAP_UPLOAD_FN,
-            "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 70",
-            "a province map texture uploaded",
-            province_map_upload as ProvinceMapUploadFn,
-            &ORIGINAL_PROVINCE_MAP_UPLOAD,
+        Point::keep(FLAG_MODEL_FROM_REFORM - 5, "e8 d8 11 b7 00", "a government reform's province flag model"),
+        Point::keep(FLAG_MODEL_FROM_MARKERS - 5, "e8 df 0d 00 00", "a province's flag model in the markers update"),
+        Point::replace_hook(OWNER_TOLD, "4c 8b c9 83 fa ff", "the map told of a province's new owner", &OWNER_TOLD_HOOK),
+        Point::replace_hook(
+            PROVINCE_NAMES,
+            "40 55 53 56 57 41 54 41 55 41 56 41 57",
+            "the map's province and sea names rebuilt",
+            &PROVINCE_NAMES_HOOK,
         ),
-        Point::keep(TEXTURE_UPLOAD_FN, "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 60 48 8b 84 24 98 00 00", "the graphics back end's texture upload"),
-        Point::replace(
-            TEXTURE_DESC_FN,
-            "48 85 c9 0f 84 38 01 00 00 53 48 83 ec 40 48 8b 09",
-            "a texture's dimensions and format",
-            get_texture_desc as TextureDescFn,
-            &ORIGINAL_TEXTURE_DESC,
-        ),
-        Point::replace(
-            TEXTURE_RELEASE_FN,
-            "48 85 c9 74 63 53 48 83 ec 20 48 8b d9 48 89 7c 24 30",
-            "a texture's Direct3D interfaces released",
-            release_texture as TextureReleaseFn,
-            &ORIGINAL_TEXTURE_RELEASE,
-        ),
-        Point::jump(OWNER_TOLD, "4c 8b c9 83 fa ff", "the map told of a province's new owner", owner_told_stub as *const () as usize, &OWNER_TOLD_RESUME),
         // mov rcx, [r13 + 0x1e00]; test rcx, rcx; je; mov rax, [rcx];
         // call [rax + 0x2a8]: the day's call of the interface's daily refresh.
         Point::keep(0x75c5e7, "49 8b 8d 00 1e 00 00 48 85 c9 74 09 48 8b 01 ff 90 a8 02 00 00", "the day's daily refresh of the interface")
@@ -199,14 +165,7 @@ pub(super) fn points() -> Vec<Point> {
             save_error_popup as SaveErrorPopup,
             &ORIGINAL_SAVE_ERROR_POPUP,
         ),
-        Point::jump(
-            SAVE_POST_UI,
-            "48 8b 0d 1c 3e d7 01",
-            "post-save dialog hide and camera unlock",
-            save_post_ui_stub as *const () as usize,
-            &SAVE_POST_RESUME,
-        )
-        .uses(&[WORLD]),
+        Point::mid_hook(SAVE_POST_UI, "48 8b 0d 1c 3e d7 01", "post-save dialog hide and camera unlock", &SAVE_POST_UI_HOOK).uses(&[WORLD]),
         Point::keep(SAVE_POST_GOES_ON, "48 8b b9 00 1e 00 00 48 8b 17 48 8b cf ff 92 88 03 00 00 84 c0 74 22", "post-save interface load and in-game check")
             .uses(&[WORLD_INTERFACE, IDLER_IS_IN_GAME_SLOT]),
         Point::keep(
@@ -267,6 +226,30 @@ pub(super) fn points() -> Vec<Point> {
     ]
 }
 
+/// Every function RVA guarded by a deferred or crossing-protected hook in this module.
+pub(super) fn guarded_rvas() -> &'static [u32] {
+    &[
+        MAP_TEXT as u32,
+        DAILY_REFRESH as u32,
+        MONTHLY_REFRESH as u32,
+        OWNER_TOLD as u32,
+        PROVINCE_NAMES as u32,
+        MINIMAP as u32,
+        MAP_MODE_SET as u32,
+        PORT_MODEL as u32,
+        FLAG_MODEL as u32,
+        MESH_LET_GO as u32,
+        SAVE_ERROR_POPUP as u32,
+        MESSAGE_DISPATCH as u32,
+        SHOW_EVENT as u32,
+    ]
+}
+
+/// Sub-function address ranges `[lo, hi)` guarded by mid-function deferred hooks.
+pub(super) fn guarded_ranges() -> &'static [(u32, u32)] {
+    &[(SAVE_POST_UI as u32, SAVE_POST_SKIP as u32)]
+}
+
 /// A text floating on the map (`AnimatedMapText`, eu3idler.cpp): the in-game
 /// idler, a province, the text's type and its text, and a number; it makes
 /// the text and puts it on the province's list of the map's, which the
@@ -296,39 +279,46 @@ const WORLD_INTERFACE: usize = 0x1e00;
 /// which the function does not touch, so it is entered through a stub that
 /// keeps every register, and goes on at its third instruction.
 const OWNER_TOLD: usize = 0x10af990;
-const OWNER_TOLD_GOES_ON: usize = 0x10af996;
-resume!(OWNER_TOLD_RESUME: OWNER_TOLD_GOES_ON_AT = OWNER_TOLD_GOES_ON);
+/// The graphical map's province and sea name mesh rebuild (`0x10af270(map)`):
+/// walks every province in `world+0x1cd8`, lazily initializes `map+0x4e8`'s
+/// shared index buffer and render states via `0xfd7f00`, and rebuilds every
+/// discovered province and sea name mesh via `0xfd58b0` (through `0xfd5b70`)
+/// and `0xfd7200` (each hitting renderer slot `[0x1fd1280]` = `0x16d4da0`
+/// alongside vertex-buffer updates). Returns `void` and writes only `map+0x4e8`
+/// (read solely by map rendering). During exploration, unit movement
+/// (`0xd54572` in `0xd51520` after sending `"DISCOVER"`), tribal migration
+/// (`0x2eb380`, `country.cpp:8076`), `change_province_name` effects
+/// (`0x66a620`), and rename commands (`0x2a6440`) invoke it directly from the
+/// simulation thread, taking ~20-25 ms under the presentation lock and holding
+/// back L1 frames for the rest of the day. Coalescing and deferring it to
+/// frame preparation eliminates the crossing and collapses multiple discoveries
+/// into one main-thread rebuild.
+const PROVINCE_NAMES: usize = 0x10af270;
 /// The minimap drawn again (`0x10b6c50`: the minimap and a flag): its texture
 /// made from `map/minimap_base.bmp` once and the countries' colors, which
 /// the drawing draws. It answers nothing its callers read, and they call it
-/// directly, so that it is entered through a stub that keeps every register,
-/// and goes on at its third instruction. The in-game frame calls it before
+/// directly, so that it is entered through a passthrough `replace_hook!` that
+/// preserves every register. The in-game frame calls it before
 /// its commands when the idler's `+0x33b` asks for it (`0x8143b5`–`0x8143eb`),
 /// so that it held the frame back through the day that followed; the
 /// interface's daily refresh calls it too (`0x833b7d`).
-const MINIMAP: usize = 0x10b6c50;
+const MINIMAP: usize = eu4_harmony_core_native::objects::map_rva::MINIMAP_REDRAW;
 /// The in-game idler's map mode set (`0x821ff0`, its slot `+0xc8`: the idler,
 /// the map mode, two flags): the names made again, the colors asked for, the
 /// windows that show the map mode told. Nearly a hundred places call it
 /// directly, the interface's buttons among them, which read the map mode back;
 /// a moved capital calls it from the provinces' code (`0xa1a18f`, which reads
 /// nothing after it), in a day or in the commands' step, and only that call
-/// is deferred, to the frame's preparation, known by where it returns to. It
-/// is entered through a stub that keeps every register, and goes on at its
-/// third instruction.
+/// is deferred, to the frame's preparation, known by where it returns to.
 const MAP_MODE_SET: usize = eu4_harmony_core_native::objects::map_rva::REFRESH.rva();
-const MAP_MODE_GOES_ON: usize = 0x821ffa;
 const MAP_MODE_FROM_CAPITAL: usize = 0xa1a194;
-resume!(MAP_MODE_RESUME: MAP_MODE_GOES_ON_AT = MAP_MODE_GOES_ON);
 /// A port's model on the map (`0x13238b0`: the province's entry of the
 /// graphical map's, the province, the graphical map, a flag), made, moved or
 /// let go. The map's markers' update calls it (`0x1321880`); the center of
 /// trade's update does (`0x474d11`, which reads nothing after it), in a day
 /// or in the commands' step, and only that call is deferred, known by where
-/// it returns to. Entered through a stub that keeps every register, going on
-/// at its third instruction.
+/// it returns to.
 const PORT_MODEL: usize = 0x13238b0;
-const PORT_MODEL_GOES_ON: usize = 0x13238b7;
 const PORT_MODEL_FROM_TRADE: usize = 0x474d16;
 /// Calls to `PORT_MODEL` inside the map's markers update (`0x1321880`), which
 /// runs on the main thread during the frame update while already holding the
@@ -337,46 +327,21 @@ const PORT_MODEL_FROM_TRADE: usize = 0x474d16;
 const PORT_MODEL_FROM_MARKERS_A: usize = 0x1321a67;
 const PORT_MODEL_FROM_MARKERS_B: usize = 0x1321a9d;
 const PORT_MODEL_FROM_MARKERS_C: usize = 0x1321bad;
-resume!(PORT_MODEL_RESUME: PORT_MODEL_GOES_ON_AT = PORT_MODEL_GOES_ON);
-const MINIMAP_GOES_ON: usize = 0x10b6c57;
-resume!(MINIMAP_RESUME: MINIMAP_GOES_ON_AT = MINIMAP_GOES_ON);
-/// Direct3D 9 texture uploads via `[0x1fd1378]` (`0x16d7e70`, 4-byte RGBA
-/// upload through `D3DXLoadSurfaceFromMemory`). Running these uploads on the
-/// main thread while the drawing thread is inside `Present` blocks on
-/// Direct3D 9's internal device critical section; capturing the CPU pixel
-/// buffers and flushing them on the drawing thread before drawing removes that
-/// lock stall without racing on world state:
-/// - `0x10b7e6d` in `0x10b6c50` (`eu3minimap.cpp`): minimap texture (`[minimap + 0x260]`).
-/// - `0x10a8d34` in `0x10a8c30` (`pdxmaptexturegeneration.cpp`): map-mode color texture (`[pdxmap + 0x1698]`).
-/// - `0x12ef4e0` (`pdxmaptexturegeneration.cpp`): province color & stripe textures (`*slot_ptr`), replaced at entry when `*slot_ptr` is already created.
-const MINIMAP_TEXTURE: usize = 0x260;
-const MINIMAP_UPLOAD_CALL: usize = 0x10b7e6d;
-const MINIMAP_UPLOAD_DONE: usize = 0x10b7ea0;
-const MAP_COLORS_TEXTURE: usize = 0x1698;
-const MAP_COLORS_UPLOAD_CALL: usize = 0x10a8d34;
-const MAP_COLORS_UPLOAD_DONE: usize = 0x10a8d3d;
-const PROVINCE_MAP_UPLOAD_FN: usize = 0x12ef4e0;
-type ProvinceMapUploadFn = unsafe extern "C" fn(usize, usize, usize, u32, u32);
-static ORIGINAL_PROVINCE_MAP_UPLOAD: Function<ProvinceMapUploadFn> = Function::new();
-const TEXTURE_UPLOAD_SLOT: usize = 0x1fd1378;
-const TEXTURE_UPLOAD_FN: usize = 0x16d7e70;
-resume!(MINIMAP_UPLOAD_RESUME: MINIMAP_UPLOAD_DONE_AT = MINIMAP_UPLOAD_DONE);
-static MINIMAP_UPLOAD_AT: AtomicUsize = AtomicUsize::new(0);
-resume!(MAP_COLORS_UPLOAD_RESUME: MAP_COLORS_UPLOAD_DONE_AT = MAP_COLORS_UPLOAD_DONE);
-static MAP_COLORS_UPLOAD_AT: AtomicUsize = AtomicUsize::new(0);
-
-/// `0x16d7f30(wrapper, out[4])` calls `IDirect3DTexture9::GetLevelDesc(0)` to
-/// read the immutable `(width, height, format, bpp)` of a texture, blocking on
-/// Direct3D 9's device critical section whenever the drawing thread is inside
-/// `Present`. Caching by `(wrapper, *wrapper)` and evicting in `0x16d8080`
-/// (the single back-end function that releases `*wrapper`) plus device reset
-/// removes those repeated lock stalls cleanly.
-const TEXTURE_DESC_FN: usize = 0x16d7f30;
-const TEXTURE_RELEASE_FN: usize = 0x16d8080;
-type TextureDescFn = unsafe extern "C" fn(usize, *mut u32);
-type TextureReleaseFn = unsafe extern "C" fn(usize);
-static ORIGINAL_TEXTURE_DESC: Function<TextureDescFn> = Function::new();
-static ORIGINAL_TEXTURE_RELEASE: Function<TextureReleaseFn> = Function::new();
+/// A province's animated 3D flag model on the map (`0x1323560`: the province's
+/// entry of the graphical map, the graphical map, owner index, packed 64-bit
+/// country tag), destroyed and recreated with `"idle"` animation. Only two
+/// call sites exist: the map's markers update (`0x132277c` in `0x1321880`, on
+/// the main thread under the presentation lock) and government reform changes
+/// (`0x7b2383` in `0x7b1e10`, which loops over every province of the reforming
+/// country during the day, reads nothing back from the entry, and sets
+/// `map+0x25a0 = 1` afterward). Only the reform call is deferred to frame
+/// preparation, known by where it returns to.
+const FLAG_MODEL: usize = 0x1323560;
+const FLAG_MODEL_FROM_REFORM: usize = 0x7b2388;
+/// Call to `FLAG_MODEL` inside the map's markers update (`0x1321880`), running
+/// inline on the main thread while already holding the presentation lock
+/// immediately before `frame_draws`.
+const FLAG_MODEL_FROM_MARKERS: usize = 0x1322781;
 /// A mesh object's scalar deleting destructor (`pdxmeshobject.cpp`, the slot
 /// 0 of its vtable `0x1d92408`, called through it only): the object and
 /// whether to free it (bit 0). It takes the object off its mesh's list of
@@ -404,7 +369,6 @@ const SAVE_POST_SKIP: usize = 0x5cc095;
 const IDLER_IS_IN_GAME_SLOT: usize = 0x388;
 const SAVE_DIALOG_GUI: usize = 0x30;
 const SAVE_DIALOG_HIDE: usize = 0x90;
-resume!(SAVE_POST_RESUME: SAVE_POST_GOES_ON_AT = SAVE_POST_GOES_ON, SAVE_POST_SKIP_AT = SAVE_POST_SKIP);
 
 /// `CMessageHandler` message dispatch (`0x8c07b0(handler, msg_by_val, action_ref)`,
 /// `messagehandler.cpp`): the sole caller of message popup construction
@@ -600,16 +564,18 @@ fn destroy_game_scope(scope_ptr: usize) {
 }
 
 /// What the day asked of the interface and waits for nothing of: done at the
-/// next application frame, before its update (docs/plans/README.md#drawing,
-/// C2). Until then the drawing thread draws on, as nothing changed.
+/// next application frame, before its update. Until then the drawing thread
+/// draws on, as nothing changed.
 enum Deferred {
     MapText { idler: usize, province: u32, kind: Vec<u8>, text: Vec<u8>, number: usize, last: usize },
     DailyRefresh { interface: usize },
     MonthlyRefresh { interface: usize },
     OwnerTold { map: usize, province: i32 },
+    ProvinceNames { map: usize },
     Minimap { idler: usize, minimap: usize, flag: u32 },
     MapMode { idler: usize, mode: u32, first: u32, second: u32 },
     PortModel { entry: usize, province: usize, map: usize, flag: u32 },
+    FlagModel { entry: usize, map: usize, owner_index: i32, country_tag: u64 },
     SaveErrorPopup { code: u32 },
     SavePostUi { interface: usize },
     MessageDispatch { interface: usize, handler: usize, message: DeferredMessage },
@@ -722,8 +688,7 @@ unsafe extern "C" fn monthly_refresh(interface: usize) -> usize {
 }
 
 /// Whether the map's owner mark waits for the next frame.
-#[called_by_game]
-extern "C" fn owner_told(map: usize, province: i32) -> bool {
+fn owner_told(map: usize, province: i32) -> bool {
     if !deferring() {
         return false;
     }
@@ -731,25 +696,46 @@ extern "C" fn owner_told(map: usize, province: i32) -> bool {
     true
 }
 
-#[unsafe(naked)]
-extern "C" fn owner_told_stub() {
-    std::arch::naked_asm!(
-        call_rust!(call owner_told => bool),
-        "jne 2f",
-        "mov r9, rcx",
-        "cmp edx, -1",
-        "jmp qword ptr [rip + {goes_on}]",
-        "2:",
-        "ret",
-        owner_told = sym owner_told,
-        goes_on = sym OWNER_TOLD_GOES_ON_AT,
-    );
+replace_hook! {
+    OWNER_TOLD_HOOK(ctx) => {
+        if owner_told(ctx.rcx, ctx.edx() as i32) {
+            Replace::Return
+        } else {
+            Replace::Original
+        }
+    }
+}
+
+/// Queues a coalesced province/sea name rebuild for `map`, ignoring null pointers.
+fn queue_province_names(queue: &DeferredQueue<Deferred>, map: usize) {
+    if map != 0 {
+        queue.push_if_absent(Deferred::ProvinceNames { map }, |d| matches!(d, Deferred::ProvinceNames { map: m } if *m == map));
+    }
+}
+
+/// Whether rebuilding every province and sea name mesh on `map` waits for the
+/// next frame; coalesced to once per map.
+fn province_names(map: usize) -> bool {
+    if !deferring() {
+        return false;
+    }
+    queue_province_names(&DEFERRED, map);
+    true
+}
+
+replace_hook! {
+    PROVINCE_NAMES_HOOK(ctx) => {
+        if province_names(ctx.rcx) {
+            Replace::Return
+        } else {
+            Replace::Original
+        }
+    }
 }
 
 /// Whether the minimap's drawing waits for the next frame; once for each
 /// minimap and flag in a frame.
-#[called_by_game]
-extern "C" fn minimap(minimap: usize, flag: u32) -> bool {
+fn minimap(minimap: usize, flag: u32) -> bool {
     if !defer_or_cross(true, MINIMAP) {
         return false;
     }
@@ -762,8 +748,7 @@ extern "C" fn minimap(minimap: usize, flag: u32) -> bool {
 }
 
 /// Whether the map mode's set waits for the next frame: from a moved capital.
-#[called_by_game]
-extern "C" fn map_mode_set(idler: usize, mode: u32, first: u32, second: u32, from: usize) -> bool {
+fn map_mode_set(idler: usize, mode: u32, first: u32, second: u32, from: usize) -> bool {
     if !defer_or_cross(from == eu4_harmony_core_native::hooked_memory().at(MAP_MODE_FROM_CAPITAL), MAP_MODE_SET) {
         return false;
     }
@@ -771,27 +756,22 @@ extern "C" fn map_mode_set(idler: usize, mode: u32, first: u32, second: u32, fro
     true
 }
 
-#[unsafe(naked)]
-extern "C" fn map_mode_stub() {
-    std::arch::naked_asm!(
-        call_rust!("mov rax, qword ptr [rbp + 8]", "mov qword ptr [rsp + 0x20], rax", call map_mode_set => bool),
-        "jne 2f",
-        "mov qword ptr [rsp + 8], rbx",
-        "mov qword ptr [rsp + 0x10], rbp",
-        "jmp qword ptr [rip + {goes_on}]",
-        "2:",
-        "ret",
-        map_mode_set = sym map_mode_set,
-        goes_on = sym MAP_MODE_GOES_ON_AT,
-    );
+replace_hook! {
+    MAP_MODE_HOOK(ctx) => {
+        let from = unsafe { *(ctx.stack_addr(0) as *const usize) };
+        if map_mode_set(ctx.rcx, ctx.edx(), ctx.r8d(), ctx.r9d(), from) {
+            Replace::Return
+        } else {
+            Replace::Original
+        }
+    }
 }
 
 /// Whether a port's model waits for the next frame: from the center of
 /// trade's update. Calls from the map's markers update (`0x1321880`) run
 /// inline without crossing since that update already owns the presentation
 /// lock immediately before `frame_draws`.
-#[called_by_game]
-extern "C" fn port_model(entry: usize, province: usize, map: usize, flag: u32, from: usize) -> bool {
+fn port_model(entry: usize, province: usize, map: usize, flag: u32, from: usize) -> bool {
     let base = eu4_harmony_core_native::hooked_memory().base;
     let rva = from.wrapping_sub(base);
     if matches!(rva, PORT_MODEL_FROM_MARKERS_A | PORT_MODEL_FROM_MARKERS_B | PORT_MODEL_FROM_MARKERS_C) {
@@ -804,370 +784,64 @@ extern "C" fn port_model(entry: usize, province: usize, map: usize, flag: u32, f
     true
 }
 
-/// Latest CPU pixel buffers staged by the main thread for upload on the
-/// drawing thread before its next frame, coalesced by owner `slot_ptr` (the
-/// address holding the game's `GfxTexture*`), plus recycled pixel buffers so
-/// steady-state frames do not allocate.
-struct PendingTexture {
-    slot_ptr: usize,
-    renderer: usize,
-    texture: usize,
-    width: u32,
-    height: u32,
-    pixels: Vec<u8>,
-}
-
-struct TextureUpload {
-    slot_ptr: usize,
-    renderer: usize,
-    pixels: usize,
-    width: u32,
-    height: u32,
-    texture: usize,
-}
-
-struct PendingTextures {
-    staged: Vec<PendingTexture>,
-    recycle: Vec<Vec<u8>>,
-}
-
-impl PendingTextures {
-    const fn new() -> Self {
-        Self { staged: Vec::new(), recycle: Vec::new() }
-    }
-
-    fn take_buffer(&mut self, len: usize) -> Vec<u8> {
-        // Prefer the smallest recycled buffer that already fits `len`, else any recycled buffer.
-        let best = self
-            .recycle
-            .iter()
-            .enumerate()
-            .filter(|(_, b)| b.capacity() >= len)
-            .min_by_key(|(_, b)| b.capacity())
-            .map(|(i, _)| i)
-            .or_else(|| (!self.recycle.is_empty()).then_some(0));
-        let mut buf = best.map_or_else(Vec::new, |i| self.recycle.swap_remove(i));
-        buf.resize(len, 0);
-        buf
-    }
-
-    fn return_buffer(&mut self, buf: Vec<u8>) {
-        if self.recycle.len() < 8 {
-            self.recycle.push(buf);
+replace_hook! {
+    PORT_MODEL_HOOK(ctx) => {
+        let from = unsafe { *(ctx.stack_addr(0) as *const usize) };
+        if port_model(ctx.rcx, ctx.rdx, ctx.r8, ctx.r9d(), from) {
+            Replace::Return
+        } else {
+            Replace::Original
         }
-    }
-
-    fn evict_slot(&mut self, slot_ptr: usize) {
-        if let Some(idx) = self.staged.iter().position(|p| p.slot_ptr == slot_ptr) {
-            let old = self.staged.swap_remove(idx);
-            self.return_buffer(old.pixels);
-        }
-    }
-
-    fn stage(&mut self, m: &Memory, upload: TextureUpload) -> Result<bool, &'static str> {
-        if !m.ptr(upload.slot_ptr).is_ok_and(|t| t == upload.texture) {
-            return Err("slot pointer does not hold texture");
-        }
-        let len = (upload.width as usize) * (upload.height as usize) * 4;
-        if let Some(idx) = self.staged.iter().position(|p| p.slot_ptr == upload.slot_ptr) {
-            let mut buf = self.take_buffer(len);
-            if let Err(e) = m.read_into(upload.pixels, &mut buf) {
-                log_once!("drawing deferred: cannot read replacement texture pixels at {:#x} ({}x{}): {e}", upload.pixels, upload.width, upload.height);
-                self.return_buffer(buf);
-                let old = self.staged.swap_remove(idx);
-                self.return_buffer(old.pixels);
-                return Ok(false);
-            }
-            let existing = &mut self.staged[idx];
-            let old_buf = std::mem::replace(&mut existing.pixels, buf);
-            existing.renderer = upload.renderer;
-            existing.texture = upload.texture;
-            existing.width = upload.width;
-            existing.height = upload.height;
-            self.return_buffer(old_buf);
-            return Ok(true);
-        }
-        let mut buf = self.take_buffer(len);
-        if let Err(e) = m.read_into(upload.pixels, &mut buf) {
-            log_once!("drawing deferred: cannot read texture pixels at {:#x} ({}x{}): {e}", upload.pixels, upload.width, upload.height);
-            self.return_buffer(buf);
-            return Ok(false);
-        }
-        self.staged.push(PendingTexture {
-            slot_ptr: upload.slot_ptr,
-            renderer: upload.renderer,
-            texture: upload.texture,
-            width: upload.width,
-            height: upload.height,
-            pixels: buf,
-        });
-        Ok(true)
     }
 }
 
-static PENDING_TEXTURES: Mutex<PendingTextures> = Mutex::new(PendingTextures::new());
-static SLOT_MISMATCH_LOGGED: AtomicBool = AtomicBool::new(false);
+/// Classifies a `FLAG_MODEL` (`0x1323560`) call by return RVA. Returns `None`
+/// for the main-thread markers update call site (`0x1321880`) so it runs
+/// inline without crossing; otherwise defers the government-reform site and
+/// crosses for any unexpected caller.
+fn flag_model_policy(rva: usize) -> Option<DeferPolicy> {
+    if rva == FLAG_MODEL_FROM_MARKERS {
+        return None;
+    }
+    Some(DeferPolicy::DeferOrCross { caller_matches: rva == FLAG_MODEL_FROM_REFORM })
+}
 
-fn defer_texture_upload_inner(slot_ptr: usize, renderer: usize, pixels: usize, width: u32, height: u32, texture: usize) -> bool {
-    if !on_sim_work() || slot_ptr == 0 || renderer == 0 || pixels == 0 || texture == 0 || width == 0 || height == 0 || width > 8192 || height > 8192 {
-        // When falling back to a direct main-thread GPU upload (for example
-        // during `S_PRESENT_OCCLUDED` fallback), evict any older staged upload
-        // for the same slot so recovery cannot overwrite newer pixels.
-        if slot_ptr != 0 && on_main() {
-            PENDING_TEXTURES.lock().unwrap_or_else(|e| e.into_inner()).evict_slot(slot_ptr);
-        }
+/// Whether a province's flag model waits for the next frame: from a government
+/// reform change (`0x7b1e10`). Calls from the map's markers update
+/// (`0x1321880`) run inline without crossing since that update already owns
+/// the presentation lock immediately before `frame_draws`.
+fn flag_model(entry: usize, map: usize, owner_index: i32, country_tag: u64, from: usize) -> bool {
+    let base = eu4_harmony_core_native::hooked_memory().base;
+    let rva = from.wrapping_sub(base);
+    let Some(DeferPolicy::DeferOrCross { caller_matches }) = flag_model_policy(rva) else {
         return false;
-    }
-    let m = eu4_harmony_core_native::hooked_memory();
-    let staged = {
-        let mut state = PENDING_TEXTURES.lock().unwrap_or_else(|e| e.into_inner());
-        state.stage(&m, TextureUpload { slot_ptr, renderer, pixels, width, height, texture })
     };
-    match staged {
-        Ok(staged) => staged,
-        Err(reason) => {
-            eu4_harmony_core_base::broken_invariant(
-                &SLOT_MISMATCH_LOGGED,
-                format_args!("drawing texture upload ({reason}): slot={slot_ptr:#x} texture={texture:#x}"),
-            );
-            false
-        }
-    }
-}
-
-#[called_by_game]
-extern "C" fn defer_texture_upload(slot_ptr: usize, renderer: usize, pixels: usize, width: u32, height: u32, texture: usize) -> bool {
-    defer_texture_upload_inner(slot_ptr, renderer, pixels, width, height, texture)
-}
-
-#[called_by_game]
-unsafe extern "C" fn province_map_upload(renderer: usize, slot_ptr: usize, pixels: usize, width: u32, height: u32) {
-    if slot_ptr != 0 {
-        let texture = unsafe { *(slot_ptr as *const usize) };
-        if texture != 0 && defer_texture_upload_inner(slot_ptr, renderer, pixels, width, height, texture) {
-            return;
-        }
-    }
-    unsafe { ORIGINAL_PROVINCE_MAP_UPLOAD.get()(renderer, slot_ptr, pixels, width, height) };
-}
-
-#[unsafe(naked)]
-extern "C" fn minimap_upload_stub() {
-    std::arch::naked_asm!(
-        call_rust!(
-            "mov qword ptr [rsp + 0x28], r8",
-            "mov dword ptr [rsp + 0x20], r9d",
-            "mov r9d, r13d",
-            "mov r8, rdx",
-            "mov rdx, rcx",
-            "lea rcx, [rdi + {slot_off}]",
-            call defer_texture_upload => bool
-        ),
-        "jne 2f",
-        "mov r8d, r13d",
-        "mov rax, qword ptr [rip + {at}]",
-        "add rax, {to_slot}",
-        "call qword ptr [rax]",
-        "2:",
-        "jmp qword ptr [rip + {done}]",
-        slot_off = const MINIMAP_TEXTURE,
-        defer_texture_upload = sym defer_texture_upload,
-        at = sym MINIMAP_UPLOAD_AT,
-        to_slot = const TEXTURE_UPLOAD_SLOT - MINIMAP_UPLOAD_CALL,
-        done = sym MINIMAP_UPLOAD_DONE_AT,
-    );
-}
-
-#[unsafe(naked)]
-extern "C" fn map_colors_upload_stub() {
-    std::arch::naked_asm!(
-        // `call_rust!` saves the game's `rbp` (`pdxmap`) at `[rbp]` before setting
-        // up its own frame pointer, so dereference `[rbp]` for `slot_ptr`.
-        call_rust!(
-            "mov qword ptr [rsp + 0x28], rax",
-            "mov dword ptr [rsp + 0x20], r9d",
-            "mov r9d, r10d",
-            "mov r8, r11",
-            "mov rdx, r14",
-            "mov rcx, qword ptr [rbp]",
-            "add rcx, {slot_off}",
-            call defer_texture_upload => bool
-        ),
-        "jne 2f",
-        "mov rcx, r14",
-        "mov rax, qword ptr [rip + {at}]",
-        "add rax, {to_slot}",
-        "call qword ptr [rax]",
-        "2:",
-        "jmp qword ptr [rip + {done}]",
-        slot_off = const MAP_COLORS_TEXTURE,
-        defer_texture_upload = sym defer_texture_upload,
-        at = sym MAP_COLORS_UPLOAD_AT,
-        to_slot = const TEXTURE_UPLOAD_SLOT - MAP_COLORS_UPLOAD_CALL,
-        done = sym MAP_COLORS_UPLOAD_DONE_AT,
-    );
-}
-
-/// Uploads all staged RGBA texture pixel buffers into Direct3D 9. Called on
-/// the drawing thread under the presentation lock (outside `Present`), or on
-/// the main thread immediately before inline fallback drawing once `Present`
-/// has returned.
-pub(super) fn flush_textures(m: &Memory) {
-    let pending = {
-        let mut state = PENDING_TEXTURES.lock().unwrap_or_else(|e| e.into_inner());
-        if state.staged.is_empty() {
-            return;
-        }
-        std::mem::take(&mut state.staged)
-    };
-    type UploadTexture = unsafe extern "C" fn(usize, *const u8, u32, u32, u32, usize);
-    let upload: UploadTexture = unsafe { std::mem::transmute(m.at(TEXTURE_UPLOAD_FN)) };
-    for item in &pending {
-        if m.ptr(item.slot_ptr).is_ok_and(|t| t == item.texture) {
-            unsafe { upload(item.renderer, item.pixels.as_ptr(), item.width, item.height, 4, item.texture) };
-        }
-    }
-    let mut state = PENDING_TEXTURES.lock().unwrap_or_else(|e| e.into_inner());
-    for item in pending {
-        state.return_buffer(item.pixels);
-    }
-}
-
-/// Discards any staged texture uploads on idler switch, shutdown, or device reset.
-pub(super) fn clear_textures() {
-    let mut state = PENDING_TEXTURES.lock().unwrap_or_else(|e| e.into_inner());
-    let old = std::mem::take(&mut state.staged);
-    for item in old {
-        state.return_buffer(item.pixels);
-    }
-}
-
-/// Cached immutable level-0 descriptor returned by `0x16d7f30`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct CachedTexDesc {
-    width: u32,
-    height: u32,
-    format_and_bpp: Option<(u32, u32)>,
-}
-
-static TEX_DESC_CACHE: std::sync::LazyLock<RwLock<HashMap<(usize, usize), CachedTexDesc>>> = std::sync::LazyLock::new(|| RwLock::new(HashMap::new()));
-static TEX_DESC_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-
-/// Clears cached texture descriptors (called before Direct3D device reset and
-/// on idler switches).
-pub(super) fn clear_texture_desc_cache() {
-    TEX_DESC_GEN.fetch_add(1, Ordering::AcqRel);
-    TEX_DESC_CACHE.write().unwrap_or_else(|e| e.into_inner()).clear();
-}
-
-/// Evicts cached texture descriptors matching `wrapper` or `d3d_tex`, called
-/// from `0x16d8080` and whenever framework code replaces `*wrapper` directly.
-pub(super) fn evict_texture_desc(wrapper: usize, d3d_tex: usize) {
-    if wrapper == 0 && d3d_tex == 0 {
-        return;
-    }
-    TEX_DESC_GEN.fetch_add(1, Ordering::AcqRel);
-    let mut cache = TEX_DESC_CACHE.write().unwrap_or_else(|e| e.into_inner());
-    if wrapper != 0 && d3d_tex != 0 {
-        cache.remove(&(wrapper, d3d_tex));
-    }
-    cache.retain(|&(w, t), _| (wrapper == 0 || w != wrapper) && (d3d_tex == 0 || t != d3d_tex));
-}
-
-fn cache_texture_desc_if_fresh(key: (usize, usize), desc: CachedTexDesc, generation: u64, current_d3d_tex: impl FnOnce() -> usize) -> bool {
-    if desc.width == 0 || desc.height == 0 {
+    if !defer_or_cross(caller_matches, FLAG_MODEL) {
         return false;
     }
-    let mut cache = TEX_DESC_CACHE.write().unwrap_or_else(|e| e.into_inner());
-    if TEX_DESC_GEN.load(Ordering::Acquire) != generation || current_d3d_tex() != key.1 {
-        return false;
-    }
-    cache.insert(key, desc);
+    defer(Deferred::FlagModel { entry, map, owner_index, country_tag });
     true
 }
 
-#[called_by_game]
-unsafe extern "C" fn get_texture_desc(wrapper: usize, out: *mut u32) {
-    if wrapper == 0 || out.is_null() {
-        return;
-    }
-    let generation = TEX_DESC_GEN.load(Ordering::Acquire);
-    let d3d_tex = unsafe { *(wrapper as *const usize) };
-    if d3d_tex == 0 {
-        return;
-    }
-    let key = (wrapper, d3d_tex);
-    if let Some(desc) = TEX_DESC_CACHE.read().unwrap_or_else(|e| e.into_inner()).get(&key).copied() {
-        unsafe {
-            *out = desc.width;
-            *out.add(1) = desc.height;
-            if let Some((fmt, bpp)) = desc.format_and_bpp {
-                *out.add(2) = fmt;
-                *out.add(3) = bpp;
-            }
-        }
-        return;
-    }
-    if on_sim_work() {
-        super::crossings::renderer_crossing(eu4_harmony_core_native::hooked_memory().at(TEXTURE_DESC_FN));
-    }
-    const UNSET: u32 = u32::MAX;
-    let mut probe = [0u32, 0u32, UNSET, UNSET];
-    unsafe { ORIGINAL_TEXTURE_DESC.get()(wrapper, probe.as_mut_ptr()) };
-    let desc = CachedTexDesc { width: probe[0], height: probe[1], format_and_bpp: (probe[2] != UNSET).then_some((probe[2], probe[3])) };
-    unsafe {
-        *out = desc.width;
-        *out.add(1) = desc.height;
-        if let Some((fmt, bpp)) = desc.format_and_bpp {
-            *out.add(2) = fmt;
-            *out.add(3) = bpp;
+replace_hook! {
+    FLAG_MODEL_HOOK(ctx) => {
+        let from = unsafe { *(ctx.stack_addr(0) as *const usize) };
+        if flag_model(ctx.rcx, ctx.rdx, ctx.r8d() as i32, ctx.r9 as u64, from) {
+            Replace::Return
+        } else {
+            Replace::Original
         }
     }
-    cache_texture_desc_if_fresh(key, desc, generation, || unsafe { *(wrapper as *const usize) });
 }
 
-#[called_by_game]
-unsafe extern "C" fn release_texture(wrapper: usize) {
-    let d3d_tex = if wrapper != 0 { unsafe { *(wrapper as *const usize) } } else { 0 };
-    if wrapper != 0 {
-        evict_texture_desc(wrapper, d3d_tex);
+replace_hook! {
+    MINIMAP_HOOK(ctx) => {
+        if minimap(ctx.rcx, ctx.edx()) {
+            Replace::Return
+        } else {
+            Replace::Original
+        }
     }
-    unsafe { ORIGINAL_TEXTURE_RELEASE.get()(wrapper) };
-    if wrapper != 0 {
-        // Evict again after `*wrapper` has been updated/cleared so a concurrent
-        // `get_texture_desc` that raced before release cannot repopulate a stale entry.
-        evict_texture_desc(wrapper, d3d_tex);
-    }
-}
-
-#[unsafe(naked)]
-extern "C" fn port_model_stub() {
-    std::arch::naked_asm!(
-        call_rust!("mov rax, qword ptr [rbp + 8]", "mov qword ptr [rsp + 0x20], rax", call port_model => bool),
-        "jne 2f",
-        "mov rax, rsp",
-        "mov qword ptr [rax + 0x18], r8",
-        "jmp qword ptr [rip + {goes_on}]",
-        "2:",
-        "ret",
-        port_model = sym port_model,
-        goes_on = sym PORT_MODEL_GOES_ON_AT,
-    );
-}
-
-#[unsafe(naked)]
-extern "C" fn minimap_stub() {
-    std::arch::naked_asm!(
-        call_rust!(call minimap => bool),
-        "jne 2f",
-        "mov rax, rsp",
-        "mov qword ptr [rax + 0x10], rbx",
-        "jmp qword ptr [rip + {goes_on}]",
-        "2:",
-        "ret",
-        minimap = sym minimap,
-        goes_on = sym MINIMAP_GOES_ON_AT,
-    );
 }
 
 /// A mesh object freed waits until after the next in-game update (`0x10a6d00`)
@@ -1292,8 +966,7 @@ unsafe extern "C" fn show_event(idler: usize, event: usize, scope: usize, pendin
     unsafe { ORIGINAL_SHOW_EVENT.get()(idler, event, scope, pending_id) };
 }
 
-#[called_by_game]
-extern "C" fn save_post_ui() -> usize {
+fn save_post_ui() -> usize {
     let m = eu4_harmony_core_native::hooked_memory();
     let world = m.ptr(m.at(WORLD)).unwrap_or(0);
     if deferring() {
@@ -1306,19 +979,16 @@ extern "C" fn save_post_ui() -> usize {
     world
 }
 
-#[unsafe(naked)]
-extern "C" fn save_post_ui_stub() {
-    std::arch::naked_asm!(
-        call_rust!(call save_post_ui -> rcx),
-        "test rcx, rcx",
-        "je 2f",
-        "jmp qword ptr [rip + {goes_on}]",
-        "2:",
-        "jmp qword ptr [rip + {skip}]",
-        save_post_ui = sym save_post_ui,
-        goes_on = sym SAVE_POST_GOES_ON_AT,
-        skip = sym SAVE_POST_SKIP_AT,
-    );
+mid_hook! {
+    SAVE_POST_UI_HOOK(ctx) -> GoesOn = SAVE_POST_GOES_ON, Skip = SAVE_POST_SKIP => {
+        let world = save_post_ui();
+        ctx.rcx = world;
+        if world == 0 {
+            Exit::Skip
+        } else {
+            Exit::GoesOn
+        }
+    }
 }
 
 /// Discards any queued deferred calls without invoking game callbacks (for
@@ -1326,6 +996,19 @@ extern "C" fn save_post_ui_stub() {
 /// owned `DeferredMessage` and `DeferredEventScope` buffers cleanly.
 pub(super) fn discard() {
     let _ = DEFERRED.take_for_execution();
+}
+
+/// Records the last queued index for each `(entry, map)` `FlagModel` item so
+/// `done()` skips superseded intermediate rebuilds on multi-reform days in
+/// O(N) time, allocating nothing when no `FlagModel` items are present.
+fn last_flag_model_indices(deferred: &[Deferred]) -> HashMap<(usize, usize), usize> {
+    let mut last = HashMap::new();
+    for (idx, item) in deferred.iter().enumerate() {
+        if let Deferred::FlagModel { entry, map, .. } = *item {
+            last.insert((entry, map), idx);
+        }
+    }
+    last
 }
 
 /// The calls deferred, done as the game would have done them, by the main
@@ -1336,6 +1019,7 @@ pub(super) fn done(m: &Memory) {
     let Some((deferred, _doing)) = DEFERRED.take_for_execution() else {
         return;
     };
+    let last_flag_models = last_flag_model_indices(&deferred);
     let idler = match m.ptr(m.at(APP)).and_then(|app| m.ptr(app + APP_IDLER)) {
         Ok(v) => v,
         Err(e) => {
@@ -1357,7 +1041,7 @@ pub(super) fn done(m: &Memory) {
             0
         }
     };
-    for d in deferred {
+    for (idx, d) in deferred.into_iter().enumerate() {
         match d {
             Deferred::MapText { idler: of, province, kind, text, number, last } if of == idler => unsafe {
                 // Made as the game makes them, for the call to destroy.
@@ -1368,8 +1052,12 @@ pub(super) fn done(m: &Memory) {
                 ORIGINAL_MAP_TEXT.get()(of, province, kind_at, text_at, number, last);
             },
             Deferred::OwnerTold { map: of, province } if of == map => unsafe {
-                let told: unsafe extern "C" fn(usize, i32) = std::mem::transmute(m.at(OWNER_TOLD));
+                let told: unsafe extern "C" fn(usize, i32) = OWNER_TOLD_HOOK.original();
                 told(of, province);
+            },
+            Deferred::ProvinceNames { map: of } if of != 0 && of == map => unsafe {
+                let rebuild: unsafe extern "C" fn(usize) = PROVINCE_NAMES_HOOK.original();
+                rebuild(of);
             },
             Deferred::DailyRefresh { interface: of } if of == interface => unsafe {
                 ORIGINAL_DAILY_REFRESH.get()(of);
@@ -1378,16 +1066,20 @@ pub(super) fn done(m: &Memory) {
                 ORIGINAL_MONTHLY_REFRESH.get()(of);
             },
             Deferred::Minimap { idler: of, minimap, flag } if of == idler => unsafe {
-                let draw: unsafe extern "C" fn(usize, u32) = std::mem::transmute(m.at(MINIMAP));
+                let draw: unsafe extern "C" fn(usize, u32) = MINIMAP_HOOK.original();
                 draw(minimap, flag);
             },
             Deferred::MapMode { idler: of, mode, first, second } if of == idler => unsafe {
-                let set: unsafe extern "C" fn(usize, u32, u32, u32) = std::mem::transmute(m.at(MAP_MODE_SET));
+                let set: unsafe extern "C" fn(usize, u32, u32, u32) = MAP_MODE_HOOK.original();
                 set(of, mode, first, second);
             },
             Deferred::PortModel { entry, province, map: of, flag } if of == map => unsafe {
-                let model: unsafe extern "C" fn(usize, usize, usize, u32) = std::mem::transmute(m.at(PORT_MODEL));
+                let model: unsafe extern "C" fn(usize, usize, usize, u32) = PORT_MODEL_HOOK.original();
                 model(entry, province, of, flag);
+            },
+            Deferred::FlagModel { entry, map: of, owner_index, country_tag } if of == map && last_flag_models.get(&(entry, of)) == Some(&idx) => unsafe {
+                let model: unsafe extern "C" fn(usize, usize, i32, u64) = FLAG_MODEL_HOOK.original();
+                model(entry, of, owner_index, country_tag);
             },
             Deferred::SaveErrorPopup { code } if interface != 0 => unsafe {
                 ORIGINAL_SAVE_ERROR_POPUP.get()(code);
@@ -1459,173 +1151,6 @@ mod tests {
         assert_eq!(queue.decide(true, true, DeferPolicy::DeferOrCross { caller_matches: false }), DeferredAction::RunNow);
     }
 
-    #[test]
-    fn pending_textures_rejects_mismatched_slot_and_coalesces_matching_uploads() {
-        let m = Memory { base: 0 };
-        let mut pending = PendingTextures::new();
-        let tex_a: usize = 0x1111_2222;
-        let tex_b: usize = 0x3333_4444;
-        let wrong_slot: usize = 0xdead_beef;
-        let pixels_1: [u8; 8] = [1, 2, 3, 4, 5, 6, 7, 8];
-        let pixels_2: [u8; 8] = [9, 10, 11, 12, 13, 14, 15, 16];
-
-        // A wrong slot_ptr (such as reading call_rust!'s frame pointer instead of the
-        // game's saved rbp) must be rejected instead of staging an upload that
-        // flush_textures would silently drop.
-        assert!(pending
-            .stage(
-                &m,
-                TextureUpload {
-                    slot_ptr: &wrong_slot as *const usize as usize,
-                    renderer: 1,
-                    pixels: pixels_1.as_ptr() as usize,
-                    width: 2,
-                    height: 1,
-                    texture: tex_a
-                }
-            )
-            .is_err());
-        assert!(pending.staged.is_empty());
-
-        // Matching slots stage cleanly, coalesce by slot_ptr, and keep distinct slots separate.
-        assert_eq!(
-            pending.stage(
-                &m,
-                TextureUpload {
-                    slot_ptr: &tex_a as *const usize as usize,
-                    renderer: 1,
-                    pixels: pixels_1.as_ptr() as usize,
-                    width: 2,
-                    height: 1,
-                    texture: tex_a
-                }
-            ),
-            Ok(true)
-        );
-        assert_eq!(
-            pending.stage(
-                &m,
-                TextureUpload {
-                    slot_ptr: &tex_a as *const usize as usize,
-                    renderer: 2,
-                    pixels: pixels_2.as_ptr() as usize,
-                    width: 2,
-                    height: 1,
-                    texture: tex_a
-                }
-            ),
-            Ok(true)
-        );
-        assert_eq!(
-            pending.stage(
-                &m,
-                TextureUpload {
-                    slot_ptr: &tex_b as *const usize as usize,
-                    renderer: 3,
-                    pixels: pixels_1.as_ptr() as usize,
-                    width: 2,
-                    height: 1,
-                    texture: tex_b
-                }
-            ),
-            Ok(true)
-        );
-        assert_eq!(pending.staged.len(), 2);
-        assert_eq!(pending.staged[0].renderer, 2);
-        assert_eq!(pending.staged[0].pixels, pixels_2);
-        assert_eq!(pending.staged[1].slot_ptr, &tex_b as *const usize as usize);
-        assert_eq!(pending.staged[1].pixels, pixels_1);
-    }
-
-    extern "C" fn capture_slot(slot_ptr: usize) -> usize {
-        slot_ptr
-    }
-
-    #[unsafe(naked)]
-    extern "C" fn map_colors_rbp_slot_probe(_game_rbp: usize) -> usize {
-        std::arch::naked_asm!(
-            "push rbp",
-            "mov rbp, rcx",
-            call_rust!(
-                "mov rcx, qword ptr [rbp]",
-                "add rcx, {slot_off}",
-                call capture_slot -> rax
-            ),
-            "pop rbp",
-            "ret",
-            slot_off = const MAP_COLORS_TEXTURE,
-            capture_slot = sym capture_slot,
-        );
-    }
-
-    #[test]
-    fn map_colors_slot_ptr_uses_saved_game_rbp_through_call_rust() {
-        let base = 0x1000_0000usize;
-        assert_eq!(map_colors_rbp_slot_probe(base), base + MAP_COLORS_TEXTURE);
-    }
-
-    static TEX_DESC_TEST_LOCK: Mutex<()> = Mutex::new(());
-
-    #[test]
-    fn evict_texture_desc_clears_matching_wrapper_or_texture_entries() {
-        let _guard = TEX_DESC_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let desc = CachedTexDesc { width: 512, height: 512, format_and_bpp: Some((0xb, 4)) };
-        {
-            let mut cache = TEX_DESC_CACHE.write().unwrap_or_else(|e| e.into_inner());
-            cache.insert((0x9001, 0xa001), desc);
-            cache.insert((0x9001, 0xa002), desc);
-            cache.insert((0x9002, 0xa001), desc);
-            cache.insert((0x9003, 0xa003), desc);
-        }
-        evict_texture_desc(0x9001, 0xa001);
-        let cache = TEX_DESC_CACHE.read().unwrap_or_else(|e| e.into_inner());
-        assert!(!cache.contains_key(&(0x9001, 0xa001)));
-        assert!(!cache.contains_key(&(0x9001, 0xa002)), "same wrapper evicted");
-        assert!(!cache.contains_key(&(0x9002, 0xa001)), "same d3d texture evicted");
-        assert!(cache.contains_key(&(0x9003, 0xa003)), "unrelated entry preserved");
-        drop(cache);
-        evict_texture_desc(0x9003, 0xa003);
-    }
-
-    #[test]
-    fn texture_desc_cache_skips_zero_results_and_stale_generations() {
-        let _guard = TEX_DESC_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let valid = CachedTexDesc { width: 256, height: 128, format_and_bpp: Some((0xb, 4)) };
-        let empty = CachedTexDesc { width: 0, height: 0, format_and_bpp: None };
-        let gen = TEX_DESC_GEN.load(Ordering::Acquire);
-        assert!(!cache_texture_desc_if_fresh((0x9100, 0xa100), empty, gen, || 0xa100));
-        assert!(!cache_texture_desc_if_fresh((0x9100, 0xa100), valid, gen, || 0xa101));
-        assert!(!cache_texture_desc_if_fresh((0x9100, 0xa100), valid, gen.wrapping_sub(1), || 0xa100));
-        assert!(cache_texture_desc_if_fresh((0x9100, 0xa100), valid, gen, || 0xa100));
-        evict_texture_desc(0x9100, 0xa100);
-    }
-
-    #[test]
-    fn pending_textures_evict_slot_drops_only_matching_slot() {
-        let mut pending = PendingTextures::new();
-        let tex_a = 0x100usize;
-        let tex_b = 0x200usize;
-        let pixels = [1u8, 2, 3, 4];
-        let m = Memory { base: 0 };
-        assert_eq!(
-            pending.stage(
-                &m,
-                TextureUpload { slot_ptr: &tex_a as *const usize as usize, renderer: 1, pixels: pixels.as_ptr() as usize, width: 1, height: 1, texture: tex_a }
-            ),
-            Ok(true)
-        );
-        assert_eq!(
-            pending.stage(
-                &m,
-                TextureUpload { slot_ptr: &tex_b as *const usize as usize, renderer: 1, pixels: pixels.as_ptr() as usize, width: 1, height: 1, texture: tex_b }
-            ),
-            Ok(true)
-        );
-        pending.evict_slot(&tex_a as *const usize as usize);
-        assert_eq!(pending.staged.len(), 1);
-        assert_eq!(pending.staged[0].slot_ptr, &tex_b as *const usize as usize);
-    }
-
     static MSG_DROP_LOG: Mutex<Vec<(&'static str, usize)>> = Mutex::new(Vec::new());
 
     fn record_msg_destroy(ptr: usize) {
@@ -1694,6 +1219,76 @@ mod tests {
 
         let log = MSG_DROP_LOG.lock().unwrap_or_else(|e| e.into_inner()).clone();
         assert_eq!(log, vec![("action", a1_init), ("action", a2_init), ("msg", m2_init)]);
+    }
+
+    #[test]
+    fn flag_model_policy_defers_reform_skips_markers_and_crosses_unknown() {
+        let queue: DeferredQueue<u32> = DeferredQueue::new();
+        assert_eq!(flag_model_policy(FLAG_MODEL_FROM_MARKERS), None);
+
+        let reform = flag_model_policy(FLAG_MODEL_FROM_REFORM).expect("reform site must use DeferOrCross");
+        assert_eq!(queue.decide(true, true, reform), DeferredAction::Defer);
+        assert_eq!(queue.decide(false, true, reform), DeferredAction::RunNow);
+
+        let unknown = flag_model_policy(0x1234).expect("unknown site must use DeferOrCross");
+        assert_eq!(queue.decide(true, true, unknown), DeferredAction::RunWithCrossing);
+        assert_eq!(queue.decide(false, true, unknown), DeferredAction::RunNow);
+    }
+
+    #[test]
+    fn flag_model_replay_keeps_only_last_entry_per_province_and_map() {
+        let items = vec![
+            Deferred::FlagModel { entry: 0x100, map: 0x10, owner_index: 1, country_tag: 10 },
+            Deferred::OwnerTold { map: 0x10, province: 1 },
+            Deferred::FlagModel { entry: 0x200, map: 0x10, owner_index: 1, country_tag: 10 },
+            Deferred::FlagModel { entry: 0x100, map: 0x10, owner_index: 2, country_tag: 20 },
+            Deferred::FlagModel { entry: 0x100, map: 0x20, owner_index: 3, country_tag: 30 },
+        ];
+        let last = last_flag_model_indices(&items);
+        assert_eq!(last.get(&(0x100, 0x10)), Some(&3));
+        assert_eq!(last.get(&(0x200, 0x10)), Some(&2));
+        assert_eq!(last.get(&(0x100, 0x20)), Some(&4));
+        assert_eq!(last.len(), 3);
+
+        let no_flags = vec![Deferred::OwnerTold { map: 0x10, province: 1 }];
+        assert!(last_flag_model_indices(&no_flags).is_empty());
+    }
+
+    #[test]
+    fn province_names_coalesces_per_map_in_deferred_queue() {
+        let queue: DeferredQueue<Deferred> = DeferredQueue::new();
+        for map in [0usize, 0x1000, 0x1000, 0x2000, 0x1000, 0] {
+            queue_province_names(&queue, map);
+        }
+        assert_eq!(queue.logged(), 2);
+        let (items, _guard) = queue.take_for_execution().unwrap();
+        let maps: Vec<usize> = items
+            .into_iter()
+            .filter_map(|d| match d {
+                Deferred::ProvinceNames { map } => Some(map),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(maps, vec![0x1000, 0x2000]);
+    }
+
+    #[test]
+    fn guarded_metadata_covers_every_installed_hook_point() {
+        use eu4_harmony_core_native::points::{Action, Place};
+
+        let rvas = guarded_rvas();
+        let ranges = guarded_ranges();
+        for p in points() {
+            let is_hook = !matches!(p.action, Action::Keep);
+            if !is_hook {
+                continue;
+            }
+            if let Place::Rva(rva) = p.place {
+                let rva = rva as u32;
+                let covered = rvas.contains(&rva) || ranges.iter().any(|&(lo, hi)| rva >= lo && rva < hi);
+                assert!(covered, "deferred hook {} ({rva:#x}) missing from guarded_rvas/guarded_ranges", p.what);
+            }
+        }
     }
 
     static SCOPE_DROP_LOG: Mutex<Vec<usize>> = Mutex::new(Vec::new());

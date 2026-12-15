@@ -5,8 +5,8 @@
 use crate::{repo, Args, Result};
 use eu4_harmony_folders::APP_ID;
 use eu4_harmony_steam_ugc::{
-    format_preview_line, format_unix_utc, normalize_description, parse_descriptor_tags, plan_preview_ops, ItemDetails, ItemUpdate, ProgressPrinter, SteamUgc,
-    Visibility, LEGAL_AGREEMENT_URL, STEAM_TITLE_MAX_BYTES,
+    create_and_upload, inspect_item, normalize_description, parse_descriptor_tags, sync_page as sync_workshop_page, upload_existing, workshop_item_url,
+    ConsoleObserver, CreateRequest, LocalizedText, PageSpec, SteamUgc, SyncPageRequest, UploadRequest, Visibility, STEAM_TITLE_MAX_BYTES,
 };
 use std::{
     fs,
@@ -87,24 +87,6 @@ impl Channel {
             Self::Beta => " --channel beta",
         }
     }
-}
-
-/// One language's localized title and BBCode description.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct LocalizedText {
-    language: &'static str,
-    title: String,
-    description: String,
-}
-
-/// Everything `workshop-sync-page` (or `workshop-upload --sync-page`) writes
-/// to the Steam Workshop page, loaded and validated before contacting Steam.
-#[derive(Clone, Debug)]
-struct PageData {
-    cover: PathBuf,
-    slides: Vec<PathBuf>,
-    tags: Vec<String>,
-    localized: Vec<LocalizedText>,
 }
 
 /// The repository's `workshop/`: the sources of what the Workshop shows.
@@ -235,7 +217,7 @@ fn showcase_slides() -> Result<Vec<PathBuf>> {
 
 /// Loads and validates all localized titles, descriptions, tags, cover, and
 /// showcase slides for `channel`.
-fn load_page_data(channel: Channel) -> Result<PageData> {
+fn load_page_spec(channel: Channel, cover_override: Option<PathBuf>) -> Result<PageSpec> {
     let src = sources();
     let item_toml = fs::read_to_string(src.join("item.toml")).map_err(|e| format!("cannot read workshop/item.toml: {e}"))?;
     let titles = parse_titles(&item_toml, channel)?;
@@ -245,16 +227,19 @@ fn load_page_data(channel: Channel) -> Result<PageData> {
         let path = src.join(&rel);
         let raw = fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
         let description = normalize_description(&raw, &rel)?;
-        localized.push(LocalizedText { language: lang, title, description });
+        localized.push(LocalizedText { language: lang.to_string(), title: Some(title), description: Some(description) });
     }
     let desc_mod = fs::read_to_string(src.join("descriptor.mod")).map_err(|e| format!("cannot read workshop/descriptor.mod: {e}"))?;
     let tags = parse_descriptor_tags(&desc_mod)?;
     if tags.is_empty() {
         return Err("workshop/descriptor.mod defines no `tags = { ... }`".into());
     }
-    let cover = cover_image(channel)?;
+    let cover = match cover_override {
+        Some(path) => path,
+        None => cover_image(channel)?,
+    };
     let slides = showcase_slides()?;
-    Ok(PageData { cover, slides, tags, localized })
+    Ok(PageSpec { cover: Some(cover), slides: Some(slides), tags: Some(tags), required_items: None, localized })
 }
 
 /// Packs Harmony's item for `channel` from the player build in `built` into
@@ -334,134 +319,57 @@ pub fn upload(args: &Args) -> Result<()> {
     };
 
     // Validate all page assets offline before connecting to Steam.
-    let page = if sync_page { Some(load_page_data(channel)?) } else { None };
+    let page = if sync_page { Some(load_page_spec(channel, Some(thumbnail.clone()))?) } else { None };
     let game_dir = args.game_dir()?;
     let app = app_id()?;
     let steam = SteamUgc::connect(&game_dir, app)?;
-    let current_user = steam.steam_id();
-    println!("connected to Steam client as SteamID {current_user}");
+    println!("connected to Steam client as SteamID {}", steam.steam_id());
+    let mut observer = ConsoleObserver::new();
 
     if creating {
-        let created = steam.create_item(app)?;
-        let new_id = created.published_file_id;
-        // Record the new id immediately so a later upload failure cannot lose it.
-        let path = sources().join("item.toml");
-        let text = fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-        write(&path, &with_id_for(&text, channel.id_key(), new_id))?;
-        println!("created Workshop item {new_id} and recorded {} in workshop/item.toml", channel.id_key());
-        if created.needs_legal_agreement {
-            warn_legal_agreement();
-        }
-
-        let initial_visibility = visibility.unwrap_or(Visibility::Private);
-        let mut progress = ProgressPrinter::new();
-        let outcome = if let Some(ref page) = page {
-            let primary = &page.localized[0];
-            let preview_ops = plan_preview_ops(&[], &page.slides);
-            println!("uploading initial content and {} page ({} showcase slides)...", primary.language, page.slides.len());
-            let first = steam.update_item(
-                app,
-                new_id,
-                &ItemUpdate {
-                    language: Some(primary.language),
-                    title: Some(&primary.title),
-                    description: Some(&primary.description),
-                    visibility: Some(initial_visibility),
-                    tags: Some(&page.tags),
-                    content_dir: Some(&item),
-                    preview_file: Some(&thumbnail),
-                    preview_ops: &preview_ops,
-                    change_note: Some(&change_note),
-                },
-                |p| progress.report(p),
-            )?;
-            sync_secondary_languages(&steam, app, new_id, &page.localized[1..])?;
-            first
-        } else {
-            println!("uploading initial content ({})...", Visibility::label(initial_visibility as i32));
-            steam.update_item(
-                app,
-                new_id,
-                &ItemUpdate {
-                    language: None,
-                    title: Some(channel.create_title()),
-                    description: None,
-                    visibility: Some(initial_visibility),
-                    tags: None,
-                    content_dir: Some(&item),
-                    preview_file: Some(&thumbnail),
-                    preview_ops: &[],
-                    change_note: Some(&change_note),
-                },
-                |p| progress.report(p),
-            )?
-        };
-        if outcome.needs_legal_agreement {
-            warn_legal_agreement();
-        }
-
+        let report = create_and_upload(
+            &steam,
+            app,
+            &CreateRequest {
+                content_dir: &item,
+                cover: Some(&thumbnail),
+                fallback_title: channel.create_title(),
+                visibility,
+                change_note: Some(&change_note),
+                page: page.as_ref(),
+            },
+            |new_id| {
+                // Record the new id immediately so a later upload failure cannot lose it.
+                let path = sources().join("item.toml");
+                let text = fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+                write(&path, &with_id_for(&text, channel.id_key(), new_id))?;
+                println!("created Workshop item {new_id} and recorded {} in workshop/item.toml", channel.id_key());
+                Ok(())
+            },
+            &mut observer,
+        )?;
+        let new_id = report.published_file_id;
         let flag = channel.flag();
         println!(
-            "created Harmony's {} item {new_id} ({}): https://steamcommunity.com/sharedfiles/filedetails/?id={new_id}\n\
+            "created Harmony's {} item {new_id} ({}): {}\n\
              recorded as {} in workshop/item.toml. Next: commit it, merge it into master, then run\n  \
              python workshop/media/build.py\n  cargo xtask release{flag}\n  cargo xtask workshop-upload{flag}\n\
              so that the proxy is built with the id and the item holds it.",
             channel.as_str(),
-            Visibility::label(initial_visibility as i32),
+            Visibility::label(report.visibility as i32),
+            workshop_item_url(new_id),
             channel.id_key()
         );
         return Ok(());
     }
 
-    let existing = steam.query_item(id, Some("english"))?;
-    report_owner_check(current_user, &existing);
-
-    let mut progress = ProgressPrinter::new();
-    let outcome = if let Some(ref page) = page {
-        let primary = &page.localized[0];
-        let preview_ops = plan_preview_ops(&existing.additional_previews, &page.slides);
-        println!("uploading Harmony {} ({}) with {} page ({} preview ops)...", version(), channel.as_str(), primary.language, preview_ops.len());
-        let first = steam.update_item(
-            app,
-            id,
-            &ItemUpdate {
-                language: Some(primary.language),
-                title: Some(&primary.title),
-                description: Some(&primary.description),
-                visibility,
-                tags: Some(&page.tags),
-                content_dir: Some(&item),
-                preview_file: Some(&thumbnail),
-                preview_ops: &preview_ops,
-                change_note: Some(&change_note),
-            },
-            |p| progress.report(p),
-        )?;
-        sync_secondary_languages(&steam, app, id, &page.localized[1..])?;
-        first
-    } else {
-        println!("uploading Harmony {} ({}) to item {id}...", version(), channel.as_str());
-        steam.update_item(
-            app,
-            id,
-            &ItemUpdate {
-                language: None,
-                title: None,
-                description: None,
-                visibility,
-                tags: None,
-                content_dir: Some(&item),
-                preview_file: Some(&thumbnail),
-                preview_ops: &[],
-                change_note: Some(&change_note),
-            },
-            |p| progress.report(p),
-        )?
-    };
-    if outcome.needs_legal_agreement {
-        warn_legal_agreement();
-    }
-    println!("uploaded Harmony {} ({}) to https://steamcommunity.com/sharedfiles/filedetails/?id={id}", version(), channel.as_str());
+    upload_existing(
+        &steam,
+        app,
+        &UploadRequest { published_file_id: id, content_dir: &item, cover: Some(&thumbnail), visibility, change_note: Some(&change_note), page: page.as_ref() },
+        &mut observer,
+    )?;
+    println!("uploaded Harmony {} ({}) to {}", version(), channel.as_str(), workshop_item_url(id));
     Ok(())
 }
 
@@ -482,48 +390,15 @@ pub fn sync_page(args: &Args) -> Result<()> {
         ));
     }
 
-    let page = load_page_data(channel)?;
+    let page = load_page_spec(channel, None)?;
     let game_dir = args.game_dir()?;
     let app = app_id()?;
     let steam = SteamUgc::connect(&game_dir, app)?;
-    let current_user = steam.steam_id();
-    println!("connected to Steam client as SteamID {current_user}");
+    println!("connected to Steam client as SteamID {}", steam.steam_id());
+    let mut observer = ConsoleObserver::new();
+    sync_workshop_page(&steam, app, &SyncPageRequest { published_file_id: id, visibility, page: &page }, &mut observer)?;
 
-    let existing = steam.query_item(id, Some("english"))?;
-    report_owner_check(current_user, &existing);
-
-    let preview_ops = plan_preview_ops(&existing.additional_previews, &page.slides);
-    let primary = &page.localized[0];
-    println!(
-        "syncing {} page for item {id} (cover: {}, {} preview ops, tags: {})...",
-        primary.language,
-        page.cover.file_name().unwrap_or_default().to_string_lossy(),
-        preview_ops.len(),
-        page.tags.join(", ")
-    );
-    let mut progress = ProgressPrinter::new();
-    let outcome = steam.update_item(
-        app,
-        id,
-        &ItemUpdate {
-            language: Some(primary.language),
-            title: Some(&primary.title),
-            description: Some(&primary.description),
-            visibility,
-            tags: Some(&page.tags),
-            content_dir: None,
-            preview_file: Some(&page.cover),
-            preview_ops: &preview_ops,
-            change_note: None,
-        },
-        |p| progress.report(p),
-    )?;
-    if outcome.needs_legal_agreement {
-        warn_legal_agreement();
-    }
-    sync_secondary_languages(&steam, app, id, &page.localized[1..])?;
-
-    println!("synced Workshop page ({}, {} languages) at https://steamcommunity.com/sharedfiles/filedetails/?id={id}", channel.as_str(), page.localized.len());
+    println!("synced Workshop page ({}, {} languages) at {}", channel.as_str(), page.localized.len(), workshop_item_url(id));
     Ok(())
 }
 
@@ -545,80 +420,10 @@ pub fn status(args: &Args) -> Result<()> {
     let game_dir = args.game_dir()?;
     let app = app_id()?;
     let steam = SteamUgc::connect(&game_dir, app)?;
-    let current_user = steam.steam_id();
-    let details = steam.query_item(id, Some("english"))?;
-
-    println!("channel:     {}", channel.as_str());
-    println!("item id:     {}", details.published_file_id);
-    println!("url:         https://steamcommunity.com/sharedfiles/filedetails/?id={}", details.published_file_id);
-    println!("signed in:   {current_user}");
-    println!(
-        "owner:       {} ({})",
-        details.owner_steam_id,
-        if details.owner_steam_id == current_user { "matches signed-in account" } else { "differs from signed-in account" }
-    );
-    println!("titles:");
-    println!("  english:   {}", details.title);
-    for lang in &WORKSHOP_LANGUAGES[1..] {
-        if let Ok(loc) = steam.query_item(id, Some(lang)) {
-            println!("  {lang:<10} {}", loc.title);
-        }
-    }
-    println!("visibility:  {}", Visibility::label(details.visibility_raw));
-    println!("tags:        {}", if details.tags.is_empty() { "(none)".into() } else { details.tags.join(", ") });
-    println!(
-        "required:    {}",
-        if details.required_items.is_empty() { "(none)".into() } else { details.required_items.iter().map(u64::to_string).collect::<Vec<_>>().join(", ") }
-    );
-    println!("created:     {} ({})", format_unix_utc(details.time_created), details.time_created);
-    println!("updated:     {} ({})", format_unix_utc(details.time_updated), details.time_updated);
-    println!("description: {} UTF-8 bytes", details.description.len());
-    println!("previews:    {} additional", details.additional_previews.len());
-    for preview in &details.additional_previews {
-        println!("  [{}] {}", preview.index, format_preview_line(preview));
-    }
+    let extra_langs: Vec<String> = WORKSHOP_LANGUAGES[1..].iter().map(|s| (*s).to_string()).collect();
+    let report = inspect_item(&steam, id, &extra_langs)?;
+    print!("{}", report.format(Some(channel.as_str())));
     Ok(())
-}
-
-fn sync_secondary_languages(steam: &SteamUgc, app: u32, id: u64, rest: &[LocalizedText]) -> Result<()> {
-    for entry in rest {
-        println!("syncing {} title and description...", entry.language);
-        let outcome = steam.update_item(
-            app,
-            id,
-            &ItemUpdate {
-                language: Some(entry.language),
-                title: Some(&entry.title),
-                description: Some(&entry.description),
-                visibility: None,
-                tags: None,
-                content_dir: None,
-                preview_file: None,
-                preview_ops: &[],
-                change_note: None,
-            },
-            |_| {},
-        )?;
-        if outcome.needs_legal_agreement {
-            warn_legal_agreement();
-        }
-    }
-    Ok(())
-}
-
-fn report_owner_check(current_user: u64, details: &ItemDetails) {
-    if details.owner_steam_id == current_user {
-        println!("verified item {} (owner {current_user}, {})", details.published_file_id, Visibility::label(details.visibility_raw));
-    } else {
-        eprintln!(
-            "warning: item {} is owned by SteamID {}, while desktop Steam is signed in as {} (uploads require owner or contributor access)",
-            details.published_file_id, details.owner_steam_id, current_user
-        );
-    }
-}
-
-fn warn_legal_agreement() {
-    eprintln!("note: Steam requires accepting the Workshop Legal Agreement: {LEGAL_AGREEMENT_URL}");
 }
 
 /// Checks that the packed public item matches this clean tagged release;
@@ -767,6 +572,7 @@ fn write(path: &Path, text: &str) -> Result<()> {
 mod tests {
     use super::*;
     use crate::release::changelog_section;
+    use eu4_harmony_steam_ugc::format_unix_utc;
 
     #[test]
     fn parses_channels_and_records_ids_independently() {

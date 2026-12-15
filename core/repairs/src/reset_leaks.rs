@@ -2,6 +2,7 @@
 //! without what it owns. A country's array of bytes, a mercenary company's
 //! leader, a country's rebel factions and the agents its AI started are let
 //! go with them.
+use super::teardown::{self, InFlight};
 use super::LettingGo;
 use eu4_harmony_core_native::{
     hooks::Call,
@@ -9,10 +10,7 @@ use eu4_harmony_core_native::{
     objects::campaign::{ai_king, classes, country, functions, leader, mercenary_company},
     points::Point,
 };
-use std::sync::{
-    atomic::{AtomicUsize, Ordering},
-    Mutex,
-};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// `(country)`: a country's destructor, which every world reset runs for
 /// every country, as the country tags are set up again.
@@ -54,7 +52,7 @@ fn since_reset() -> String {
 
 /// The agents of the AI whose top agent is being deleted, by that agent:
 /// they are deleted once it is gone.
-static AGENTS_LEFT: Mutex<Vec<(usize, Vec<usize>)>> = Mutex::new(Vec::new());
+static AGENTS_LEFT: InFlight<Vec<usize>> = InFlight::new();
 
 /// A country's destructor begins: its array of bytes
 /// ([`country::ENTRY_BYTES`]), which the destructor leaves, is freed.
@@ -62,9 +60,8 @@ fn country_going(call: &mut Call) {
     let m = call.memory();
     let country = call.arg(0);
     let freed = (|| {
-        let bytes = m.ptr(country + country::ENTRY_BYTES)?;
+        let bytes = teardown::take_ptr_field(&m, country, country::ENTRY_BYTES)?;
         if bytes != 0 {
-            m.write(country + country::ENTRY_BYTES, &0usize.to_le_bytes())?;
             let _letting_go = LettingGo::new("country's array of bytes");
             eu4_harmony_core_native::game_heap::delete(&m, bytes, 0)?;
         }
@@ -88,7 +85,7 @@ fn company_going(call: &mut Call) {
         if leader == 0 || m.call(m.vslot(leader, leader::REAL)?, &[leader])? as u8 == 0 {
             return Ok(());
         }
-        m.write(company + mercenary_company::LEADER, &0usize.to_le_bytes())?;
+        m.write_in_process(company + mercenary_company::LEADER, &0usize.to_le_bytes())?;
         let _letting_go = LettingGo::new("mercenary company's leader");
         m.call(m.vslot(leader, 0)?, &[leader, 1])?;
         LEADERS.fetch_add(1, Ordering::Relaxed);
@@ -124,7 +121,7 @@ fn delete_rebel_factions(m: &Memory) {
             // Each took itself off; clear the vector only if anything remains.
             let cur_begin = m.ptr(vector)?;
             if m.ptr(vector + 8)? != cur_begin {
-                m.write(vector + 8, &cur_begin.to_le_bytes())?;
+                m.write_in_process(vector + 8, &cur_begin.to_le_bytes())?;
             }
         }
         eu4_harmony_core_base::Result::Ok(())
@@ -156,7 +153,7 @@ fn ai_king_going(call: &mut Call) {
         eu4_harmony_core_base::Result::Ok(agents)
     })();
     match kept {
-        Ok(agents) => AGENTS_LEFT.lock().unwrap_or_else(|e| e.into_inner()).push((king, agents)),
+        Ok(agents) => AGENTS_LEFT.push(king, agents),
         Err(e) => log!("repair: the agents of a country's AI were not read: {e}"),
     }
 }
@@ -164,13 +161,8 @@ fn ai_king_going(call: &mut Call) {
 /// The agent at the top of a country's AI is gone: the agents it left are
 /// deleted, as its update deletes those that retire.
 fn ai_king_gone(call: &mut Call) {
-    let king = call.arg(0);
-    let agents = {
-        let mut left = AGENTS_LEFT.lock().unwrap_or_else(|e| e.into_inner());
-        match left.iter().rposition(|(k, _)| *k == king) {
-            Some(at) => left.swap_remove(at).1,
-            None => return,
-        }
+    let Some(agents) = AGENTS_LEFT.take(call.arg(0)) else {
+        return;
     };
     let m = call.memory();
     for agent in agents {

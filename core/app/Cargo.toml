@@ -1,0 +1,67 @@
+[package]
+name = "eu4-harmony-core"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "EU4 Harmony core: discovers mods, splices their UI and runs their extensions"
+
+[lib]
+name = "eu4_harmony_core"
+crate-type = ["cdylib"]
+
+[dependencies]
+eu4-harmony-core-base = { path = "../base" }
+eu4-harmony-core-capabilities = { path = "../capabilities" }
+eu4-harmony-core-dev = { path = "../dev" }
+eu4-harmony-core-fonts = { path = "../fonts" }
+eu4-harmony-core-framework-ui = { path = "../framework_ui" }
+eu4-harmony-core-interface = { path = "../interface" }
+eu4-harmony-core-lua = { path = "../lua" }
+eu4-harmony-core-native = { path = "../native" }
+eu4-harmony-core-remote = { path = "../remote" }
+eu4-harmony-core-render = { path = "../render" }
+eu4-harmony-core-repairs = { path = "../repairs" }
+eu4-harmony-core-session = { path = "../session" }
+eu4-harmony-core-speed = { path = "../speed" }
+eu4-harmony-core-text = { path = "../text" }
+eu4-harmony-core-tweaks = { path = "../tweaks" }
+eu4-harmony-core-world = { path = "../world" }
+eu4-harmony-folders = { path = "../../folders" }
+eu4-harmony-logging = { path = "../../logging" }
+eu4-harmony-remote = { path = "../../remote" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    # Splash window painting during proxy updates (src/proxy/updating.rs).
+    "Win32_Graphics_Gdi",
+    "Win32_System_Console",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Environment",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[build-dependencies]
+eu4-harmony-winres = { path = "../../winres" }
+
+[dev-dependencies]
+eu4-harmony-analysis = { path = "../../analysis" }
+eu4-harmony-core-base = { path = "../base", features = ["testing"] }
+eu4-harmony-core-native = { path = "../native", features = ["testing"] }
+eu4-harmony-core-text = { path = "../text", features = ["testing"] }
+eu4-harmony-loc = { path = "../../loc" }
+
+[features]
+# Serves remote control on the test game's own pipe, the one
+# -harmony_test_game names, so that test games run side by side
+# (core/remote/src/pipe.rs, docs/dev-tools.md#test-games).
+dev-test-games = ["eu4-harmony-core-remote/dev-test-games"]
+# A developer build with all development tools included, configured in dev.toml
+# (core/dev/src/lib.rs, docs/dev-tools.md). A player build has none of them.
+dev = ["dev-test-games", "eu4-harmony-core-capabilities/dev", "eu4-harmony-core-dev/dev", "eu4-harmony-core-framework-ui/dev", "eu4-harmony-core-native/dev", "eu4-harmony-core-remote/dev", "eu4-harmony-core-render/dev", "eu4-harmony-core-repairs/dev", "eu4-harmony-core-speed/dev", "eu4-harmony-core-text/dev", "eu4-harmony-core-world/dev"]
+
+[lints]
+workspace = true

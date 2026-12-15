@@ -14,6 +14,7 @@
 //! In-game court readers (`0xed26c0`, `0xed0400`, `0xecfd20`) and save writing
 //! (`0xa4a750`) only run after Nation Designer finalization (`0x4684f0`)
 //! resolves random slots; they are documented in docs/game/countries/names.md.
+use eu4_harmony_core_native::mid_hook::MidContext;
 use eu4_harmony_core_native::points::Point;
 
 /// Monarch tooltip (`0xa4c2f0`): loads `rsi = [r13]`, then dereferences `[rsi]`.
@@ -27,27 +28,32 @@ const TOOLTIP_NEXT: usize = 0xa4d5d8;
 /// nothing.
 pub(super) const REPAIR: super::Repair = super::Repair { points, ..super::Repair::NONE };
 
-resume!(TOOLTIP_RESUME: TOOLTIP_NAME_AT = TOOLTIP_NAME_CALL, TOOLTIP_NEXT_AT = TOOLTIP_NEXT);
-
 /// Replaces `0xa4d499..0xa4d4a3` in `0xa4c2f0`:
 /// `mov rsi, [r13]; mov rax, [rsi]; mov rcx, rsi`.
 ///
-/// When `*r13 == 0`, jumps to [`TOOLTIP_NEXT`] (`0xa4d5d8`), where `rax`,
-/// `rcx`, and `rsi` are dead and `r13` advances to the next entry.
-#[unsafe(naked)]
-extern "C" fn tooltip_guard_stub() {
-    std::arch::naked_asm!(
-        "mov rsi, [r13]",
-        "test rsi, rsi",
-        "jz 2f",
-        "mov rax, [rsi]",
-        "mov rcx, rsi",
-        "jmp qword ptr [rip + {present}]",
-        "2:",
-        "jmp qword ptr [rip + {skip}]",
-        present = sym TOOLTIP_NAME_AT,
-        skip = sym TOOLTIP_NEXT_AT,
-    );
+/// Returns `true` when `*r13` is non-null (populating `rsi`, `rax`, and `rcx`
+/// for [`TOOLTIP_NAME_CALL`]), or `false` when `*r13 == 0` so execution skips
+/// to [`TOOLTIP_NEXT`] (`0xa4d5d8`), where `rax`, `rcx`, and `rsi` are dead
+/// and `r13` advances to the next entry.
+unsafe fn guard_tooltip_personality(ctx: &mut MidContext) -> bool {
+    let personality = unsafe { *(ctx.r13 as *const usize) };
+    if personality == 0 {
+        return false;
+    }
+    ctx.rsi = personality;
+    ctx.rax = unsafe { *(personality as *const usize) };
+    ctx.rcx = personality;
+    true
+}
+
+mid_hook! {
+    TOOLTIP_GUARD(ctx) -> Present = TOOLTIP_NAME_CALL, Skip = TOOLTIP_NEXT => {
+        if unsafe { guard_tooltip_personality(ctx) } {
+            Exit::Present
+        } else {
+            Exit::Skip
+        }
+    }
 }
 
 pub(super) fn points() -> Vec<Point> {
@@ -57,13 +63,7 @@ pub(super) fn points() -> Vec<Point> {
             "4c 8b ab 80 00 00 00 48 8b 83 88 00 00 00 48 89 85 10 03 00 00 4c 3b e8 0f 84 4f 01 00 00",
             "monarch tooltip personality loop header",
         ),
-        Point::jump(
-            TOOLTIP_LOAD,
-            "49 8b 75 00 48 8b 06 48 8b ce",
-            "monarch tooltip loads personality pointer",
-            tooltip_guard_stub as *const () as usize,
-            &TOOLTIP_RESUME,
-        ),
+        Point::mid_hook(TOOLTIP_LOAD, "49 8b 75 00 48 8b 06 48 8b ce", "monarch tooltip loads personality pointer", &TOOLTIP_GUARD),
         Point::keep(TOOLTIP_NAME_CALL, "ff 50 40 48 8b d8", "monarch tooltip reads personality name"),
         Point::keep(TOOLTIP_NEXT, "49 83 c5 08 48 8b 85 10 03 00 00 e9 a8 fe ff ff", "monarch tooltip advances personality loop"),
     ]
@@ -71,53 +71,22 @@ pub(super) fn points() -> Vec<Point> {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(not(miri))]
     use super::*;
-    #[cfg(not(miri))]
-    use std::sync::atomic::Ordering;
 
-    #[cfg(not(miri))]
-    #[unsafe(naked)]
-    extern "C" fn run_tooltip_stub(slot_ptr: *const usize) -> usize {
-        std::arch::naked_asm!(
-            "push r13",
-            "push rsi",
-            "lea r9, [rip + 2f]",
-            "mov [rip + {present}], r9",
-            "lea r9, [rip + 3f]",
-            "mov [rip + {skip}], r9",
-            "mov r13, rcx",
-            "jmp {stub}",
-            "2:",
-            // Present path: verify rcx == rsi and return the loaded vtable pointer (rax).
-            "cmp rcx, rsi",
-            "je 4f",
-            "mov rax, 0xbad",
-            "jmp 4f",
-            "3:",
-            // Null path: return 0.
-            "xor eax, eax",
-            "4:",
-            "pop rsi",
-            "pop r13",
-            "ret",
-            present = sym TOOLTIP_NAME_AT,
-            skip = sym TOOLTIP_NEXT_AT,
-            stub = sym tooltip_guard_stub,
-        );
-    }
-
-    #[cfg(not(miri))]
     #[test]
     fn guard_skips_null_personalities_and_forwards_present_ones() {
         let fake_vtable = 0x1234_5678usize;
         let fake_personality = &raw const fake_vtable as usize;
         let entries = [0usize, fake_personality];
 
-        assert_eq!(run_tooltip_stub(entries.as_ptr()), 0);
-        assert_eq!(run_tooltip_stub(unsafe { entries.as_ptr().add(1) }), fake_vtable);
+        let mut ctx: MidContext = unsafe { std::mem::zeroed() };
+        ctx.r13 = entries.as_ptr() as usize;
+        assert!(!unsafe { guard_tooltip_personality(&mut ctx) });
 
-        TOOLTIP_NAME_AT.store(0, Ordering::Release);
-        TOOLTIP_NEXT_AT.store(0, Ordering::Release);
+        ctx.r13 = unsafe { entries.as_ptr().add(1) } as usize;
+        assert!(unsafe { guard_tooltip_personality(&mut ctx) });
+        assert_eq!(ctx.rsi, fake_personality);
+        assert_eq!(ctx.rcx, fake_personality);
+        assert_eq!(ctx.rax, fake_vtable);
     }
 }

@@ -300,15 +300,11 @@ const SPRITES_FILE: &str = "interface/eu4harmony_windows.gfx";
 /// a UI mod's override).
 const STRIP_WINDOW: &str = "floating_buttons";
 
-fn mentions_strip_window(data: &[u8]) -> bool {
-    data.windows(STRIP_WINDOW.len()).any(|bytes| bytes == STRIP_WINDOW.as_bytes())
-}
-
 /// Splices the entry buttons of the windows declared at startup into the
 /// panel button strip, adapting their geometry and scaling to the active
-/// `.gui` definition; what could not be, as notes. A window whose entry
-/// button an extension reload adds shows it from the next start.
-pub fn splice_entries(plan: &mut eu4_harmony_core_native::splice::Plan) -> Vec<String> {
+/// `.gui` definition. A window whose entry button an extension reload adds
+/// shows it from the next start.
+pub(crate) fn splice_entries(plan: &mut eu4_harmony_core_native::splice::Plan) {
     let entries: Vec<live::EntryDecl> = with(|all| {
         let mut out = Vec::new();
         for d in all.wanted.declared() {
@@ -326,44 +322,31 @@ pub fn splice_entries(plan: &mut eu4_harmony_core_native::splice::Plan) -> Vec<S
         }
         out
     });
-    if !entries.is_empty() {
-        plan.add_to_every(
-            "interface/",
-            ".gui",
-            mentions_strip_window,
-            eu4_harmony_core_native::splice::Addition::DynamicEdit {
-                what: "panel button strip entries",
-                edit: std::sync::Arc::new(move |path, text| splice_strip_entries(path, text, &entries)),
-            },
-        );
-    }
-    Vec::new()
+    splice_entry_list(plan, entries);
 }
 
-fn splice_strip_entries(path: &str, text: &str, entries: &[live::EntryDecl]) -> eu4_harmony_core_base::Result<String> {
-    if !text.contains(STRIP_WINDOW) {
-        return Ok(text.to_string());
+fn splice_entry_list(plan: &mut eu4_harmony_core_native::splice::Plan, entries: Vec<live::EntryDecl>) {
+    if entries.is_empty() {
+        return;
     }
-    let tokens = eu4_harmony_core_base::pdx::tokenize(text);
-    let Some(block) = eu4_harmony_core_base::pdx::find_window(text, &tokens, STRIP_WINDOW) else {
-        return Ok(text.to_string());
-    };
-    let layout = live::StripLayout::from_window(text, &tokens, block);
-    log!(
-        "splice: {STRIP_WINDOW} layout in {path}: first={:?}, step={:?}, bg_offset={:?}, number_offset={:?}, number_size={:?}, image_scale={:?}",
-        layout.first_button,
-        layout.step,
-        layout.background_offset,
-        layout.number_offset,
-        layout.number_size,
-        layout.image_scale
-    );
-    live::record_strip_layout(path, layout.clone());
-    let mut additions = String::new();
-    for decl in entries {
-        additions.push_str(&live::entry_fragment(decl, &layout));
-    }
-    eu4_harmony_core_base::pdx::splice_window(text, STRIP_WINDOW, &additions)
+    plan.edit_gui_window(STRIP_WINDOW, "panel button strip entries", move |path, text, tokens, block| {
+        let layout = live::StripLayout::from_window(text, tokens, block);
+        log!(
+            "splice: {STRIP_WINDOW} layout in {path}: first={:?}, step={:?}, bg_offset={:?}, number_offset={:?}, number_size={:?}, image_scale={:?}",
+            layout.first_button,
+            layout.step,
+            layout.background_offset,
+            layout.number_offset,
+            layout.number_size,
+            layout.image_scale
+        );
+        live::record_strip_layout(path, layout.clone());
+        let mut additions = String::new();
+        for decl in &entries {
+            additions.push_str(&live::entry_fragment(decl, &layout));
+        }
+        Ok(additions)
+    });
 }
 
 /// The element names of a window's definition: its own, and its game
@@ -400,7 +383,10 @@ mod tests {
             guiButtonType = { name = "f_button_1" position = { x = -432 y = -69 } Orientation = "LOWER_RIGHT" }
             guiButtonType = { name = "f_button_2" position = { x = -486 y = -69 } Orientation = "LOWER_RIGHT" }
         } }"#;
-        let out = splice_strip_entries("interface/menubar.gui", ui_2k, &entries).unwrap();
+        let mut plan = eu4_harmony_core_native::splice::Plan::default();
+        splice_entry_list(&mut plan, entries);
+        let out =
+            eu4_harmony_core_native::splice::apply_for_path("interface/menubar.gui", ui_2k, &plan.for_file("interface/menubar.gui", ui_2k.as_bytes())).unwrap();
         assert!(
             out.contains("name = \"eu4harmony_conv_tools_entry_tools_background\" spriteType = \"GFX_menubar_floating_bg\" position = { x = -435 y = -43 }"),
             "{out}"
@@ -417,6 +403,9 @@ mod tests {
         assert_eq!(out.matches('{').count(), out.matches('}').count());
 
         let unrelated = "guiTypes = { # floating_buttons\n\twindowType = { name = \"other\" } }";
-        assert_eq!(splice_strip_entries("interface/other.gui", unrelated, &entries).unwrap(), unrelated);
+        let unrelated_out =
+            eu4_harmony_core_native::splice::apply_for_path("interface/other.gui", unrelated, &plan.for_file("interface/other.gui", unrelated.as_bytes()))
+                .unwrap();
+        assert_eq!(unrelated_out, unrelated);
     }
 }

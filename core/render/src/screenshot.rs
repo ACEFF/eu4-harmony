@@ -14,12 +14,10 @@
 pub mod d3d9;
 pub mod png;
 
+use eu4_harmony_core_base::{ActivityLease, ShutdownGate};
 use eu4_harmony_remote::{Code, Error};
 use std::ffi::c_void;
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc, Mutex, Weak,
-};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 /// A screenshot taken.
@@ -121,15 +119,19 @@ enum Stage {
         spent: Spent,
     },
     /// The frame locked in memory while the screenshot thread copies the
-    /// pixels out; it sets `out` once it has.
+    /// pixels out; it drops its `COPYOUT` lease once it has.
     CopyingOut {
         locked: d3d9::Locked,
         memory: d3d9::Memory,
-        out: Arc<AtomicBool>,
         shape: d3d9::Shape,
         spent: Spent,
     },
 }
+
+/// Coordinates the active screenshot pixel-copyout worker against shutdown so
+/// `shutdown(limit)` wakes immediately via condvar instead of sleeping in a
+/// polling loop.
+static COPYOUT: ShutdownGate = ShutdownGate::new();
 
 struct Capture {
     /// Shots that take the next frame copied.
@@ -146,6 +148,13 @@ static CAPTURE: Mutex<Capture> = Mutex::new(Capture { asked: Vec::new(), stage: 
 
 fn capture() -> std::sync::MutexGuard<'static, Capture> {
     CAPTURE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Whether a screenshot capture or GPU readback is currently pending or in
+/// flight, so frame-rate pacing does not skip presenting the next frame.
+pub(super) fn is_active() -> bool {
+    let capture = capture();
+    !capture.asked.is_empty() || !matches!(capture.stage, Stage::Idle)
 }
 
 fn finish_all(shots: Vec<Arc<Shot>>, fail: &Error) {
@@ -176,7 +185,7 @@ impl Capture {
         self.stage = match stage {
             Stage::Idle => Stage::Idle,
             // The frame before was copied out: let it go.
-            Stage::CopyingOut { locked, memory, out, shape, spent } if out.load(Ordering::Acquire) => {
+            Stage::CopyingOut { locked, memory, shape, spent } if COPYOUT.is_idle() => {
                 drop(locked);
                 self.memory = Some(memory);
                 let total = spent.copy + spent.read + started.elapsed();
@@ -243,21 +252,21 @@ unsafe fn lock(copy: d3d9::FrameCopy, reading: d3d9::Reading, shots: Vec<Arc<Sho
     match reading.lock() {
         Ok(d3d9::Lock::NotYet(reading)) => Stage::Reading { copy, reading, shots, spent: spent.add(started) },
         Ok(d3d9::Lock::Done(reading, locked)) => {
+            let Some(lease) = COPYOUT.try_enter() else {
+                finish_all(shots, &Error::new(Code::Unavailable, "the game is quitting"));
+                return Stage::Idle;
+            };
             let spent = Spent { locking: reading.locking, tries: reading.tries(), ..spent };
             let memory = reading.into_memory();
-            let out = Arc::new(AtomicBool::new(false));
             let frame = Frame { bits: locked.bits as usize, pitch: locked.pitch, shape: copy.shape };
             // Weak, so that the thread, counting who holds a shot, finds a
             // shot given up as given up from its first instant.
             let kept: Vec<Weak<Shot>> = shots.iter().map(Arc::downgrade).collect();
-            let thread = {
-                let out = out.clone();
-                std::thread::Builder::new()
-                    .name("eu4-harmony screenshot".into())
-                    .spawn(move || eu4_harmony_core_base::guarded("screenshot", || frame.take(shots, &out)))
-            };
+            let thread = std::thread::Builder::new()
+                .name("eu4-harmony screenshot".into())
+                .spawn(move || eu4_harmony_core_base::guarded("screenshot", || frame.take(shots, lease)));
             match thread {
-                Ok(_) => Stage::CopyingOut { locked, memory, out, shape: copy.shape, spent: spent.add(started) },
+                Ok(_) => Stage::CopyingOut { locked, memory, shape: copy.shape, spent: spent.add(started) },
                 Err(e) => {
                     let waiting = kept.iter().filter_map(Weak::upgrade).collect();
                     finish_all(waiting, &Error::new(Code::Unavailable, format!("no thread to encode the frame: {e}")));
@@ -308,6 +317,7 @@ pub fn device_reset() {
 /// in-flight copyout worker did not finish within `limit` (in which case the
 /// locked surface is kept alive to avoid racing the worker's raw pointer read).
 pub fn shutdown(limit: Duration) -> bool {
+    COPYOUT.begin_shutdown();
     let mut capture = capture();
     let quitting = Error::new(Code::Unavailable, "the game is quitting");
     let asked = std::mem::take(&mut capture.asked);
@@ -322,40 +332,16 @@ pub fn shutdown(limit: Duration) -> bool {
             finish_all(shots, &quitting);
             true
         }
-        Stage::CopyingOut { locked, memory, out, shape, spent } => {
-            if wait_flag(&out, limit) {
+        Stage::CopyingOut { locked, memory, shape, spent } => {
+            if COPYOUT.shutdown_and_wait(limit) {
                 drop(locked);
                 drop(memory);
                 true
             } else {
-                capture.stage = Stage::CopyingOut { locked, memory, out, shape, spent };
+                capture.stage = Stage::CopyingOut { locked, memory, shape, spent };
                 false
             }
         }
-    }
-}
-
-fn wait_flag(flag: &AtomicBool, limit: Duration) -> bool {
-    if flag.load(Ordering::Acquire) {
-        return true;
-    }
-    let deadline = Instant::now() + limit;
-    while !flag.load(Ordering::Acquire) {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return flag.load(Ordering::Acquire);
-        }
-        std::thread::sleep(remaining.min(Duration::from_millis(2)));
-    }
-    true
-}
-
-/// Ensures `out` is always released even if pixel copying unwinds.
-struct SetOnDrop<'a>(&'a AtomicBool);
-
-impl Drop for SetOnDrop<'_> {
-    fn drop(&mut self) {
-        self.0.store(true, Ordering::Release);
     }
 }
 
@@ -367,15 +353,15 @@ struct Frame {
 }
 
 impl Frame {
-    /// On the screenshot thread: copies the pixels out, says so through
-    /// `out`, then makes each shot's PNG.
-    fn take(self, shots: Vec<Arc<Shot>>, out: &AtomicBool) {
+    /// On the screenshot thread: copies the pixels out, drops `lease` so the
+    /// main thread can unlock the surface, then makes each shot's PNG.
+    fn take(self, shots: Vec<Arc<Shot>>, lease: ActivityLease<'_>) {
         let _com = png::Com::new();
         let started = Instant::now();
         let (width, height) = (self.shape.width, self.shape.height);
-        // The main thread keeps the frame locked until `out` is set.
+        // The main thread keeps the frame locked until `lease` drops.
         let picture = {
-            let _release = SetOnDrop(out);
+            let _lease = lease;
             unsafe { png::Picture::copy(self.bits as *const u8, self.pitch, width, height) }
         };
         let picture = match picture {
@@ -449,27 +435,15 @@ mod tests {
             },
         };
         let (full, half, given_up) = (Shot::new(100), Shot::new(50), Shot::new(100));
-        let out = AtomicBool::new(false);
+        let gate = ShutdownGate::new();
+        let lease = gate.try_enter().expect("gate active");
         let shots = vec![full.clone(), half.clone(), given_up];
-        frame.take(shots, &out);
-        assert!(out.load(Ordering::Acquire));
+        frame.take(shots, lease);
+        assert!(gate.is_idle());
         let full = full.taken().unwrap().unwrap();
         assert_eq!((full.width, full.height, full.frame_width, full.frame_height), (2, 1, 2, 1));
         assert_eq!(&full.png[..4], b"\x89PNG");
         let half = half.taken().unwrap().unwrap();
         assert_eq!((half.width, half.height, half.frame_width, half.frame_height), (1, 1, 2, 1));
-    }
-
-    #[test]
-    fn wait_flag_observes_completion_and_timeout() {
-        let done = AtomicBool::new(false);
-        assert!(!wait_flag(&done, Duration::from_millis(5)));
-        std::thread::scope(|s| {
-            s.spawn(|| {
-                std::thread::sleep(Duration::from_millis(5));
-                done.store(true, Ordering::Release);
-            });
-            assert!(wait_flag(&done, Duration::from_secs(1)));
-        });
     }
 }

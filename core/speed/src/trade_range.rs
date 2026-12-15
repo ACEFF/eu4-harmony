@@ -28,57 +28,24 @@
 //!
 //! Checked mode (`speed::checked`) compares every trade-range answer (witness
 //! hits and misses alike) against the game's original `0x3520d0`.
+use crate::campaign_cache::{province_has_core, subject_relation_type, tag_idx, tag_valid, FastMap, WorldEpoch, SUBJECT_TYPE_OBJ};
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::objects::campaign::{
     country::{
         CAPITAL as COUNTRY_CAPITAL, OWNED as COUNTRY_OWNED_DATA, OWNED_COUNT as COUNTRY_OWNED_COUNT, RELATIONS as COUNTRY_RELATIONS,
         RELATION_SIZE as COUNTRY_RELATION_STRIDE, TAG as COUNTRY_TAG,
     },
-    country_diplomacy::{SUBJECTS as DIPLO_SUBJECTS, SUBJECT_COUNT as DIPLO_SUBJECT_COUNT},
     functions::MAP_DISTANCE_SQ as MAP_STRAIGHT_DIST,
     globals::{MAP, WORLD},
     province::{
         CITY_BIT as PROVINCE_IS_CITY, CORES as PROVINCE_CORES_BEGIN, HIDDEN as PROVINCE_FLAGS, ID as PROVINCE_ID, OWNER as PROVINCE_OWNER,
         SIZE as PROVINCE_SIZE, TRADE_NODE as PROVINCE_TRADE_NODE,
     },
-    tag,
     world::PROVINCES as WORLD_PROVINCES,
 };
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
 use std::cell::RefCell;
-use std::collections::HashMap;
-use std::hash::{BuildHasherDefault, Hasher};
-
-#[derive(Default)]
-struct FastHash(u64);
-
-impl Hasher for FastHash {
-    #[inline]
-    fn finish(&self) -> u64 {
-        self.0
-    }
-    #[inline]
-    fn write(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            self.0 = (self.0 ^ b as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
-        }
-    }
-    #[inline]
-    fn write_u64(&mut self, i: u64) {
-        self.0 = (self.0 ^ i).wrapping_mul(0x517c_c1b7_2722_0a95);
-    }
-    #[inline]
-    fn write_i32(&mut self, i: i32) {
-        self.0 = (self.0 ^ (i as u32 as u64)).wrapping_mul(0x517c_c1b7_2722_0a95);
-    }
-    #[inline]
-    fn write_i16(&mut self, i: i16) {
-        self.0 = (self.0 ^ (i as u16 as u64)).wrapping_mul(0x517c_c1b7_2722_0a95);
-    }
-}
-
-type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<FastHash>>;
 
 const TRADE_RANGE_CHECK: usize = 0x3520d0;
 const COUNTRY_TRADE_RANGE: usize = 0x3503d0;
@@ -100,7 +67,6 @@ const WORLD_COUNTRY_ARRAY_END: usize = WORLD_COUNTRY_ARRAY + 8;
 
 const COUNTRY_GOV: usize = 0x1420;
 const COUNTRY_RELATIONS_END: usize = COUNTRY_RELATIONS + 8;
-const SUBJECT_TYPE_OBJ: usize = 0x40;
 const SUBJECT_TYPE_LENDS_TRADE_RANGE: usize = 0x11f;
 const GOV_REFORM_FLAG_OFFSET: usize = 0x38;
 const DEFAULT_GOV_1_OFFSET: usize = 0x78;
@@ -129,8 +95,7 @@ struct Witness {
 
 #[derive(Default)]
 struct WitnessCache {
-    world_gen: u64,
-    world_ptr: usize,
+    epoch: WorldEpoch,
     provinces_base: usize,
     entries: FastMap<(i16, i32), Witness>,
 }
@@ -138,10 +103,8 @@ struct WitnessCache {
 impl WitnessCache {
     #[inline]
     fn sync(&mut self, world_gen: u64, world_ptr: usize, provinces_base: usize) {
-        if self.world_gen != world_gen || self.world_ptr != world_ptr || self.provinces_base != provinces_base {
+        if self.epoch.sync(world_gen, world_ptr) || self.provinces_base != provinces_base {
             self.entries.clear();
-            self.world_gen = world_gen;
-            self.world_ptr = world_ptr;
             self.provinces_base = provinces_base;
         }
     }
@@ -151,33 +114,12 @@ thread_local! {
     static WITNESSES: RefCell<WitnessCache> = RefCell::new(WitnessCache::default());
 }
 
-#[inline]
-fn tag_idx(t: u64) -> i16 {
-    (t >> tag::INDEX) as i16
-}
-
-#[inline]
-fn tag_valid(t: u64) -> bool {
-    ((t >> tag::VALID) as u8) != 0
-}
-
 /// Checks `PROVINCE_IS_CITY` (`+0x958 & 0x10`) and `CORES` (`+0x490..+0x498`),
 /// matching `0x3526b0`'s exact predicate for a province in a country's owned
 /// list.
 #[inline]
 unsafe fn has_city_and_core(prov: usize, owner_idx: i16) -> bool {
-    if (unsafe { *((prov + PROVINCE_FLAGS) as *const u8) } & PROVINCE_IS_CITY) == 0 {
-        return false;
-    }
-    let mut cur = unsafe { *((prov + PROVINCE_CORES_BEGIN) as *const *const u64) };
-    let end = unsafe { *((prov + PROVINCE_CORES_END) as *const *const u64) };
-    while cur != end {
-        if tag_idx(unsafe { *cur }) == owner_idx {
-            return true;
-        }
-        cur = unsafe { cur.add(1) };
-    }
-    false
+    (unsafe { *((prov + PROVINCE_FLAGS) as *const u8) } & PROVINCE_IS_CITY) != 0 && unsafe { province_has_core(prov, owner_idx) }
 }
 
 /// Verifies live ownership on `prov + 0x468` (including the tag validity byte
@@ -190,35 +132,7 @@ unsafe fn is_owned_by(prov: usize, owner_idx: i16) -> bool {
 
 /// Checks whether relation `rel_idx` of `country` lends trade range (`+0x11f != 0`).
 unsafe fn relation_lends_range(country: usize, rel_idx: usize) -> bool {
-    let rel_begin = unsafe { *((country + COUNTRY_RELATIONS) as *const usize) };
-    let rel_end = unsafe { *((country + COUNTRY_RELATIONS_END) as *const usize) };
-    let rel_count = rel_end.saturating_sub(rel_begin) / COUNTRY_RELATION_STRIDE;
-    if rel_begin == 0 || rel_idx >= rel_count {
-        return false;
-    }
-    let rel = rel_begin + rel_idx * COUNTRY_RELATION_STRIDE;
-    let diplo_obj = unsafe { *(rel as *const usize) };
-    if diplo_obj == 0 {
-        return false;
-    }
-    let target_kind = tag_idx(unsafe { *((rel + 0x10) as *const u64) }) as i32;
-    let pairs_ptr = unsafe { *((diplo_obj + DIPLO_SUBJECTS) as *const *const i32) };
-    let pairs_count = unsafe { *((diplo_obj + DIPLO_SUBJECT_COUNT) as *const i32) };
-    if pairs_ptr.is_null() || pairs_count <= 0 {
-        return false;
-    }
-    for i in 0..(pairs_count as usize) {
-        let entry = unsafe { pairs_ptr.add(i * 4) };
-        if unsafe { *entry } == target_kind {
-            let obj = unsafe { *((entry as usize + 8) as *const usize) };
-            if obj != 0 {
-                let stype = unsafe { *((obj + SUBJECT_TYPE_OBJ) as *const usize) };
-                return stype != 0 && unsafe { *((stype + SUBJECT_TYPE_LENDS_TRADE_RANGE) as *const u8) } != 0;
-            }
-            return false;
-        }
-    }
-    false
+    unsafe { subject_relation_type(country, rel_idx) }.is_some_and(|stype| unsafe { *((stype + SUBJECT_TYPE_LENDS_TRADE_RANGE) as *const u8) } != 0)
 }
 
 /// Computes the exact trade-range divisor for `country` (own-country path via

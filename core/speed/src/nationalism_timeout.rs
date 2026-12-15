@@ -24,6 +24,9 @@
 //! Checked mode (`speed::checked`) compares every cache hit against the game's
 //! original `0xa08c10`.
 use super::modifier_set::ModifierSetView;
+use crate::campaign_cache::{
+    modifier_transforms_absent, province_has_core, read_hist_tree_sig, read_hist_vec_sig, tag_idx, tag_valid, HistTreeSig, HistVecSig,
+};
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::objects::campaign::{
     countries,
@@ -33,24 +36,23 @@ use eu4_harmony_core_native::objects::campaign::{
     modifier_type::{SIZE as MODIFIER_TYPE_SIZE, TYPES as MODIFIER_TYPES},
     modifiers::{OWN as MODIFIERS_OWN, STATE as MODIFIERS_STATE},
     province::{
-        CITY_BIT as PROVINCE_IS_CITY, COLONIAL_REGION as PROVINCE_COLONIAL_REGION, COLONY_SIZE as PROVINCE_COLONY_POP, CORES as PROVINCE_CORES,
-        CORE_HISTORY as PROVINCE_CORE_HIST_BEGIN, HIDDEN as PROVINCE_FLAGS, HISTORY_ENTRY_DATE as HIST_ENTRY_DATE, HISTORY_ENTRY_TAG as HIST_ENTRY_TAG,
-        ID as PROVINCE_ID, OWNER as PROVINCE_OWNER, OWNER_HISTORY as PROVINCE_OWNER_HIST_BEGIN, SEPARATISM as PROVINCE_SEPARATISM,
+        CITY_BIT as PROVINCE_IS_CITY, COLONIAL_REGION as PROVINCE_COLONIAL_REGION, COLONY_SIZE as PROVINCE_COLONY_POP,
+        CORE_HISTORY as PROVINCE_CORE_HIST_BEGIN, HIDDEN as PROVINCE_FLAGS, ID as PROVINCE_ID, OWNER as PROVINCE_OWNER,
+        OWNER_HISTORY as PROVINCE_OWNER_HIST_BEGIN, SEPARATISM as PROVINCE_SEPARATISM,
     },
-    tag,
     world::DATE as WORLD_DATE,
 };
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
-use std::cell::RefCell;
+use std::sync::atomic::{fence, AtomicU64, Ordering};
+use std::sync::OnceLock;
 
 const GET_NATIONALISM_TIMEOUT: usize = 0xa08c10;
 const DEFINE_NATIONALISM_YEARS: usize = 0x233f504;
 
 /// Modifier ID `0xc2` (`years_of_nationalism`) read from country modifiers in `0xa08700`.
 const MOD_YEARS_OF_NATIONALISM: i32 = 0xc2;
-const MODIFIER_TRANSFORM_OFFSET: usize = 0x40;
-const MOD_C2_TRANSFORM_BYTE_OFFSET: usize = (MOD_YEARS_OF_NATIONALISM as usize) * MODIFIER_TYPE_SIZE + MODIFIER_TRANSFORM_OFFSET;
+const MOD_C2_TRANSFORM_BYTE_OFFSET: usize = (MOD_YEARS_OF_NATIONALISM as usize) * MODIFIER_TYPE_SIZE + crate::campaign_cache::MODIFIER_TRANSFORM_OFFSET;
 
 const LOGGER_ACTIVE_FLAG: usize = 0x38;
 const PROVINCE_PREV_OWNER_FIELD: usize = 0x460;
@@ -64,27 +66,19 @@ const PROVINCE_PREV_OWNER_2_TAG: usize = 0x2e06;
 const COUNTRY_HIST_HEAD: usize = 0x11c8;
 const COUNTRY_HIST_TAIL: usize = 0x11d0;
 const COUNTRY_HIST_COUNT: usize = 0x11d8;
-const HIST_NODE_CHILD_HEAD: usize = 0x20;
-const HIST_NODE_CHILD_TAIL: usize = 0x28;
-const HIST_NODE_CHILD_COUNT: usize = 0x30;
 const COUNTRY_TYPE_OBJ: usize = 0x2448;
 const COUNTRY_TYPE_PRIMITIVE_FLAG: usize = 0x178;
 const SUBJECT_TYPE_NO_NAT_SAME_CONT: usize = 0x144;
 const MODS_INNER_OFFSET: usize = 8;
 
 const MAX_PROVINCE_ID: usize = 16_384;
+const CHUNK_SHIFT: usize = 10; // 1,024 provinces per chunk (64 KiB)
+const CHUNK_SIZE: usize = 1 << CHUNK_SHIFT;
+const NUM_CHUNKS: usize = MAX_PROVINCE_ID >> CHUNK_SHIFT;
+const _: () = assert!(NUM_CHUNKS * CHUNK_SIZE == MAX_PROVINCE_ID);
 
 type GetNationalismTimeoutFn = unsafe extern "C" fn(usize, *mut i32, *const i32, u8, u8) -> *mut i32;
 static ORIGINAL_GET_NATIONALISM_TIMEOUT: Function<GetNationalismTimeoutFn> = Function::new();
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-struct HistVecSig {
-    begin: usize,
-    end: usize,
-    last_ptr: usize,
-    last_date: i32,
-    last_tag: u64,
-}
 
 /// Hours per game year (`365 * 24`), used by `0xa08c10` to scale `extra_nat`.
 const HOURS_PER_YEAR: i32 = 0x2238;
@@ -108,12 +102,7 @@ struct NatFingerprint {
     prev2_tag: u64,
     has_owner_core: bool,
     overlord_tag: u64,
-    owner_hist_head: usize,
-    owner_hist_tail: usize,
-    owner_hist_count: u32,
-    owner_hist_tail_child_head: usize,
-    owner_hist_tail_child_tail: usize,
-    owner_hist_tail_child_count: u32,
+    owner_hist_tree: HistTreeSig,
     owner_mod_state: u32,
     owner_mod_c2: i32,
     subject_no_nat: u8,
@@ -121,6 +110,100 @@ struct NatFingerprint {
     owner_type_flag: u8,
     s11_type_flag: u8,
     s11_is_owner: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Fp128 {
+    lo: u64,
+    hi: u64,
+}
+
+impl Fp128 {
+    #[inline]
+    const fn new() -> Self {
+        Self { lo: 0xcbf2_9ce4_8422_2325, hi: 0x8422_2325_cbf2_9ce4 }
+    }
+
+    #[inline]
+    fn mix(&mut self, v: u64) {
+        self.lo = (self.lo.rotate_left(5) ^ v).wrapping_mul(0x517c_c1b7_2722_0a95);
+        self.hi = (self.hi.rotate_left(7) ^ v.wrapping_mul(0x9e37_79b9_7f4a_7c15)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    }
+
+    #[inline]
+    fn mix_hist(&mut self, h: HistVecSig) {
+        let HistVecSig { begin, end, last_ptr, last_date, last_tag } = h;
+        self.mix(begin as u64);
+        self.mix(end as u64);
+        self.mix(last_ptr as u64);
+        self.mix(last_date as u32 as u64);
+        self.mix(last_tag);
+    }
+
+    #[inline]
+    fn mix_hist_tree(&mut self, t: HistTreeSig) {
+        let HistTreeSig { head, tail, count, tail_child_head, tail_child_tail, tail_child_count } = t;
+        self.mix(head as u64);
+        self.mix(tail as u64);
+        self.mix(tail_child_head as u64);
+        self.mix(tail_child_tail as u64);
+        self.mix((count as u64) | ((tail_child_count as u64) << 32));
+    }
+}
+
+impl NatFingerprint {
+    #[inline]
+    fn hash128(&self) -> Fp128 {
+        // Exhaustive destructuring guarantees any newly added field must be mixed in.
+        let Self {
+            owner_tag,
+            prev_field,
+            colony_pop,
+            is_city,
+            extra_nat,
+            param_3_val,
+            param_4,
+            define_nat,
+            owner_hist,
+            core_hist,
+            prev1_tag,
+            prev2_init,
+            prev2_tag,
+            has_owner_core,
+            overlord_tag,
+            owner_hist_tree,
+            owner_mod_state,
+            owner_mod_c2,
+            subject_no_nat,
+            same_colonial_region,
+            owner_type_flag,
+            s11_type_flag,
+            s11_is_owner,
+        } = *self;
+        let mut fp = Fp128::new();
+        fp.mix(owner_tag);
+        fp.mix(prev_field);
+        fp.mix((colony_pop as u32 as u64) | ((extra_nat as u32 as u64) << 32));
+        fp.mix((param_3_val as u32 as u64) | ((define_nat as u32 as u64) << 32));
+        fp.mix_hist(owner_hist);
+        fp.mix_hist(core_hist);
+        fp.mix(prev1_tag);
+        fp.mix(prev2_tag);
+        fp.mix(overlord_tag);
+        fp.mix_hist_tree(owner_hist_tree);
+        fp.mix((owner_mod_state as u64) | ((owner_mod_c2 as u32 as u64) << 32));
+        let flags = (is_city as u64)
+            | ((param_4 as u64) << 8)
+            | ((prev2_init as u64) << 16)
+            | ((has_owner_core as u64) << 24)
+            | ((subject_no_nat as u64) << 32)
+            | ((same_colonial_region as u64) << 40)
+            | ((owner_type_flag as u64) << 48)
+            | ((s11_type_flag as u64) << 56);
+        fp.mix(flags);
+        fp.mix(s11_is_owner as u64);
+        fp
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -195,84 +278,118 @@ impl CachedDate {
             Self::Ambiguous { date, recorded_at, .. } => (cur_date == recorded_at).then_some(date),
         }
     }
-}
 
-#[derive(Clone, Copy)]
-struct CachedEntry {
-    fp: NatFingerprint,
-    timeout: CachedDate,
-}
-
-#[derive(Default)]
-struct ProvinceCache {
-    world_gen: u64,
-    world_ptr: usize,
-    slots: Vec<Option<CachedEntry>>,
-}
-
-impl ProvinceCache {
     #[inline]
-    fn sync(&mut self, world_gen: u64, world_ptr: usize) {
-        if self.world_gen != world_gen || self.world_ptr != world_ptr {
-            self.slots.clear();
-            self.world_gen = world_gen;
-            self.world_ptr = world_ptr;
+    fn encode(self) -> (u64, u64) {
+        match self {
+            Self::Fixed(d) => (1u64 | ((d as u32 as u64) << 32), 0),
+            Self::FromNow(delta) => (2u64 | ((delta as u32 as u64) << 32), 0),
+            Self::FixedUntil { date, then_delta } => (3u64 | ((date as u32 as u64) << 32), then_delta as u32 as u64),
+            Self::Ambiguous { date, recorded_at, then_delta } => {
+                (4u64 | ((date as u32 as u64) << 32), (recorded_at as u32 as u64) | ((then_delta as u32 as u64) << 32))
+            }
         }
     }
 
     #[inline]
-    fn get(&self, prov_id: usize) -> Option<CachedEntry> {
-        self.slots.get(prov_id).copied().flatten()
+    fn decode(v0: u64, v1: u64) -> Option<Self> {
+        let a = (v0 >> 32) as u32 as i32;
+        match v0 as u32 {
+            1 => Some(Self::Fixed(a)),
+            2 => Some(Self::FromNow(a)),
+            3 => Some(Self::FixedUntil { date: a, then_delta: v1 as u32 as i32 }),
+            4 => Some(Self::Ambiguous { date: a, recorded_at: v1 as u32 as i32, then_delta: (v1 >> 32) as u32 as i32 }),
+            _ => None,
+        }
+    }
+}
+
+/// Lock-free, data-race-free 64-byte seqlock cache slot (1 cache line per
+/// province) shared across the main thread and TBB worker threads.
+#[repr(align(64))]
+struct CacheSlot {
+    seq: AtomicU64,
+    world_gen: AtomicU64,
+    world_ptr: AtomicU64,
+    fp_lo: AtomicU64,
+    fp_hi: AtomicU64,
+    val0: AtomicU64,
+    val1: AtomicU64,
+    _pad: u64,
+}
+const _: () = assert!(std::mem::size_of::<CacheSlot>() == 64);
+
+impl CacheSlot {
+    const fn new() -> Self {
+        Self {
+            seq: AtomicU64::new(0),
+            world_gen: AtomicU64::new(0),
+            world_ptr: AtomicU64::new(0),
+            fp_lo: AtomicU64::new(0),
+            fp_hi: AtomicU64::new(0),
+            val0: AtomicU64::new(0),
+            val1: AtomicU64::new(0),
+            _pad: 0,
+        }
     }
 
     #[inline]
-    fn set(&mut self, prov_id: usize, entry: CachedEntry) {
-        if prov_id >= self.slots.len() {
-            self.slots.resize(prov_id + 1, None);
+    fn load(&self, world_gen: u64, world_ptr: usize, fp: Fp128) -> Option<CachedDate> {
+        let s1 = self.seq.load(Ordering::Acquire);
+        if (s1 & 1) != 0 || s1 == 0 {
+            return None;
         }
-        self.slots[prov_id] = Some(entry);
-    }
-}
-
-thread_local! {
-    static CACHE: RefCell<ProvinceCache> = RefCell::new(ProvinceCache::default());
-}
-
-#[inline]
-fn tag_idx(t: u64) -> i16 {
-    (t >> tag::INDEX) as i16
-}
-
-#[inline]
-fn tag_valid(t: u64) -> bool {
-    ((t >> tag::VALID) as u8) != 0
-}
-
-#[inline]
-unsafe fn read_hist_vec_sig(begin_addr: usize, end_addr: usize) -> HistVecSig {
-    let begin = unsafe { *(begin_addr as *const usize) };
-    let end = unsafe { *(end_addr as *const usize) };
-    if begin != 0 && end > begin {
-        let last_ptr = unsafe { *((end - 8) as *const usize) };
-        let (last_date, last_tag) = if last_ptr != 0 {
-            (unsafe { *((last_ptr + HIST_ENTRY_DATE) as *const i32) }, unsafe { *((last_ptr + HIST_ENTRY_TAG) as *const u64) })
+        let wg = self.world_gen.load(Ordering::Relaxed);
+        let wp = self.world_ptr.load(Ordering::Relaxed);
+        let lo = self.fp_lo.load(Ordering::Relaxed);
+        let hi = self.fp_hi.load(Ordering::Relaxed);
+        let v0 = self.val0.load(Ordering::Relaxed);
+        let v1 = self.val1.load(Ordering::Relaxed);
+        fence(Ordering::Acquire);
+        if self.seq.load(Ordering::Relaxed) != s1 {
+            return None;
+        }
+        if wg == world_gen && wp == (world_ptr as u64) && lo == fp.lo && hi == fp.hi {
+            CachedDate::decode(v0, v1)
         } else {
-            (0, 0)
-        };
-        HistVecSig { begin, end, last_ptr, last_date, last_tag }
-    } else {
-        HistVecSig { begin, end, last_ptr: 0, last_date: 0, last_tag: 0 }
+            None
+        }
     }
+
+    #[inline]
+    fn store(&self, world_gen: u64, world_ptr: usize, fp: Fp128, timeout: CachedDate) {
+        let s = self.seq.load(Ordering::Relaxed);
+        if (s & 1) != 0 {
+            return;
+        }
+        if self.seq.compare_exchange(s, s.wrapping_add(1), Ordering::AcqRel, Ordering::Relaxed).is_err() {
+            return;
+        }
+        fence(Ordering::Release);
+        let (v0, v1) = timeout.encode();
+        self.world_gen.store(world_gen, Ordering::Relaxed);
+        self.world_ptr.store(world_ptr as u64, Ordering::Relaxed);
+        self.fp_lo.store(fp.lo, Ordering::Relaxed);
+        self.fp_hi.store(fp.hi, Ordering::Relaxed);
+        self.val0.store(v0, Ordering::Relaxed);
+        self.val1.store(v1, Ordering::Relaxed);
+        self.seq.store(s.wrapping_add(2), Ordering::Release);
+    }
+}
+
+/// Two-level chunked shared table: vanilla (~4,942 provinces) allocates only 5
+/// chunks (320 KiB total across all threads) instead of per-thread megabyte tables.
+static SHARED_CACHE: [OnceLock<Box<[CacheSlot]>>; NUM_CHUNKS] = [const { OnceLock::new() }; NUM_CHUNKS];
+
+#[inline]
+fn cache_slot(pid: usize) -> &'static CacheSlot {
+    let chunk = SHARED_CACHE[pid >> CHUNK_SHIFT].get_or_init(|| (0..CHUNK_SIZE).map(|_| CacheSlot::new()).collect::<Vec<_>>().into_boxed_slice());
+    &chunk[pid & (CHUNK_SIZE - 1)]
 }
 
 #[inline]
 unsafe fn modifier_c2_transform_absent(m: &eu4_harmony_core_native::memory::Memory) -> bool {
-    let base = unsafe { *(m.at(MODIFIER_TYPES) as *const usize) };
-    if base == 0 {
-        return false;
-    }
-    let transform = unsafe { *((base + MOD_C2_TRANSFORM_BYTE_OFFSET) as *const usize) };
-    transform == 0
+    unsafe { modifier_transforms_absent(m, &[MOD_YEARS_OF_NATIONALISM]) }
 }
 
 /// Reads `(state, value)` for country modifier `0xc2` directly from
@@ -311,22 +428,6 @@ unsafe fn read_country_mod_c2(country: usize) -> Option<(u32, i32)> {
         return None;
     };
     Some((state, val))
-}
-
-#[inline]
-unsafe fn province_has_core(prov: usize, owner_idx: i16) -> bool {
-    let mut cur = unsafe { *((prov + PROVINCE_CORES) as *const *const u64) };
-    let end = unsafe { *((prov + PROVINCE_CORES + 8) as *const *const u64) };
-    if cur.is_null() {
-        return false;
-    }
-    while cur < end {
-        if tag_idx(unsafe { *cur }) == owner_idx {
-            return true;
-        }
-        cur = unsafe { cur.add(1) };
-    }
-    false
 }
 
 #[inline]
@@ -423,21 +524,7 @@ unsafe fn build_fingerprint(
     let core_hist = unsafe { read_hist_vec_sig(prov + PROVINCE_CORE_HIST_BEGIN, prov + PROVINCE_CORE_HIST_END) };
     let has_owner_core = unsafe { province_has_core(prov, owner_idx) };
 
-    let owner_hist_head = unsafe { *((owner + COUNTRY_HIST_HEAD) as *const usize) };
-    let owner_hist_tail = unsafe { *((owner + COUNTRY_HIST_TAIL) as *const usize) };
-    let owner_hist_count = unsafe { *((owner + COUNTRY_HIST_COUNT) as *const u32) };
-    let (owner_hist_tail_child_head, owner_hist_tail_child_tail, owner_hist_tail_child_count) = if owner_hist_tail != 0 {
-        let tail_node = unsafe { *(owner_hist_tail as *const usize) };
-        if tail_node != 0 {
-            (unsafe { *((tail_node + HIST_NODE_CHILD_HEAD) as *const usize) }, unsafe { *((tail_node + HIST_NODE_CHILD_TAIL) as *const usize) }, unsafe {
-                *((tail_node + HIST_NODE_CHILD_COUNT) as *const u32)
-            })
-        } else {
-            (0, 0, 0)
-        }
-    } else {
-        (0, 0, 0)
-    };
+    let owner_hist_tree = unsafe { read_hist_tree_sig(owner + COUNTRY_HIST_HEAD) };
 
     Some(NatFingerprint {
         owner_tag,
@@ -455,12 +542,7 @@ unsafe fn build_fingerprint(
         prev2_tag,
         has_owner_core,
         overlord_tag,
-        owner_hist_head,
-        owner_hist_tail,
-        owner_hist_count,
-        owner_hist_tail_child_head,
-        owner_hist_tail_child_tail,
-        owner_hist_tail_child_count,
+        owner_hist_tree,
         owner_mod_state,
         owner_mod_c2,
         subject_no_nat,
@@ -505,29 +587,26 @@ unsafe extern "C" fn nationalism_timeout_hook(prov: usize, out_date: *mut i32, m
     let world_gen = super::world_generation();
     let pid = prov_id as usize;
 
+    let slot = cache_slot(pid);
     let pre_fp = unsafe { build_fingerprint(&m, list, country_count, prov, param_3_val, param_4) };
     let mut prev_timeout = None;
     if let Some(fp) = pre_fp {
-        let hit = CACHE.with(|cell| {
-            let mut cache = cell.borrow_mut();
-            cache.sync(world_gen, world);
-            if let Some(e) = cache.get(pid).filter(|e| e.fp == fp) {
-                prev_timeout = Some(e.timeout);
-                e.timeout.eval(cur_date)
-            } else {
-                None
-            }
-        });
-        if let Some(cached_date) = hit {
-            if speed::checked(&SPEED_UP) {
-                let mut game_date = 0i32;
-                unsafe { ORIGINAL_GET_NATIONALISM_TIMEOUT.get()(prov, &mut game_date, mod_c3_ptr, param_4, param_5) };
-                speed::compared(&SPEED_UP, cached_date == game_date, || format!("nationalism-timeout prov={prov_id}: cached={cached_date}, game={game_date}"));
-                unsafe { *out_date = game_date };
+        let fp_hash = fp.hash128();
+        if let Some(cached) = slot.load(world_gen, world, fp_hash) {
+            prev_timeout = Some(cached);
+            if let Some(cached_date) = cached.eval(cur_date) {
+                if speed::checked(&SPEED_UP) {
+                    let mut game_date = 0i32;
+                    unsafe { ORIGINAL_GET_NATIONALISM_TIMEOUT.get()(prov, &mut game_date, mod_c3_ptr, param_4, param_5) };
+                    speed::compared(&SPEED_UP, cached_date == game_date, || {
+                        format!("nationalism-timeout prov={prov_id}: cached={cached_date}, game={game_date}")
+                    });
+                    unsafe { *out_date = game_date };
+                    return out_date;
+                }
+                unsafe { *out_date = cached_date };
                 return out_date;
             }
-            unsafe { *out_date = cached_date };
-            return out_date;
         }
     }
 
@@ -538,11 +617,7 @@ unsafe extern "C" fn nationalism_timeout_hook(prov: usize, out_date: *mut i32, m
     let store_fp = pre_fp.or_else(|| unsafe { build_fingerprint(&m, list, country_count, prov, param_3_val, param_4) });
     if let Some(fp) = store_fp {
         let timeout = CachedDate::from_computed(&fp, cur_date, computed_date, prev_timeout);
-        CACHE.with(|cell| {
-            let mut cache = cell.borrow_mut();
-            cache.sync(world_gen, world);
-            cache.set(pid, CachedEntry { fp, timeout });
-        });
+        slot.store(world_gen, world, fp.hash128(), timeout);
     }
     ret
 }
@@ -616,12 +691,7 @@ mod tests {
             prev2_tag: 0,
             has_owner_core: true,
             overlord_tag: 0,
-            owner_hist_head: 0,
-            owner_hist_tail: 0,
-            owner_hist_count: 0,
-            owner_hist_tail_child_head: 0,
-            owner_hist_tail_child_tail: 0,
-            owner_hist_tail_child_count: 0,
+            owner_hist_tree: HistTreeSig { head: 0, tail: 0, count: 0, tail_child_head: 0, tail_child_tail: 0, tail_child_count: 0 },
             owner_mod_state: 2,
             owner_mod_c2: 0,
             subject_no_nat: 0,
@@ -633,14 +703,28 @@ mod tests {
     }
 
     #[test]
-    fn province_cache_invalidates_on_world_generation_and_world_ptr() {
-        let mut cache = ProvinceCache::default();
+    fn cache_slot_round_trips_all_variants_and_invalidates_on_world_or_fp() {
+        let slot = CacheSlot::new();
         let fp = sample_fp();
-        cache.sync(1, 0x1000);
-        cache.set(183, CachedEntry { fp, timeout: CachedDate::FromNow(0) });
-        assert_eq!(cache.get(183).unwrap().timeout.eval(56_457_024), Some(56_457_024));
-        cache.sync(2, 0x1000);
-        assert!(cache.get(183).is_none());
+        let fp_hash = fp.hash128();
+        let variants = [
+            CachedDate::Fixed(56_457_024),
+            CachedDate::Fixed(i32::MIN),
+            CachedDate::FromNow(-87_600),
+            CachedDate::FixedUntil { date: 56_500_000, then_delta: 87_600 },
+            CachedDate::Ambiguous { date: 56_587_600, recorded_at: 56_500_000, then_delta: 87_600 },
+        ];
+        for v in variants {
+            slot.store(1, 0x1000, fp_hash, v);
+            assert_eq!(slot.load(1, 0x1000, fp_hash), Some(v));
+        }
+        // World generation, world pointer, or fingerprint changes must miss.
+        assert_eq!(slot.load(2, 0x1000, fp_hash), None);
+        assert_eq!(slot.load(1, 0x2000, fp_hash), None);
+        let mut other = fp;
+        other.extra_nat += 1;
+        assert_ne!(other.hash128(), fp_hash);
+        assert_eq!(slot.load(1, 0x1000, other.hash128()), None);
     }
 
     #[test]

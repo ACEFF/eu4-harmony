@@ -59,16 +59,10 @@ fn points() -> Vec<Point> {
             "40 53 48 83 ec 20 0f b6 41 10 48 8b d9 b2 01 84 c0 75 18 84 d2 74 14 48 8b 03 48 8b 4b 08 ff d0 0f b6 4b 10 0f b6 d0 84 c9 74 e8",
             "save's update thread's loop",
         ),
-        Point::jump(STOP, "c6 44 24 30 01", "save's update thread told to stop", stop_stub as *const () as usize, &STOP_RESUME),
+        Point::mid_hook(STOP, "c6 44 24 30 01", "save's update thread told to stop", &STOP_HOOK),
         // Where it is waited for: the thread's join.
         Point::keep(STOP_NEXT, "48 83 39 00 74 0b ff 15 de 92 59 01", "save's update thread waited for"),
-        Point::jump(
-            CACHE_STOP,
-            "c6 45 d0 01 48 83 3b 00",
-            "cache rebuild's update thread told to stop",
-            cache_stop_stub as *const () as usize,
-            &CACHE_STOP_RESUME,
-        ),
+        Point::mid_hook(CACHE_STOP, "c6 45 d0 01 48 83 3b 00", "cache rebuild's update thread told to stop", &CACHE_STOP_HOOK),
         Point::keep(CACHE_STOP_NEXT, "74 1d 48 8b cb ff 15 7a 0b 3f 01", "cache rebuild's update thread waited for"),
     ]
 }
@@ -95,40 +89,30 @@ extern "C" fn update(arg: usize) -> bool {
     true
 }
 
-#[called_by_game]
-extern "C" fn stopped() {
+fn stopped() {
     let (lock, wake) = &WAKE;
     let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
     STOPS.fetch_add(1, Ordering::SeqCst);
     wake.notify_all();
 }
 
-resume!(STOP_RESUME: STOP_AT = STOP_NEXT);
-resume!(CACHE_STOP_RESUME: CACHE_STOP_AT = CACHE_STOP_NEXT);
-
-/// Replaces `mov byte ptr [rsp + 0x30], 1`: the thread is woken once it is
-/// told to stop, so that its loop sees the byte.
-#[unsafe(naked)]
-extern "C" fn stop_stub() {
-    std::arch::naked_asm!(
-        "mov byte ptr [rsp + 0x30], 1",
-        call_rust!(call stopped),
-        "jmp qword ptr [rip + {next}]",
-        stopped = sym stopped,
-        next = sym STOP_AT,
-    );
+mid_hook! {
+    /// Replaces `mov byte ptr [rsp + 0x30], 1`: the thread is woken once it is
+    /// told to stop, so that its loop sees the byte.
+    STOP_HOOK(ctx) -> Done = STOP_NEXT => {
+        unsafe { *(ctx.stack_addr(0x30) as *mut u8) = 1 };
+        stopped();
+        Exit::Done
+    }
 }
 
-#[unsafe(naked)]
-extern "C" fn cache_stop_stub() {
-    std::arch::naked_asm!(
-        "mov byte ptr [rbp - 0x30], 1",
-        call_rust!(call stopped),
-        // Replay the compare after Rust has changed the flags: the native
-        // conditional jump at the resume site still chooses whether to join.
-        "cmp qword ptr [rbx], 0",
-        "jmp qword ptr [rip + {next}]",
-        stopped = sym stopped,
-        next = sym CACHE_STOP_AT,
-    );
+mid_hook! {
+    CACHE_STOP_HOOK(ctx) -> Done = CACHE_STOP_NEXT => {
+        unsafe { *(ctx.frame_addr(-0x30) as *mut u8) = 1 };
+        stopped();
+        // Replay `cmp qword ptr [rbx], 0`: the native `je` at the resume site
+        // still chooses whether to join.
+        ctx.set_zf(unsafe { *(ctx.rbx as *const usize) } == 0);
+        Exit::Done
+    }
 }

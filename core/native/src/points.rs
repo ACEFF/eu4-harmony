@@ -14,11 +14,7 @@ use std::ffi::CStr;
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
 use std::sync::OnceLock;
-use windows_sys::Win32::System::{
-    Diagnostics::Debug::FlushInstructionCache,
-    LibraryLoader::{GetModuleHandleW, GetProcAddress},
-    Threading::GetCurrentProcess,
-};
+use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 
 /// A module other than `eu4.exe` that comes with the game and that a
 /// dependency point is in. Its bytes are checked as `eu4.exe`'s are, so a
@@ -174,8 +170,10 @@ pub enum Action {
     /// Sends calls to `with`; the original stays callable through `original`.
     Replace { with: usize, original: &'static AtomicUsize },
     /// Jumps from inside a function to `stub`, which does what the point's
-    /// bytes did and continues at one of `resume`.
-    Jump { stub: usize, resume: &'static [Resume] },
+    /// bytes did and continues at one of `resume`. When `site` is `Some`,
+    /// installation stores the resolved jump address there directly instead of
+    /// registering the stub in the fixed-size `eu4h_jump_stubs` lookup table.
+    Jump { stub: usize, resume: &'static [Resume], site: Option<&'static AtomicUsize> },
     /// Overwrites the point's bytes with these, of the same length.
     Write(&'static str),
     /// Sends a method's calls to `with`, written in its place in the
@@ -220,8 +218,20 @@ impl Point {
         Self::new(place, bytes, what, Action::Replace { with: address(with), original: original.slot() })
     }
 
+    /// Replaces the function there with a declarative [`crate::mid_hook::ReplaceHook`],
+    /// recording the trampoline into its internal original slot.
+    pub fn replace_hook(place: impl Into<Place>, bytes: &'static str, what: &'static str, hook: &'static crate::mid_hook::ReplaceHook) -> Self {
+        Self::new(place, bytes, what, Action::Replace { with: hook.stub_addr(), original: hook.original_slot() })
+    }
+
     pub fn jump(place: impl Into<Place>, bytes: &'static str, what: &'static str, stub: usize, resume: &'static [Resume]) -> Self {
-        Self::new(place, bytes, what, Action::Jump { stub, resume })
+        Self::new(place, bytes, what, Action::Jump { stub, resume, site: None })
+    }
+
+    /// Jumps from inside a function to a declarative [`crate::mid_hook::MidHook`],
+    /// recording the resolved jump site directly into its [`crate::mid_hook::MidHookMeta`].
+    pub fn mid_hook(place: impl Into<Place>, bytes: &'static str, what: &'static str, hook: &'static crate::mid_hook::MidHook) -> Self {
+        Self::new(place, bytes, what, Action::Jump { stub: hook.stub_addr(), resume: hook.resume(), site: Some(&hook.meta().jump_site) })
     }
 
     pub fn write(place: impl Into<Place>, bytes: &'static str, what: &'static str, replacement: &'static str) -> Self {
@@ -442,10 +452,35 @@ pub fn malformed(point: &Point) -> Vec<String> {
 /// Refuses two points that change the same bytes, except multiple
 /// [`Action::Observe`] points at the exact same address (up to
 /// [`hooks::MAX_OBSERVERS`]), which [`apply`] combines into one hook.
+/// Also refuses binding two points to the same jump stub, `MidHookMeta.jump_site`
+/// slot, or `original` trampoline slot.
 pub fn disjoint(points: &[Point], addresses: &[usize]) -> Result<()> {
     let mut observe_counts: HashMap<usize, (usize, &Point)> = HashMap::new();
     let mut changed: Vec<(usize, usize, &Point)> = Vec::new();
+    let mut jump_stubs: HashMap<usize, &Point> = HashMap::new();
+    let mut jump_sites: HashMap<usize, &Point> = HashMap::new();
+    let mut original_slots: HashMap<usize, &Point> = HashMap::new();
     for (p, &at) in points.iter().zip(addresses) {
+        match &p.action {
+            Action::Jump { stub, site, .. } => {
+                if let Some(prev) = jump_stubs.insert(*stub, p) {
+                    return Err(format!("{} and {} share the same jump stub", describe(prev), describe(p)));
+                }
+                if let Some(slot) = site {
+                    let key = (*slot) as *const AtomicUsize as usize;
+                    if let Some(prev) = jump_sites.insert(key, p) {
+                        return Err(format!("{} and {} share the same mid-hook site slot", describe(prev), describe(p)));
+                    }
+                }
+            }
+            Action::Replace { original, .. } | Action::Redirect { original, .. } => {
+                let key = (*original) as *const AtomicUsize as usize;
+                if let Some(prev) = original_slots.insert(key, p) {
+                    return Err(format!("{} and {} share the same original trampoline slot", describe(prev), describe(p)));
+                }
+            }
+            Action::Keep | Action::Observe { .. } | Action::Write(_) => {}
+        }
         let len = changed_len(p, p.bytes.split_whitespace().count());
         if len == 0 {
             continue;
@@ -551,29 +586,41 @@ fn imported_at(m: Memory, module: &str, name: &str) -> Result<usize> {
     Err(format!("eu4.exe does not import {name} from {module}"))
 }
 
-fn write_code(m: Memory, at: usize, bytes: &[u8]) -> Result<()> {
-    m.write(at, bytes)?;
-    unsafe { FlushInstructionCache(GetCurrentProcess(), at as _, bytes.len()) };
-    Ok(())
+#[derive(Clone, Copy)]
+enum WriteKind {
+    Code,
+    ReadOnly,
 }
 
 /// What a failed install has to put back.
 #[derive(Default)]
 struct Undo {
     hooks: Vec<usize>,
-    writes: Vec<(usize, Vec<u8>)>,
+    writes: Vec<(usize, Vec<u8>, WriteKind)>,
+    slots: Vec<(&'static AtomicUsize, usize)>,
 }
 
 impl Undo {
+    fn record_slot(&mut self, slot: &'static AtomicUsize, value: usize) {
+        let prev = slot.swap(value, Ordering::AcqRel);
+        self.slots.push((slot, prev));
+    }
+
     fn run(self, m: Memory) {
         for target in self.hooks {
             hooks::remove(target);
         }
-        for (at, original) in self.writes.into_iter().rev() {
-            // An import's slot is in read-only data.
-            if let Err(e) = write_code(m, at, &original).or_else(|_| m.write_read_only(at, &original)) {
+        for (at, original, kind) in self.writes.into_iter().rev() {
+            let result = match kind {
+                WriteKind::Code => m.write_code(at, &original),
+                WriteKind::ReadOnly => m.write_read_only(at, &original),
+            };
+            if let Err(e) = result {
                 log!("cannot restore {at:#x}: {e}");
             }
+        }
+        for (slot, prev) in self.slots.into_iter().rev() {
+            slot.store(prev, Ordering::Release);
         }
     }
 }
@@ -584,8 +631,11 @@ static FAIL_BEFORE_ENABLE: std::sync::atomic::AtomicBool = std::sync::atomic::At
 /// MinHook x64 trampoline slot size (`MEMORY_SLOT_SIZE` in `vendor/minhook/src/buffer.h`).
 const TRAMPOLINE_LEN: usize = 64;
 
-/// Maximum span assumed for a naked jump stub (`jump_stub_index` uses the same bound).
+/// Maximum span assumed for a legacy naked jump stub (`jump_stub_index` uses the same bound).
 const JUMP_STUB_LEN: usize = 0x400;
+
+/// Tight upper bound for a generated `mid_hook!` stub (1 to 4 exits fit well under 128 bytes).
+const MID_HOOK_STUB_LEN: usize = 0x80;
 
 /// One installed hook or patch range recorded for lock-free crash-stack attribution.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -593,6 +643,7 @@ struct InstalledRange {
     start: usize,
     end: usize,
     label: String,
+    is_jump_stub: bool,
 }
 
 /// One hooked function entry recorded for attributing crash frames inside its body.
@@ -655,7 +706,11 @@ pub fn annotate(address: usize, function_entry: Option<usize>) -> Option<String>
     let pos = sites.ranges.partition_point(|r| r.start <= address);
     if let Some(i) = pos.checked_sub(1) {
         let r = &sites.ranges[i];
-        if address < r.end {
+        // Naked jump stubs have no `.pdata` function entry; if a real Rust
+        // function starts after `r.start`, do not attribute its frames to the
+        // preceding stub's over-approximated span.
+        let claimed_by_later_fn = r.is_jump_stub && function_entry.is_some_and(|fe| fe > r.start);
+        if address < r.end && !claimed_by_later_fn {
             return Some(r.label.clone());
         }
     }
@@ -682,7 +737,7 @@ fn apply(m: Memory, points: &[Point], addresses: &[usize], undo: &mut Undo) -> R
 
     for (point, &at) in points.iter().zip(addresses) {
         if let Some(slot) = point.record {
-            slot.store(at, Ordering::Release);
+            undo.record_slot(slot, at);
         }
         let made = |r: Result<()>| r.map_err(|e| format!("{}: {e}", describe(point)));
         match &point.action {
@@ -701,24 +756,34 @@ fn apply(m: Memory, points: &[Point], addresses: &[usize], undo: &mut Undo) -> R
             }
             Action::Replace { with, original } => {
                 let trampoline = hooks::create(at, *with).map_err(|e| format!("{}: {e}", describe(point)))?;
-                original.store(trampoline, Ordering::Release);
+                undo.record_slot(original, trampoline);
                 let place = format_place_rva(m, at);
-                ranges.push(InstalledRange { start: at, end: at + HOOK_LEN, label: format!("replaced: {}", point.what) });
-                ranges.push(InstalledRange { start: trampoline, end: trampoline + TRAMPOLINE_LEN, label: format!("trampoline for {} at {place}", point.what) });
+                ranges.push(InstalledRange { start: at, end: at + HOOK_LEN, label: format!("replaced: {}", point.what), is_jump_stub: false });
+                ranges.push(InstalledRange {
+                    start: trampoline,
+                    end: trampoline + TRAMPOLINE_LEN,
+                    label: format!("trampoline for {} at {place}", point.what),
+                    is_jump_stub: false,
+                });
                 functions.push(InstalledFunction { entry: at, label: format!("in replaced: {}", point.what) });
             }
-            Action::Jump { stub, resume } => {
+            Action::Jump { stub, resume, site } => {
                 made(hooks::create(at, *stub).map(|_| ()))?;
+                if let Some(slot) = site {
+                    undo.record_slot(slot, at);
+                }
                 for r in *resume {
-                    r.address.store(m.base + r.rva, Ordering::Release);
+                    undo.record_slot(r.address, m.base + r.rva);
                 }
                 let len = point.bytes.split_whitespace().count();
+                let stub_len = if site.is_some() { MID_HOOK_STUB_LEN } else { JUMP_STUB_LEN };
                 let place = format_place_rva(m, at);
-                ranges.push(InstalledRange { start: at, end: at + len, label: format!("jump: {}", point.what) });
+                ranges.push(InstalledRange { start: at, end: at + len, label: format!("jump: {}", point.what), is_jump_stub: false });
                 ranges.push(InstalledRange {
                     start: *stub,
-                    end: stub.saturating_add(JUMP_STUB_LEN),
+                    end: stub.saturating_add(stub_len),
                     label: format!("jump stub for {} at {place}", point.what),
+                    is_jump_stub: true,
                 });
             }
         }
@@ -730,9 +795,19 @@ fn apply(m: Memory, points: &[Point], addresses: &[usize], undo: &mut Undo) -> R
         undo.hooks.push(group.at);
         let names = group.entries.iter().map(|e| e.what).collect::<Vec<_>>().join(" + ");
         let place = format_place_rva(m, group.at);
-        ranges.push(InstalledRange { start: group.at, end: group.at + HOOK_LEN, label: format!("observed: {names}") });
-        ranges.push(InstalledRange { start: hook.thunk, end: hook.thunk + hooks::OBSERVER_STUB_LEN, label: format!("observer stub for {names} at {place}") });
-        ranges.push(InstalledRange { start: hook.original, end: hook.original + TRAMPOLINE_LEN, label: format!("trampoline for {names} at {place}") });
+        ranges.push(InstalledRange { start: group.at, end: group.at + HOOK_LEN, label: format!("observed: {names}"), is_jump_stub: false });
+        ranges.push(InstalledRange {
+            start: hook.thunk,
+            end: hook.thunk + hooks::OBSERVER_STUB_LEN,
+            label: format!("observer stub for {names} at {place}"),
+            is_jump_stub: false,
+        });
+        ranges.push(InstalledRange {
+            start: hook.original,
+            end: hook.original + TRAMPOLINE_LEN,
+            label: format!("trampoline for {names} at {place}"),
+            is_jump_stub: false,
+        });
         functions.push(InstalledFunction { entry: group.at, label: format!("in observed: {names}") });
     }
 
@@ -740,17 +815,17 @@ fn apply(m: Memory, points: &[Point], addresses: &[usize], undo: &mut Undo) -> R
         if let Action::Write(bytes) = point.action {
             let replacement = hex(bytes)?;
             let original = m.bytes(at, replacement.len())?;
-            write_code(m, at, &replacement).map_err(|e| format!("{}: {e}", describe(point)))?;
-            undo.writes.push((at, original));
-            ranges.push(InstalledRange { start: at, end: at + replacement.len(), label: format!("written: {}", point.what) });
+            m.write_code(at, &replacement).map_err(|e| format!("{}: {e}", describe(point)))?;
+            undo.writes.push((at, original, WriteKind::Code));
+            ranges.push(InstalledRange { start: at, end: at + replacement.len(), label: format!("written: {}", point.what), is_jump_stub: false });
         }
         if let Action::Redirect { with, original } = point.action {
             let held = m.bytes(at, 8)?;
             let target_fn = u64::from_le_bytes(held.as_slice().try_into().map_err(|_| "a method's slot is 8 bytes".to_string())?) as usize;
-            original.store(target_fn, Ordering::Release);
+            undo.record_slot(original, target_fn);
             // An import's slot is in read-only data.
             m.write_read_only(at, &(with as u64).to_le_bytes()).map_err(|e| format!("{}: {e}", describe(point)))?;
-            undo.writes.push((at, held));
+            undo.writes.push((at, held, WriteKind::ReadOnly));
             functions.push(InstalledFunction { entry: target_fn, label: format!("in redirected: {}", point.what) });
         }
     }
@@ -788,7 +863,7 @@ fn name_jump_stubs(points: &[Point], addresses: &[usize]) {
         .iter()
         .zip(addresses)
         .filter_map(|(point, &at)| match point.action {
-            Action::Jump { stub, .. } => Some((stub, at)),
+            Action::Jump { stub, site: None, .. } => Some((stub, at)),
             _ => None,
         })
         .collect();
@@ -1218,7 +1293,7 @@ mod tests {
     use super::hooks::Call;
     use super::*;
     use std::sync::Mutex;
-    use windows_sys::Win32::System::Memory::{VirtualAlloc, MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READWRITE, PAGE_READWRITE};
+    use windows_sys::Win32::System::Memory::{VirtualAlloc, MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, PAGE_READONLY, PAGE_READWRITE};
 
     /// MinHook's state is process-wide.
     static SERIAL: Mutex<()> = Mutex::new(());
@@ -1229,7 +1304,7 @@ mod tests {
         let base = unsafe { VirtualAlloc(std::ptr::null(), 4096, MEM_COMMIT | MEM_RESERVE, protection) } as usize;
         assert_ne!(base, 0);
         let m = Memory { base };
-        write_code(m, base, &bytes).unwrap();
+        m.write_code(base, &bytes).unwrap();
         m
     }
 
@@ -1260,6 +1335,103 @@ mod tests {
         let point = Point::jump(7usize, "48 83 c0 02 48 83 c0 04", "two additions", add_hundred as *const () as usize, &RESUME_AT);
         assert_eq!(install(m, &[point]).unwrap(), Installed { checked: 1, hooks: 1, writes: 0 });
         assert_eq!(call(m, 10), 111);
+    }
+
+    mid_hook! {
+        ADD_TWO_HUNDRED(ctx) -> Done = 15 => {
+            ctx.rax = ctx.rax.wrapping_add(200);
+            Exit::Done
+        }
+    }
+
+    #[test]
+    fn mid_hook_installs_records_jump_site_and_skips_jump_stubs_table() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let m = code(ADDER, PAGE_EXECUTE_READWRITE);
+        assert_eq!(call(m, 10), 17);
+        let point = Point::mid_hook(7usize, "48 83 c0 02 48 83 c0 04", "two additions via mid_hook", &ADD_TWO_HUNDRED);
+        assert_eq!(install(m, &[point]).unwrap(), Installed { checked: 1, hooks: 1, writes: 0 });
+        assert_eq!(call(m, 10), 211);
+        assert_eq!(ADD_TWO_HUNDRED.meta().jump_site.load(Ordering::Acquire), m.base + 7);
+        assert_eq!(JUMP_STUBS.count.load(Ordering::Acquire), 0);
+        // Crash attribution skips the stub range when a later Rust function owns the frame.
+        let stub = ADD_TWO_HUNDRED.stub_addr();
+        assert!(annotate(stub + 4, None).is_some_and(|l| l.contains("jump stub")));
+        assert!(annotate(stub + 0x40, Some(stub + 0x30)).is_none());
+    }
+
+    replace_hook! {
+        ADDER_REPLACE_HOOK(ctx) => {
+            if ctx.rcx == 0 {
+                ctx.rax = 999;
+                return Replace::Return;
+            }
+            Replace::Original
+        }
+    }
+
+    #[test]
+    fn replace_hook_installs_returns_early_or_tail_jumps_to_original() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let m = code(ADDER, PAGE_EXECUTE_READWRITE);
+        assert_eq!(call(m, 0), 7);
+        assert_eq!(call(m, 10), 17);
+        let point = Point::replace_hook(0usize, "48 89 c8 48 83 c0 01", "adder via replace_hook", &ADDER_REPLACE_HOOK);
+        assert_eq!(install(m, &[point]).unwrap(), Installed { checked: 1, hooks: 1, writes: 0 });
+        assert_eq!(call(m, 0), 999);
+        assert_eq!(call(m, 10), 17);
+        let orig: extern "C" fn(usize) -> usize = unsafe { ADDER_REPLACE_HOOK.original() };
+        assert_eq!(orig(0), 7);
+    }
+
+    mid_hook! {
+        ROLLBACK_MID_HOOK(ctx) -> Done = 15 => {
+            ctx.rax = ctx.rax.wrapping_add(1);
+            Exit::Done
+        }
+    }
+
+    replace_hook! {
+        ROLLBACK_REPLACE_HOOK(_ctx) => {
+            Replace::Original
+        }
+    }
+
+    #[test]
+    fn failed_install_rolls_back_hook_atomic_slots_and_disjoint_rejects_duplicate_handles() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let m = code(ADDER, PAGE_EXECUTE_READWRITE);
+        ROLLBACK_MID_HOOK.meta().jump_site.store(0, Ordering::Release);
+        ROLLBACK_MID_HOOK.resume()[0].address.store(0, Ordering::Release);
+        ROLLBACK_REPLACE_HOOK.original_slot().store(0, Ordering::Release);
+
+        // Duplicate MidHook or ReplaceHook handle across two points is rejected.
+        let dup_mid = [
+            Point::mid_hook(0usize, "48 89 c8 48 83 c0 01", "first mid", &ROLLBACK_MID_HOOK),
+            Point::mid_hook(7usize, "48 83 c0 02 48 83 c0 04", "second mid", &ROLLBACK_MID_HOOK),
+        ];
+        assert!(disjoint(&dup_mid, &[m.base, m.base + 7]).unwrap_err().contains("same jump stub"));
+
+        let dup_rep = [
+            Point::replace_hook(0usize, "48 89 c8 48 83 c0 01", "first rep", &ROLLBACK_REPLACE_HOOK),
+            Point::replace_hook(7usize, "48 83 c0 02 48 83 c0 04", "second rep", &ROLLBACK_REPLACE_HOOK),
+        ];
+        assert!(disjoint(&dup_rep, &[m.base, m.base + 7]).unwrap_err().contains("same original trampoline slot"));
+
+        // Inject failure right before hooks::enable; all atomic slots must roll back to 0.
+        FAIL_BEFORE_ENABLE.store(true, Ordering::SeqCst);
+        let res = install(
+            m,
+            &[
+                Point::replace_hook(0usize, "48 89 c8 48 83 c0 01", "adder replace rollback", &ROLLBACK_REPLACE_HOOK),
+                Point::mid_hook(7usize, "48 83 c0 02 48 83 c0 04", "adder mid rollback", &ROLLBACK_MID_HOOK),
+            ],
+        );
+        FAIL_BEFORE_ENABLE.store(false, Ordering::SeqCst);
+        assert!(res.is_err());
+        assert_eq!(ROLLBACK_MID_HOOK.meta().jump_site.load(Ordering::Acquire), 0);
+        assert_eq!(ROLLBACK_MID_HOOK.resume()[0].address.load(Ordering::Acquire), 0);
+        assert_eq!(ROLLBACK_REPLACE_HOOK.original_addr(), 0);
     }
 
     static SEEN: AtomicUsize = AtomicUsize::new(0);
@@ -1358,7 +1530,7 @@ mod tests {
         let mut caller = hex("49 c7 c2 11 11 00 00 49 c7 c3 22 22 00 00 48 83 ec 28 48 b8").unwrap();
         caller.extend(m.base.to_le_bytes());
         caller.extend(hex("ff d0 48 83 c4 28 4b 8d 04 1a c3").unwrap());
-        write_code(m, m.base + 0x20, &caller).unwrap();
+        m.write_code(m.base + 0x20, &caller).unwrap();
         let point = Point::observe(0usize, "48 89 c8 48 83 c0 01", "adder", 1, Some(remember), Some(remember));
         install(m, &[point]).unwrap();
         assert_eq!(call(Memory { base: m.base + 0x20 }, 6), 0x3333);
@@ -1415,15 +1587,16 @@ mod tests {
 
     #[test]
     fn a_failed_hook_undoes_the_ones_before_it() {
+        static ORIGINAL_DATA: Function<Adder> = Function::new();
         let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let good = code(ADDER, PAGE_EXECUTE_READWRITE);
         let data = code(ADDER, PAGE_READWRITE);
         let points = [
             Point::replace(good.base, "48 89 c8 48 83 c0 01", "good", doubled as Adder, &ORIGINAL),
-            Point::replace(data.base, "48 89 c8 48 83 c0 01", "not code", doubled as Adder, &ORIGINAL),
+            Point::replace(data.base, "48 89 c8 48 83 c0 01", "not code", doubled as Adder, &ORIGINAL_DATA),
         ];
         let err = install(ANYWHERE, &points).unwrap_err();
-        assert!(err.contains("not code"), "{err}");
+        assert!(err.contains("not code at ") && err.contains("MH_CreateHook"), "{err}");
         assert_eq!(good.bytes(good.base, 16).unwrap(), hex(ADDER).unwrap());
         assert_eq!(call(good, 10), 17);
         // The target was released, so it can be hooked again.
@@ -1516,17 +1689,22 @@ mod tests {
     #[test]
     fn a_late_failure_restores_written_bytes() {
         let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-        let hooked = code(ADDER, PAGE_EXECUTE_READWRITE);
-        let written = code("b8 01 00 00 00 c3", PAGE_EXECUTE_READWRITE);
+        static ORIGINAL: AtomicUsize = AtomicUsize::new(0);
+        let hooked = code(ADDER, PAGE_EXECUTE_READ);
+        let written = code("b8 01 00 00 00 c3", PAGE_EXECUTE_READ);
+        let vtable = code("00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00", PAGE_READONLY);
+        vtable.write_read_only(vtable.base + 8, &(hooked.base as u64).to_le_bytes()).unwrap();
         let points = [
             Point::observe(hooked.base, "48 89 c8 48 83 c0 01", "hooked", 1, Some(remember), None),
             Point::write(written.base, "b8 01 00 00 00", "written", "b8 02 00 00 00"),
+            Point::method(vtable.base, 8, hooked.base, "method").redirected(0x1234, &ORIGINAL),
         ];
         FAIL_BEFORE_ENABLE.store(true, Ordering::SeqCst);
         let err = install(ANYWHERE, &points).unwrap_err();
         FAIL_BEFORE_ENABLE.store(false, Ordering::SeqCst);
         assert_eq!(err, "injected failure");
         assert_eq!(call(written, 0), 1);
+        assert_eq!(vtable.ptr(vtable.base + 8).unwrap(), hooked.base);
         assert_eq!(hooked.bytes(hooked.base, 16).unwrap(), hex(ADDER).unwrap());
     }
 

@@ -134,6 +134,7 @@ pub fn put_in_view(m: &Memory, world: &World, country: Tag) -> GResult<()> {
         return fail(Status::Rejected, format!("{} owns no province to put in view", super::named(country)));
     }
     SET_IN_VIEW.call(m, [world.world, country.0 as usize])?;
+    eu4_harmony_core_native::speed_up::note_world_state_changed();
     Ok(())
 }
 
@@ -143,6 +144,7 @@ pub fn leave_view(m: &Memory, world: &World) -> GResult<()> {
     observing(world)?;
     if world.player.acting().is_some() {
         SET_IN_VIEW.call(m, [world.world, NO_COUNTRY as usize])?;
+        eu4_harmony_core_native::speed_up::note_world_state_changed();
     }
     Ok(())
 }

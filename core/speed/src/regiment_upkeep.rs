@@ -18,9 +18,8 @@
 //! In checked mode (`speed::checked`), `0xd5474c` evaluates `0xaebeb0` before
 //! and after merging the remaining 638 country modifiers into `local_108` and
 //! verifies that every regiment's upkeep matches the game's answer.
+use super::campaign_cache;
 use super::modifier_set::{self, LiveModifierSet, MergeSource, ModifierSetView, ModifierStorage};
-use eu4_harmony_core_base::called_by_game;
-use eu4_harmony_core_native::objects::campaign::modifier_type::{SIZE as MODIFIER_TYPE_SIZE, TYPES as MODIFIER_TYPES};
 use eu4_harmony_core_native::points::Point;
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
 use std::cell::Cell;
@@ -39,13 +38,9 @@ const REGIMENT_UPKEEP_FN: usize = 0xaebeb0;
 
 /// The 8 modifier IDs read by `0xaebeb0` when `param_3 == 0`.
 const UPKEEP_MODIFIERS: [i32; 8] = [0x15b, 0x15c, 0x1fa, 0x201, 0x202, 0x203, 0x204, 0x23f];
-/// Offset of the optional value-transform object pointer inside a `modifier_type` record.
-const MODIFIER_TRANSFORM_OFFSET: usize = 0x40;
 
-resume!(MERGE_RESUME: UPKEEP_COUNTRY_MERGE_DONE_AT = UPKEEP_COUNTRY_MERGE_DONE);
-resume!(CALC_RESUME: UPKEEP_CALC_DONE_AT = UPKEEP_CALC_DONE);
 static UPKEEP_FN_AT: AtomicUsize = AtomicUsize::new(0);
-/// Non-zero once checked mode is observed so the unchecked path skips `call_rust!`.
+/// Non-zero once checked mode is observed so the unchecked path skips verification.
 static CHECKED_FLAG: AtomicU8 = AtomicU8::new(0);
 
 thread_local! {
@@ -59,21 +54,10 @@ thread_local! {
 #[inline]
 unsafe fn upkeep_transforms_absent() -> bool {
     let m = eu4_harmony_core_native::hooked_memory();
-    let base = unsafe { *(m.at(MODIFIER_TYPES) as *const usize) };
-    if base == 0 {
-        return false;
-    }
-    for &id in &UPKEEP_MODIFIERS {
-        let transform = unsafe { *((base + (id as usize) * MODIFIER_TYPE_SIZE + MODIFIER_TRANSFORM_OFFSET) as *const usize) };
-        if transform != 0 {
-            return false;
-        }
-    }
-    true
+    unsafe { campaign_cache::modifier_transforms_absent(&m, &UPKEEP_MODIFIERS) }
 }
 
-#[called_by_game]
-unsafe extern "C" fn filter_country_modifiers(set: usize, country_mods: usize) {
+unsafe fn filter_country_modifiers(set: usize, country_mods: usize) {
     let checked = speed::checked(&SPEED_UP);
     if checked {
         CHECKED_FLAG.store(1, Ordering::Relaxed);
@@ -106,8 +90,7 @@ unsafe extern "C" fn filter_country_modifiers(set: usize, country_mods: usize) {
     PENDING_CHECK_COUNTRY_MODS.with(|c| c.set(if checked { country_mods } else { 0 }));
 }
 
-#[called_by_game]
-unsafe extern "C" fn checked_upkeep_calc(regiment: usize, set: usize) -> i32 {
+unsafe fn checked_upkeep_calc(regiment: usize, set: usize) -> i32 {
     type UpkeepFn = unsafe extern "C" fn(usize, usize, usize) -> i32;
     let upkeep: UpkeepFn = unsafe { std::mem::transmute(UPKEEP_FN_AT.load(Ordering::Acquire)) };
     let fast = unsafe { upkeep(regiment, set, 0) };
@@ -127,44 +110,26 @@ unsafe extern "C" fn checked_upkeep_calc(regiment: usize, set: usize) -> i32 {
     fast
 }
 
-#[unsafe(naked)]
-extern "C" fn filter_country_modifiers_stub() {
-    std::arch::naked_asm!(
-        // `call_rust!` saves game `rbp` at `[rbp]` and game `rsp` at `rbp + 8`,
-        // so `local_108` at `[game_rsp + 0x60]` is `[rbp + 0x68]`.
-        call_rust!(
-            "lea rcx, [rbp + 0x68]",
-            "lea rdx, [rax + 8]",
-            call filter_country_modifiers
-        ),
-        "jmp qword ptr [rip + {done}]",
-        filter_country_modifiers = sym filter_country_modifiers,
-        done = sym UPKEEP_COUNTRY_MERGE_DONE_AT,
-    );
+mid_hook! {
+    FILTER_COUNTRY_MODIFIERS_HOOK(ctx) -> Done = UPKEEP_COUNTRY_MERGE_DONE => {
+        unsafe { filter_country_modifiers(ctx.stack_addr(0x60), ctx.rax + 8) };
+        Exit::Done
+    }
 }
 
-#[unsafe(naked)]
-extern "C" fn upkeep_calc_stub() {
-    std::arch::naked_asm!(
-        "cmp byte ptr [rip + {checked}], 0",
-        "jne 2f",
-        "xor r8d, r8d",
-        "lea rdx, [rsp + 0x60]",
-        "mov rcx, rbx",
-        "call qword ptr [rip + {upkeep_fn}]",
-        "jmp qword ptr [rip + {done}]",
-        "2:",
-        call_rust!(
-            "mov rcx, rbx",
-            "lea rdx, [rbp + 0x68]",
-            call checked_upkeep_calc -> eax,
-        ),
-        "jmp qword ptr [rip + {done}]",
-        checked = sym CHECKED_FLAG,
-        upkeep_fn = sym UPKEEP_FN_AT,
-        checked_upkeep_calc = sym checked_upkeep_calc,
-        done = sym UPKEEP_CALC_DONE_AT,
-    );
+mid_hook! {
+    UPKEEP_CALC_HOOK(ctx) -> Done = UPKEEP_CALC_DONE => {
+        let set = ctx.stack_addr(0x60);
+        let result = if CHECKED_FLAG.load(Ordering::Relaxed) != 0 {
+            unsafe { checked_upkeep_calc(ctx.rbx, set) }
+        } else {
+            type UpkeepFn = unsafe extern "C" fn(usize, usize, usize) -> i32;
+            let upkeep: UpkeepFn = unsafe { std::mem::transmute(UPKEEP_FN_AT.load(Ordering::Acquire)) };
+            unsafe { upkeep(ctx.rbx, set, 0) }
+        };
+        ctx.set_eax(result as u32);
+        Exit::Done
+    }
 }
 
 /// Checked, every regiment's upkeep is verified against a full country-modifier merge.
@@ -172,56 +137,20 @@ pub const SPEED_UP: SpeedUp = SpeedUp::new("regiment-upkeep", "frames", points, 
 
 fn points() -> Vec<Point> {
     vec![
-        Point::jump(
+        Point::mid_hook(
             UPKEEP_COUNTRY_MERGE,
             "48 8d 50 08 48 8d 4c 24 60 e8 1b 5d b9 ff",
             "unit upkeep merges country modifiers into regiment modifier set",
-            filter_country_modifiers_stub as *const () as usize,
-            &MERGE_RESUME,
+            &FILTER_COUNTRY_MODIFIERS_HOOK,
         ),
         Point::keep(UPKEEP_COUNTRY_MERGE_DONE, "48 8b 4b 40 48 85", "unit upkeep after country modifier merge"),
-        Point::jump(
+        Point::mid_hook(
             UPKEEP_CALC_CALL,
             "45 33 c0 48 8d 54 24 60 48 8b cb e8 54 77 d9 ff",
             "unit upkeep calls regiment upkeep without tooltip",
-            upkeep_calc_stub as *const () as usize,
-            &CALC_RESUME,
+            &UPKEEP_CALC_HOOK,
         ),
         Point::keep(UPKEEP_CALC_DONE, "44 03 e0", "unit upkeep accumulates regiment upkeep"),
         Point::keep(REGIMENT_UPKEEP_FN, "48 89 5c 24 10 48 89 74 24 18 55 57 41 54 41 56 41 57 48 8b", "regiment upkeep computation").recorded(&UPKEEP_FN_AT),
     ]
-}
-
-#[cfg(test)]
-mod tests {
-    extern "C" fn capture_args(local_set: usize, country_mods: usize) -> usize {
-        local_set ^ country_mods.rotate_left(17)
-    }
-
-    #[unsafe(naked)]
-    extern "C" fn stack_and_rax_probe(_game_rax: usize) -> usize {
-        std::arch::naked_asm!(
-            "sub rsp, 0x80",
-            "mov rax, rcx",
-            // Save expected `[game_rsp + 0x60]` in r10 before `call_rust!`.
-            "lea r10, [rsp + 0x60]",
-            call_rust!(
-                "lea rcx, [rbp + 0x68]",
-                "lea rdx, [rax + 8]",
-                call capture_args -> rax,
-            ),
-            "lea r11, [rcx + 8]",
-            "rol r11, 17",
-            "xor r10, r11",
-            "xor rax, r10",
-            "add rsp, 0x80",
-            "ret",
-            capture_args = sym capture_args,
-        );
-    }
-
-    #[test]
-    fn stub_reads_game_rsp_plus_0x60_and_rax_plus_8_through_call_rust() {
-        assert_eq!(stack_and_rax_probe(0x1234_5678_0000), 0);
-    }
 }

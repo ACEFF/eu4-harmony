@@ -7,76 +7,167 @@
 /// Far from everything.
 pub const FAR: f32 = 1e20;
 
+/// Reusable scratch buffers for [`nearest_squared_with`], avoiding per-row and
+/// per-glyph heap allocations when rasterizing hundreds of SDF map glyphs.
+#[derive(Default)]
+pub struct Scratch {
+    row_sq: Vec<f32>,
+    row_col: Vec<usize>,
+    col_in: Vec<f32>,
+    roots: Vec<usize>,
+    starts: Vec<f32>,
+    out_sq: Vec<f32>,
+    out_idx: Vec<usize>,
+}
+
+impl Scratch {
+    pub const fn new() -> Self {
+        Self { row_sq: Vec::new(), row_col: Vec::new(), col_in: Vec::new(), roots: Vec::new(), starts: Vec::new(), out_sq: Vec::new(), out_idx: Vec::new() }
+    }
+
+    /// Releases scratch buffers back to the allocator (used on teardown or
+    /// after an unusually large glyph).
+    pub fn release(&mut self) {
+        *self = Self::new();
+    }
+}
+
 /// The distance from each pixel's center to the nearest pixel of `seeds`
 /// (`width` to a row); 0 on a seed, [`FAR`] or more with no seed at all.
 pub fn distances(seeds: &[bool], width: u32, height: u32) -> Vec<f32> {
-    nearest(seeds, width, height).into_iter().map(|(d, _)| d).collect()
+    let mut scratch = Scratch::default();
+    let (sq, _) = nearest_squared_with(seeds, width, height, &mut scratch);
+    sq.iter().map(|&d| if d >= FAR { FAR } else { d.sqrt() }).collect()
 }
 
 /// For each pixel, the distance to the nearest pixel of `seeds` and that
 /// pixel's index (`width` to a row); [`FAR`] or more, and any index, with no
 /// seed at all.
+#[cfg(test)]
 pub fn nearest(seeds: &[bool], width: u32, height: u32) -> Vec<(f32, usize)> {
-    let (width, height) = (width as usize, height as usize);
-    // Across each row: the squared distance to the nearest seed in the row,
-    // and its column.
-    let mut squared: Vec<f32> = seeds.iter().map(|&s| if s { 0.0 } else { FAR }).collect();
-    let mut column = vec![0usize; width * height];
-    let mut line = Vec::new();
-    for y in 0..height {
-        let row = y * width..(y + 1) * width;
-        let (d, at) = along(&squared[row.clone()]);
-        squared[row.clone()].copy_from_slice(&d);
-        column[row].copy_from_slice(&at);
-    }
-    // Down each column: the row whose nearest seed is nearest.
-    let mut found = vec![(FAR, 0); width * height];
-    for x in 0..width {
-        line.clear();
-        line.extend((0..height).map(|y| squared[y * width + x]));
-        let (d, rows) = along(&line);
-        for y in 0..height {
-            let row = rows[y];
-            found[y * width + x] = (d[y].sqrt(), row * width + column[row * width + x]);
-        }
-    }
-    found
+    let mut scratch = Scratch::default();
+    let (sq, idx) = nearest_squared_with(seeds, width, height, &mut scratch);
+    sq.iter().zip(idx.iter()).map(|(&d, &i)| (if d >= FAR { FAR } else { d.sqrt() }, i)).collect()
 }
 
-/// For each place on a line, the least of `f[q] + (p - q)²` over every `q`,
-/// and that `q`: the lower envelope of the parabolas rooted at each place.
-fn along(f: &[f32]) -> (Vec<f32>, Vec<usize>) {
-    let n = f.len();
-    if n == 0 {
-        return (Vec::new(), Vec::new());
+/// Computes squared Euclidean distances and nearest-seed indices for every
+/// pixel into `scratch`, returning `(squared_distances, nearest_indices)`.
+///
+/// Pass 1 (rows) uses a 2-pass integer scan over the binary `seeds` mask (no
+/// floats or divisions); Pass 2 (columns) runs Felzenszwalb-Huttenlocher's
+/// lower parabola envelope while skipping `FAR` entries and reusing scratch
+/// storage across all columns.
+pub fn nearest_squared_with<'a>(seeds: &[bool], width: u32, height: u32, scratch: &'a mut Scratch) -> (&'a [f32], &'a [usize]) {
+    let (w, h) = (width as usize, height as usize);
+    let len = w * h;
+    scratch.row_sq.resize(len, FAR);
+    scratch.row_col.resize(len, 0);
+    scratch.out_sq.resize(len, FAR);
+    scratch.out_idx.resize(len, 0);
+    if len == 0 {
+        return (&scratch.out_sq[..0], &scratch.out_idx[..0]);
     }
-    // The parabolas on the envelope, and where each starts to be lowest.
-    let (mut roots, mut starts) = (vec![0usize; n], vec![0f32; n + 1]);
-    let mut k = 0;
-    starts[0] = -FAR;
-    starts[1] = FAR;
-    for q in 1..n {
-        let meets = |r: usize| ((f[q] + (q * q) as f32) - (f[r] + (r * r) as f32)) / (2 * q - 2 * r) as f32;
-        let mut s = meets(roots[k]);
-        while s <= starts[k] {
-            k -= 1;
-            s = meets(roots[k]);
-        }
-        k += 1;
-        roots[k] = q;
-        starts[k] = s;
-        starts[k + 1] = FAR;
-    }
-    k = 0;
-    (0..n)
-        .map(|p| {
-            while starts[k + 1] < p as f32 {
-                k += 1;
+
+    // Pass 1: exact 1D squared distance across each binary row via left-to-right
+    // then right-to-left integer scans (zero floats, zero divisions).
+    for y in 0..h {
+        let base = y * w;
+        let row_seeds = &seeds[base..base + w];
+        let row_sq = &mut scratch.row_sq[base..base + w];
+        let row_col = &mut scratch.row_col[base..base + w];
+        let mut last: Option<usize> = None;
+        for x in 0..w {
+            if row_seeds[x] {
+                last = Some(x);
+                row_sq[x] = 0.0;
+                row_col[x] = x;
+            } else if let Some(s) = last {
+                let dx = (x - s) as f32;
+                row_sq[x] = dx * dx;
+                row_col[x] = s;
+            } else {
+                row_sq[x] = FAR;
+                row_col[x] = 0;
             }
-            let r = roots[k];
-            ((p as f32 - r as f32).powi(2) + f[r], r)
-        })
-        .unzip()
+        }
+        let mut next: Option<usize> = None;
+        for x in (0..w).rev() {
+            if row_seeds[x] {
+                next = Some(x);
+            } else if let Some(s) = next {
+                let dx = (s - x) as f32;
+                let sq = dx * dx;
+                if sq < row_sq[x] {
+                    row_sq[x] = sq;
+                    row_col[x] = s;
+                }
+            }
+        }
+    }
+
+    // Pass 2: exact 1D lower parabola envelope down each column, skipping `FAR`
+    // entries and reusing `col_in`, `roots`, and `starts` across all columns.
+    scratch.col_in.resize(h, FAR);
+    scratch.roots.resize(h, 0);
+    scratch.starts.resize(h + 1, FAR);
+
+    for x in 0..w {
+        let mut k: usize = 0;
+        let mut has_any = false;
+        for y in 0..h {
+            let fq = scratch.row_sq[y * w + x];
+            scratch.col_in[y] = fq;
+            if fq >= FAR {
+                continue;
+            }
+            if !has_any {
+                scratch.roots[0] = y;
+                scratch.starts[0] = -FAR;
+                scratch.starts[1] = FAR;
+                k = 0;
+                has_any = true;
+                continue;
+            }
+            let q = y as f32;
+            let fq_qq = fq + q * q;
+            loop {
+                let r_idx = scratch.roots[k];
+                let r = r_idx as f32;
+                let s = (fq_qq - (scratch.col_in[r_idx] + r * r)) / (2.0 * (q - r));
+                if s <= scratch.starts[k] && k > 0 {
+                    k -= 1;
+                } else {
+                    k += 1;
+                    scratch.roots[k] = y;
+                    scratch.starts[k] = s;
+                    scratch.starts[k + 1] = FAR;
+                    break;
+                }
+            }
+        }
+        if !has_any {
+            for y in 0..h {
+                let idx = y * w + x;
+                scratch.out_sq[idx] = FAR;
+                scratch.out_idx[idx] = 0;
+            }
+            continue;
+        }
+        let mut env = 0usize;
+        for y in 0..h {
+            let p = y as f32;
+            while scratch.starts[env + 1] < p {
+                env += 1;
+            }
+            let row = scratch.roots[env];
+            let dy = p - row as f32;
+            let idx = y * w + x;
+            scratch.out_sq[idx] = dy * dy + scratch.col_in[row];
+            scratch.out_idx[idx] = row * w + scratch.row_col[row * w + x];
+        }
+    }
+
+    (&scratch.out_sq[..len], &scratch.out_idx[..len])
 }
 
 #[cfg(test)]
@@ -109,5 +200,48 @@ mod tests {
         assert_eq!(found[3 * 7 + 5], (0.0, 3 * 7 + 5));
         assert_eq!(found[2 * 7 + 1].1, 7 + 1);
         assert_eq!(found[3 * 7 + 4].1, 3 * 7 + 5);
+    }
+
+    #[test]
+    fn matches_bruteforce_euclidean_transform_across_varied_grids() {
+        let mut scratch = Scratch::default();
+        let mut state = 0x1234_5678_9abc_def0u64;
+        let mut next_u64 = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for &(w, h, density) in &[(1u32, 1u32, 0u64), (1, 7, 3), (9, 1, 2), (17, 13, 1), (23, 19, 8), (31, 29, 32)] {
+            let mut seeds = vec![false; (w * h) as usize];
+            for s in &mut seeds {
+                *s = density > 0 && next_u64().is_multiple_of(density);
+            }
+            let (sq, idx) = nearest_squared_with(&seeds, w, h, &mut scratch);
+            for y in 0..h as usize {
+                for x in 0..w as usize {
+                    let mut best = FAR;
+                    for sy in 0..h as usize {
+                        for sx in 0..w as usize {
+                            if seeds[sy * w as usize + sx] {
+                                let d = ((x as f32 - sx as f32).powi(2)) + ((y as f32 - sy as f32).powi(2));
+                                if d < best {
+                                    best = d;
+                                }
+                            }
+                        }
+                    }
+                    let i = y * w as usize + x;
+                    assert!((sq[i] - best).abs() < 1e-4, "({x},{y}) on {w}x{h}: got {}, want {best}", sq[i]);
+                    if best < FAR {
+                        let chosen = idx[i];
+                        assert!(seeds[chosen], "chosen index {chosen} must be a seed");
+                        let (cx, cy) = (chosen % w as usize, chosen / w as usize);
+                        let chosen_sq = (x as f32 - cx as f32).powi(2) + (y as f32 - cy as f32).powi(2);
+                        assert!((chosen_sq - best).abs() < 1e-4, "chosen seed dist {chosen_sq} != {best}");
+                    }
+                }
+            }
+        }
     }
 }

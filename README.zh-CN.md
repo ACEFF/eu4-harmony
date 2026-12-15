@@ -16,7 +16,7 @@
 
 | | 原版游戏 | 使用 Harmony 后 |
 | --- | :-: | :-: |
-| 清晰显示中/日/韩文字，支持系统字体与简中/日/韩免费内置默认字体及实时预览（无需双字节补丁或位图字体 Mod） | ✗ | ✓ |
+| 清晰显示中/日/韩文字，支持系统字体与简中/日/韩免费内置默认字体及实时预览，同时在欧洲语言下默认保留 EU4 原版位图字体（无需双字节补丁或位图字体 Mod） | ✗ | ✓ |
 | 几秒内返回主菜单，无需重启游戏 | ✗ | ✓ |
 | 铁人模式下支持直接局内读档 | ✗ | ✓ |
 | 即使 5 速运行，地图拖动与缩放依然流畅，显著减少卡顿 | ✗ | ✓ |
@@ -155,7 +155,7 @@ eu4-harmony game menu return               # 返回主菜单
 
 ### 文档导航
 
-从 [docs/README.md](docs/README.md) 进入游戏内部逻辑、开发工具、ADR 和研究证据。[GLOSSARY.md](GLOSSARY.md) 定义项目统一术语，[docs/plans/README.md](docs/plans/README.md) 记录尚待完成的工作。
+从 [docs/README.md](docs/README.md) 进入游戏内部逻辑、开发工具、ADR 和研究证据。[GLOSSARY.md](GLOSSARY.md) 定义项目统一术语，[docs/roadmap.md](docs/roadmap.md) 记录项目路线图。
 
 ### 从源码构建
 

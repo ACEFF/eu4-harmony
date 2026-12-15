@@ -10,6 +10,8 @@ extern crate eu4_harmony_core_native_sys as _;
 #[macro_use]
 pub mod stub;
 #[macro_use]
+pub mod mid_hook;
+#[macro_use]
 pub mod points;
 pub mod baseline;
 pub mod containers;
@@ -27,5 +29,6 @@ pub mod speed_up;
 pub mod splice;
 #[cfg(any(test, feature = "testing"))]
 pub mod test_image;
+pub mod text_lexer;
 
 pub use memory::{hooked_memory, memory, set_memory};

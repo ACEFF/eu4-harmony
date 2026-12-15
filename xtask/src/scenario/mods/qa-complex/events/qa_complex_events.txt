@@ -18,3 +18,61 @@ country_event = {
 		}
 	}
 }
+
+# Triggered explicitly by `checked` via console on 1445.1.1 as HAB to verify
+# vanilla vs Harmony equivalence of `war-declare-batch` across a large subject
+# swarm, attacker allies (`HUN`, `PAL`), defender allies (`PAP`, `SAV`, `GEN`,
+# `KNI`, `MLO`), defender subjects, and declining allies.
+country_event = {
+	id = qa_complex.11
+	title = "qa_complex_10_title"
+	desc = "qa_complex_10_desc"
+	picture = COLONIZATION_eventPicture
+	hidden = yes
+	is_triggered_only = yes
+
+	immediate = {
+		add_core = 112
+		every_country = {
+			limit = {
+				exists = yes
+				is_subject = no
+				capital_scope = {
+					OR = {
+						region = north_german_region
+						region = south_german_region
+						region = italy_region
+						region = low_countries_region
+					}
+				}
+				NOT = { tag = ROOT }
+				NOT = { tag = VEN }
+				NOT = { tag = HUN }
+				NOT = { tag = PAL }
+				NOT = { tag = PAP }
+				NOT = { tag = SAV }
+				NOT = { tag = GEN }
+				NOT = { tag = KNI }
+				NOT = { tag = MLO }
+			}
+			ROOT = {
+				vassalize = PREV
+			}
+		}
+		create_alliance = HUN
+		create_alliance = PAL
+		add_favors = { who = HUN amount = 30 }
+		add_favors = { who = PAL amount = 30 }
+		VEN = {
+			create_alliance = PAP
+			create_alliance = SAV
+			create_alliance = GEN
+			create_alliance = KNI
+			create_alliance = MLO
+		}
+	}
+
+	option = {
+		name = "qa_complex_10_opt"
+	}
+}

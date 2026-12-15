@@ -31,57 +31,12 @@ pub const SPEED_UP: SpeedUp = SpeedUp::new("stack-walks", "loading", points, fal
 
 fn points() -> Vec<Point> {
     vec![
-        Point::jump(
-            SUBUNIT_STACK_CALL,
-            "e8 7d 11 1f 01",
-            "skip StackWalk64 on missing default sub-unit log",
-            skip_subunit_stack as *const () as usize,
-            &SUBUNIT_RESUME,
-        ),
+        Point::write(SUBUNIT_STACK_CALL, "e8 7d 11 1f 01", "skip StackWalk64 on missing default sub-unit log", "90 90 90 90 90"),
         Point::keep(SUBUNIT_STACK_NEXT, "e8 a8 cd 42 01 48 8b f8", "missing default sub-unit log continues"),
-        Point::jump(
-            NEIGHBOR_STACK_CALL,
-            "e8 3d 4b a9 00",
-            "skip StackWalk64 and OutputDebugStringA in CalculateNeighborPaths",
-            skip_neighbor_stack as *const () as usize,
-            &NEIGHBOR_RESUME,
-        ),
+        // `jmp rel32` to `NEIGHBOR_STACK_NEXT` (`0xa4161f - (0xa415ce + 5) = 0x4c`).
+        Point::write(NEIGHBOR_STACK_CALL, "e8 3d 4b a9 00", "skip StackWalk64 and OutputDebugStringA in CalculateNeighborPaths", "e9 4c 00 00 00"),
         Point::keep(NEIGHBOR_STACK_NEXT, "48 8b 3d b2 e8 8f 01", "CalculateNeighborPaths continues after diagnostic log"),
-        Point::jump(
-            NEIGHBOR_COST_LOG_CALL,
-            "e8 9e 03 cd 00",
-            "skip per-edge Neighbor Cost OutputDebugStringA in CalculateNeighborPaths",
-            skip_neighbor_cost_log as *const () as usize,
-            &NEIGHBOR_COST_RESUME,
-        ),
+        Point::write(NEIGHBOR_COST_LOG_CALL, "e8 9e 03 cd 00", "skip per-edge Neighbor Cost OutputDebugStringA in CalculateNeighborPaths", "90 90 90 90 90"),
         Point::keep(NEIGHBOR_COST_LOG_NEXT, "4d 8b 85 68 01 00 00", "CalculateNeighborPaths continues after neighbor cost log"),
     ]
-}
-
-resume!(SUBUNIT_RESUME: SUBUNIT_CONTINUE = SUBUNIT_STACK_NEXT);
-resume!(NEIGHBOR_RESUME: NEIGHBOR_CONTINUE = NEIGHBOR_STACK_NEXT);
-resume!(NEIGHBOR_COST_RESUME: NEIGHBOR_COST_CONTINUE = NEIGHBOR_COST_LOG_NEXT);
-
-#[unsafe(naked)]
-extern "C" fn skip_subunit_stack() {
-    std::arch::naked_asm!(
-        "jmp qword ptr [rip + {next}]",
-        next = sym SUBUNIT_CONTINUE,
-    );
-}
-
-#[unsafe(naked)]
-extern "C" fn skip_neighbor_stack() {
-    std::arch::naked_asm!(
-        "jmp qword ptr [rip + {next}]",
-        next = sym NEIGHBOR_CONTINUE,
-    );
-}
-
-#[unsafe(naked)]
-extern "C" fn skip_neighbor_cost_log() {
-    std::arch::naked_asm!(
-        "jmp qword ptr [rip + {next}]",
-        next = sym NEIGHBOR_COST_CONTINUE,
-    );
 }

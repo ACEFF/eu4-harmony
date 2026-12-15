@@ -1,6 +1,6 @@
 # Advisors: the seats, the pool, hiring, firing and promoting
 
-Baseline 1.37.5. All addresses are RVAs. Read from `eu4.exe` on 2026-11-11 with scripts over the PE file (the command vtables, the token table, the court view's functions) and from the running game's memory read from outside (a new game as the Mamluks, 1444.11.11); what the framework does with it, and what the game showed, is in the last section. What is marked _inferred_ was concluded from the shape of the code. It is what the `advisor` group of [mod-capabilities.md](../../plans/README.md#capabilities) (M8) rests on.
+Baseline 1.37.5. All addresses are RVAs. Read from `eu4.exe` on 2026-11-11 with scripts over the PE file (the command vtables, the token table, the court view's functions) and from the running game's memory read from outside (a new game as the Mamluks, 1444.11.11); what the framework does with it, and what the game showed, is in the last section. What is marked _inferred_ was concluded from the shape of the code. It is what the `advisor` capability group rests on.
 
 ## The advisor object
 

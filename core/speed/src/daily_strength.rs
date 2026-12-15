@@ -22,6 +22,7 @@
 //! Checked mode (`speed::checked`) verifies every cache hit against the game's
 //! own `0x93c790` on the main thread.
 use super::modifier_set::ModifierSetView;
+use crate::campaign_cache::FastMap;
 use crate::pool::{Work, WorkerPool};
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::hooks;
@@ -36,37 +37,9 @@ use eu4_harmony_core_native::objects::campaign::{
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
 use std::cell::{RefCell, UnsafeCell};
-use std::collections::HashMap;
-use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
-
-#[derive(Default)]
-struct FastHash(u64);
-
-impl Hasher for FastHash {
-    #[inline]
-    fn finish(&self) -> u64 {
-        self.0
-    }
-
-    #[inline]
-    fn write(&mut self, bytes: &[u8]) {
-        let mut h = self.0;
-        for &b in bytes {
-            h = (h.rotate_left(5) ^ u64::from(b)).wrapping_mul(0x517c_c1b7_2722_0a95);
-        }
-        self.0 = h;
-    }
-
-    #[inline]
-    fn write_usize(&mut self, i: usize) {
-        self.0 = (self.0.rotate_left(5) ^ (i as u64)).wrapping_mul(0x517c_c1b7_2722_0a95);
-    }
-}
-
-type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<FastHash>>;
 
 const COUNTRIES_PHASE: usize = 0x75b0d0;
 const COUNTRY_LOOP_ENTRY: usize = 0x75b1f3;
@@ -329,8 +302,7 @@ impl Work for Batch {
     }
 }
 
-#[called_by_game]
-extern "C" fn precompute_daily_strengths(world_ptr: usize) {
+fn precompute_daily_strengths(world_ptr: usize) {
     ACTIVE.store(false, Ordering::Relaxed);
     CACHE.with(|c| c.borrow_mut().clear());
 
@@ -436,24 +408,18 @@ unsafe extern "C" fn country_army_strength_hook(cached_data: usize, out: *mut i6
     unsafe { ORIGINAL_ARMY_STRENGTH.get()(cached_data, out, param_3) }
 }
 
-resume!(COUNTRY_LOOP_RESUME: LOOP_BODY_AT = COUNTRY_LOOP_BODY, LOOP_DONE_AT = COUNTRY_LOOP_DONE);
-
-/// Replaces `cmp dword ptr [rdi+0x1d14], 0; jle 0x75b242` at the start of the
-/// daily countries loop in `0x75b0d0`: precomputes daily army strengths in
-/// parallel across active countries before entering the loop body.
-#[unsafe(naked)]
-extern "C" fn country_loop_stub() {
-    std::arch::naked_asm!(
-        "cmp dword ptr [rdi + 0x1d14], 0",
-        "jle 2f",
-        call_rust!("mov rcx, rdi", call precompute_daily_strengths),
-        "jmp qword ptr [rip + {body}]",
-        "2:",
-        "jmp qword ptr [rip + {done}]",
-        precompute_daily_strengths = sym precompute_daily_strengths,
-        body = sym LOOP_BODY_AT,
-        done = sym LOOP_DONE_AT,
-    );
+mid_hook! {
+    /// Replaces `cmp dword ptr [rdi+0x1d14], 0; jle 0x75b242` at the start of the
+    /// daily countries loop in `0x75b0d0`: precomputes daily army strengths in
+    /// parallel across active countries before entering the loop body.
+    COUNTRY_LOOP_HOOK(ctx) -> Body = COUNTRY_LOOP_BODY, Done = COUNTRY_LOOP_DONE => {
+        if unsafe { *((ctx.rdi + WORLD_COUNTRIES_COUNT) as *const i32) } <= 0 {
+            Exit::Done
+        } else {
+            precompute_daily_strengths(ctx.rdi);
+            Exit::Body
+        }
+    }
 }
 
 /// Checked, every precomputed daily army strength hit is compared against
@@ -463,14 +429,7 @@ pub const SPEED_UP: SpeedUp = SpeedUp::new("daily-strength", "frames", points, t
 fn points() -> Vec<Point> {
     vec![
         Point::observe(COUNTRIES_PHASE, "40 53 55 56 57 48 83 ec 68 0f 29 74 24 50 48 8b", "countries daily phase", 1, None, Some(on_countries_phase_after)),
-        Point::jump(
-            COUNTRY_LOOP_ENTRY,
-            "83 bf 14 1d 00 00 00 7e 46",
-            "countries daily loop entry",
-            country_loop_stub as *const () as usize,
-            &COUNTRY_LOOP_RESUME,
-        )
-        .uses(&[WORLD_COUNTRIES_COUNT]),
+        Point::mid_hook(COUNTRY_LOOP_ENTRY, "83 bf 14 1d 00 00 00 7e 46", "countries daily loop entry", &COUNTRY_LOOP_HOOK).uses(&[WORLD_COUNTRIES_COUNT]),
         Point::keep(COUNTRY_LOOP_BODY, "48 8b f3 90 48 8b 8f 08 1d 00 00", "countries daily loop body").uses(&[WORLD_COUNTRIES_DATA]),
         Point::keep(COUNTRY_LOOP_DONE, "48 8b 1d 0f 0c cd 01 80 7b 68 00", "countries daily loop end"),
         Point::replace(

@@ -23,7 +23,6 @@
 //! folder's are. A file or folder the game makes or removes through PhysFS
 //! lets go of its ancestor folders' listings before the call returns.
 use super::folder::{lowered_relative, DirectoryCache, Kind};
-use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::hooks::Call;
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
@@ -71,23 +70,11 @@ fn points() -> Vec<Point> {
     vec![
         Point::method(FOLDER_ARCHIVE, ARCHIVE_STAT, FOLDER_STAT, "the folder archive's stat"),
         Point::keep(FOLDER_STAT, "40 55 41 56 41 57 48 83 ec 40 48 8d 6c 24 30 48", "the folder archive's stat").recorded(GAME_STAT.slot()),
-        Point::jump(
-            CHECK_ASKS,
-            "4d 8b 4f 18 4c 8d 44 24 20 49 8b 0f 48 8b d6 41 ff 51 68",
-            "PhysFS's path check asks an entry",
-            check_asks_stub as *const () as usize,
-            &CHECK_RESUME,
-        )
-        .uses(&[ARCHIVE_STAT]),
+        Point::mid_hook(CHECK_ASKS, "4d 8b 4f 18 4c 8d 44 24 20 49 8b 0f 48 8b d6 41 ff 51 68", "PhysFS's path check asks an entry", &CHECK_ASKS_HOOK)
+            .uses(&[ARCHIVE_STAT]),
         Point::keep(CHECK_ASKED, "8b e8 85 c0 74 1c 83 7c 24 40 02", "PhysFS's path check reads the type").uses(&[2]),
-        Point::jump(
-            FIND_ASKS,
-            "48 8b 43 18 4c 8d 45 08 48 8b 55 00 48 8b 0b ff 50 68",
-            "PhysFS's lookup asks an entry",
-            find_asks_stub as *const () as usize,
-            &FIND_RESUME,
-        )
-        .uses(&[ARCHIVE_STAT]),
+        Point::mid_hook(FIND_ASKS, "48 8b 43 18 4c 8d 45 08 48 8b 55 00 48 8b 0b ff 50 68", "PhysFS's lookup asks an entry", &FIND_ASKS_HOOK)
+            .uses(&[ARCHIVE_STAT]),
         Point::keep(FIND_ASKED, "85 c0 75 06", "PhysFS's lookup reads whether found"),
         Point::observe(OPEN_WRITE, "40 55 41 56 41 57 48 83 ec 30 48 8d 6c 24 20 48", "PhysFS opens to write", 2, None, Some(written)),
         Point::observe(c"PHYSFS_mkdir", "40 55 41 54 41 55 41 56 41 57 48 83 ec 60 48 8d", "PhysFS makes a folder", 1, None, Some(written)),
@@ -108,9 +95,6 @@ type Stat = extern "C" fn(*const c_char, *const c_char, *mut u8) -> i32;
 static GAME_STAT: Function<Stat> = Function::new();
 type WriteDir = extern "C" fn() -> *const c_char;
 static WRITE_DIR: Function<WriteDir> = Function::new();
-
-resume!(CHECK_RESUME: CHECK_ASKED_AT = CHECK_ASKED);
-resume!(FIND_RESUME: FIND_ASKED_AT = FIND_ASKED);
 
 /// Not the listings' to answer: the game's stat answers.
 const LEFT: i32 = -1;
@@ -656,8 +640,7 @@ fn moved(call: &mut Call) {
 /// Answers PhysFS's question to an entry of the search path, if it is a
 /// folder and its listings can: 1 found, its type in `stat`; 0 not, with
 /// PhysFS's "not found"; [`LEFT`] for the game's stat to answer.
-#[called_by_game]
-extern "C" fn ask(archive: usize, name: *const c_char, path: *const c_char, stat: *mut u8) -> i32 {
+fn ask(archive: usize, name: *const c_char, path: *const c_char, stat: *mut u8) -> i32 {
     let m = eu4_harmony_core_native::hooked_memory();
     if archive != m.base + FOLDER_ARCHIVE || name.is_null() || path.is_null() {
         return LEFT;
@@ -690,44 +673,46 @@ extern "C" fn ask(archive: usize, name: *const c_char, path: *const c_char, stat
     }
 }
 
-/// Replaces the path check's question: answered from the listings, or by the
-/// entry's archive as before.
-#[unsafe(naked)]
-extern "C" fn check_asks_stub() {
-    std::arch::naked_asm!(
-        "mov r9, [r15 + 0x18]",
-        "lea r8, [rsp + 0x20]",
-        "mov rcx, [r15]",
-        "mov rdx, rsi",
-        call_rust!("mov r10, rcx", "mov rcx, r9", "mov r9, r8", "mov r8, rdx", "mov rdx, r10", call ask -> eax),
-        "cmp eax, -1",
-        "jne 2f",
-        "call qword ptr [r9 + 0x68]",
-        "2:",
-        "jmp qword ptr [rip + {asked}]",
-        ask = sym ask,
-        asked = sym CHECK_ASKED_AT,
-    );
+mid_hook! {
+    /// Replaces the path check's question: answered from the listings, or by the
+    /// entry's archive as before.
+    CHECK_ASKS_HOOK(ctx) -> Asked = CHECK_ASKED => {
+        let archive = unsafe { *((ctx.r15 + 0x18) as *const usize) };
+        let stat = ctx.stack_addr(0x20) as *mut u8;
+        let root = unsafe { *(ctx.r15 as *const *const c_char) };
+        let path = ctx.rsi as *const c_char;
+        let mut res = ask(archive, root, path, stat);
+        if res == LEFT {
+            let stat_fn: Stat = unsafe { std::mem::transmute(*((archive + ARCHIVE_STAT) as *const usize)) };
+            res = stat_fn(root, path, stat);
+        }
+        ctx.r9 = archive;
+        ctx.r8 = stat as usize;
+        ctx.rcx = root as usize;
+        ctx.rdx = path as usize;
+        ctx.set_eax(res as u32);
+        Exit::Asked
+    }
 }
 
-/// Replaces the lookup's question the same way.
-#[unsafe(naked)]
-extern "C" fn find_asks_stub() {
-    std::arch::naked_asm!(
-        "mov rax, [rbx + 0x18]",
-        "lea r8, [rbp + 8]",
-        "mov rdx, [rbp]",
-        "mov rcx, [rbx]",
-        call_rust!("mov r10, rcx", "mov rcx, rax", "mov r9, r8", "mov r8, rdx", "mov rdx, r10", call ask -> eax),
-        "cmp eax, -1",
-        "jne 2f",
-        "mov rax, [rbx + 0x18]",
-        "call qword ptr [rax + 0x68]",
-        "2:",
-        "jmp qword ptr [rip + {asked}]",
-        ask = sym ask,
-        asked = sym FIND_ASKED_AT,
-    );
+mid_hook! {
+    /// Replaces the lookup's question the same way.
+    FIND_ASKS_HOOK(ctx) -> Asked = FIND_ASKED => {
+        let archive = unsafe { *((ctx.rbx + 0x18) as *const usize) };
+        let stat = ctx.frame_addr(8) as *mut u8;
+        let path = unsafe { *(ctx.frame_addr(0) as *const *const c_char) };
+        let root = unsafe { *(ctx.rbx as *const *const c_char) };
+        let mut res = ask(archive, root, path, stat);
+        if res == LEFT {
+            let stat_fn: Stat = unsafe { std::mem::transmute(*((archive + ARCHIVE_STAT) as *const usize)) };
+            res = stat_fn(root, path, stat);
+        }
+        ctx.r8 = stat as usize;
+        ctx.rdx = path as usize;
+        ctx.rcx = root as usize;
+        ctx.set_eax(res as u32);
+        Exit::Asked
+    }
 }
 
 #[cfg(test)]

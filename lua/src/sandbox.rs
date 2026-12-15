@@ -1,4 +1,4 @@
-﻿//! An extension's Lua state: the sandbox (ADR extensions-are-lua-in-a-sandbox)
+//! An extension's Lua state: the sandbox (ADR extensions-are-lua-in-a-sandbox)
 //! and what the host puts in it. Lua's own string, table, math, utf8 and
 //! coroutine libraries, the base library without loading files or bytecode,
 //! `os.clock`; the framework's globals `log`, `json`, `mod_files`, `text`, and

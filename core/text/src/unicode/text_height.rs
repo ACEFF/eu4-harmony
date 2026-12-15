@@ -16,71 +16,42 @@ const FOUND: usize = 0x159b696;
 const SPACE_TEST: usize = 0x159b73d;
 const NEXT_BYTE: usize = 0x159b752;
 
-resume!(GLYPH_RESUME: GLYPH_DONE = FOUND);
-resume!(SPACE_RESUME: NEXT = NEXT_BYTE);
-
-/// Replaces `movzx eax, byte [rdi+rax]; mov rcx, [r14+rax*8+0x120];
-/// test rcx, rcx`: the text is at `rax`, the index in `edi`, which moves over
-/// the character's other bytes; the glyph goes to `rcx`.
-#[unsafe(naked)]
-extern "C" fn glyph_stub() {
-    std::arch::naked_asm!(
-        call_rust!(
-            "mov rcx, r14",
-            "lea rdx, [rax + rdi]",
-            "lea r8, [rsp + 0x40]",
-            call glyph -> rcx,
-            "add edi, dword ptr [rsp + 0x40]",
-            "dec edi",
-        ),
-        "test rcx, rcx",
-        "jmp qword ptr [rip + {done}]",
-        glyph = sym text_loops::char_glyph,
-        done = sym GLYPH_DONE,
-    );
+mid_hook! {
+    /// Replaces `movzx eax, byte [rdi+rax]; mov rcx, [r14+rax*8+0x120];
+    /// test rcx, rcx`: the text is at `rax`, the index in `edi`, which moves over
+    /// the character's other bytes; the glyph goes to `rcx`.
+    GLYPH_HOOK(ctx) -> Done = FOUND => {
+        let mut len = 0usize;
+        let glyph = unsafe { text_loops::char_glyph(ctx.r14, (ctx.rax + ctx.rdi) as *const u8, &mut len) } as usize;
+        ctx.rcx = glyph;
+        ctx.set_edi(ctx.edi().wrapping_add(len as u32).wrapping_sub(1));
+        ctx.set_zf(glyph == 0);
+        Exit::Done
+    }
 }
 
-/// Replaces `mov rax, rbx; cmp r11, 0x10; jb +3; mov rax, [rbx];
-/// cmp byte [rdi+rax], 0x20; jne +3; xorps xmm6, xmm6`: a line may also
-/// break after the character ending at `rdi + 1`.
-#[unsafe(naked)]
-extern "C" fn space_stub() {
-    std::arch::naked_asm!(
-        "mov rax, rbx",
-        "cmp r11, 0x10",
-        "jb 2f",
-        "mov rax, qword ptr [rbx]",
-        "2:",
-        "cmp byte ptr [rdi + rax], 0x20",
-        "je 3f",
-        call_rust!(
-            "mov rcx, rax",
-            "mov edx, dword ptr [rbx + 0x10]",
-            "lea r8d, [rdi + 1]",
-            call after => bool,
-        ),
-        "je 4f",
-        "3:",
-        "xorps xmm6, xmm6",
-        "4:",
-        "jmp qword ptr [rip + {next}]",
-        after = sym breaks::after_at,
-        next = sym NEXT,
-    );
+mid_hook! {
+    /// Replaces `mov rax, rbx; cmp r11, 0x10; jb +3; mov rax, [rbx];
+    /// cmp byte [rdi+rax], 0x20; jne +3; xorps xmm6, xmm6`: a line may also
+    /// break after the character ending at `rdi + 1`.
+    SPACE_HOOK(ctx) -> Next = NEXT_BYTE => {
+        let text = if ctx.r11 < 0x10 { ctx.rbx } else { unsafe { *(ctx.rbx as *const usize) } };
+        ctx.rax = text;
+        let is_space = unsafe { *((text + ctx.rdi) as *const u8) } == b' ';
+        let total = unsafe { *((ctx.rbx + 0x10) as *const u32) };
+        if is_space || unsafe { breaks::after_at(text as *const u8, total, ctx.edi().wrapping_add(1)) } {
+            ctx.xmm[6] = [0; 16];
+        }
+        Exit::Next
+    }
 }
 
 pub fn points() -> Vec<Point> {
     vec![
         Point::keep(0x159b677usize, "4c 8b 5b 18 48 8b c3 49 83 fb 10 72 03 48 8b 03", "text height lookup"),
-        Point::jump(GLYPH, "0f b6 04 07 49 8b 8c c6 20 01 00 00 48 85 c9", "text height glyph", glyph_stub as *const () as usize, &GLYPH_RESUME),
+        Point::mid_hook(GLYPH, "0f b6 04 07 49 8b 8c c6 20 01 00 00 48 85 c9", "text height glyph", &GLYPH_HOOK),
         Point::keep(FOUND, "74 72", "text height null glyph"),
-        Point::jump(
-            SPACE_TEST,
-            "48 8b c3 49 83 fb 10 72 03 48 8b 03 80 3c 07 20 75 03 0f 57 f6",
-            "text height space",
-            space_stub as *const () as usize,
-            &SPACE_RESUME,
-        ),
+        Point::mid_hook(SPACE_TEST, "48 8b c3 49 83 fb 10 72 03 48 8b 03 80 3c 07 20 75 03 0f 57 f6", "text height space", &SPACE_HOOK),
         Point::keep(NEXT_BYTE, "44 8b 53 10 ff c7 41 3b fa 0f 8c cf fd ff ff", "text height next byte"),
     ]
 }

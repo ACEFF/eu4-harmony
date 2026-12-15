@@ -326,8 +326,8 @@ struct State {
 /// that, the next update, the new main menu's or the next session's, would
 /// execute them on a world the return let go (seen in the game: an
 /// economic command of the AI executed in the main menu's frame, and the
-/// unit manager's queue of a day of the last session, each ending the game,
-/// docs/plans/README.md). The player's ways out pause the game first.
+/// unit manager's queue of a day of the last session, each ending the game).
+/// The player's ways out pause the game first.
 pub(super) const STILL_FRAMES: u32 = 3;
 
 impl State {

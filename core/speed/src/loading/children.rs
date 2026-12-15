@@ -105,8 +105,20 @@ fn points() -> Vec<Point> {
 
 fn evict_parent(parent: usize) {
     let _ = INDEXES.try_with(|cell| {
-        if let Ok(mut map) = cell.try_borrow_mut() {
-            map.remove(&parent);
+        if let Ok(mut state) = cell.try_borrow_mut() {
+            state.map.remove(&parent);
+        }
+    });
+}
+
+/// Drops all cached parent list indices on the calling thread (called on world
+/// reset so returning to the main menu immediately releases save-load indices).
+pub(crate) fn clear_current_thread() {
+    let _ = INDEXES.try_with(|cell| {
+        if let Ok(mut state) = cell.try_borrow_mut() {
+            state.map.clear();
+            state.map.shrink_to_fit();
+            state.world_gen = crate::world_generation();
         }
     });
 }
@@ -136,8 +148,26 @@ struct ListIndex {
     last_by_key: BTreeMap<OrderKey, usize>,
 }
 
+#[derive(Default)]
+struct ThreadIndexes {
+    world_gen: u64,
+    map: FastMap<usize, ListIndex>,
+}
+
+impl ThreadIndexes {
+    #[inline]
+    fn sync(&mut self) {
+        let gen = crate::world_generation();
+        if self.world_gen != gen {
+            self.map.clear();
+            self.map.shrink_to_fit();
+            self.world_gen = gen;
+        }
+    }
+}
+
 thread_local! {
-    static INDEXES: RefCell<FastMap<usize, ListIndex>> = RefCell::new(FastMap::default());
+    static INDEXES: RefCell<ThreadIndexes> = RefCell::new(ThreadIndexes::default());
 }
 
 #[inline]
@@ -361,9 +391,11 @@ unsafe extern "C" fn add_child(parent: usize, child: usize) {
     // the RefCell borrow across any native virtual calls.
     let status = INDEXES
         .try_with(|cell| {
-            let Ok(mut map) = cell.try_borrow_mut() else {
+            let Ok(mut state) = cell.try_borrow_mut() else {
                 return Err(());
             };
+            state.sync();
+            let map = &mut state.map;
             if let Some(existing) = map.get(&parent) {
                 if index_matches(existing, parent) {
                     return Ok(existing.seen.contains(&child));
@@ -404,9 +436,11 @@ unsafe extern "C" fn add_child(parent: usize, child: usize) {
     // Step 3: locate and verify the insertion predecessor in O(log K).
     let predecessor = INDEXES
         .try_with(|cell| {
-            let Ok(mut map) = cell.try_borrow_mut() else {
+            let Ok(mut state) = cell.try_borrow_mut() else {
                 return None;
             };
+            state.sync();
+            let map = &mut state.map;
             let valid_pred = map.get(&parent).and_then(|idx| {
                 if !index_matches(idx, parent) {
                     return None;
@@ -447,9 +481,11 @@ unsafe extern "C" fn add_child(parent: usize, child: usize) {
     // Step 5: splice the node in O(1) and update the index.
     let linked = INDEXES
         .try_with(|cell| {
-            let Ok(mut map) = cell.try_borrow_mut() else {
+            let Ok(mut state) = cell.try_borrow_mut() else {
                 return false;
             };
+            state.sync();
+            let map = &mut state.map;
             let Some(idx) = map.get_mut(&parent) else {
                 return false;
             };

@@ -197,41 +197,23 @@ unsafe fn find_raw(haystack: *const u8, hlen: usize, pos: usize, needle: *const 
     find_in_bytes(h, pos, n, lang::player() == Language::SimpChinese, ignore_spaces)
 }
 
-#[called_by_game]
-unsafe extern "C" fn find_ignore_spaces(h: *const u8, hlen: usize, pos: usize, n: *const u8, nlen: usize) -> isize {
-    find_raw(h, hlen, pos, n, nlen, true)
-}
-
-#[called_by_game]
-unsafe extern "C" fn find_token(h: *const u8, hlen: usize, pos: usize, n: *const u8, nlen: usize) -> isize {
-    find_raw(h, hlen, pos, n, nlen, false)
-}
-
 /// Replaces a 5-byte `call 0x17061a0` site. The caller already placed args
-/// 1..4 in `rcx`, `rdx`, `r8`, `r9` and arg 5 (`needle_len`) at `[entry_rsp + 0x20]`,
-/// which sits at `[rbp + 0x28]` inside `call_rust!`.
-macro_rules! find_stub {
-    ($resume:ident, $done:ident = $after:expr, $stub:ident => $target:ident) => {
-        resume!($resume: $done = $after);
-        #[unsafe(naked)]
-        extern "C" fn $stub() {
-            std::arch::naked_asm!(
-                call_rust!(
-                    "mov rax, [rbp + 0x28]",
-                    "mov [rsp + 0x20], rax",
-                    call find -> rax,
-                ),
-                "jmp qword ptr [rip + {done}]",
-                find = sym $target,
-                done = sym $done,
-            );
+/// 1..4 in `rcx`, `rdx`, `r8`, `r9` and arg 5 (`needle_len`) at `[rsp + 0x20]`.
+macro_rules! find_hook {
+    ($hook:ident, $after:expr => $ignore_spaces:expr) => {
+        mid_hook! {
+            $hook(ctx) -> Done = $after => {
+                let nlen = unsafe { *(ctx.stack_addr(0x20) as *const usize) };
+                ctx.rax = unsafe { find_raw(ctx.rcx as *const u8, ctx.rdx, ctx.r8, ctx.r9 as *const u8, nlen, $ignore_spaces) } as usize;
+                Exit::Done
+            }
         }
     };
 }
 
-find_stub!(DIPLO_RESUME, DIPLO_DONE = DIPLO_AFTER, diplo_find_stub => find_ignore_spaces);
-find_stub!(LEDGER_RESUME, LEDGER_DONE = LEDGER_AFTER, ledger_find_stub => find_ignore_spaces);
-find_stub!(MSG_RESUME, MSG_DONE = MSG_AFTER, msg_find_stub => find_token);
+find_hook!(DIPLO_FIND_HOOK, DIPLO_AFTER => true);
+find_hook!(LEDGER_FIND_HOOK, LEDGER_AFTER => true);
+find_hook!(MSG_FIND_HOOK, MSG_AFTER => false);
 
 pub(super) fn points() -> Vec<Point> {
     vec![
@@ -250,11 +232,11 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x1142041usize, "49 8d 4e 30", "goto search entry display name").uses(&[ENTRY_DISPLAY_NAME]),
         Point::keep(0x1142099usize, "49 8d 5e 50", "goto search entry normalized name").uses(&[ENTRY_NORMALIZED_NAME]),
         Point::keep(0x11421a1usize, "49 8d 4e 70", "goto search entry dynamic name").uses(&[ENTRY_DYNAMIC_NAME]),
-        Point::jump(DIPLO_FIND_CALL, "e8 0c 9e 80 00", "diplomacy country search substring", diplo_find_stub as *const () as usize, &DIPLO_RESUME),
+        Point::mid_hook(DIPLO_FIND_CALL, "e8 0c 9e 80 00", "diplomacy country search substring", &DIPLO_FIND_HOOK),
         Point::keep(DIPLO_AFTER, "83 f8 ff 75 3f", "diplomacy country search result check"),
-        Point::jump(LEDGER_FIND_CALL, "e8 e1 d7 56 00", "ledger country search substring", ledger_find_stub as *const () as usize, &LEDGER_RESUME),
+        Point::mid_hook(LEDGER_FIND_CALL, "e8 e1 d7 56 00", "ledger country search substring", &LEDGER_FIND_HOOK),
         Point::keep(LEDGER_AFTER, "48 8b f0 c1 ee 1f 40 80 f6 01", "ledger country search result check"),
-        Point::jump(MSG_FIND_CALL, "e8 f9 06 ee 00", "message settings search substring", msg_find_stub as *const () as usize, &MSG_RESUME),
+        Point::mid_hook(MSG_FIND_CALL, "e8 f9 06 ee 00", "message settings search substring", &MSG_FIND_HOOK),
         Point::keep(MSG_AFTER, "83 f8 ff 74 0a", "message settings search result check"),
     ]
 }

@@ -155,23 +155,11 @@ fn points() -> Vec<Point> {
             &CALC_OBJ_PROLOGUE_RESUME,
         ),
         Point::keep(CALC_OBJ_AFTER_PROLOGUE, "48 8b f1 4c 8b 05 52 95 1b 02 48 8b 41 1c 48 c1 e8 20", "AI strategy CalcObjectives after prologue"),
-        Point::jump(
-            CALC_OBJ_MID_SPLIT,
-            "48 8b ce e8 55 35 00 00 48 8b ce e8 ed 58 00 00",
-            "AI strategy CalcObjectives mid split",
-            calc_obj_mid_stub as *const () as usize,
-            &CALC_OBJ_MID_RESUME,
-        ),
+        Point::mid_hook(CALC_OBJ_MID_SPLIT, "48 8b ce e8 55 35 00 00 48 8b ce e8 ed 58 00 00", "AI strategy CalcObjectives mid split", &CALC_OBJ_MID_HOOK),
         Point::keep(CALC_OBJ_AFTER_MID, "48 8d 96 c8 00 00 00 e8 71 b6 ff ff", "AI strategy CalcObjectives after threat list"),
         Point::keep(CALC_OBJ_TAIL_ENTRY, "48 8b ce e8 36 83 00 00 48 8d 96 18 01 00 00", "AI strategy CalcObjectives tail entry"),
         Point::keep(CALC_OBJ_EPILOGUE, "48 8b 9c 24 98 00 00 00 48 83 c4 40 41 5f 41 5e", "AI strategy CalcObjectives epilogue"),
-        Point::jump(
-            CALL2_LOOP_START,
-            "49 8b 9d e8 1c 00 00 49 8b bd f0 1c 00 00",
-            "new-game final AI strategy recalculation loop",
-            call2_batch_stub as *const () as usize,
-            &CALL2_DONE_RESUME,
-        ),
+        Point::mid_hook(CALL2_LOOP_START, "49 8b 9d e8 1c 00 00 49 8b bd f0 1c 00 00", "new-game final AI strategy recalculation loop", &CALL2_BATCH_HOOK),
         Point::keep(CALL2_LOOP_DONE, "48 8d 4d d0 e8 e3 04 92 ff 90 40 88 35 3f bf", "after new-game final AI strategy loop"),
         Point::keep(SCORE_CONQUEST_PROV, "48 89 54 24 10 48 89 4c 24 08 55 53 56 57 41 54", "score province for conquest").recorded(SCORE_CONQUEST_FN.slot()),
         Point::keep(SCORE_DECISION, "48 89 5c 24 10 48 89 74 24 18 55 57 41 54 41 56", "score decision for AI strategy").recorded(SCORE_DECISION_FN.slot()),
@@ -451,193 +439,190 @@ impl Work for OuterObjectiveWork {
     }
 }
 
-#[called_by_game]
-unsafe extern "C" fn run_call2_batch(world_ptr: usize) {
-    eu4_harmony_core_base::guarded("AI strategy call2 batch", || {
-        if world_ptr == 0 {
-            return;
-        }
-        let begin = unsafe { *((world_ptr + WORLD_COUNTRIES_ALL_BEGIN) as *const usize) };
-        let end = unsafe { *((world_ptr + WORLD_COUNTRIES_ALL_END) as *const usize) };
-        if begin == 0 || end <= begin {
-            return;
-        }
-        let count = (end - begin) / std::mem::size_of::<usize>();
-        let all_countries = unsafe { std::slice::from_raw_parts(begin as *const usize, count) };
+unsafe fn run_call2_batch(world_ptr: usize) {
+    if world_ptr == 0 {
+        return;
+    }
+    let begin = unsafe { *((world_ptr + WORLD_COUNTRIES_ALL_BEGIN) as *const usize) };
+    let end = unsafe { *((world_ptr + WORLD_COUNTRIES_ALL_END) as *const usize) };
+    if begin == 0 || end <= begin {
+        return;
+    }
+    let count = (end - begin) / std::mem::size_of::<usize>();
+    let all_countries = unsafe { std::slice::from_raw_parts(begin as *const usize, count) };
 
-        let recalc = RECALC_FN.get();
-        let m = eu4_harmony_core_native::hooked_memory();
-        let skip_flag = unsafe { *((world_ptr + WORLD_SKIP_AI_STRATEGY) as *const u8) };
-        if skip_flag != 0 || unsafe { oos_logging_enabled() } || crate::loading::pool().is_broken() {
-            for &c in all_countries {
-                if c != 0 {
-                    unsafe { recalc(c + COUNTRY_STRATEGY, std::ptr::null(), 0) };
-                }
-            }
-            return;
-        }
-
-        let sp0 = unsafe { *(m.at(SPECIAL_COUNTRIES[0]) as *const i32) };
-        let sp1 = unsafe { *(m.at(SPECIAL_COUNTRIES[1]) as *const i32) };
-        let sp2 = unsafe { *(m.at(SPECIAL_COUNTRIES[2]) as *const i32) };
-        let country_mgr = unsafe { *(m.at(COUNTRY_MANAGER) as *const usize) };
-        let Some((table_data, table_count)) = (unsafe { countries::list_and_count(country_mgr) }) else {
-            for &c in all_countries {
-                if c != 0 {
-                    unsafe { recalc(c + COUNTRY_STRATEGY, std::ptr::null(), 0) };
-                }
-            }
-            return;
-        };
-        let table = table_data as *const usize;
-
-        // Ensure cached country strength (`+0x96c0`) is populated for every
-        // living country before worker threads enter `0x189e70` / `0x18b370`.
-        let calc_strength = CALC_STRENGTH_FN.get();
+    let recalc = RECALC_FN.get();
+    let m = eu4_harmony_core_native::hooked_memory();
+    let skip_flag = unsafe { *((world_ptr + WORLD_SKIP_AI_STRATEGY) as *const u8) };
+    if skip_flag != 0 || unsafe { oos_logging_enabled() } || crate::loading::pool().is_broken() {
         for &c in all_countries {
-            if c == 0 {
-                continue;
-            }
-            let owned = unsafe { *((c + COUNTRY_OWNED_COUNT) as *const i32) };
-            let kind = unsafe { *((c + COUNTRY_TAG_KIND) as *const u8) };
-            if (owned != 0 || kind == REBEL_KIND) && unsafe { *((c + COUNTRY_CACHED_STRENGTH) as *const i64) } < 0 {
-                let mut out = 0i64;
-                unsafe {
-                    calc_strength(c + COUNTRY_MODIFIERS, &mut out);
-                    *((c + COUNTRY_CACHED_STRENGTH) as *mut i64) = out;
-                }
+            if c != 0 {
+                unsafe { recalc(c + COUNTRY_STRATEGY, std::ptr::null(), 0) };
             }
         }
+        return;
+    }
 
-        // Filter eligible countries matching `0x182580`'s exact preamble.
-        // If `DAT_0x233ff08` (opinion modifiers singleton) is still null, run
-        // the first normal country serially via `recalc` to initialize it safely.
-        let mut normal: Vec<(usize, usize)> = Vec::with_capacity(count);
-        let mut special: Vec<usize> = Vec::new();
-        let mut warmed_global = unsafe { *(m.at(OPINION_MODIFIERS_GLOBAL) as *const usize) } != 0;
-
+    let sp0 = unsafe { *(m.at(SPECIAL_COUNTRIES[0]) as *const i32) };
+    let sp1 = unsafe { *(m.at(SPECIAL_COUNTRIES[1]) as *const i32) };
+    let sp2 = unsafe { *(m.at(SPECIAL_COUNTRIES[2]) as *const i32) };
+    let country_mgr = unsafe { *(m.at(COUNTRY_MANAGER) as *const usize) };
+    let Some((table_data, table_count)) = (unsafe { countries::list_and_count(country_mgr) }) else {
         for &c in all_countries {
-            if c == 0 {
-                continue;
-            }
-            let s = c + COUNTRY_STRATEGY;
-            if unsafe { *((s + STRATEGY_TAG_VALID) as *const u8) } == 0 || unsafe { *((s + STRATEGY_TAG_KIND) as *const u8) } == REBEL_KIND {
-                continue;
-            }
-            let idx = unsafe { *((s + STRATEGY_TAG_IDX) as *const i16) } as i32;
-            if idx == sp0 || idx == sp1 || idx == sp2 || idx < 0 || (idx as usize) >= table_count {
-                continue;
-            }
-            let owner = unsafe { *table.add(idx as usize) };
-            if owner == 0 {
-                continue;
-            }
-            let owned = unsafe { *((owner + COUNTRY_OWNED_COUNT) as *const i32) };
-            let kind = unsafe { *((owner + COUNTRY_TAG_KIND) as *const u8) };
-            if owned == 0 && kind != REBEL_KIND {
-                continue;
-            }
-            if unsafe { *((s + STRATEGY_SIMPLE_MODE) as *const u8) } != 0 {
-                special.push(s);
-                continue;
-            }
-            if !warmed_global {
-                unsafe { recalc(s, std::ptr::null(), 0) };
-                warmed_global = unsafe { *(m.at(OPINION_MODIFIERS_GLOBAL) as *const usize) } != 0;
-                continue;
-            }
-            normal.push((owner, s));
-        }
-
-        if !normal.is_empty() {
-            let cur_date = unsafe { *((world_ptr + world::DATE) as *const i32) };
-            let calc_objectives: StrategyVoidFn = unsafe { std::mem::transmute(m.at(CALC_OBJECTIVES)) };
-            let prep_17b400 = PREP_17B400_FN.get();
-            let prep_17dff0 = PREP_17DFF0_FN.get();
-            let prep_182800 = PREP_182800_FN.get();
-
-            struct ModeGuard;
-            impl Drop for ModeGuard {
-                fn drop(&mut self) {
-                    CALC_OBJ_MODE.store(MODE_NORMAL, Ordering::Release);
-                }
-            }
-            struct OuterBatchGuard;
-            impl Drop for OuterBatchGuard {
-                fn drop(&mut self) {
-                    IN_OUTER_BATCH.store(false, Ordering::Release);
-                }
-            }
-
-            // Pass 1 (main thread): prep + scripted triggers + `0x1829b0` (1A parallel),
-            // stopping `0x184360` right before `0x187ad0`.
-            {
-                let _mode = ModeGuard;
-                CALC_OBJ_MODE.store(MODE_PREP_ONLY, Ordering::Release);
-                for &(_, s) in &normal {
-                    unsafe {
-                        prep_17b400(s);
-                        prep_17dff0(s);
-                        *((s + STRATEGY_LAST_DATE) as *mut i32) = cur_date;
-                        prep_182800(s);
-                        calc_objectives(s);
-                    }
-                }
-            }
-
-            // Pass 2 (outer country-parallel): conquest + threat + antagonize lists,
-            // with inner `0x191f30` running inline to eliminate nested dispatches.
-            let strategies: Vec<usize> = normal.iter().map(|&(_, s)| s).collect();
-            let ran = {
-                let _batch = OuterBatchGuard;
-                IN_OUTER_BATCH.store(true, Ordering::Release);
-                let work = Arc::new(OuterObjectiveWork { strategies, next: AtomicUsize::new(0), abandoned: AtomicBool::new(false) });
-                crate::loading::pool().run_draining(work, TIMEOUT, "ai-strategy: call2 outer objective pool timed out").is_some()
-            };
-
-            if !ran {
-                let conquest = OBJ_CONQUEST_FN.get();
-                let threat = OBJ_THREAT_FN.get();
-                let antagonize = OBJ_ANTAGONIZE_FN.get();
-                let normalize = NORMALIZE_FN.get();
-                for &(_, s) in &normal {
-                    unsafe {
-                        conquest(s);
-                        threat(s);
-                        normalize(0, s + STRATEGY_THREAT_LIST);
-                        antagonize(s);
-                        normalize(0, s + STRATEGY_ANTAGONIZE_LIST);
-                        normalize(0, s + STRATEGY_EXTRA_LIST);
-                    }
-                }
-            }
-
-            // Pass 3 (main thread, strict country order): resume `0x184360` at `0x18c8f0`
-            // (preserving exact `0x14c7420` RNG draws) and finish `0x182580`.
-            let attitudes = CALC_ATTITUDES_FN.get();
-            let post_17db00 = POST_17DB00_FN.get();
-            let post_1802c0 = POST_1802C0_FN.get();
-            {
-                let _mode = ModeGuard;
-                CALC_OBJ_MODE.store(MODE_TAIL_ONLY, Ordering::Release);
-                for &(owner, s) in &normal {
-                    unsafe {
-                        calc_objectives(s);
-                        attitudes(s);
-                        *((s + STRATEGY_FLAG_29) as *mut u8) = 1;
-                        post_17db00(s);
-                        *((s + STRATEGY_FLAG_28) as *mut u8) = 1;
-                        *((owner + COUNTRY_STRATEGY_DIRTY) as *mut u8) = 1;
-                        *((s + STRATEGY_RESULT_374) as *mut i32) = post_1802c0(s);
-                    }
-                }
+            if c != 0 {
+                unsafe { recalc(c + COUNTRY_STRATEGY, std::ptr::null(), 0) };
             }
         }
+        return;
+    };
+    let table = table_data as *const usize;
 
-        for s in special {
+    // Ensure cached country strength (`+0x96c0`) is populated for every
+    // living country before worker threads enter `0x189e70` / `0x18b370`.
+    let calc_strength = CALC_STRENGTH_FN.get();
+    for &c in all_countries {
+        if c == 0 {
+            continue;
+        }
+        let owned = unsafe { *((c + COUNTRY_OWNED_COUNT) as *const i32) };
+        let kind = unsafe { *((c + COUNTRY_TAG_KIND) as *const u8) };
+        if (owned != 0 || kind == REBEL_KIND) && unsafe { *((c + COUNTRY_CACHED_STRENGTH) as *const i64) } < 0 {
+            let mut out = 0i64;
+            unsafe {
+                calc_strength(c + COUNTRY_MODIFIERS, &mut out);
+                *((c + COUNTRY_CACHED_STRENGTH) as *mut i64) = out;
+            }
+        }
+    }
+
+    // Filter eligible countries matching `0x182580`'s exact preamble.
+    // If `DAT_0x233ff08` (opinion modifiers singleton) is still null, run
+    // the first normal country serially via `recalc` to initialize it safely.
+    let mut normal: Vec<(usize, usize)> = Vec::with_capacity(count);
+    let mut special: Vec<usize> = Vec::new();
+    let mut warmed_global = unsafe { *(m.at(OPINION_MODIFIERS_GLOBAL) as *const usize) } != 0;
+
+    for &c in all_countries {
+        if c == 0 {
+            continue;
+        }
+        let s = c + COUNTRY_STRATEGY;
+        if unsafe { *((s + STRATEGY_TAG_VALID) as *const u8) } == 0 || unsafe { *((s + STRATEGY_TAG_KIND) as *const u8) } == REBEL_KIND {
+            continue;
+        }
+        let idx = unsafe { *((s + STRATEGY_TAG_IDX) as *const i16) } as i32;
+        if idx == sp0 || idx == sp1 || idx == sp2 || idx < 0 || (idx as usize) >= table_count {
+            continue;
+        }
+        let owner = unsafe { *table.add(idx as usize) };
+        if owner == 0 {
+            continue;
+        }
+        let owned = unsafe { *((owner + COUNTRY_OWNED_COUNT) as *const i32) };
+        let kind = unsafe { *((owner + COUNTRY_TAG_KIND) as *const u8) };
+        if owned == 0 && kind != REBEL_KIND {
+            continue;
+        }
+        if unsafe { *((s + STRATEGY_SIMPLE_MODE) as *const u8) } != 0 {
+            special.push(s);
+            continue;
+        }
+        if !warmed_global {
             unsafe { recalc(s, std::ptr::null(), 0) };
+            warmed_global = unsafe { *(m.at(OPINION_MODIFIERS_GLOBAL) as *const usize) } != 0;
+            continue;
         }
-    });
+        normal.push((owner, s));
+    }
+
+    if !normal.is_empty() {
+        let cur_date = unsafe { *((world_ptr + world::DATE) as *const i32) };
+        let calc_objectives: StrategyVoidFn = unsafe { std::mem::transmute(m.at(CALC_OBJECTIVES)) };
+        let prep_17b400 = PREP_17B400_FN.get();
+        let prep_17dff0 = PREP_17DFF0_FN.get();
+        let prep_182800 = PREP_182800_FN.get();
+
+        struct ModeGuard;
+        impl Drop for ModeGuard {
+            fn drop(&mut self) {
+                CALC_OBJ_MODE.store(MODE_NORMAL, Ordering::Release);
+            }
+        }
+        struct OuterBatchGuard;
+        impl Drop for OuterBatchGuard {
+            fn drop(&mut self) {
+                IN_OUTER_BATCH.store(false, Ordering::Release);
+            }
+        }
+
+        // Pass 1 (main thread): prep + scripted triggers + `0x1829b0` (1A parallel),
+        // stopping `0x184360` right before `0x187ad0`.
+        {
+            let _mode = ModeGuard;
+            CALC_OBJ_MODE.store(MODE_PREP_ONLY, Ordering::Release);
+            for &(_, s) in &normal {
+                unsafe {
+                    prep_17b400(s);
+                    prep_17dff0(s);
+                    *((s + STRATEGY_LAST_DATE) as *mut i32) = cur_date;
+                    prep_182800(s);
+                    calc_objectives(s);
+                }
+            }
+        }
+
+        // Pass 2 (outer country-parallel): conquest + threat + antagonize lists,
+        // with inner `0x191f30` running inline to eliminate nested dispatches.
+        let strategies: Vec<usize> = normal.iter().map(|&(_, s)| s).collect();
+        let ran = {
+            let _batch = OuterBatchGuard;
+            IN_OUTER_BATCH.store(true, Ordering::Release);
+            let work = Arc::new(OuterObjectiveWork { strategies, next: AtomicUsize::new(0), abandoned: AtomicBool::new(false) });
+            crate::loading::pool().run_draining(work, TIMEOUT, "ai-strategy: call2 outer objective pool timed out").is_some()
+        };
+
+        if !ran {
+            let conquest = OBJ_CONQUEST_FN.get();
+            let threat = OBJ_THREAT_FN.get();
+            let antagonize = OBJ_ANTAGONIZE_FN.get();
+            let normalize = NORMALIZE_FN.get();
+            for &(_, s) in &normal {
+                unsafe {
+                    conquest(s);
+                    threat(s);
+                    normalize(0, s + STRATEGY_THREAT_LIST);
+                    antagonize(s);
+                    normalize(0, s + STRATEGY_ANTAGONIZE_LIST);
+                    normalize(0, s + STRATEGY_EXTRA_LIST);
+                }
+            }
+        }
+
+        // Pass 3 (main thread, strict country order): resume `0x184360` at `0x18c8f0`
+        // (preserving exact `0x14c7420` RNG draws) and finish `0x182580`.
+        let attitudes = CALC_ATTITUDES_FN.get();
+        let post_17db00 = POST_17DB00_FN.get();
+        let post_1802c0 = POST_1802C0_FN.get();
+        {
+            let _mode = ModeGuard;
+            CALC_OBJ_MODE.store(MODE_TAIL_ONLY, Ordering::Release);
+            for &(owner, s) in &normal {
+                unsafe {
+                    calc_objectives(s);
+                    attitudes(s);
+                    *((s + STRATEGY_FLAG_29) as *mut u8) = 1;
+                    post_17db00(s);
+                    *((s + STRATEGY_FLAG_28) as *mut u8) = 1;
+                    *((owner + COUNTRY_STRATEGY_DIRTY) as *mut u8) = 1;
+                    *((s + STRATEGY_RESULT_374) as *mut i32) = post_1802c0(s);
+                }
+            }
+        }
+    }
+
+    for s in special {
+        unsafe { recalc(s, std::ptr::null(), 0) };
+    }
 }
 
 resume!(
@@ -645,15 +630,9 @@ resume!(
     CALC_OBJ_NORMAL_AT = CALC_OBJ_AFTER_PROLOGUE,
     CALC_OBJ_TAIL_AT = CALC_OBJ_TAIL_ENTRY
 );
-resume!(
-    CALC_OBJ_MID_RESUME:
-    CALC_OBJ_AFTER_MID_AT = CALC_OBJ_AFTER_MID,
-    CALC_OBJ_EPILOGUE_AT = CALC_OBJ_EPILOGUE,
-    FN_OBJ_CONQUEST_AT = OBJ_CONQUEST,
-    FN_OBJ_THREAT_AT = OBJ_THREAT
-);
-resume!(CALL2_DONE_RESUME: CALL2_DONE_AT = CALL2_LOOP_DONE);
 
+/// Structural naked-assembly exception: rewrites `0x184360`'s prologue stack
+/// frame (`push rbp..r15; sub rsp, 0x40`) before branching to `CALC_OBJ_TAIL_ENTRY`.
 #[unsafe(naked)]
 extern "C" fn calc_obj_entry_stub() {
     std::arch::naked_asm!(
@@ -679,35 +658,24 @@ extern "C" fn calc_obj_entry_stub() {
     );
 }
 
-#[unsafe(naked)]
-extern "C" fn calc_obj_mid_stub() {
-    std::arch::naked_asm!(
-        "cmp byte ptr [rip + {mode}], 1",
-        "je 2f",
-        "mov rcx, rsi",
-        "call qword ptr [rip + {conquest}]",
-        "mov rcx, rsi",
-        "call qword ptr [rip + {threat}]",
-        "jmp qword ptr [rip + {after_mid}]",
-        "2:",
-        "jmp qword ptr [rip + {epilogue}]",
-        mode = sym CALC_OBJ_MODE,
-        conquest = sym FN_OBJ_CONQUEST_AT,
-        threat = sym FN_OBJ_THREAT_AT,
-        after_mid = sym CALC_OBJ_AFTER_MID_AT,
-        epilogue = sym CALC_OBJ_EPILOGUE_AT,
-    );
+mid_hook! {
+    CALC_OBJ_MID_HOOK(ctx) -> AfterMid = CALC_OBJ_AFTER_MID, Epilogue = CALC_OBJ_EPILOGUE => {
+        if CALC_OBJ_MODE.load(Ordering::Acquire) == MODE_PREP_ONLY {
+            Exit::Epilogue
+        } else {
+            unsafe {
+                OBJ_CONQUEST_FN.get()(ctx.rsi);
+                OBJ_THREAT_FN.get()(ctx.rsi);
+            }
+            ctx.rcx = ctx.rsi;
+            Exit::AfterMid
+        }
+    }
 }
 
-#[unsafe(naked)]
-extern "C" fn call2_batch_stub() {
-    std::arch::naked_asm!(
-        call_rust!(
-            "mov rcx, r13",
-            call run_call2_batch,
-        ),
-        "jmp qword ptr [rip + {done}]",
-        run_call2_batch = sym run_call2_batch,
-        done = sym CALL2_DONE_AT,
-    );
+mid_hook! {
+    CALL2_BATCH_HOOK(ctx) -> Done = CALL2_LOOP_DONE => {
+        unsafe { run_call2_batch(ctx.r13) };
+        Exit::Done
+    }
 }

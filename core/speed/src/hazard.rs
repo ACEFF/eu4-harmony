@@ -1,13 +1,20 @@
-//! Asymmetric-barrier hazard-pointer reclamation for immutable stage snapshots.
+//! Asymmetric-barrier hazard-pointer reclamation for immutable snapshots.
+//!
+//! Two safe wrappers share the same reader-slot reclamation core so stage-scoped
+//! RAII publication and live replacement cannot be mixed:
+//!
+//! - [`HazardSnapshot<T>`]: stage-scoped `publish` returning a [`PublishGuard`]
+//!   that unpublishes on drop and recycles the backing `Box<T>` for reuse.
+//! - [`HazardCell<T>`]: live replaceable snapshot with `replace` and `clear`
+//!   that reclaims retired boxes once concurrent readers leave.
 //!
 //! Readers pin the active snapshot into a cache-line-isolated per-thread slot
-//! using only a relaxed store plus `compiler_fence(SeqCst)` (zero hardware
-//! fences on the hot reader path). When the publisher drops its
-//! [`PublishGuard`], it clears the active pointer, calls
+//! using only a release store plus `compiler_fence(SeqCst)` (zero hardware
+//! fences on the hot reader path). Reclamation calls
 //! `FlushProcessWriteBuffers()` to drain every CPU core's store buffer, prunes
-//! exited threads' slots, waits for active pins to drain, and recycles the
-//! backing `Box<T>` for the next stage (or intentionally leaks it if a parked
-//! reader never releases its pin within the spin bound).
+//! exited threads' slots, waits for active pins to drain, and returns the
+//! reclaimed `Box<T>` (or intentionally leaks it if a parked reader never
+//! releases its pin within the spin bound).
 use std::cell::{Cell, RefCell};
 use std::marker::PhantomData;
 use std::ops::Deref;
@@ -94,25 +101,26 @@ thread_local! {
     static LOCAL_CACHE: LocalCache = LocalCache::new();
 }
 
-/// Publishes at most one immutable `Box<T>` snapshot at a time to concurrent
-/// readers and reclaims it into a recycled slot when the [`PublishGuard`] drops.
-///
-/// Requires `T: Send + Sync + 'static` because readers on arbitrary threads
-/// concurrently obtain shared `&T` references via [`Self::pin`].
-pub struct HazardSnapshot<T: Send + Sync + 'static> {
+/// Shared hazard-pointer storage and reader-slot reclamation core.
+struct HazardCore<T: Send + Sync + 'static> {
     id: AtomicU64,
     active: AtomicUsize,
-    recycled: Mutex<Option<Box<T>>>,
     slots: Mutex<Vec<Arc<ReaderSlot>>>,
     /// Tracks whether this instance is still alive so threads prune retired
     /// entries from `LOCAL_CACHE`. Lazily initialized on first slow-path pin
-    /// so [`Self::new`] remains `const`.
+    /// so constructors remain `const`.
     alive: Mutex<Option<Arc<AtomicBool>>>,
     max_reclaim_spins: u32,
+    _marker: PhantomData<T>,
 }
 
-impl<T: Send + Sync + 'static> Drop for HazardSnapshot<T> {
+impl<T: Send + Sync + 'static> Drop for HazardCore<T> {
     fn drop(&mut self) {
+        let active = self.active.swap(0, Ordering::AcqRel);
+        if active != 0 {
+            // `&mut self` guarantees no live `Pin<'_, T>` or `PublishGuard<'_, T>` exists.
+            drop(unsafe { Box::from_raw(active as *mut T) });
+        }
         if let Ok(guard) = self.alive.lock() {
             if let Some(alive) = guard.as_ref() {
                 alive.store(false, Ordering::Relaxed);
@@ -121,19 +129,15 @@ impl<T: Send + Sync + 'static> Drop for HazardSnapshot<T> {
     }
 }
 
-impl<T: Send + Sync + 'static> HazardSnapshot<T> {
-    pub const fn new() -> Self {
-        Self::with_max_reclaim_spins(DEFAULT_MAX_RECLAIM_SPINS)
-    }
-
+impl<T: Send + Sync + 'static> HazardCore<T> {
     const fn with_max_reclaim_spins(max_reclaim_spins: u32) -> Self {
         Self {
             id: AtomicU64::new(0),
             active: AtomicUsize::new(0),
-            recycled: Mutex::new(None),
             slots: Mutex::new(Vec::new()),
             alive: Mutex::new(None),
             max_reclaim_spins,
+            _marker: PhantomData,
         }
     }
 
@@ -156,42 +160,66 @@ impl<T: Send + Sync + 'static> HazardSnapshot<T> {
         Some(Arc::clone(guard.get_or_insert_with(|| Arc::new(AtomicBool::new(true)))))
     }
 
-    /// Whether a snapshot is currently published.
     #[inline]
-    pub fn is_active(&self) -> bool {
+    fn is_active(&self) -> bool {
         self.active.load(Ordering::Acquire) != 0
     }
 
-    /// Takes the recycled backing box from the previous stage, if available.
-    pub fn take_recycled(&self) -> Option<Box<T>> {
-        self.recycled.lock().ok().and_then(|mut g| g.take())
+    #[cfg(debug_assertions)]
+    fn assert_not_self_pinned(&self, raw: usize) {
+        let id = self.id.load(Ordering::Relaxed);
+        if id == 0 {
+            return;
+        }
+        let _ = LOCAL_CACHE.try_with(|cache| {
+            if let Ok(owned) = cache.owned.try_borrow() {
+                if let Some(entry) = owned.iter().find(|e| e.id == id) {
+                    debug_assert_ne!(
+                        entry.slot.pinned_ptr.load(Ordering::Relaxed),
+                        raw,
+                        "reclaiming a hazard snapshot while the current thread still holds a Pin to it"
+                    );
+                }
+            }
+        });
     }
 
-    /// Returns an unused box to the recycle slot.
-    pub fn recycle(&self, value: Box<T>) {
-        let old = self.recycled.lock().ok().and_then(|mut g| g.replace(value));
-        drop(old);
-    }
-
-    /// Publishes `value` as the active snapshot. Returns `Err(value)` if
-    /// another snapshot is already active.
-    pub fn publish(&self, value: Box<T>) -> Result<PublishGuard<'_, T>, Box<T>> {
-        let raw = Box::into_raw(value) as usize;
-        if self.active.compare_exchange(0, raw, Ordering::Release, Ordering::Relaxed).is_ok() {
-            Ok(PublishGuard { host: self, raw })
-        } else {
-            Err(unsafe { Box::from_raw(raw as *mut T) })
+    /// Waits for all readers currently pinning `raw` (already unpublished from
+    /// `self.active`) to drop their pins, then reconstructs `Box<T>`. Returns
+    /// `None` (intentionally leaking `raw`) if a parked reader exceeds the spin
+    /// bound.
+    fn reclaim_raw(&self, raw: usize) -> Option<Box<T>> {
+        #[cfg(debug_assertions)]
+        self.assert_not_self_pinned(raw);
+        // Force every CPU core to drain its store buffer so any reader that
+        // missed the `active` update has already published `raw` to its slot.
+        unsafe { FlushProcessWriteBuffers() };
+        // Prune exited threads' slots and collect only slots currently pinning
+        // `raw` while holding the mutex, then drop the mutex before spinning so
+        // new threads entering `LOCAL_CACHE` are never blocked behind a parked
+        // reader.
+        let pending: Vec<Arc<ReaderSlot>> = self.slots.lock().ok().map(|mut slots| {
+            slots.retain(|s| Arc::strong_count(s) > 1 || s.pinned_ptr.load(Ordering::Acquire) != 0);
+            slots.iter().filter(|s| s.pinned_ptr.load(Ordering::Acquire) == raw).cloned().collect()
+        })?;
+        let mut spins = 0u32;
+        loop {
+            let busy = pending.iter().any(|s| s.pinned_ptr.load(Ordering::Acquire) == raw);
+            if !busy {
+                return Some(unsafe { Box::from_raw(raw as *mut T) });
+            }
+            spins += 1;
+            if spins > self.max_reclaim_spins {
+                // A thread stayed parked while holding a pin: leak this box
+                // rather than risking a use-after-free.
+                return None;
+            }
+            std::thread::yield_now();
         }
     }
 
-    /// Pins the currently active snapshot on the calling thread.
-    ///
-    /// Supports nested acquisitions of the same snapshot on the same thread
-    /// (even if dropped out of order) via per-slot depth counting. If this
-    /// thread still pins an older snapshot while a newer one has been
-    /// published, returns `None` rather than overwriting the active pin.
     #[inline]
-    pub fn pin(&self) -> Option<Pin<'_, T>> {
+    fn pin(&self) -> Option<Pin<'_, T>> {
         let mut ptr = self.active.load(Ordering::Acquire);
         if ptr == 0 {
             return None;
@@ -219,9 +247,9 @@ impl<T: Send + Sync + 'static> HazardSnapshot<T> {
                     // when another publisher is spinning on `pinned_ptr`.
                     slot.pinned_ptr.store(ptr, Ordering::Release);
                     // Asymmetric barrier paired with `FlushProcessWriteBuffers()`
-                    // in `PublishGuard::drop`: zero CPU fence instructions on the
-                    // hot reader path while guaranteeing either we see `active == 0`
-                    // or the dropper sees `pinned_ptr == ptr`.
+                    // in `reclaim_raw`: zero CPU fence instructions on the hot
+                    // reader path while guaranteeing either we see the updated
+                    // `active` or the reclaimer sees `pinned_ptr == ptr`.
                     compiler_fence(Ordering::SeqCst);
                     let confirm = self.active.load(Ordering::Acquire);
                     if confirm == ptr {
@@ -238,10 +266,121 @@ impl<T: Send + Sync + 'static> HazardSnapshot<T> {
             .ok()
             .flatten()
     }
+}
+
+/// Publishes at most one immutable `Box<T>` snapshot at a time to concurrent
+/// readers and reclaims it into a recycled slot when the [`PublishGuard`] drops.
+///
+/// Requires `T: Send + Sync + 'static` because readers on arbitrary threads
+/// concurrently obtain shared `&T` references via [`Self::pin`].
+pub struct HazardSnapshot<T: Send + Sync + 'static> {
+    core: HazardCore<T>,
+    recycled: Mutex<Option<Box<T>>>,
+}
+
+impl<T: Send + Sync + 'static> HazardSnapshot<T> {
+    pub const fn new() -> Self {
+        Self::with_max_reclaim_spins(DEFAULT_MAX_RECLAIM_SPINS)
+    }
+
+    const fn with_max_reclaim_spins(max_reclaim_spins: u32) -> Self {
+        Self { core: HazardCore::with_max_reclaim_spins(max_reclaim_spins), recycled: Mutex::new(None) }
+    }
+
+    /// Whether a snapshot is currently published.
+    #[inline]
+    pub fn is_active(&self) -> bool {
+        self.core.is_active()
+    }
+
+    /// Takes the recycled backing box from the previous stage, if available.
+    pub fn take_recycled(&self) -> Option<Box<T>> {
+        self.recycled.lock().ok().and_then(|mut g| g.take())
+    }
+
+    /// Returns an unused box to the recycle slot.
+    pub fn recycle(&self, value: Box<T>) {
+        let old = self.recycled.lock().ok().and_then(|mut g| g.replace(value));
+        drop(old);
+    }
+
+    /// Publishes `value` as the active snapshot. Returns `Err(value)` if
+    /// another snapshot is already active.
+    pub fn publish(&self, value: Box<T>) -> Result<PublishGuard<'_, T>, Box<T>> {
+        let raw = Box::into_raw(value) as usize;
+        if self.core.active.compare_exchange(0, raw, Ordering::Release, Ordering::Relaxed).is_ok() {
+            Ok(PublishGuard { host: self, raw })
+        } else {
+            Err(unsafe { Box::from_raw(raw as *mut T) })
+        }
+    }
+
+    /// Pins the currently active snapshot on the calling thread.
+    ///
+    /// Supports nested acquisitions of the same snapshot on the same thread
+    /// (even if dropped out of order) via per-slot depth counting. If this
+    /// thread still pins an older snapshot while a newer one has been
+    /// published, returns `None` rather than overwriting the active pin.
+    #[inline]
+    pub fn pin(&self) -> Option<Pin<'_, T>> {
+        self.core.pin()
+    }
 
     #[cfg(test)]
     fn registered_slots(&self) -> usize {
-        self.slots.lock().unwrap().len()
+        self.core.slots.lock().unwrap().len()
+    }
+}
+
+/// Live replaceable lock-free snapshot cell with hazard-pointer reclamation.
+///
+/// Separate from [`HazardSnapshot`] so stage-scoped [`PublishGuard`] lifetimes
+/// and live `replace` / `clear` swaps can never be mixed on the same instance.
+pub struct HazardCell<T: Send + Sync + 'static> {
+    core: HazardCore<T>,
+}
+
+impl<T: Send + Sync + 'static> HazardCell<T> {
+    pub const fn new() -> Self {
+        Self { core: HazardCore::with_max_reclaim_spins(DEFAULT_MAX_RECLAIM_SPINS) }
+    }
+
+    /// Whether a snapshot is currently stored.
+    #[cfg(test)]
+    #[inline]
+    pub fn is_active(&self) -> bool {
+        self.core.is_active()
+    }
+
+    /// Pins the currently active snapshot on the calling thread.
+    #[inline]
+    pub fn pin(&self) -> Option<Pin<'_, T>> {
+        self.core.pin()
+    }
+
+    /// Atomically replaces the active snapshot with `next` (or clears it when
+    /// `None`), waits for every reader pinning the previous snapshot to leave
+    /// via an asymmetric memory barrier, and returns the reclaimed previous box
+    /// (if any, and if no reader stayed parked past the spin bound).
+    ///
+    /// Callers must drop any [`Pin`] held on the calling thread before calling
+    /// `replace`, and should serialize concurrent writers with a mutex so two
+    /// replacements do not race to overwrite each other.
+    pub fn replace(&self, next: Option<Box<T>>) -> Option<Box<T>> {
+        let new_raw = next.map_or(0, |b| Box::into_raw(b) as usize);
+        let old_raw = self.core.active.swap(new_raw, Ordering::AcqRel);
+        if old_raw == 0 {
+            return None;
+        }
+        self.core.reclaim_raw(old_raw)
+    }
+
+    /// Clears the active snapshot and reclaims the previous box once no reader
+    /// pins it. Fast no-op when no snapshot is active.
+    pub fn clear(&self) {
+        if self.core.active.load(Ordering::Acquire) != 0 {
+            drop(self.replace(None));
+        }
     }
 }
 
@@ -254,38 +393,8 @@ pub struct PublishGuard<'a, T: Send + Sync + 'static> {
 
 impl<T: Send + Sync + 'static> Drop for PublishGuard<'_, T> {
     fn drop(&mut self) {
-        self.host.active.store(0, Ordering::Release);
-        // Force every CPU core to drain its store buffer so any reader that
-        // missed `active == 0` has already published `self.raw` to its slot.
-        unsafe { FlushProcessWriteBuffers() };
-        // Prune exited threads' slots and collect only slots currently pinning
-        // `self.raw` while holding the mutex, then drop the mutex before
-        // spinning so new threads entering `LOCAL_CACHE` are never blocked
-        // behind a parked reader.
-        let pending: Option<Vec<Arc<ReaderSlot>>> = self.host.slots.lock().ok().map(|mut slots| {
-            slots.retain(|s| Arc::strong_count(s) > 1 || s.pinned_ptr.load(Ordering::Acquire) != 0);
-            slots.iter().filter(|s| s.pinned_ptr.load(Ordering::Acquire) == self.raw).cloned().collect()
-        });
-        let reclaimed = if let Some(pending) = pending {
-            let mut spins = 0u32;
-            loop {
-                let busy = pending.iter().any(|s| s.pinned_ptr.load(Ordering::Acquire) == self.raw);
-                if !busy {
-                    break true;
-                }
-                spins += 1;
-                if spins > self.host.max_reclaim_spins {
-                    // A thread stayed parked while holding a pin: leak this box
-                    // rather than risking a use-after-free.
-                    break false;
-                }
-                std::thread::yield_now();
-            }
-        } else {
-            false
-        };
-        if reclaimed {
-            let snap = unsafe { Box::from_raw(self.raw as *mut T) };
+        self.host.core.active.store(0, Ordering::Release);
+        if let Some(snap) = self.host.core.reclaim_raw(self.raw) {
             self.host.recycle(snap);
         }
     }
@@ -324,7 +433,7 @@ impl<T: Send + Sync + 'static> Drop for Pin<'_, T> {
 
 #[cfg(test)]
 mod tests {
-    use super::HazardSnapshot;
+    use super::{HazardCell, HazardSnapshot};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Barrier};
 
@@ -499,5 +608,67 @@ mod tests {
         let total_seen: usize = readers.into_iter().map(|reader| reader.join().unwrap()).sum();
         assert!(total_seen > 0, "reader threads must observe published snapshots during stress loop");
         assert!(host.take_recycled().is_some());
+    }
+
+    #[test]
+    fn concurrent_replace_and_clear_reclaims_every_retired_snapshot() {
+        use std::sync::atomic::AtomicUsize;
+
+        struct Tracked {
+            gen: u64,
+            payload: [u64; 8],
+            drops: Arc<AtomicUsize>,
+        }
+        impl Drop for Tracked {
+            fn drop(&mut self) {
+                self.drops.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+
+        let drops = Arc::new(AtomicUsize::new(0));
+        let observed = Arc::new(AtomicUsize::new(0));
+        let host = Arc::new(HazardCell::<Tracked>::new());
+        let done = Arc::new(AtomicBool::new(false));
+        let ready = Arc::new(Barrier::new(5));
+        let mut readers = Vec::new();
+        for _ in 0..4 {
+            let h = Arc::clone(&host);
+            let d = Arc::clone(&done);
+            let r = Arc::clone(&ready);
+            let o = Arc::clone(&observed);
+            readers.push(std::thread::spawn(move || {
+                r.wait();
+                let mut seen = 0usize;
+                while !d.load(Ordering::Relaxed) {
+                    if let Some(pin) = h.pin() {
+                        assert!(pin.payload.iter().all(|&v| v == pin.gen), "torn replaced snapshot read");
+                        seen += 1;
+                        o.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                seen
+            }));
+        }
+
+        const GENERATIONS: u64 = 200;
+        ready.wait();
+        for gen in 1..=GENERATIONS {
+            let prev = host.replace(Some(Box::new(Tracked { gen, payload: [gen; 8], drops: Arc::clone(&drops) })));
+            if gen % 16 == 0 {
+                std::thread::yield_now();
+            }
+            drop(prev);
+        }
+        // Guarantee at least one reader pins the active snapshot before clear()
+        // so loaded CI runners cannot starve all readers until done is set.
+        while observed.load(Ordering::Relaxed) == 0 {
+            std::thread::yield_now();
+        }
+        host.clear();
+        done.store(true, Ordering::Relaxed);
+        let total_seen: usize = readers.into_iter().map(|reader| reader.join().unwrap()).sum();
+        assert!(total_seen > 0, "readers must observe snapshots during replace stress loop");
+        assert!(!host.is_active());
+        assert_eq!(drops.load(Ordering::Relaxed), GENERATIONS as usize, "every replaced snapshot must be reclaimed and dropped");
     }
 }

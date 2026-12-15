@@ -133,7 +133,7 @@ pub fn points() -> Vec<Point> {
             "command execution",
             1,
             Some(executing),
-            None,
+            Some(executed),
         )
         .uses(&[LAMBDA_COMMAND, TYPE]),
         Point::keep(0x14cea3cusize, "3b 1d e6 90 e8 00 7f 14 85 db 78 10 48 8b fb 48 c1 e7 05 48 03 3d 32 ce f5 00", "command type names")
@@ -519,8 +519,13 @@ pub fn listen(heard: fn(&Heard)) {
     LISTENING.store(true, Ordering::Relaxed);
 }
 
+fn executed(_call: &mut Call) {
+    eu4_harmony_core_native::speed_up::note_world_state_changed();
+}
+
 fn executing(call: &mut Call) {
     EXECUTED.fetch_add(1, Ordering::Relaxed);
+    eu4_harmony_core_native::speed_up::note_world_state_changed();
     #[cfg(feature = "dev")]
     {
         if !LISTENING.load(Ordering::Relaxed) {

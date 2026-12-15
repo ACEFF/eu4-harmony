@@ -96,90 +96,28 @@ pub const SPEED_UP: SpeedUp = SpeedUp::new("opens", "loading", points, false);
 fn points() -> Vec<Point> {
     vec![
         Point::keep(OPEN, "48 89 5c 24 08 48 89 74 24 18 48 89 7c 24 20 55", "the game's open"),
-        Point::jump(
-            OPEN_TAKES,
-            "48 8b 0d 73 36 d1 00 e8 ce 94 e6 ff c6 44 24 38 01",
-            "the game's open takes its lock",
-            open_takes_stub as *const () as usize,
-            &OPEN_TAKES_RESUME,
-        )
-        .uses(&[OPEN_LOCK]),
+        Point::mid_hook(OPEN_TAKES, "48 8b 0d 73 36 d1 00 e8 ce 94 e6 ff c6 44 24 38 01", "the game's open takes its lock", &OPEN_TAKES_HOOK)
+            .uses(&[OPEN_LOCK]),
         Point::keep(OPEN_TAKEN, "41 8b ce 45 85 f6 74 3e", "the game's open by its mode"),
         Point::keep(OPEN_READS, "48 8b cf e8 bb fb 2d 00", "the game's open to read"),
-        Point::jump(
-            OPEN_GIVES,
-            "48 8b 05 11 36 d1 00 90 c6 00 00",
-            "the game's open gives its lock back",
-            open_gives_stub as *const () as usize,
-            &OPEN_GIVES_RESUME,
-        )
-        .uses(&[OPEN_LOCK]),
+        Point::mid_hook(OPEN_GIVES, "48 8b 05 11 36 d1 00 90 c6 00 00", "the game's open gives its lock back", &OPEN_GIVES_HOOK).uses(&[OPEN_LOCK]),
         Point::keep(SPIN, "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 20 be 01 00 00 00", "the game's spin lock").recorded(SPIN_LOCK.slot()),
         Point::replace(GRAB, "48 83 ec 28 ff 15 e6 08 16 00 b8 01 00 00 00 48 83 c4 28 c3", "PhysFS grabs a mutex", grab as Grab, &ORIGINAL_GRAB),
         Point::replace(RELEASE, "48 ff 25 01 06 16 00 cc cc cc cc cc cc cc cc cc", "PhysFS releases a mutex", release as Release, &ORIGINAL_RELEASE),
-        Point::jump(
-            READ_GRABS,
-            "48 8b 0d 0b 12 94 00 48 8b f7 e8 2b de 00 00",
-            "PhysFS open grabs its lock",
-            read_grabs_stub as *const () as usize,
-            &READ_GRABS_RESUME,
-        )
-        .uses(&[STATE_LOCK]),
-        Point::jump(
-            READ_LINKS,
-            "48 8b 05 26 11 94 00 48 89 47 38 48 89 3d 1b 11 94 00",
-            "PhysFS open links its file",
-            read_links_stub as *const () as usize,
-            &READ_LINKS_RESUME,
-        )
-        .uses(&[OPEN_FILES, NEXT_OPEN]),
-        Point::jump(
-            READ_RELEASES,
-            "48 8b 0d 54 11 94 00 e8 67 e0 00 00",
-            "PhysFS open releases its lock",
-            read_releases_stub as *const () as usize,
-            &READ_RELEASES_RESUME,
-        )
-        .uses(&[STATE_LOCK]),
+        Point::mid_hook(READ_GRABS, "48 8b 0d 0b 12 94 00 48 8b f7 e8 2b de 00 00", "PhysFS open grabs its lock", &READ_GRABS_HOOK).uses(&[STATE_LOCK]),
+        Point::mid_hook(READ_LINKS, "48 8b 05 26 11 94 00 48 89 47 38 48 89 3d 1b 11 94 00", "PhysFS open links its file", &READ_LINKS_HOOK)
+            .uses(&[OPEN_FILES, NEXT_OPEN]),
+        Point::mid_hook(READ_RELEASES, "48 8b 0d 54 11 94 00 e8 67 e0 00 00", "PhysFS open releases its lock", &READ_RELEASES_HOOK).uses(&[STATE_LOCK]),
         Point::keep(FIND, "40 55 48 83 ec 60 48 8d 6c 24 20 48 89 5d 58 48", "PhysFS's lookup of a file"),
-        Point::jump(
-            FIND_GRABS,
-            "48 8b 0d 01 e4 93 00 e8 24 b0 00 00",
-            "PhysFS lookup grabs its lock",
-            find_grabs_stub as *const () as usize,
-            &FIND_GRABS_RESUME,
-        )
-        .uses(&[STATE_LOCK]),
-        Point::jump(
-            FIND_RELEASES,
-            "48 8b 0d a4 e3 93 00 e8 b7 b2 00 00",
-            "PhysFS lookup releases its lock",
-            find_releases_stub as *const () as usize,
-            &FIND_RELEASES_RESUME,
-        )
-        .uses(&[STATE_LOCK]),
-        Point::jump(
-            CLOSE_GRABS,
-            "48 8b 0d 64 2b 94 00 e8 87 f7 00 00",
-            "PhysFS close grabs its lock",
-            close_grabs_stub as *const () as usize,
-            &CLOSE_GRABS_RESUME,
-        )
-        .uses(&[STATE_LOCK]),
-        Point::jump(
-            CLOSE_RELEASES,
-            "48 8b 0d 42 2b 94 00 e8 55 fa 00 00",
-            "PhysFS close releases its lock",
-            close_releases_stub as *const () as usize,
-            &CLOSE_RELEASES_RESUME,
-        )
-        .uses(&[STATE_LOCK]),
-        Point::jump(
+        Point::mid_hook(FIND_GRABS, "48 8b 0d 01 e4 93 00 e8 24 b0 00 00", "PhysFS lookup grabs its lock", &FIND_GRABS_HOOK).uses(&[STATE_LOCK]),
+        Point::mid_hook(FIND_RELEASES, "48 8b 0d a4 e3 93 00 e8 b7 b2 00 00", "PhysFS lookup releases its lock", &FIND_RELEASES_HOOK).uses(&[STATE_LOCK]),
+        Point::mid_hook(CLOSE_GRABS, "48 8b 0d 64 2b 94 00 e8 87 f7 00 00", "PhysFS close grabs its lock", &CLOSE_GRABS_HOOK).uses(&[STATE_LOCK]),
+        Point::mid_hook(CLOSE_RELEASES, "48 8b 0d 42 2b 94 00 e8 55 fa 00 00", "PhysFS close releases its lock", &CLOSE_RELEASES_HOOK).uses(&[STATE_LOCK]),
+        Point::mid_hook(
             CLOSE_RELEASES_AFTER,
             "48 8b 0d 0f 2b 94 00 e8 22 fa 00 00",
             "PhysFS close releases its lock after the lists",
-            close_releases_after_stub as *const () as usize,
-            &CLOSE_RELEASES_AFTER_RESUME,
+            &CLOSE_RELEASES_AFTER_HOOK,
         )
         .uses(&[STATE_LOCK]),
         Point::write(TREE_FOUND, "4d 85 db 74 1c 49 8b 48 08", "PhysFS's tree moves what it finds to the front", "4d 85 db eb 1c 49 8b 48 08"),
@@ -203,17 +141,6 @@ type Release = extern "C" fn(*mut CRITICAL_SECTION);
 static ORIGINAL_RELEASE: Function<Release> = Function::new();
 type EntryRead = extern "C" fn(usize, usize, usize) -> i32;
 static ORIGINAL_ENTRY_READ: Function<EntryRead> = Function::new();
-
-resume!(OPEN_TAKES_RESUME: OPEN_TAKEN_AT = OPEN_TAKEN);
-resume!(OPEN_GIVES_RESUME: OPEN_GIVEN_AT = OPEN_GIVEN);
-resume!(READ_GRABS_RESUME: READ_GRABBED_AT = READ_GRABBED);
-resume!(READ_LINKS_RESUME: READ_LINKED_AT = READ_RELEASES);
-resume!(READ_RELEASES_RESUME: READ_RELEASED_AT = READ_RELEASED);
-resume!(FIND_GRABS_RESUME: FIND_GRABBED_AT = FIND_GRABBED);
-resume!(FIND_RELEASES_RESUME: FIND_RELEASED_AT = FIND_RELEASED);
-resume!(CLOSE_GRABS_RESUME: CLOSE_GRABBED_AT = CLOSE_GRABBED);
-resume!(CLOSE_RELEASES_RESUME: CLOSE_RELEASED_AT = CLOSE_RELEASED);
-resume!(CLOSE_RELEASES_AFTER_RESUME: CLOSE_RELEASED_AFTER_AT = CLOSE_RELEASED_AFTER);
 
 /// An SRW lock in a static.
 struct Lock(UnsafeCell<SRWLOCK>);
@@ -478,31 +405,26 @@ extern "C" fn release(mutex: *mut CRITICAL_SECTION) {
 
 /// PhysFS's lock held to read: shared, or alone again by a thread that holds
 /// it alone.
-#[called_by_game]
-extern "C" fn hold_to_read() {
+fn hold_to_read() {
     THREAD.with(|t| COURSE.hold_to_read(t, state_lock()));
 }
 
-#[called_by_game]
-extern "C" fn give_back_read() {
+fn give_back_read() {
     THREAD.with(|t| COURSE.give_back_read(t, state_lock()));
 }
 
 /// A close holds the lock to read and the list of open files, which it walks
 /// and takes its file out of.
-#[called_by_game]
-extern "C" fn hold_to_close() {
+fn hold_to_close() {
     THREAD.with(|t| COURSE.hold_to_close(t, state_lock()));
 }
 
-#[called_by_game]
-extern "C" fn give_back_close() {
+fn give_back_close() {
     THREAD.with(|t| COURSE.give_back_close(t, state_lock()));
 }
 
 /// What the open's link did: the new file first in the list of open files.
-#[called_by_game]
-extern "C" fn link_open_file(file: usize) {
+fn link_open_file(file: usize) {
     COURSE.locks.open_files_alone();
     let head = (base() + OPEN_FILES) as *mut usize;
     unsafe {
@@ -513,16 +435,14 @@ extern "C" fn link_open_file(file: usize) {
 }
 
 /// The game's open takes its lock, for a mode other than reading.
-#[called_by_game]
-extern "C" fn take_open_lock() {
+fn take_open_lock() {
     let lock = unsafe { ((base() + OPEN_LOCK) as *const usize).read() };
     unsafe { SPIN_LOCK.get()(lock) };
 }
 
 /// The game's open gives its lock back, if it took it; the lock, which the
 /// game's code leaves in `rax`.
-#[called_by_game]
-extern "C" fn give_open_lock(mode: u32) -> usize {
+fn give_open_lock(mode: u32) -> usize {
     let lock = unsafe { ((base() + OPEN_LOCK) as *const usize).read() };
     if mode != 0 {
         unsafe { &*(lock as *const AtomicU8) }.store(0, Ordering::Release);
@@ -546,117 +466,85 @@ extern "C" fn entry_read(io: usize, zip: usize, entry: usize) -> i32 {
     })
 }
 
-/// Replaces the game's open taking its lock: taken for a mode other than
-/// reading, and the guard's flag set to whether it was.
-#[unsafe(naked)]
-extern "C" fn open_takes_stub() {
-    std::arch::naked_asm!(
-        "test r14d, r14d",
-        "je 2f",
-        call_rust!(call take_open_lock),
-        "mov byte ptr [rsp + 0x38], 1",
-        "jmp qword ptr [rip + {taken}]",
-        "2:",
-        "mov byte ptr [rsp + 0x38], 0",
-        "jmp qword ptr [rip + {taken}]",
-        take_open_lock = sym take_open_lock,
-        taken = sym OPEN_TAKEN_AT,
-    );
+mid_hook! {
+    /// Replaces the game's open taking its lock: taken for a mode other than
+    /// reading, and the guard's flag set to whether it was.
+    OPEN_TAKES_HOOK(ctx) -> Taken = OPEN_TAKEN => {
+        let taken = ctx.r14d() != 0;
+        if taken {
+            take_open_lock();
+        }
+        unsafe { *(ctx.stack_addr(0x38) as *mut u8) = u8::from(taken) };
+        Exit::Taken
+    }
 }
 
-/// Replaces the game's open giving its lock back: given back if it was
-/// taken, and the lock in `rax` as the game's code leaves it.
-#[unsafe(naked)]
-extern "C" fn open_gives_stub() {
-    std::arch::naked_asm!(
-        call_rust!("mov ecx, r14d", call give_open_lock -> rax),
-        "jmp qword ptr [rip + {given}]",
-        give_open_lock = sym give_open_lock,
-        given = sym OPEN_GIVEN_AT,
-    );
+mid_hook! {
+    /// Replaces the game's open giving its lock back: given back if it was
+    /// taken, and the lock in `rax` as the game's code leaves it.
+    OPEN_GIVES_HOOK(ctx) -> Given = OPEN_GIVEN => {
+        ctx.rax = give_open_lock(ctx.r14d());
+        Exit::Given
+    }
 }
 
-/// Replaces PhysFS open's grab, and the `mov rsi, rdi` among it.
-#[unsafe(naked)]
-extern "C" fn read_grabs_stub() {
-    std::arch::naked_asm!(
-        "mov rsi, rdi",
-        call_rust!(call hold_to_read),
-        "jmp qword ptr [rip + {grabbed}]",
-        hold_to_read = sym hold_to_read,
-        grabbed = sym READ_GRABBED_AT,
-    );
+mid_hook! {
+    /// Replaces PhysFS open's grab, and the `mov rsi, rdi` among it.
+    READ_GRABS_HOOK(ctx) -> Grabbed = READ_GRABBED => {
+        ctx.rsi = ctx.rdi;
+        hold_to_read();
+        Exit::Grabbed
+    }
 }
 
-/// Replaces PhysFS open's link of its file (`rdi`).
-#[unsafe(naked)]
-extern "C" fn read_links_stub() {
-    std::arch::naked_asm!(
-        call_rust!("mov rcx, rdi", call link_open_file),
-        "jmp qword ptr [rip + {linked}]",
-        link_open_file = sym link_open_file,
-        linked = sym READ_LINKED_AT,
-    );
+mid_hook! {
+    /// Replaces PhysFS open's link of its file (`rdi`).
+    READ_LINKS_HOOK(ctx) -> Linked = READ_RELEASES => {
+        link_open_file(ctx.rdi);
+        Exit::Linked
+    }
 }
 
-#[unsafe(naked)]
-extern "C" fn read_releases_stub() {
-    std::arch::naked_asm!(
-        call_rust!(call give_back_read),
-        "jmp qword ptr [rip + {released}]",
-        give_back_read = sym give_back_read,
-        released = sym READ_RELEASED_AT,
-    );
+mid_hook! {
+    READ_RELEASES_HOOK(_ctx) -> Released = READ_RELEASED => {
+        give_back_read();
+        Exit::Released
+    }
 }
 
-#[unsafe(naked)]
-extern "C" fn find_grabs_stub() {
-    std::arch::naked_asm!(
-        call_rust!(call hold_to_read),
-        "jmp qword ptr [rip + {grabbed}]",
-        hold_to_read = sym hold_to_read,
-        grabbed = sym FIND_GRABBED_AT,
-    );
+mid_hook! {
+    FIND_GRABS_HOOK(_ctx) -> Grabbed = FIND_GRABBED => {
+        hold_to_read();
+        Exit::Grabbed
+    }
 }
 
-#[unsafe(naked)]
-extern "C" fn find_releases_stub() {
-    std::arch::naked_asm!(
-        call_rust!(call give_back_read),
-        "jmp qword ptr [rip + {released}]",
-        give_back_read = sym give_back_read,
-        released = sym FIND_RELEASED_AT,
-    );
+mid_hook! {
+    FIND_RELEASES_HOOK(_ctx) -> Released = FIND_RELEASED => {
+        give_back_read();
+        Exit::Released
+    }
 }
 
-#[unsafe(naked)]
-extern "C" fn close_grabs_stub() {
-    std::arch::naked_asm!(
-        call_rust!(call hold_to_close),
-        "jmp qword ptr [rip + {grabbed}]",
-        hold_to_close = sym hold_to_close,
-        grabbed = sym CLOSE_GRABBED_AT,
-    );
+mid_hook! {
+    CLOSE_GRABS_HOOK(_ctx) -> Grabbed = CLOSE_GRABBED => {
+        hold_to_close();
+        Exit::Grabbed
+    }
 }
 
-#[unsafe(naked)]
-extern "C" fn close_releases_stub() {
-    std::arch::naked_asm!(
-        call_rust!(call give_back_close),
-        "jmp qword ptr [rip + {released}]",
-        give_back_close = sym give_back_close,
-        released = sym CLOSE_RELEASED_AT,
-    );
+mid_hook! {
+    CLOSE_RELEASES_HOOK(_ctx) -> Released = CLOSE_RELEASED => {
+        give_back_close();
+        Exit::Released
+    }
 }
 
-#[unsafe(naked)]
-extern "C" fn close_releases_after_stub() {
-    std::arch::naked_asm!(
-        call_rust!(call give_back_close),
-        "jmp qword ptr [rip + {released}]",
-        give_back_close = sym give_back_close,
-        released = sym CLOSE_RELEASED_AFTER_AT,
-    );
+mid_hook! {
+    CLOSE_RELEASES_AFTER_HOOK(_ctx) -> Released = CLOSE_RELEASED_AFTER => {
+        give_back_close();
+        Exit::Released
+    }
 }
 
 #[cfg(test)]
