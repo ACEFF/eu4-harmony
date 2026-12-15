@@ -32,7 +32,7 @@ use eu4_harmony_core_native::objects::{
         functions::{COUNTRY_ARMY_STRENGTH, STATIC_LOGGER_INIT},
         tag,
     },
-    Country, CountryModifiers, Regiment, Unit, World,
+    Country, CountryModifiers, Leader, Regiment, Unit, World,
 };
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
@@ -60,13 +60,10 @@ const TECH_TACTICS: usize = 0x58;
 const TECH_WORDS: usize = (TECH_TACTICS + 4 - TECH_FIRE_SHOCK_BEGIN) / 4;
 
 const UNIT_MERC_COMPANY: usize = 0x48;
-const UNIT_LEADER: usize = 0xd8;
 const UNIT_REBEL_FACTION: usize = 0x188;
 const UNIT_MERC_TAG: usize = 0x220;
 const UNIT_VTABLE_IS_ARMY: usize = 0x80;
 const UNIT_VTABLE_IS_MERC: usize = 0x90;
-const LEADER_FIRE_PIPS: usize = 0x4c;
-const LEADER_SHOCK_PIPS: usize = 0x50;
 const LEADER_MODIFIERS: usize = 0x68;
 
 const REGIMENT_DRILL: usize = 0x30;
@@ -206,11 +203,11 @@ unsafe fn fingerprint_country(country: usize, army_vtable: usize) -> Option<u64>
         unit_count += 1;
         h = mix(h, u as u64);
         h = mix(h, unsafe { *((u + Unit::OWNER) as *const u64) });
-        let leader = unsafe { *((u + UNIT_LEADER) as *const usize) };
+        let leader = unsafe { *((u + Unit::LEADER) as *const usize) };
         h = mix(h, leader as u64);
         if leader != 0 {
-            let fire = unsafe { *((leader + LEADER_FIRE_PIPS) as *const i32) } as u32 as u64;
-            let shock = unsafe { *((leader + LEADER_SHOCK_PIPS) as *const i32) } as u32 as u64;
+            let fire = unsafe { *((leader + Leader::FIRE) as *const i32) } as u32 as u64;
+            let shock = unsafe { *((leader + Leader::SHOCK) as *const i32) } as u32 as u64;
             h = mix(h, (fire << 32) | shock);
             let lmods = unsafe { *((leader + LEADER_MODIFIERS) as *const usize) };
             h = mix(h, lmods as u64);
@@ -451,7 +448,7 @@ fn points() -> Vec<Point> {
         Point::keep(0xae1148, "48 63 47 64", "regiment strength reads special unit category").uses(&[REGIMENT_SPECIAL_CAT]),
         Point::keep(0x3c74c5, "48 8b 81 40 24 00 00 44 8b 40 58", "military tactics reads country technology").uses(&[Country::TECHNOLOGY, TECH_TACTICS]),
         Point::keep(0xd46852, "48 8b 91 88 01 00 00", "army strength reads rebel faction").uses(&[UNIT_REBEL_FACTION]),
-        Point::keep(0xd46bf1, "49 8b 8f d8 00 00 00", "army strength reads unit leader").uses(&[UNIT_LEADER]),
+        Point::keep(0xd46bf1, "49 8b 8f d8 00 00 00", "army strength reads unit leader").uses(&[Unit::LEADER]),
     ]
 }
 

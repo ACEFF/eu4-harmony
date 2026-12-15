@@ -6,7 +6,7 @@
 pub const CLASS: usize = 0x1d8c900;
 
 /// The map manager's method that answers its session (its vtable's
-/// [`map_manager::SESSION`]): `[[map manager + 0x330] + 0x370]`.
+/// [`InGameIdler::SESSION`]): `[[map manager + 0x330] + 0x370]`.
 pub const OF_MAP_MANAGER: GameFunction<1> = GameFunction::at(0x811aa0);
 
 /// Its fields, as its update `0x14ca360`, its post `0x14ca2d0` and its

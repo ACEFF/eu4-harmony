@@ -56,9 +56,8 @@ const PROVINCE_PREV_OWNER_1_TAG: usize = 0x2dfc;
 const PROVINCE_PREV_OWNER_2_INIT: usize = 0x2e04;
 const PROVINCE_PREV_OWNER_2_TAG: usize = 0x2e06;
 
-const COUNTRY_HIST_HEAD: usize = Country::HISTORY_HEAD;
-const COUNTRY_HIST_TAIL: usize = COUNTRY_HIST_HEAD + 8;
-const COUNTRY_HIST_COUNT: usize = COUNTRY_HIST_HEAD + 0x10;
+const COUNTRY_HIST_TAIL: usize = Country::HISTORY_HEAD + 8;
+const COUNTRY_HIST_COUNT: usize = Country::HISTORY_HEAD + 0x10;
 const SUBJECT_TYPE_NO_NAT_SAME_CONT: usize = 0x144;
 const MODS_INNER_OFFSET: usize = 8;
 
@@ -512,7 +511,7 @@ unsafe fn build_fingerprint(
     let core_hist = unsafe { read_hist_vec_sig(prov + Province::CORE_HISTORY, prov + PROVINCE_CORE_HIST_END) };
     let has_owner_core = unsafe { province_has_core(prov, owner_idx) };
 
-    let owner_hist_tree = unsafe { read_hist_tree_sig(owner + COUNTRY_HIST_HEAD) };
+    let owner_hist_tree = unsafe { read_hist_tree_sig(owner + Country::HISTORY_HEAD) };
 
     Some(NatFingerprint {
         owner_tag,
@@ -646,7 +645,7 @@ fn points() -> Vec<Point> {
             .uses(&[PROVINCE_PREV_OWNER_2_TAG, PROVINCE_PREV_OWNER_2_INIT]),
         Point::keep(0xa08f8f, "69 c0 38 22 00 00 03 c2 41 89 04 24", "nationalism extra years scaling").uses(&[HOURS_PER_YEAR as usize]),
         Point::keep(0x2ca365, "4d 89 be c8 11 00 00 4d 89 be d0 11 00 00 45 89 be d8 11 00 00", "country history list head, tail, and count").uses(&[
-            COUNTRY_HIST_HEAD,
+            Country::HISTORY_HEAD,
             COUNTRY_HIST_TAIL,
             COUNTRY_HIST_COUNT,
         ]),

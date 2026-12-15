@@ -47,7 +47,6 @@ const MODIFIERS_INIT: usize = 0x939ef0;
 /// Offset of `CCountryModifiers` inside `CCountryCachedData` (`country + 0x28c0`).
 const CACHED_DATA_MODS: usize = 8;
 /// Fields inside `CCountryModifiers` (`country + 0x28c8`).
-const MODS_STATE: usize = CountryModifiers::STATE;
 const MODS_MAIN_BY_MODIFIER: usize = CountryModifiers::OWN + ModifierSet::BY_MODIFIER;
 const MODS_MAIN_ADDED: usize = CountryModifiers::OWN + ModifierSet::ADDED;
 const MODS_OWNER: usize = 0x6df0;
@@ -70,7 +69,7 @@ unsafe fn is_fresh_empty(mods: usize, owner: usize) -> bool {
     if mods == 0 {
         return false;
     }
-    let state = unsafe { *((mods + MODS_STATE) as *const u32) };
+    let state = unsafe { *((mods + CountryModifiers::STATE) as *const u32) };
     let cur_owner = unsafe { *((mods + MODS_OWNER) as *const usize) };
     let by_mod = unsafe { *((mods + MODS_MAIN_BY_MODIFIER) as *const u8) };
     state == 0
@@ -240,7 +239,7 @@ mod tests {
             assert!(is_fresh_empty(base, 0x1234));
 
             // Non-zero state rejects.
-            *((base + MODS_STATE) as *mut u32) = 2;
+            *((base + CountryModifiers::STATE) as *mut u32) = 2;
             assert!(!is_fresh_empty(base, 0x1234));
         }
     }

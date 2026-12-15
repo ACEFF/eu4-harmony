@@ -47,13 +47,8 @@ const TECH_SPREAD_YEARS: usize = 0x233f5c4;
 const REL_SPREAD_YEARS: usize = 0x233f5c8;
 const HOURS_PER_YEAR: i32 = 0x2238;
 
-const COUNTRY_TECH_GROUP: usize = Country::TECH_GROUP;
-const TECH_GROUP_INDEX: usize = TechGroup::INDEX;
-const RELIGION_INDEX: usize = Religion::INDEX;
-
 const PROV_TECH_DATES: usize = 0x5a8;
 const PROV_REL_DATES: usize = 0x5c0;
-const PROV_DISCOVERED_BY: usize = Province::DISCOVERED_BY;
 
 const PENDING_DATA: usize = 0x10;
 const PENDING_CAP: usize = 0x18;
@@ -114,11 +109,11 @@ fn points() -> Vec<Point> {
         Point::keep(PENDING_GROW, "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 20 4c", "grow pending discovery buffer").recorded(PENDING_GROW_FN.slot()),
         Point::keep(0x9d570e, "3b 05 90 81 96 01 0f 84 49 01 00 00 3b 05 b8 81 96 01 0f 84 3d 01 00 00", "discovery spread special country filter")
             .uses(&[SPECIAL_COUNTRIES[0], SPECIAL_COUNTRIES[1]]),
-        Point::keep(0x9d5732, "4c 8b 81 e0 05 00 00 8b d0 44", "province discovered_by bitset offset").uses(&[PROV_DISCOVERED_BY]),
+        Point::keep(0x9d5732, "4c 8b 81 e0 05 00 00 8b d0 44", "province discovered_by bitset offset").uses(&[Province::DISCOVERED_BY]),
         Point::keep(0x9d575c, "69 35 5e 9e 96 01 38 22 00 00", "tech-group discovery spread delay define").uses(&[TECH_SPREAD_YEARS]),
         Point::keep(0x9d577b, "48 8b 81 48 24 00 00 8b 50 34 49 8b 85 a8 05 00 00", "country tech group and province tech discovery dates").uses(&[
-            COUNTRY_TECH_GROUP,
-            TECH_GROUP_INDEX,
+            Country::TECH_GROUP,
+            TechGroup::INDEX,
             PROV_TECH_DATES,
         ]),
         Point::keep(
@@ -126,7 +121,7 @@ fn points() -> Vec<Point> {
             "48 8b 44 24 70 8b 48 70 49 8b 85 c0 05 00 00 48 8d 14 88 69 05 f4 9d 96 01 38 22 00 00",
             "religion index and province religion discovery dates",
         )
-        .uses(&[RELIGION_INDEX, PROV_REL_DATES, REL_SPREAD_YEARS]),
+        .uses(&[Religion::INDEX, PROV_REL_DATES, REL_SPREAD_YEARS]),
     ]
 }
 
@@ -243,7 +238,7 @@ unsafe fn run_province_spread(iter_ptr: usize, end_ptr: usize, prov: usize, pend
 
             for round in 0..4 {
                 scratch.clear();
-                let discovered = unsafe { *((prov + PROV_DISCOVERED_BY) as *const *const u32) };
+                let discovered = unsafe { *((prov + Province::DISCOVERED_BY) as *const *const u32) };
                 let tech_dates = unsafe { *((prov + PROV_TECH_DATES) as *const *const i32) };
                 let rel_dates = unsafe { *((prov + PROV_REL_DATES) as *const *const i32) };
                 if discovered.is_null() {

@@ -85,10 +85,7 @@ const FLEET_STRENGTH: usize = 0xd462b0;
 const POTENTIAL_ALLY_FN: usize = 0x197540;
 
 const UNIT_IS_FLEET_SLOT: usize = 0x88;
-const UNIT_LEADER: usize = 0xd8;
 const UNIT_PATH_COUNT: usize = Unit::PATH + LIST_COUNT;
-const LEADER_FIRE_PIPS: usize = 0x4c;
-const LEADER_SHOCK_PIPS: usize = 0x50;
 const AI_STAGE_LIST_DATA: usize = 0x08;
 const AI_STAGE_LIST_COUNT: usize = 0x14;
 const AI_COUNTRY_TAG: usize = 0x20;
@@ -634,13 +631,13 @@ unsafe fn compute_unit_strength_and_pips(m: &eu4_harmony_core_native::memory::Me
         let f: FleetStr = unsafe { std::mem::transmute(m.at(FLEET_STRENGTH)) };
         unsafe { f(unit, &mut out, mods + 8, 1, 0, flag, &mut dummy, 0, 7, 0) };
         let mut pips = 0i32;
-        let leader = unsafe { *((unit + UNIT_LEADER) as *const usize) };
+        let leader = unsafe { *((unit + Unit::LEADER) as *const usize) };
         if leader != 0 {
             let l_vtable = unsafe { *(leader as *const usize) };
             if l_vtable != 0 {
                 let is_real: unsafe extern "C" fn(usize) -> u8 = unsafe { std::mem::transmute(*((l_vtable + Leader::REAL) as *const usize)) };
                 if unsafe { is_real(leader) } != 0 {
-                    pips = unsafe { *((leader + LEADER_SHOCK_PIPS) as *const i32) + *((leader + LEADER_FIRE_PIPS) as *const i32) };
+                    pips = unsafe { *((leader + Leader::SHOCK) as *const i32) + *((leader + Leader::FIRE) as *const i32) };
                 }
             }
         }
@@ -1616,9 +1613,9 @@ fn points() -> Vec<Point> {
         Point::keep(0x177f32, "40 38 b8 09 01 00 00 74 04", "terrain inland sea flag").uses(&[TERRAIN_INLAND_SEA]),
         Point::keep(0x199d79, "66 42 83 7c c0 1c 00 75 51", "country relation friendly count").uses(&[COUNTRY_RELATION_FRIENDLY]),
         Point::keep(0x177ff1, "48 8b 88 d8 00 00 00 8b 79 50 03 79 4c", "fleet strength leader fire and shock pips").uses(&[
-            UNIT_LEADER,
-            LEADER_FIRE_PIPS,
-            LEADER_SHOCK_PIPS,
+            Unit::LEADER,
+            Leader::FIRE,
+            Leader::SHOCK,
         ]),
         Point::keep(0x75b791, "49 8b 46 20 48 c1 e8 20 48 0f bf c8", "AI country tag index in AI phase").uses(&[AI_COUNTRY_TAG]),
         Point::keep(0x784449, "f2 0f 10 87 88 00 00 00 66 0f 2f 80 88 00 00 00", "AI task EMA time sort comparator").uses(&[AI_EMA_TIME]),

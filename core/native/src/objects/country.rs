@@ -249,7 +249,8 @@ native_object! {
 native_object! {
     /// Stack-built options passed to `functions::ROUTE_QUERY` (`0x48` bytes).
     pub struct RouteOptions (size = 0x48) {
-        /// Single-hop query flags (`u8`).
+        /// Single-hop flag byte (`u8`); multi-flag callers may also initialize
+        /// `+0x09` alongside it via `0x0101u16`.
         one_hop: u8 @ 0x08,
         /// Maximum step limit (`i32`, `-1` for unlimited).
         limit: i32 @ 0x0c,

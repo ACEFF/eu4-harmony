@@ -60,7 +60,6 @@ const REG_DRILL_CATEGORY: usize = 0x60;
 const REG_CATEGORY: usize = 0x64;
 const SPECIAL_MOD_CATEGORY: usize = 0x154;
 const UNIT_MERC_OBJ: usize = 0x48;
-const UNIT_LEADER_OBJ: usize = 0xd8;
 const MERC_OBJ_DEF: usize = 0x28;
 const MERC_DEF_MODIFIERS: usize = 0x88;
 const LEADER_MODS_PTR: usize = 0x68;
@@ -418,7 +417,7 @@ unsafe fn fingerprint_army_upkeep(m: &eu4_harmony_core_native::memory::Memory, c
                             unsafe { fp.mix_modifier_set(ModifierSetView::from_native(def + MERC_DEF_MODIFIERS)) };
                         }
                     }
-                    let leader = unsafe { *((unit_ptr + UNIT_LEADER_OBJ) as *const usize) };
+                    let leader = unsafe { *((unit_ptr + Unit::LEADER) as *const usize) };
                     fp.mix(leader as u64);
                     if leader != 0 {
                         let lmods = unsafe { *((leader + LEADER_MODS_PTR) as *const usize) };
@@ -532,7 +531,7 @@ fn points() -> Vec<Point> {
         Point::keep(0xae72e0, "c0 0f 84 e5 02 00 00 44 39 7f 30", "regiment drill offset").uses(&[REG_DRILL_OFFSET]),
         Point::keep(0x34ad34, "48 8b 56 50 8b 4e 64 e8 c0 c8 79 00 48 8b 46 40 48 85 c0 74 47 48 8b 48 48", "regiment upkeep origin tag and unit merc pointer")
             .uses(&[REG_ORIGIN_TAG, REG_UNIT_PTR, UNIT_MERC_OBJ]),
-        Point::keep(0x34ad64, "48 8b 46 40 48 85 c0 74 23 48 8b 88 d8 00 00 00", "regiment upkeep unit leader pointer").uses(&[REG_UNIT_PTR, UNIT_LEADER_OBJ]),
+        Point::keep(0x34ad64, "48 8b 46 40 48 85 c0 74 23 48 8b 88 d8 00 00 00", "regiment upkeep unit leader pointer").uses(&[REG_UNIT_PTR, Unit::LEADER]),
         Point::keep(0x86694c, "48 8b 47 68 48 83 c4 20 5f c3", "leader modifier set pointer").uses(&[LEADER_MODS_PTR]),
         Point::keep(0x900095, "48 8b 43 28 48 85 c0 74 0c 48 05 88 00 00 00", "mercenary company definition modifiers")
             .uses(&[MERC_OBJ_DEF, MERC_DEF_MODIFIERS]),

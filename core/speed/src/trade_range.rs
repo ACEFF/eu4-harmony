@@ -56,8 +56,6 @@ const SENTINEL_MIN_DIST: i32 = 99_999_000;
 const MAX_WITNESS_ENTRIES: usize = 32_768;
 
 const WORLD_PROVINCES_END: usize = World::PROVINCES + 8;
-const WORLD_COUNTRY_ARRAY: usize = World::ALL_COUNTRIES_BEGIN;
-const WORLD_COUNTRY_ARRAY_END: usize = World::ALL_COUNTRIES_END;
 
 const COUNTRY_GOV: usize = 0x1420;
 const COUNTRY_RELATIONS_END: usize = Country::RELATIONS + 8;
@@ -227,8 +225,8 @@ unsafe fn world_provinces_bounds(world: usize) -> Option<(usize, usize)> {
 
 #[inline]
 unsafe fn world_countries_bounds(world: usize) -> Option<(*const usize, usize)> {
-    let base = unsafe { *((world + WORLD_COUNTRY_ARRAY) as *const usize) };
-    let end = unsafe { *((world + WORLD_COUNTRY_ARRAY_END) as *const usize) };
+    let base = unsafe { *((world + World::ALL_COUNTRIES_BEGIN) as *const usize) };
+    let end = unsafe { *((world + World::ALL_COUNTRIES_END) as *const usize) };
     let count = end.saturating_sub(base) / 8;
     (base != 0 && count > 0).then_some((base as *const usize, count))
 }
@@ -522,7 +520,7 @@ fn points() -> Vec<Point> {
             "48 8b 40 40 80 b8 1f 01 00 00 00 0f 84 f2 01 00 00 49 8b 83 e8 1c 00 00",
             "subject trade range lending flag and world country array",
         )
-        .uses(&[SUBJECT_TYPE_OBJ, SUBJECT_TYPE_LENDS_TRADE_RANGE, WORLD_COUNTRY_ARRAY]),
+        .uses(&[SUBJECT_TYPE_OBJ, SUBJECT_TYPE_LENDS_TRADE_RANGE, World::ALL_COUNTRIES_BEGIN]),
         Point::keep(0x3529c2, "4c 8b 83 98 04 00 00 48 8b 8b 90 04 00 00", "trade distance province core vector bounds")
             .uses(&[PROVINCE_CORES_END, Province::CORES]),
         Point::keep(0x352a17, "e8 04 fb f7 ff 44 8b 4b 20 41 8b 45 20 44 3b c8", "trade distance subject-province call").uses(&[Province::ID]),

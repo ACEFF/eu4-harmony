@@ -37,9 +37,11 @@ use crate::pool::{Work, WorkerPool};
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::commands_rva::{STREAM_VTABLE, TOKENS_LAST, TOKENS_READY, TOKEN_NAMES, WRITER_VTABLE};
-use eu4_harmony_core_native::objects::saves_rva::{GameToken, EQUALS, NUMBER, WRITER_DEPTH, WRITE_TOKEN};
-use eu4_harmony_core_native::objects::stream;
+use eu4_harmony_core_native::objects::{
+    commands_rva::{STREAM_VTABLE, TOKENS_LAST, TOKENS_READY, TOKEN_NAMES, WRITER_VTABLE},
+    saves_rva::{GameToken, EQUALS, NUMBER, WRITER_DEPTH, WRITE_TOKEN},
+    stream, Country, Province, World,
+};
 use eu4_harmony_core_native::points::{Function, GameFunction, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
 use std::cell::Cell;
@@ -62,21 +64,15 @@ const COUNTRIES: usize = 0x75174c;
 const COUNTRIES_ITEMS: usize = 0x751752;
 const COUNTRIES_END: usize = 0x7517b4;
 
-/// The world's provinces: an array of objects of `PROVINCE_SIZE` bytes at
-/// `[world + PROVINCE_ARRAY]`, as many as the pointers from
-/// `[world + PROVINCE_FIRST]` to `[world + PROVINCE_LAST]`; each has its id at
-/// `+PROVINCE_ID` (0 for none) and writes itself with its method `+8`.
-const PROVINCE_FIRST: usize = eu4_harmony_core_native::objects::World::PROVINCE_SLOTS_BEGIN;
-const PROVINCE_LAST: usize = eu4_harmony_core_native::objects::World::PROVINCE_SLOTS_END;
-const PROVINCE_SIZE: usize = eu4_harmony_core_native::objects::Province::SIZE;
-const PROVINCE_ARRAY: usize = eu4_harmony_core_native::objects::World::PROVINCES;
-const PROVINCE_ID: usize = eu4_harmony_core_native::objects::Province::ID;
+/// The world's provinces: an array of objects of [`Province::SIZE`] bytes at
+/// `[world + World::PROVINCES]`, as many as the pointers from
+/// `[world + World::PROVINCE_SLOTS_BEGIN]` to `[world + World::PROVINCE_SLOTS_END]`;
+/// each has its id at `+Province::ID` (0 for none) and writes itself with its
+/// method `+8`.
 const WRITE_ITSELF: usize = 0x8;
 /// The world's countries: as many as its method `+0x40` says, pointers at
-/// `[world + COUNTRY_ARRAY]`; each has its tag at `+COUNTRY_TAG`.
+/// `[world + World::ALL_COUNTRIES_BEGIN]`; each has its tag at `+Country::TAG`.
 const COUNTRY_COUNT: usize = 0x40;
-const COUNTRY_ARRAY: usize = eu4_harmony_core_native::objects::World::ALL_COUNTRIES_BEGIN;
-const COUNTRY_TAG: usize = eu4_harmony_core_native::objects::Country::TAG;
 
 /// `(string, &tag)`: a tag as a `std::string`, which
 /// `game_string::destroy_checked` lets go; `(writer, &key, country)`: a
@@ -342,7 +338,7 @@ mid_hook! {
             Exit::Done
         } else {
             ctx.set_edi(ctx.r13d());
-            ctx.rax = unsafe { *((ctx.r14 + PROVINCE_LAST) as *const usize) };
+            ctx.rax = unsafe { *((ctx.r14 + World::PROVINCE_SLOTS_END) as *const usize) };
             Exit::Game
         }
     }
@@ -506,13 +502,14 @@ impl Writing {
         }
         let items = match which {
             Loop::Provinces => {
-                let count = ((m.u64(world + PROVINCE_LAST)?.wrapping_sub(m.u64(world + PROVINCE_FIRST)?) as i64 >> 3) as i32).max(0) as usize;
-                let array = m.ptr(world + PROVINCE_ARRAY)?;
-                (0..count).map(|i| array + i * PROVINCE_SIZE).collect::<Vec<_>>()
+                let count =
+                    ((m.u64(world + World::PROVINCE_SLOTS_END)?.wrapping_sub(m.u64(world + World::PROVINCE_SLOTS_BEGIN)?) as i64 >> 3) as i32).max(0) as usize;
+                let array = m.ptr(world + World::PROVINCES)?;
+                (0..count).map(|i| array + i * Province::SIZE).collect::<Vec<_>>()
             }
             Loop::Countries => {
                 let count = (m.call(m.vslot(world, COUNTRY_COUNT)?, &[world])? as i32).max(0) as usize;
-                let array = m.ptr(world + COUNTRY_ARRAY)?;
+                let array = m.ptr(world + World::ALL_COUNTRIES_BEGIN)?;
                 (0..count).map(|i| m.ptr(array + i * 8)).collect::<Result<Vec<_>>>()?
             }
         };
@@ -627,7 +624,7 @@ impl Writing {
     fn write_item(&self, m: Memory, writer: usize, item: usize) -> Result<()> {
         match self.which {
             Loop::Provinces => {
-                let id = m.i32(item + PROVINCE_ID)?;
+                let id = m.i32(item + Province::ID)?;
                 if id == 0 {
                     return Ok(());
                 }
@@ -638,7 +635,7 @@ impl Writing {
                 m.call(m.vslot(item, WRITE_ITSELF)?, &[item, writer])?;
             }
             Loop::Countries => {
-                let tag = m.u64(item + COUNTRY_TAG)?;
+                let tag = m.u64(item + Country::TAG)?;
                 let mut key = Object::<0x20>([0; 0x20]);
                 TAG_STRING.call(&m, [key.address(), &tag as *const u64 as usize])?;
                 let written = WRITE_COUNTRY.call(&m, [writer, key.address(), item]);
@@ -809,7 +806,7 @@ pub fn replace_compare_points(points: &mut Vec<Point>) {
 
 fn points() -> Vec<Point> {
     vec![
-        Point::mid_hook(PROVINCES, "41 8b fd 49 8b 86 98 1c 00 00", "provinces' loop", &PROVINCES_HOOK).uses(&[PROVINCE_LAST]),
+        Point::mid_hook(PROVINCES, "41 8b fd 49 8b 86 98 1c 00 00", "provinces' loop", &PROVINCES_HOOK).uses(&[World::PROVINCE_SLOTS_END]),
         // The loop the framework writes as the game does: each province with
         // an id, `-id`, `=` and the province's own write.
         Point::keep(
@@ -823,10 +820,10 @@ fn points() -> Vec<Point> {
             "provinces' items",
         )
         .uses(&[
-            PROVINCE_FIRST,
-            PROVINCE_ARRAY,
-            PROVINCE_ID,
-            PROVINCE_SIZE,
+            World::PROVINCE_SLOTS_BEGIN,
+            World::PROVINCES,
+            Province::ID,
+            Province::SIZE,
             NUMBER as usize,
             EQUALS as usize,
             TOKEN_NAMES,
@@ -845,7 +842,7 @@ fn points() -> Vec<Point> {
              8b 06 49 8b ce ff 50 40 3b f8 7c ac",
             "countries' items",
         )
-        .uses(&[COUNTRY_COUNT, COUNTRY_ARRAY, COUNTRY_TAG]),
+        .uses(&[COUNTRY_COUNT, World::ALL_COUNTRIES_BEGIN, Country::TAG]),
         Point::keep(COUNTRIES_END, "48 8b ce e8 24 70 fb 00", "countries' loop ends"),
         Point::keep(TAG_STRING, "40 53 48 83 ec 20 33 c0 48 c7 41 18 0f 00 00 00", "tag as a string"),
         Point::keep(WRITE_COUNTRY, "48 89 5c 24 08 48 89 74 24 10 57 48 81 ec 30 02", "save writer writes a country"),

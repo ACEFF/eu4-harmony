@@ -66,10 +66,6 @@ const SAVE_FIX_773370_EXIT: usize = 0x773a07;
 const SAVE_FIX_773370_DONE: usize = 0x773a10;
 use eu4_harmony_core_native::objects::application::functions::VECTOR_U32_DTOR;
 
-const WORLD_PROVINCE_SLOTS_BEGIN: usize = World::PROVINCE_SLOTS_BEGIN;
-const WORLD_PROVINCE_SLOTS_END: usize = World::PROVINCE_SLOTS_END;
-const WORLD_PROVINCE_PTRS_COUNT: usize = World::PROVINCE_PTRS_COUNT;
-
 const REFRESH_GREAT_PROJECT_MODIFIERS: usize = 0x7d0f80;
 const GREAT_PROJECT_IS_ACTIVE_CALL: usize = 0x95e036;
 const GREAT_PROJECT_IS_ACTIVE_VTABLE_OFFSET: usize = 0x58;
@@ -272,8 +268,8 @@ unsafe fn rebuild_range_by_id(world: usize, start_idx: usize) {
     if world == 0 {
         return;
     }
-    let slots_begin = unsafe { *((world + WORLD_PROVINCE_SLOTS_BEGIN) as *const usize) };
-    let slots_end = unsafe { *((world + WORLD_PROVINCE_SLOTS_END) as *const usize) };
+    let slots_begin = unsafe { *((world + World::PROVINCE_SLOTS_BEGIN) as *const usize) };
+    let slots_end = unsafe { *((world + World::PROVINCE_SLOTS_END) as *const usize) };
     if slots_end <= slots_begin {
         return;
     }
@@ -315,7 +311,7 @@ unsafe fn rebuild_ptr_list(world: usize) {
         return;
     }
     let ptrs = unsafe { *((world + World::PROVINCE_PTRS) as *const usize) };
-    let count = unsafe { *((world + WORLD_PROVINCE_PTRS_COUNT) as *const i32) };
+    let count = unsafe { *((world + World::PROVINCE_PTRS_COUNT) as *const i32) };
     if ptrs == 0 || count <= 0 {
         return;
     }

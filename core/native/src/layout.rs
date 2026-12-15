@@ -1530,15 +1530,16 @@ mod tests {
         assert_eq!(unsafe { vvec.get_raw(2) }, Some(-300));
         assert_eq!(unsafe { vvec.get_raw(3) }, None);
 
-        // ValVec<i16>
+        // ValVec<i16> & NativeWrite for i16
         let i16_buf = Object::new(6);
-        i16_buf.set(0, &(-12i16).to_le_bytes());
-        i16_buf.set(2, &42i16.to_le_bytes());
-        i16_buf.set(4, &300i16.to_le_bytes());
+        <i16 as NativeWrite>::write_mem(&m, i16_buf.at(), i16::MIN).unwrap();
+        unsafe { <i16 as NativeWrite>::write_raw(i16_buf.at() + 2, -12) };
+        <i16 as NativeWrite>::write_mem(&m, i16_buf.at() + 4, i16::MAX).unwrap();
         let i16_vec_obj = Object::new(0x18).u64(0, i16_buf.at() as u64).u64(8, (i16_buf.at() + 6) as u64);
         let i16_vec = ValVec::<i16>::from_addr(i16_vec_obj.at()).unwrap();
-        assert_eq!(i16_vec.read(&m, 10).unwrap(), vec![-12, 42, 300]);
-        assert_eq!(unsafe { i16_vec.get_raw(0) }, Some(-12));
+        assert_eq!(i16_vec.read(&m, 10).unwrap(), vec![i16::MIN, -12, i16::MAX]);
+        assert_eq!(unsafe { i16_vec.get_raw(0) }, Some(i16::MIN));
+        assert_eq!(unsafe { i16_vec.get_raw(2) }, Some(i16::MAX));
 
         // StructVec<Child>
         let sbuf = Object::new(0x20).i32(Child::VALUE, 7).i32(0x10 + Child::VALUE, 9);

@@ -114,15 +114,10 @@ const STATE_OWNERS_BEGIN: usize = 0x8;
 const STATE_OWNERS_END: usize = 0x10;
 const STATE_SIZE: usize = 0x80;
 
-const WORLD_PROVINCE_LIST: usize = World::PROVINCE_SLOTS_BEGIN;
-const WORLD_PROVINCE_LIST_END: usize = World::PROVINCE_SLOTS_END;
-const WORLD_COUNTRIES_BEGIN: usize = World::ALL_COUNTRIES_BEGIN;
-const WORLD_COUNTRIES_END: usize = World::ALL_COUNTRIES_END;
 const WORLD_START_DATE: usize = 0x1df4;
 
 const PROVINCE_TRIBAL_OWNER: usize = 0x488;
 const PROVINCE_HISTORY_HEAD: usize = 0x50;
-const COUNTRY_HISTORY_HEAD: usize = Country::HISTORY_HEAD;
 
 const NODE_NEXT: usize = 0x10;
 const ITEM_DATE: usize = 0x10;
@@ -145,10 +140,8 @@ const TOKEN_COUNTRY_MAPCOLOR: u32 = 0x3424;
 const TOKEN_COUNTRY_ADJECTIVE: u32 = 0x3425;
 
 const TIMELINE_MAP_MODE: u32 = 0x25;
-const IDLER_MAP_MODE: usize = InGameIdler::MODE;
 const IDLER_COLORS_DUE: usize = 0x34;
 const IDLER_COLORS_AT: usize = 0x38;
-const IDLER_APPLICATION: usize = InGameIdler::APPLICATION;
 const APPLICATION_MAP: usize = application::MAP;
 const MAP_NAMES_DUE: usize = text::map::NAMES_DUE;
 const NAME_REFRESH_INTERVAL_SECS: f32 = 0.25;
@@ -217,9 +210,9 @@ pub(super) fn points() -> Vec<Point> {
             "c7 05 0a 60 c4 01 00 00 00 00 49 8b 85 30 03 00 00 48 8b 88 60 03 00 00 c6 81 a0 25 00 00 01",
             "timeline marks map names due",
         )
-        .uses(&[NAME_TIMER, IDLER_APPLICATION, APPLICATION_MAP, MAP_NAMES_DUE]),
+        .uses(&[NAME_TIMER, InGameIdler::APPLICATION, APPLICATION_MAP, MAP_NAMES_DUE]),
         Point::keep(0x6ea0b9usize, "39 51 2c 75 6d 80 79 34 00 75 67", "map mode color update guard checks mode and pending flag")
-            .uses(&[IDLER_MAP_MODE, IDLER_COLORS_DUE]),
+            .uses(&[InGameIdler::MODE, IDLER_COLORS_DUE]),
         Point::keep(0x6ea127usize, "48 89 53 38", "map mode color update deadline store").uses(&[IDLER_COLORS_AT]),
         Point::keep(UPDATE_DONE_AT, "49 8b 8d b8 10 00 00", "after timeline update"),
         Point::keep(0x815435usize, "0f 2f 78 10 73 3d", "timeline speed pause check").uses(&[TIMELINE_SPEED]),
@@ -370,7 +363,7 @@ fn should_refresh_names_policy(speed: f32, timer: f32, native_months: f32, timel
 }
 
 fn schedule_immediate_timeline_colors(m: &Memory, idler: usize) {
-    if idler != 0 && m.u32(idler + IDLER_MAP_MODE).ok() == Some(TIMELINE_MAP_MODE) {
+    if idler != 0 && m.u32(idler + InGameIdler::MODE).ok() == Some(TIMELINE_MAP_MODE) {
         if let Err(e) = m.write(idler + IDLER_COLORS_DUE, &[1]) {
             log_once!("repair: timeline cannot write IDLER_COLORS_DUE: {e}");
         }
@@ -384,7 +377,7 @@ fn mark_map_names_due(m: &Memory, idler: usize) -> Result<()> {
     if idler == 0 {
         return Err("null idler".into());
     }
-    let app = m.ptr(idler + IDLER_APPLICATION)?;
+    let app = m.ptr(idler + InGameIdler::APPLICATION)?;
     if app == 0 {
         return Err("null application".into());
     }
@@ -808,8 +801,8 @@ fn cleanup_partial_build(m: &Memory, data: usize, events: &[usize], snapshots: [
 // --- History collection from game memory ---
 
 fn collect_province_history(m: &Memory, world: usize) -> Result<Vec<RawProvinceOwner>> {
-    let list_begin = m.ptr(world + WORLD_PROVINCE_LIST)?;
-    let list_end = m.ptr(world + WORLD_PROVINCE_LIST_END)?;
+    let list_begin = m.ptr(world + World::PROVINCE_SLOTS_BEGIN)?;
+    let list_end = m.ptr(world + World::PROVINCE_SLOTS_END)?;
     let count = list_end.saturating_sub(list_begin) / 8;
     let provinces = m.ptr(world + World::PROVINCES)?;
     let mut out = Vec::new();
@@ -843,15 +836,15 @@ fn collect_province_history(m: &Memory, world: usize) -> Result<Vec<RawProvinceO
 }
 
 fn collect_country_history(m: &Memory, world: usize) -> Result<Vec<RawCountry>> {
-    let begin = m.ptr(world + WORLD_COUNTRIES_BEGIN)?;
-    let end = m.ptr(world + WORLD_COUNTRIES_END)?;
+    let begin = m.ptr(world + World::ALL_COUNTRIES_BEGIN)?;
+    let end = m.ptr(world + World::ALL_COUNTRIES_END)?;
     let count = end.saturating_sub(begin) / 8;
     let mut out = Vec::with_capacity(count);
     for i in 0..count {
         let country = m.ptr(begin + i * 8)?;
         let final_tag = m.u64(country + Country::TAG)?;
         let mut items = Vec::new();
-        let mut node = m.ptr(country + COUNTRY_HISTORY_HEAD)?;
+        let mut node = m.ptr(country + Country::HISTORY_HEAD)?;
         while node != 0 {
             let top = m.ptr(node)?;
             read_country_item(m, top, UNDATED_DATE, false, &mut items)?;

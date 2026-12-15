@@ -68,8 +68,6 @@ const POST_1802C0: usize = 0x1802c0;
 
 const OPINION_MODIFIERS_GLOBAL: usize = 0x233ff08;
 
-const WORLD_COUNTRIES_ALL_BEGIN: usize = World::ALL_COUNTRIES_BEGIN;
-const WORLD_COUNTRIES_ALL_END: usize = World::ALL_COUNTRIES_END;
 const WORLD_SKIP_AI_STRATEGY: usize = 0x7483;
 
 const COUNTRY_STRATEGY: usize = 0x3d8;
@@ -443,8 +441,8 @@ unsafe fn run_call2_batch(world_ptr: usize) {
     if world_ptr == 0 {
         return;
     }
-    let begin = unsafe { *((world_ptr + WORLD_COUNTRIES_ALL_BEGIN) as *const usize) };
-    let end = unsafe { *((world_ptr + WORLD_COUNTRIES_ALL_END) as *const usize) };
+    let begin = unsafe { *((world_ptr + World::ALL_COUNTRIES_BEGIN) as *const usize) };
+    let end = unsafe { *((world_ptr + World::ALL_COUNTRIES_END) as *const usize) };
     if begin == 0 || end <= begin {
         return;
     }
