@@ -46,11 +46,11 @@ fn read(m: &Memory, ctx: &Ctx, id: u32, address: usize) -> GResult<PlayerFort> {
 
 /// The player's provinces with a fort.
 pub fn list(Session { m, ctx, .. }: Session) -> GResult<Vec<PlayerFort>> {
-    let count = m.i32(ctx.country + country::OWNED_COUNT)?;
+    let count = ctx.country.owned_count(m)?;
     if !(0..MOST).contains(&count) {
         return Err(format!("{count} provinces").into());
     }
-    let ids = m.ptr(ctx.country + country::OWNED)?;
+    let ids = ctx.country.owned(m)?;
     let mut out = Vec::new();
     for i in 0..count as usize {
         let id = m.u32(ids + i * 4)?;

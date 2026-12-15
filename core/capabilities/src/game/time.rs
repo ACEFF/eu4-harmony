@@ -56,7 +56,7 @@ impl Time {
 
 /// The date, the speed, and what holds the game paused.
 pub fn time(WorldSession { m, world: ctx, .. }: WorldSession) -> GResult<Time> {
-    let index = m.i32(ctx.world + world::SPEED)?;
+    let index = ctx.world.speed(m)?;
     if !(0..=4).contains(&index) {
         return Err(format!("unexpected game speed {index}").into());
     }
@@ -105,7 +105,7 @@ pub fn resume(WorldSession { m, world: ctx, .. }: WorldSession) -> GResult<()> {
 /// [`lets_time_run`].
 fn over(m: &Memory, ctx: &World) -> GResult<Option<i32>> {
     let end = m.i32(m.at(END_DATE))?;
-    Ok((ctx.date > end && m.u8(ctx.world + world::PLAY_ON)? == 0).then_some(end))
+    Ok((ctx.date > end && !ctx.world.play_on(m)?).then_some(end))
 }
 
 /// Whether the pause key would resume the game, by its other check: the
@@ -114,9 +114,9 @@ fn over(m: &Memory, ctx: &World) -> GResult<Option<i32>> {
 /// the game console's observe, or the game letting time run with no country
 /// to play.
 fn lets_time_run(m: &Memory, ctx: &World) -> GResult<bool> {
-    let in_view = m.u8(ctx.world + world::PLAYER_KIND)? == world::OBSERVE && m.u8(ctx.world + world::IN_VIEW_VALID)? != 0;
-    let last = if in_view { m.u8(ctx.world + world::IN_VIEW_VALID)? } else { m.u8(ctx.world + world::PLAYER + 7)? };
-    Ok(last != 0 || m.u8(ctx.world + world::OBSERVER_RUNS_TIME)? != 0)
+    let in_view = ctx.world.read_at::<u8>(m, world::PLAYER_KIND)? == world::OBSERVE && ctx.world.read_at::<u8>(m, world::IN_VIEW_VALID)? != 0;
+    let last = if in_view { ctx.world.read_at::<u8>(m, world::IN_VIEW_VALID)? } else { ctx.world.read_at::<u8>(m, world::PLAYER + 7)? };
+    Ok(last != 0 || ctx.world.observer_runs_time(m)?)
 }
 
 /// Sets the game speed, 1 (slowest) to 5 (fastest), as the player's speed
@@ -126,12 +126,12 @@ pub fn set_speed(caller: Caller, speed: u32) -> GResult<()> {
     eu4_harmony_remote::checks::time::speed(speed)?;
     let WorldSession { m, world: ctx, commands, .. } = WorldSession::open(caller)?;
     let target = speed as i32 - 1;
-    let now = m.i32(ctx.world + world::SPEED)?;
+    let now = ctx.world.speed(m)?;
     let command = if target > now { "increase_game_speed={ }" } else { "decrease_game_speed={ }" };
     for _ in 0..(target - now).abs() {
         action::post(commands, command, "change the game speed")?;
     }
-    let set = m.i32(ctx.world + world::SPEED)?;
+    let set = ctx.world.speed(m)?;
     if set != target {
         return Err(format!("the game's speed commands left the speed at {}", set + 1).into());
     }

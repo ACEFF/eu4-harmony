@@ -2,7 +2,7 @@
 //! favors, as the court view's focus buttons set it
 //! (docs/game/countries/power-spending.md, "National focus").
 use super::commands::{write, Block};
-use super::{action, power, technology::key, GResult, Session};
+use super::{action, power, technology::key, Country, GResult, Session};
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::points::{GameFunction, Point};
@@ -29,8 +29,8 @@ pub fn points() -> Vec<Point> {
 }
 
 /// The focus of the country at `country`, None when none is set.
-fn focus_of(m: &Memory, country: usize) -> GResult<Option<PowerKind>> {
-    Ok(match m.i32(country + FOCUS)? {
+fn focus_of(m: &Memory, country: Country) -> GResult<Option<PowerKind>> {
+    Ok(match m.i32(country.addr() + FOCUS)? {
         0 => Some(PowerKind::Adm),
         1 => Some(PowerKind::Dip),
         2 => Some(PowerKind::Mil),
@@ -40,8 +40,8 @@ fn focus_of(m: &Memory, country: usize) -> GResult<Option<PowerKind>> {
 
 /// Whether the focus may change now, and when not, the game's line saying
 /// when it may.
-fn may_change(m: &Memory, country: usize) -> GResult<(bool, Vec<String>)> {
-    let (may, text) = game_string::written(m, |out| MAY_CHANGE.call(m, [country, out]))?;
+fn may_change(m: &Memory, country: Country) -> GResult<(bool, Vec<String>)> {
+    let (may, text) = game_string::written(m, |out| MAY_CHANGE.call(m, [country.addr(), out]))?;
     Ok((may & 0xff != 0, if may & 0xff != 0 { Vec::new() } else { power::plain_lines(&text) }))
 }
 

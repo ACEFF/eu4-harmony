@@ -335,7 +335,7 @@ fn institutions(m: &Memory, ctx: &impl InWorld, province: usize) -> GResult<Vec<
     let first = m.ptr(database + institution::DATABASE_LIST)?;
     let count = containers::span(first, m.ptr(database + institution::DATABASE_LIST + 8)?, 8, MOST_KINDS)?;
     let world = ctx.world();
-    let appeared = i32s(m, world + world_field::INSTITUTIONS)?;
+    let appeared = i32s(m, world.addr() + world_field::INSTITUTIONS)?;
     let progress = i32s(m, province + field::INSTITUTIONS)?;
     let mut out = Vec::new();
     for slot in 0..count {
@@ -530,7 +530,7 @@ pub fn unit_type(m: &Memory, country_address: usize, kind: UnitKind) -> GResult<
 pub fn can_recruit(m: &Memory, ctx: &Ctx, province: usize, unit_type: usize) -> GResult<(bool, Vec<String>)> {
     // A regular unit (special kind 0), in a province of the country's own,
     // with its money, manpower and sailors checked.
-    let (checked, text) = game_string::written(m, |reasons| CAN_RECRUIT.call(m, [ctx.country, province, unit_type, 0, 0, 1, reasons, 0, 0, 0]))?;
+    let (checked, text) = game_string::written(m, |reasons| CAN_RECRUIT.call(m, [ctx.country.addr(), province, unit_type, 0, 0, 1, reasons, 0, 0, 0]))?;
     let allowed = checked as u8 != 0 && RECRUIT_PLACE.call(m, [province, unit_type])? as u8 != 0;
     let reasons = game_text::plain(&text).lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect();
     Ok((allowed, reasons))
@@ -545,7 +545,7 @@ pub(super) fn recruit(m: &Memory, ctx: &Ctx, province: usize) -> GResult<Vec<Rec
     UnitKind::ALL
         .into_iter()
         .map(|kind| {
-            let Some(unit_type) = unit_type(m, ctx.country, kind)? else {
+            let Some(unit_type) = unit_type(m, ctx.country.addr(), kind)? else {
                 return Ok(Recruit { kind: kind.into(), unit_type: None, allowed: false, reasons: Vec::new() });
             };
             let (allowed, reasons) = can_recruit(m, ctx, province, unit_type)?;

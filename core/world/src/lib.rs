@@ -19,11 +19,14 @@ pub mod status;
 use eu4_harmony_core_native::{
     containers,
     memory::Memory,
-    objects::campaign::{self, countries as country_list, country as country_fields, globals, map, map_manager, pause, province},
+    objects::{
+        campaign::{self, globals, map, map_manager, pause, province},
+        CountryManager,
+    },
     points::{GameFunction, Point},
 };
 
-pub use eu4_harmony_core_native::objects::campaign::Tag;
+pub use eu4_harmony_core_native::objects::{campaign::Tag, Country, CountryTable, InGameIdler, Province, World as NativeWorld};
 pub use status::{fail, view, As, Caller, Fail, GResult, Status, View};
 
 /// A fixed-point number of the game's, kept in thousandths (a treasury, a
@@ -57,21 +60,22 @@ pub fn unbulleted(line: &str) -> &str {
 
 /// Every country's tag, by tag index; empty slots and invalid tags are skipped.
 pub fn countries(m: &Memory, ctx: &impl InWorld) -> GResult<Vec<Tag>> {
-    let manager = m.ptr(m.at(globals::COUNTRY_MANAGER))?;
-    if m.ptr(manager + country_list::LIST)? != ctx.countries() {
+    let Some(manager) = CountryManager::current(m)? else {
+        return Err("no country manager".to_string().into());
+    };
+    if manager.list(m)? != Some(ctx.countries()) {
         return Err("country array moved".to_string().into());
     }
-    let count = m.i32(manager + country_list::COUNT)?;
+    let count = manager.count(m)?;
     if !(0..=32767).contains(&count) {
         return Err("country array bound".to_string().into());
     }
     let mut out = Vec::with_capacity(count as usize);
     for index in 0..count as usize {
-        let country = m.ptr(ctx.countries() + index * 8)?;
-        if country == 0 {
+        let Some(country) = ctx.countries().get(m, index)? else {
             continue;
-        }
-        let tag = Tag(m.u64(country + country_fields::TAG)?);
+        };
+        let tag = country.tag(m)?;
         if !tag.valid() {
             continue;
         }
@@ -98,44 +102,44 @@ pub fn country_named(m: &Memory, ctx: &impl InWorld, tag: eu4_harmony_remote::Co
 /// ([`player::Player::acting`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Ctx {
-    pub world: usize,
+    pub world: NativeWorld,
     pub date: i32,
     pub player: Tag,
-    pub country: usize,
-    pub countries: usize,
+    pub country: Country,
+    pub countries: CountryTable,
 }
 
 /// The game going on as seen at one instant, whether there is a country to
 /// act as or not: its world, its date, its countries and its player.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct World {
-    pub world: usize,
+    pub world: NativeWorld,
     pub date: i32,
-    pub countries: usize,
+    pub countries: CountryTable,
     pub player: player::Player,
 }
 
 /// What holds the game's world and its countries: [`Ctx`], with a country to
 /// act as, or [`World`], with or without one.
 pub trait InWorld {
-    fn world(&self) -> usize;
-    fn countries(&self) -> usize;
+    fn world(&self) -> NativeWorld;
+    fn countries(&self) -> CountryTable;
 }
 
 impl InWorld for Ctx {
-    fn world(&self) -> usize {
+    fn world(&self) -> NativeWorld {
         self.world
     }
-    fn countries(&self) -> usize {
+    fn countries(&self) -> CountryTable {
         self.countries
     }
 }
 
 impl InWorld for World {
-    fn world(&self) -> usize {
+    fn world(&self) -> NativeWorld {
         self.world
     }
-    fn countries(&self) -> usize {
+    fn countries(&self) -> CountryTable {
         self.countries
     }
 }
@@ -163,17 +167,20 @@ pub fn world_context_any(m: &Memory) -> GResult<World> {
 }
 
 fn world_impl(m: &Memory, require_stable: bool) -> GResult<World> {
-    let world = m.ptr(m.at(globals::WORLD))?;
-    if world == 0 {
+    let Some(world) = NativeWorld::current(m)? else {
         return fail(Status::NotInGame, "no world");
-    }
-    if require_stable && m.u8(world + campaign::world::DAILY_UPDATE)? != 0 {
+    };
+    if require_stable && world.daily_update(m)? {
         return fail(Status::NotReady, "daily update in progress");
     }
     let player = player::read(m, world)?;
-    let manager = m.ptr(m.at(globals::COUNTRY_MANAGER))?;
-    let countries = m.ptr(manager + country_list::LIST)?;
-    Ok(World { world, date: m.i32(world + campaign::world::DATE)?, countries, player })
+    let Some(manager) = CountryManager::current(m)? else {
+        return fail(Status::NotInGame, "no country manager");
+    };
+    let Some(countries) = manager.list(m)? else {
+        return fail(Status::NotInGame, "no country table");
+    };
+    Ok(World { world, date: world.date(m)?, countries, player })
 }
 
 fn context_impl(m: &Memory, require_stable: bool) -> GResult<Ctx> {
@@ -181,23 +188,27 @@ fn context_impl(m: &Memory, require_stable: bool) -> GResult<Ctx> {
     let Some(acting) = player.acting() else {
         return fail(Status::NoCountry, "the player observes with no country in view");
     };
-    let country = m.ptr(countries + acting.index() as usize * 8)?;
-    if m.u64(country + country_fields::TAG)? != acting.0 {
+    let Some(country) = countries.get(m, acting.index() as usize)? else {
+        return fail(Status::NotInGame, "the player's country is missing");
+    };
+    if country.tag(m)? != acting {
         return fail(Status::NotInGame, "the player's country does not match its tag");
     }
     Ok(Ctx { world, date, player: acting, country, countries })
 }
 
 /// Country object for a tag, verified against the tag it stores.
-pub fn country(m: &Memory, ctx: &impl InWorld, tag: Tag) -> GResult<usize> {
+pub fn country(m: &Memory, ctx: &impl InWorld, tag: Tag) -> GResult<Country> {
     if !tag.valid() || tag.index() < 0 {
         return fail(Status::NotFound, "invalid country");
     }
-    let p = m.ptr(ctx.countries() + tag.index() as usize * 8)?;
-    if p == 0 || m.u64(p + country_fields::TAG)? != tag.0 {
+    let Some(found) = ctx.countries().get(m, tag.index() as usize)? else {
+        return fail(Status::NotFound, "country does not match its tag");
+    };
+    if found.tag(m)? != tag {
         return fail(Status::NotFound, "country does not match its tag");
     }
-    Ok(p)
+    Ok(found)
 }
 
 pub fn special_countries(m: &Memory) -> GResult<[i32; 3]> {
@@ -271,17 +282,19 @@ pub fn pause_for_transition(m: &Memory) -> GResult<bool> {
 /// Whether the active session is paused with no daily update running.
 pub fn is_still(m: &Memory) -> bool {
     let Ok(world) = world_context_any(m) else { return false };
-    let busy = !m.u8(world.world + campaign::world::DAILY_UPDATE).is_ok_and(|b| b == 0);
+    let busy = !world.world.daily_update(m).is_ok_and(|running| !running);
     paused(m, &world).unwrap_or(false) && !busy
 }
 
 /// The world's map manager, checked by its class.
 pub fn map_manager(m: &Memory, ctx: &impl InWorld) -> GResult<usize> {
-    let manager = m.ptr(ctx.world() + campaign::world::MAP_MANAGER)?;
-    if m.ptr(manager)? != m.at(campaign::classes::MAP_MANAGER) {
+    let Some(manager) = ctx.world().map_manager(m)? else {
+        return Err("unexpected map manager".to_string().into());
+    };
+    if !manager.is_class(m, campaign::classes::MAP_MANAGER)? {
         return Err("unexpected map manager".to_string().into());
     }
-    Ok(manager)
+    Ok(manager.addr())
 }
 
 /// The game's session, which takes the player's commands, as the player's
@@ -308,38 +321,49 @@ pub struct ProvinceArray {
     pub count: usize,
 }
 
+impl ProvinceArray {
+    /// Returns the province handle at `index`, or `None` when out of bounds.
+    #[inline]
+    pub fn get(self, index: usize) -> Option<Province> {
+        (index < self.count).then(|| Province::at_index(self.first, index)).flatten()
+    }
+}
+
 /// First province and count, cross-checked between the map and `world`.
-pub fn province_array(m: &Memory, world: usize) -> GResult<ProvinceArray> {
+pub fn province_array(m: &Memory, world: NativeWorld) -> GResult<ProvinceArray> {
     let the_map = m.ptr(m.at(globals::MAP))?;
     let first = m.ptr(the_map + map::PROVINCES)?;
     let end = m.ptr(the_map + map::PROVINCES + 8)?;
     let count = containers::span(first, end, province::SIZE, MAX_PROVINCES)?;
-    if count == 0 || m.ptr(world + campaign::world::PROVINCES)? != first {
+    if count == 0 || world.provinces(m)? != first {
         return Err("world and map province arrays differ".to_string().into());
     }
     Ok(ProvinceArray { first, count })
 }
 
 /// How many provinces `owner` owns in `world`, which need not have a player.
-pub fn owned_provinces(m: &Memory, world: usize, owner: Tag) -> GResult<usize> {
+pub fn owned_provinces(m: &Memory, world: NativeWorld, owner: Tag) -> GResult<usize> {
     let provinces = province_array(m, world)?;
     let mut owned = 0;
     for index in 0..provinces.count {
-        if m.u64(provinces.first + index * province::SIZE + province::OWNER)? == owner.0 {
-            owned += 1;
+        if let Some(prov) = provinces.get(index) {
+            if prov.owner(m)? == owner {
+                owned += 1;
+            }
         }
     }
     Ok(owned)
 }
 
-/// The provinces `owner` owns in `world`, their addresses in array order.
-pub fn provinces_owned_by(m: &Memory, world: usize, owner: Tag) -> GResult<Vec<usize>> {
+/// The provinces `owner` owns in `world`, in array order.
+pub fn provinces_owned_by(m: &Memory, world: NativeWorld, owner: Tag) -> GResult<Vec<Province>> {
     let provinces = province_array(m, world)?;
     let mut owned = Vec::new();
     for index in 0..provinces.count {
-        let addr = provinces.first + index * province::SIZE;
-        if m.u64(addr + province::OWNER)? == owner.0 {
-            owned.push(addr);
+        if let Some(prov) = provinces.get(index) {
+            if prov.owner(m)? == owner {
+                owned.push(prov);
+            }
         }
     }
     Ok(owned)

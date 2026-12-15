@@ -68,8 +68,8 @@ const SAVE_FIX_773370_EXIT: usize = 0x773a07;
 const SAVE_FIX_773370_DONE: usize = 0x773a10;
 use eu4_harmony_core_native::objects::application::functions::VECTOR_U32_DTOR;
 
-const WORLD_PROVINCE_SLOTS_BEGIN: usize = 0x1c90;
-const WORLD_PROVINCE_SLOTS_END: usize = 0x1c98;
+const WORLD_PROVINCE_SLOTS_BEGIN: usize = eu4_harmony_core_native::objects::World::PROVINCE_SLOTS_BEGIN;
+const WORLD_PROVINCE_SLOTS_END: usize = eu4_harmony_core_native::objects::World::PROVINCE_SLOTS_END;
 const WORLD_PROVINCE_PTRS_COUNT: usize = 0x1ce4;
 
 const REFRESH_GREAT_PROJECT_MODIFIERS: usize = 0x7d0f80;

@@ -1,0 +1,262 @@
+//! Strongly typed handles for the campaign world (`CWorld`) and country
+//! manager (`CCountryManager`) singletons.
+use crate::{
+    layout,
+    memory::Memory,
+    objects::{
+        campaign::{globals, Tag},
+        country::Country,
+        province::Province,
+    },
+    points::Point,
+};
+use eu4_harmony_core_base::Result;
+use eu4_harmony_core_macros::native_object;
+
+native_object! {
+    /// The in-game map manager / idler (`CInGameIdler`, vtable [`crate::objects::campaign::classes::MAP_MANAGER`]).
+    pub struct InGameIdler {}
+}
+
+native_object! {
+    /// The world's great-projects manager (`World::GREAT_PROJECTS`).
+    pub struct GreatProjects {
+        /// Contiguous array of `CGreatProject` entries (`great_project::SIZE` bytes each).
+        data: usize @ 0x58,
+        /// Number of entries in [`Self::DATA`].
+        count: i32 @ 0x64,
+    }
+}
+
+native_object! {
+    /// Per-religion world state table (`World::RELIGION_STATES`).
+    pub struct ReligionStates {
+        /// Contiguous array of `World::RELIGION_STATE_SIZE`-byte records by religion index minus one.
+        data: usize @ 0x30,
+    }
+}
+
+native_object! {
+    /// Backing pointer table (`CCountry**`) indexed by country tag index.
+    pub struct CountryTable {}
+}
+
+impl CountryTable {
+    /// Reads the country handle at tag `index`, returning `None` for null slots.
+    #[inline]
+    pub fn get(self, m: &Memory, index: usize) -> Result<Option<Country>> {
+        Ok(Country::from_addr(m.ptr(self.addr() + index * 8)?))
+    }
+
+    /// Reads the country handle at tag `index` directly without SEH overhead.
+    ///
+    /// # Safety
+    /// `self` must point to a valid country pointer array with at least `index + 1` slots.
+    #[inline(always)]
+    pub unsafe fn get_raw(self, index: usize) -> Option<Country> {
+        Country::from_addr(unsafe { std::ptr::read_unaligned((self.addr() + index * 8) as *const usize) })
+    }
+}
+
+native_object! {
+    /// Embedded `CArray<CCountry*>` header inside [`CountryManager`].
+    pub struct CountryArray {
+        /// Pointer to the backing `CCountry**` table.
+        data: Option<CountryTable> @ 0x08,
+        /// Number of allocated country slots (`i32`).
+        count: i32 @ 0x14,
+    }
+}
+
+native_object! {
+    /// The country manager singleton (`CCountryManager`, at [`globals::COUNTRY_MANAGER`]).
+    pub struct CountryManager {
+        /// Embedded `CArray<CCountry*>` header.
+        sub array: CountryArray @ 0x110,
+        /// Backing `CCountry**` table indexed by tag index.
+        list: Option<CountryTable> @ 0x118,
+        /// Number of slots in [`Self::LIST`] (`i32`).
+        count: i32 @ 0x124,
+    }
+}
+
+impl CountryManager {
+    /// Reads the global country manager singleton, returning `None` if null.
+    #[inline]
+    pub fn current(m: &Memory) -> Result<Option<Self>> {
+        Ok(Self::from_addr(m.ptr(m.at(globals::COUNTRY_MANAGER))?))
+    }
+
+    /// Reads the global country manager singleton without SEH overhead.
+    ///
+    /// # Safety
+    /// `m.at(globals::COUNTRY_MANAGER)` must be a valid, readable global slot in live game memory.
+    #[inline(always)]
+    pub unsafe fn current_raw(m: &Memory) -> Option<Self> {
+        Self::from_addr(unsafe { std::ptr::read_unaligned(m.at(globals::COUNTRY_MANAGER) as *const usize) })
+    }
+
+    /// Reads every slot in the country table through SEH-guarded [`Memory`],
+    /// preserving tag indices as `Option<Country>`.
+    #[inline]
+    pub fn countries(self, m: &Memory, most: usize) -> Result<Vec<Option<Country>>> {
+        layout::read_carray_slots(m, self.array().addr(), most)
+    }
+
+    /// Reads `(data_ptr, count)` from the embedded `CArray<CCountry*>` without SEH overhead.
+    ///
+    /// # Safety
+    /// `self` must point to a live, readable `CCountryManager`.
+    #[inline(always)]
+    pub unsafe fn list_and_count_raw(self) -> Option<(usize, usize)> {
+        unsafe { layout::raw_carray_bounds(self.array().addr()) }
+    }
+
+    /// Returns a zero-copy slice over the country table without SEH overhead.
+    ///
+    /// # Safety
+    /// `self` must point to a live `CCountryManager` whose backing array stays valid for `'a`.
+    #[inline(always)]
+    pub unsafe fn countries_raw<'a>(self) -> &'a [Option<Country>] {
+        unsafe { layout::raw_carray_slice(self.array().addr()) }
+    }
+}
+
+native_object! {
+    /// The campaign world (`CWorld`, at [`globals::WORLD`]).
+    ///
+    /// Note that the global pointer is non-null in the main menu as well, so
+    /// its presence alone does not indicate an active campaign
+    /// (`docs/game/day/safe-points.md`).
+    pub struct World {
+        /// All province pointer slots (`std::vector<CProvince*>` begin).
+        province_slots_begin: usize @ 0x1c90,
+        /// All province pointer slots (`std::vector<CProvince*>` end).
+        province_slots_end: usize @ 0x1c98,
+        /// Contiguous `CProvince` storage base (`Province::SIZE` bytes each, by ID).
+        provinces: usize @ 0x1ca8,
+        /// Active province pointers array (`CArray<CProvince*>` data).
+        province_ptrs: usize @ 0x1cd8,
+        /// All countries pointer vector (`std::vector<CCountry*>` begin).
+        all_countries_begin: usize @ 0x1ce8,
+        /// All countries pointer vector (`std::vector<CCountry*>` end).
+        all_countries_end: usize @ 0x1cf0,
+        /// Active countries array (`CCountry**` data pointer).
+        countries: usize @ 0x1d08,
+        /// Number of active countries in [`Self::COUNTRIES`] (`i32`).
+        countries_count: i32 @ 0x1d14,
+        /// Current game date in hours since 5000 BC (`i32`, `docs/game/day/dates.md`).
+        date: i32 @ 0x1dd0,
+        /// Nonzero once the player chose to play past [`globals::END_DATE`].
+        mut play_on: bool @ 0x1dd8,
+        /// The in-game map manager / idler (`CInGameIdler*`).
+        map_manager: Option<InGameIdler> @ 0x1e00,
+        /// Current game speed (`0` for speed 1 .. `4` for speed 5).
+        mut speed: i32 @ 0x1e08,
+        /// Nonzero while `CWorld::DailyUpdate` is running.
+        mut daily_update: bool @ 0x1e10,
+        /// Active wars array (`CWar**` data pointer).
+        wars: usize @ 0x1e30,
+        /// Number of active wars (`i32`).
+        war_count: i32 @ 0x1e3c,
+        /// Player's own tag (or observer tag `O00` in observe mode).
+        player: Tag @ 0x1e60,
+        /// Country in view in observe mode (valid when its high byte is nonzero).
+        in_view: Tag @ 0x1e68,
+        /// Pending events array (`pending_event` records).
+        pending_events: usize @ 0x1ea0,
+        /// Number of pending events (`i32`).
+        pending_event_count: i32 @ 0x1eac,
+        /// Institution appearance flags (`std::vector<i32>` begin).
+        institutions: usize @ 0x22a0,
+        /// Nonzero while fog of war is active.
+        fog: bool @ 0x23a6,
+        /// Set to `1` before entering single-player setup to continue a save.
+        mut setup: i32 @ 0x23b4,
+        /// HRE religious status (`hre_religion_status`, `0` at a new start).
+        mut hre_religion_status: u32 @ 0x2418,
+        /// Current age pointer.
+        age: usize @ 0x2420,
+        /// Nonzero when the session is ironman.
+        ironman: bool @ 0x24d0,
+        /// Per-religion world state table (defender of the faith, etc.).
+        religion_states: Option<ReligionStates> @ 0x25a8,
+        /// Great projects manager.
+        great_projects: Option<GreatProjects> @ 0x25b0,
+        /// `0` in single player (`i32`).
+        multiplayer: i32 @ 0x747c,
+        /// Nonzero when ironman saves to Steam Cloud rather than local disk.
+        mut cloud_ironman: bool @ 0x7481,
+        /// Nonzero while `CWorld::Clear` (`0x74a260`) is clearing the world.
+        mut clearing: bool @ 0x7485,
+        /// Nonzero when the game allows an observer with no country to run time.
+        observer_runs_time: bool @ 0x74dc,
+    }
+}
+
+impl World {
+    /// Byte offset of the player tag's kind byte (`Self::PLAYER + 6`).
+    pub const PLAYER_KIND: usize = Self::PLAYER + 6;
+    /// Tag kind of the observer tag `O00` (same as `tag::REBELS`).
+    pub const OBSERVE: u8 = 7;
+    /// Byte offset of the `in_view` tag's validity byte (`Self::IN_VIEW + 7`).
+    pub const IN_VIEW_VALID: usize = Self::IN_VIEW + 7;
+    /// Size in bytes of each entry in [`ReligionStates::DATA`].
+    pub const RELIGION_STATE_SIZE: usize = 0x50;
+    /// Offset of the defender-of-the-faith tag inside a religion state record.
+    pub const RELIGION_DEFENDER: usize = 0x34;
+
+    /// Reads the global `CWorld` singleton, returning `None` if null.
+    #[inline]
+    pub fn current(m: &Memory) -> Result<Option<Self>> {
+        Ok(Self::from_addr(m.ptr(m.at(globals::WORLD))?))
+    }
+
+    /// Reads the global `CWorld` singleton without SEH overhead.
+    ///
+    /// # Safety
+    /// `m.at(globals::WORLD)` must be a valid, readable global slot in live game memory.
+    #[inline(always)]
+    pub unsafe fn current_raw(m: &Memory) -> Option<Self> {
+        Self::from_addr(unsafe { std::ptr::read_unaligned(m.at(globals::WORLD) as *const usize) })
+    }
+
+    /// Reads the province pointer vector (`0x1c90..0x1c98`) through SEH-guarded [`Memory`].
+    #[inline]
+    pub fn province_slots(self, m: &Memory, most: usize) -> Result<Vec<Option<Province>>> {
+        layout::read_ptr_vec_slots(m, self.addr() + Self::PROVINCE_SLOTS_BEGIN, most)
+    }
+
+    /// Returns a zero-copy slice over the province pointer vector (`0x1c90..0x1c98`).
+    ///
+    /// # Safety
+    /// `self` must point to a live `CWorld` whose province pointer vector stays valid for `'a`.
+    #[inline(always)]
+    pub unsafe fn province_slots_raw<'a>(self) -> &'a [Option<Province>] {
+        unsafe { layout::raw_ptr_vec_slice(self.addr() + Self::PROVINCE_SLOTS_BEGIN) }
+    }
+
+    /// Reads the all-countries pointer vector (`0x1ce8..0x1cf0`) through SEH-guarded [`Memory`].
+    #[inline]
+    pub fn all_countries(self, m: &Memory, most: usize) -> Result<Vec<Option<Country>>> {
+        layout::read_ptr_vec_slots(m, self.addr() + Self::ALL_COUNTRIES_BEGIN, most)
+    }
+
+    /// Returns a zero-copy slice over the all-countries pointer vector (`0x1ce8..0x1cf0`).
+    ///
+    /// # Safety
+    /// `self` must point to a live `CWorld` whose all-countries vector stays valid for `'a`.
+    #[inline(always)]
+    pub unsafe fn all_countries_raw<'a>(self) -> &'a [Option<Country>] {
+        unsafe { layout::raw_ptr_vec_slice(self.addr() + Self::ALL_COUNTRIES_BEGIN) }
+    }
+}
+
+pub(super) fn points() -> Vec<Point> {
+    vec![
+        Point::keep(0x13c29dfusize, "48 8b 82 98 1c 00 00 48 2b 82 90 1c 00 00 48 c1 f8 03", "world province pointer vector")
+            .uses(&[World::PROVINCE_SLOTS_BEGIN, World::PROVINCE_SLOTS_END]),
+        Point::keep(0x13c2b5busize, "49 8b 80 f0 1c 00 00 49 2b 80 e8 1c 00 00 48 c1 f8 03", "world country pointer vector")
+            .uses(&[World::ALL_COUNTRIES_BEGIN, World::ALL_COUNTRIES_END]),
+    ]
+}

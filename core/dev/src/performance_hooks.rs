@@ -24,7 +24,7 @@ pub fn answer(request: PerformanceRequest) -> game::GResult<PerformanceAnswer> {
 fn refresh_context() -> game::GResult<()> {
     let m = eu4_harmony_core_native::memory().ok_or_else(|| game::Fail { status: game::Status::NotReady, message: "game memory is unavailable".into() })?;
     let world = game::world_context_any(m)?;
-    let index = m.i32(world.world + eu4_harmony_core_native::objects::campaign::world::SPEED)?;
+    let index = world.world.speed(m)?;
     if !(0..=4).contains(&index) {
         return Err("invalid game speed during performance collection".to_string().into());
     }

@@ -177,20 +177,19 @@ fn given(text: &str, name: &str, value: &str) -> String {
 fn option(m: &Memory, ctx: &Ctx, kind: LeaderKind) -> GResult<LeaderOption> {
     let amount = cost(m, ctx, kind)?;
     let cost = vec![amount];
-    if CAN_RECRUIT.call(m, [ctx.country, index(kind)])? as u8 != 0 {
+    if CAN_RECRUIT.call(m, [ctx.country.addr(), index(kind)])? as u8 != 0 {
         return Ok(LeaderOption { kind, choice: Choice::can(cost) });
     }
-    let field = if naval(kind) { country_fields::POWER_DIP } else { country_fields::POWER_MIL };
-    let points = m.i32(ctx.country + field)?;
+    let points = if naval(kind) { ctx.country.power_dip(m)? } else { ctx.country.power_mil(m)? };
     // In the tooltip's order: the idea and the colonies an explorer and a
     // conquistador need, the points, an admiral's force limit.
     let mut reasons = Vec::new();
     let poor = (points as f64) < amount.amount;
     if matches!(kind, LeaderKind::Conquistador | LeaderKind::Explorer) {
-        if !modifiers::has(m, ctx.country, MAY_EXPLORE)? {
+        if !modifiers::has(m, ctx.country.addr(), MAY_EXPLORE)? {
             reasons.push(line(m, "RECRUIT_NO_IDEA", None)?);
         }
-        if modifiers::has(m, ctx.country, NO_COLONIES)? {
+        if modifiers::has(m, ctx.country.addr(), NO_COLONIES)? {
             reasons.push(line(m, "CAN_NOT_BUILD_COLONIES", None)?);
         }
     }
@@ -211,11 +210,11 @@ pub fn options(Session { m, ctx, .. }: Session) -> GResult<Vec<LeaderOption>> {
 
 /// The player's leaders' addresses, in the country's order.
 fn addresses(m: &Memory, ctx: &Ctx) -> GResult<Vec<usize>> {
-    let count = m.i32(ctx.country + LEADERS_COUNT)?;
+    let count = m.i32(ctx.country.addr() + LEADERS_COUNT)?;
     if !(0..MOST as i32).contains(&count) {
         return Err(format!("{count} leaders").into());
     }
-    Ok(containers::items(m, ctx.country + LEADERS, count as usize)?)
+    Ok(containers::items(m, ctx.country.addr() + LEADERS, count as usize)?)
 }
 
 fn read(m: &Memory, address: usize) -> GResult<Leader> {

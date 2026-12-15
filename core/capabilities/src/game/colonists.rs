@@ -107,8 +107,8 @@ fn upkeep(m: &Memory, ctx: &Ctx, extra: usize) -> GResult<i64> {
     let range = provinces.as_ptr_range();
     let vector = [range.start as usize, range.end as usize, range.end as usize];
     let list = if extra == 0 { 0 } else { vector.as_ptr() as usize };
-    UPKEEP.call(m, [ctx.country, &mut out as *mut i32 as usize, 0, &factor as *const i32 as usize, list])?;
-    Ok(i64::from(out) * i64::from(m.i32(ctx.country + UPKEEP_FACTOR)?) / 1000)
+    UPKEEP.call(m, [ctx.country.addr(), &mut out as *mut i32 as usize, 0, &factor as *const i32 as usize, list])?;
+    Ok(i64::from(out) * i64::from(m.i32(ctx.country.addr() + UPKEEP_FACTOR)?) / 1000)
 }
 
 /// What a colonist the player sends to the province costs: the colonist, and
@@ -124,16 +124,16 @@ fn read(m: &Memory, ctx: &Ctx, p: &Province, id: u32) -> GResult<ColonistOptions
     let size = m.i32(p.address + field::COLONY_SIZE)?;
     let colony = size > 0 && m.u8(p.address + field::HIDDEN)? & field::CITY_BIT == 0;
     let cost = cost(m, ctx, p)?;
-    let send = if MAY_SEND.call(m, [ctx.country, p.address])? as u8 != 0 {
+    let send = if MAY_SEND.call(m, [ctx.country.addr(), p.address])? as u8 != 0 {
         Choice::can(cost.clone())
     } else {
-        let (_, text) = game_string::written(m, |out| WHY_NOT.call(m, [ctx.country, out, p.address, 0]))?;
+        let (_, text) = game_string::written(m, |out| WHY_NOT.call(m, [ctx.country.addr(), out, p.address, 0]))?;
         Choice::cannot(envoys::lines(&text), cost.clone())
     };
     let recall = if working { Choice::can(Vec::new()) } else { Choice::cannot(Vec::new(), Vec::new()) };
     let growth = CONSTRUCTION_OF.call(m, [p.address, GROWTH])?;
     let growing = growth != 0 && Tag(m.u64(growth + construction::COUNTRY)?) == ctx.player;
-    let (may, text) = game_string::written(m, |out| MAY_GROW.call(m, [ctx.country, p.address, out]))?;
+    let (may, text) = game_string::written(m, |out| MAY_GROW.call(m, [ctx.country.addr(), p.address, out]))?;
     let start_growth = if may as u8 != 0 { Choice::can(cost.clone()) } else { Choice::cannot(envoys::lines(&text), cost.clone()) };
     let stop_growth = if growing { Choice::can(Vec::new()) } else { Choice::cannot(Vec::new(), Vec::new()) };
     Ok(ColonistOptions {
@@ -156,16 +156,16 @@ fn expulsions(m: &Memory, ctx: &Ctx, p: &Province, send: &Choice) -> GResult<Vec
     if MAY_EXPEL_ANY.call(m, [ctx.player.0 as usize])? as u8 == 0 || TAKES_EXPELLED.call(m, [p.address])? as u8 == 0 {
         return Ok(Vec::new());
     }
-    let count = m.i32(ctx.country + country::OWNED_COUNT)?;
+    let count = ctx.country.owned_count(m)?;
     if !(0..MOST).contains(&count) {
         return Err(format!("{count} provinces").into());
     }
-    let (ids, mut out) = (m.ptr(ctx.country + country::OWNED)?, Vec::new());
+    let (ids, mut out) = (ctx.country.owned(m)?, Vec::new());
     for i in 0..count as usize {
         let from = m.u32(ids + i * 4)?;
         let address = with_state(|s| s.geography.province_address(m, ctx, from))?;
-        let minority = m.ptr(address + field::CULTURE)? != m.ptr(ctx.country + country::PRIMARY_CULTURE)?
-            || m.ptr(address + field::RELIGION)? != m.ptr(ctx.country + country::STATE_RELIGION)?;
+        let minority = m.ptr(address + field::CULTURE)? != ctx.country.primary_culture(m)?
+            || m.ptr(address + field::RELIGION)? != ctx.country.state_religion(m)?.map_or(0, |r| r.addr());
         if !minority || LISTED.call(m, [address])? as u8 == 0 {
             continue;
         }

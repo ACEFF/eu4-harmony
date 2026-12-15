@@ -9,7 +9,7 @@
 //! thousandths. An event is found among the game's events by its id and
 //! fired through the game's own `TriggerEvent` once its trigger holds, as
 //! `country_event` and `province_event` fire one.
-use super::{conditions, countries, country, with_state, GResult, Status, Tag, World, WorldSession};
+use super::{conditions, countries, country, with_state, Country, GResult, Status, Tag, World, WorldSession};
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
@@ -243,24 +243,24 @@ fn absent<T>(scope: Scope) -> GResult<T> {
 /// The flag set `scope` keeps its flags in; none for an heir or a consort
 /// its country has not.
 fn flag_set(m: &Memory, world: &World, scope: Scope) -> GResult<Option<usize>> {
-    let country_of = |tag| -> GResult<usize> { country(m, world, countries::named(m, world, tag)?) };
+    let country_of = |tag| -> GResult<Country> { country(m, world, countries::named(m, world, tag)?) };
     Ok(match scope {
-        Scope::Country(tag) => Some(country_of(tag)? + kept::COUNTRY_FLAGS),
+        Scope::Country(tag) => Some(country_of(tag)?.addr() + kept::COUNTRY_FLAGS),
         Scope::Province(ProvinceId(number)) => Some(province_address(m, world, number)? + kept::PROVINCE_FLAGS),
-        Scope::Global(_) => Some(m.ptr(m.at(WORLD))? + kept::GLOBAL_FLAGS),
+        Scope::Global(_) => Some(world.world.addr() + kept::GLOBAL_FLAGS),
         Scope::Ruler(tag) => {
             let at = country_of(tag)?;
-            let ruler = m.ptr(at + country_fields::RULER)?;
-            Some(if person(m, ruler)? { ruler + kept::MONARCH_FLAGS } else { at + kept::COUNTRY_RULERLESS_FLAGS })
+            let ruler = at.ruler(m)?;
+            Some(if person(m, ruler)? { ruler + kept::MONARCH_FLAGS } else { at.addr() + kept::COUNTRY_RULERLESS_FLAGS })
         }
         Scope::Heir(tag) => {
-            let heir = m.ptr(country_of(tag)? + country_fields::HEIR)?;
+            let heir = country_of(tag)?.heir(m)?;
             person(m, heir)?.then_some(heir + kept::MONARCH_FLAGS)
         }
         Scope::Consort(tag) => {
             let at = country_of(tag)?;
-            let ruler = m.ptr(at + country_fields::RULER)?;
-            let consort = if ruler != 0 && asks(m, ruler, kept::IS_CONSORT_REGENT)? { ruler } else { m.ptr(at + country_fields::CONSORT)? };
+            let ruler = at.ruler(m)?;
+            let consort = if ruler != 0 && asks(m, ruler, kept::IS_CONSORT_REGENT)? { ruler } else { at.consort(m)? };
             person(m, consort)?.then_some(consort + kept::MONARCH_FLAGS)
         }
     })
@@ -279,7 +279,7 @@ fn asks(m: &Memory, object: usize, slot: usize) -> GResult<bool> {
 /// The variables `scope` keeps.
 fn variables_of(m: &Memory, world: &World, scope: Scope) -> GResult<usize> {
     match scope {
-        Scope::Country(tag) => Ok(country(m, world, countries::named(m, world, tag)?)? + kept::COUNTRY_VARIABLES),
+        Scope::Country(tag) => Ok(country(m, world, countries::named(m, world, tag)?)?.addr() + kept::COUNTRY_VARIABLES),
         Scope::Province(ProvinceId(number)) => Ok(province_address(m, world, number)? + kept::PROVINCE_VARIABLES),
         _ => unreachable!("checked: a variable's scope is a country or a province"),
     }

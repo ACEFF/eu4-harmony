@@ -4,7 +4,7 @@
 //! commands (docs/game/countries/government.md, "Estates").
 use super::commands::{write, Block};
 use super::content::checks;
-use super::{action, conditions, content, modifiers, thousandths, GResult, Session, Tag};
+use super::{action, conditions, content, modifiers, thousandths, Country, GResult, Session, Tag};
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
@@ -112,8 +112,8 @@ pub fn points() -> Vec<Point> {
 }
 
 /// The player's estates, by their entries.
-fn entries(m: &Memory, country: usize) -> GResult<Vec<usize>> {
-    let (begin, end) = (m.ptr(country + ESTATES)?, m.ptr(country + ESTATES + 8)?);
+fn entries(m: &Memory, country: Country) -> GResult<Vec<usize>> {
+    let (begin, end) = (country.estates(m)?, m.ptr(country.addr() + ESTATES + 8)?);
     Ok((0..containers::span(begin, end, ENTRY, MOST)?).map(|i| begin + i * ENTRY).collect())
 }
 
@@ -147,8 +147,8 @@ fn privilege_index(m: &Memory, privilege: usize) -> GResult<usize> {
     }
 }
 
-fn influence(m: &Memory, country: usize, entry: usize) -> GResult<i32> {
-    let values = modifiers::values(m, country)?;
+fn influence(m: &Memory, country: Country, entry: usize) -> GResult<i32> {
+    let values = modifiers::values(m, country.addr())?;
     let mut out = 0i32;
     INFLUENCE.call(m, [entry, &mut out as *mut i32 as usize, values])?;
     Ok(out)
@@ -202,8 +202,8 @@ fn interactions(m: &Memory) -> GResult<Vec<usize>> {
     Ok((0..count).map(|i| data + i * INTERACTION).collect())
 }
 
-fn interaction_choice(m: &Memory, country: usize, interaction: usize) -> GResult<Choice> {
-    let (can, reasons) = content::checked(m, |reasons| Ok(CAN_INTERACT.call(m, [country, interaction, reasons])?))?;
+fn interaction_choice(m: &Memory, country: Country, interaction: usize) -> GResult<Choice> {
+    let (can, reasons) = content::checked(m, |reasons| Ok(CAN_INTERACT.call(m, [country.addr(), interaction, reasons])?))?;
     Ok(if can { Choice::can(Vec::new()) } else { Choice::cannot(reasons, Vec::new()) })
 }
 
@@ -220,7 +220,7 @@ pub fn interactions_list(Session { m, ctx, .. }: Session) -> GResult<Vec<EstateI
 
 /// The player's estate `estate` and its privilege `privilege`: the entry, the
 /// privilege, and whether it is granted.
-fn find(m: &Memory, country: usize, estate: &str, privilege: &str) -> GResult<(usize, usize, usize, bool)> {
+fn find(m: &Memory, country: Country, estate: &str, privilege: &str) -> GResult<(usize, usize, usize, bool)> {
     for entry in entries(m, country)? {
         let at = m.ptr(entry + ENTRY_ESTATE)?;
         if game_string::key(m, at + ESTATE_KEY)? != estate {
@@ -240,7 +240,7 @@ fn find(m: &Memory, country: usize, estate: &str, privilege: &str) -> GResult<(u
 /// The agenda an estate of the player's pursues, as the estates view shows
 /// it: whether its requirements hold, in the agenda's own scope.
 pub fn agenda(Session { m, ctx, .. }: Session) -> GResult<AgendaInProgress> {
-    let active = m.ptr(ctx.country + ACTIVE_AGENDA)?;
+    let active = m.ptr(ctx.country.addr() + ACTIVE_AGENDA)?;
     if active == 0 {
         return Ok(AgendaInProgress { agenda: None });
     }

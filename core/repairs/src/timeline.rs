@@ -114,15 +114,15 @@ const STATE_OWNERS_BEGIN: usize = 0x8;
 const STATE_OWNERS_END: usize = 0x10;
 const STATE_SIZE: usize = 0x80;
 
-const WORLD_PROVINCE_LIST: usize = 0x1c90;
-const WORLD_PROVINCE_LIST_END: usize = 0x1c98;
-const WORLD_COUNTRIES_BEGIN: usize = 0x1ce8;
-const WORLD_COUNTRIES_END: usize = 0x1cf0;
+const WORLD_PROVINCE_LIST: usize = world::PROVINCE_SLOTS_BEGIN;
+const WORLD_PROVINCE_LIST_END: usize = world::PROVINCE_SLOTS_END;
+const WORLD_COUNTRIES_BEGIN: usize = world::ALL_COUNTRIES_BEGIN;
+const WORLD_COUNTRIES_END: usize = world::ALL_COUNTRIES_END;
 const WORLD_START_DATE: usize = 0x1df4;
 
 const PROVINCE_TRIBAL_OWNER: usize = 0x488;
 const PROVINCE_HISTORY_HEAD: usize = 0x50;
-const COUNTRY_HISTORY_HEAD: usize = 0x11c8;
+const COUNTRY_HISTORY_HEAD: usize = country::HISTORY_HEAD;
 
 const NODE_NEXT: usize = 0x10;
 const ITEM_DATE: usize = 0x10;
@@ -268,26 +268,8 @@ pub(super) fn points() -> Vec<Point> {
             "CTimelineData vector layout",
         )
         .uses(&[DATA_EVENTS_END, DATA_EVENTS_CAP, DATA_SNAPSHOTS]),
-        Point::keep(
-            0x13c29dfusize,
-            "48 8b 82 98 1c 00 00 48 2b 82 90 1c 00 00 48 c1 f8 03",
-            "world province pointer vector",
-        )
-        .uses(&[WORLD_PROVINCE_LIST, WORLD_PROVINCE_LIST_END]),
         Point::keep(0x13c2a11usize, "49 8b 80 a8 1c 00 00 48 8b 74 01 50", "world province history list")
             .uses(&[world::PROVINCES, PROVINCE_HISTORY_HEAD]),
-        Point::keep(
-            0x13c2b5busize,
-            "49 8b 80 f0 1c 00 00 49 2b 80 e8 1c 00 00 48 c1 f8 03",
-            "world country pointer vector",
-        )
-        .uses(&[WORLD_COUNTRIES_BEGIN, WORLD_COUNTRIES_END]),
-        Point::keep(
-            0x13c2b80usize,
-            "49 8b 80 e8 1c 00 00 48 8b 14 d8 4c 8d 82 c8 11 00 00 48 8b 52 20",
-            "country history list and final tag",
-        )
-        .uses(&[WORLD_COUNTRIES_BEGIN, COUNTRY_HISTORY_HEAD, country::TAG]),
         Point::keep(0x13c2fd7usize, "8b 98 f4 1d 00 00", "world start date field").uses(&[WORLD_START_DATE]),
         Point::keep(0x13c21d5usize, "48 8b 42 10 48 2b 42 08 48 c1 f8 03", "CTimelineState owners vector")
             .uses(&[STATE_OWNERS_BEGIN, STATE_OWNERS_END]),

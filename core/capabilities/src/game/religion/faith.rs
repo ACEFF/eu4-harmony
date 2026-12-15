@@ -43,15 +43,20 @@ pub fn points() -> Vec<Point> {
 /// The country that defends the player's religion; none while none does,
 /// or the player's religion is none.
 fn defender_of(m: &Memory, ctx: &Ctx) -> GResult<Option<Tag>> {
-    let faith = m.ptr(ctx.country + country::STATE_RELIGION)?;
-    if faith == 0 {
+    let Some(faith) = ctx.country.state_religion(m)? else {
         return Ok(None);
-    }
-    let index = m.i32(faith + religion::INDEX)?;
+    };
+    let index = faith.index(m)?;
     if index <= 0 {
         return Ok(None);
     }
-    let states = m.ptr(m.ptr(ctx.world + world::RELIGION_STATES)? + world::RELIGION_STATES_DATA)?;
+    let Some(religion_states) = ctx.world.religion_states(m)? else {
+        return Ok(None);
+    };
+    let states = religion_states.data(m)?;
+    if states == 0 {
+        return Ok(None);
+    }
     let tag = Tag(m.u64(states + (index as usize - 1) * world::RELIGION_STATE_SIZE + world::RELIGION_DEFENDER)?);
     Ok(tag.valid().then_some(tag))
 }
@@ -59,7 +64,7 @@ fn defender_of(m: &Memory, ctx: &Ctx) -> GResult<Option<Tag>> {
 /// Whether the player can claim it now, as the button's tooltip says.
 fn choice(m: &Memory, ctx: &Ctx) -> GResult<Choice> {
     let cost = vec![Amount::new(Resource::Ducats, m.i32(m.at(COST))? as f64)];
-    let (can, reasons) = super::super::content::checked(m, |text| Ok(MAY_CLAIM.call(m, [ctx.country, 0, text])?))?;
+    let (can, reasons) = super::super::content::checked(m, |text| Ok(MAY_CLAIM.call(m, [ctx.country.addr(), 0, text])?))?;
     Ok(if can { Choice::can(cost) } else { Choice::cannot(reasons, cost) })
 }
 

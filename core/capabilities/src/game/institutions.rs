@@ -4,7 +4,7 @@
 use super::commands::{write, Block};
 use super::content::{self, checks};
 use super::provinces::{i32s, INSTITUTIONS};
-use super::{action, thousandths, GResult, Session, Tag};
+use super::{action, thousandths, Country, GResult, NativeWorld, Session, Tag};
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
@@ -38,35 +38,35 @@ pub fn points() -> Vec<Point> {
 
 /// The institutions of the game's database, in the order of their index,
 /// with the world's appearances.
-fn database(m: &Memory, world_at: usize) -> GResult<Vec<(usize, bool)>> {
+fn database(m: &Memory, world: NativeWorld) -> GResult<Vec<(usize, bool)>> {
     let database = INSTITUTIONS.call(m, [])?;
     let all = containers::pointers(m, database + institution::DATABASE_LIST, MOST)?;
-    let appeared = i32s(m, world_at + world::INSTITUTIONS)?;
+    let appeared = i32s(m, world.addr() + world::INSTITUTIONS)?;
     Ok(all.into_iter().enumerate().map(|(i, at)| (at, appeared.get(i).copied().unwrap_or(0) != 0)).collect())
 }
 
-fn embraced(m: &Memory, country_at: usize, index: i32) -> GResult<bool> {
-    Ok(i32s(m, country_at + country::EMBRACED)?.get(index as usize).copied().unwrap_or(0) != 0)
+fn embraced(m: &Memory, country: Country, index: i32) -> GResult<bool> {
+    Ok(i32s(m, country.addr() + country::EMBRACED)?.get(index as usize).copied().unwrap_or(0) != 0)
 }
 
 /// An i32 a function of the game's writes into the place it is given.
-fn written(m: &Memory, function: GameFunction<4>, country_at: usize, it: usize) -> GResult<i32> {
+fn written(m: &Memory, function: GameFunction<4>, country: Country, it: usize) -> GResult<i32> {
     let mut out = 0i32;
-    function.call(m, [country_at, &mut out as *mut i32 as usize, it, 0])?;
+    function.call(m, [country.addr(), &mut out as *mut i32 as usize, it, 0])?;
     Ok(out)
 }
 
 /// What the view offers for one institution: nothing once embraced.
-fn offered(m: &Memory, country_at: usize, it: usize) -> GResult<InstitutionOption> {
+fn offered(m: &Memory, country: Country, it: usize) -> GResult<InstitutionOption> {
     let key = game_string::key(m, it + institution::KEY)?;
     let index = m.i32(it + institution::INDEX)?;
-    let embraced = embraced(m, country_at, index)?;
-    let share = thousandths(written(m, SHARE, country_at, it)?) * 100.0;
+    let embraced = embraced(m, country, index)?;
+    let share = thousandths(written(m, SHARE, country, it)?) * 100.0;
     let choice = if embraced {
         Choice::cannot(Vec::new(), Vec::new())
     } else {
-        let cost = vec![Amount::new(Resource::Ducats, thousandths(written(m, COST, country_at, it)?))];
-        let (can, reasons) = content::checked(m, |reasons| Ok(CAN_EMBRACE.call(m, [country_at, it, reasons, 1])?))?;
+        let cost = vec![Amount::new(Resource::Ducats, thousandths(written(m, COST, country, it)?))];
+        let (can, reasons) = content::checked(m, |reasons| Ok(CAN_EMBRACE.call(m, [country.addr(), it, reasons, 1])?))?;
         if can {
             Choice::can(cost)
         } else {
@@ -101,7 +101,7 @@ pub fn embrace(Session { m, ctx, commands, .. }: Session, args::Embrace { instit
         let choice = match appeared {
             true => offered(m, ctx.country, it)?.choice,
             false => {
-                let (_, reasons) = content::checked(m, |reasons| Ok(CAN_EMBRACE.call(m, [ctx.country, it, reasons, 1])?))?;
+                let (_, reasons) = content::checked(m, |reasons| Ok(CAN_EMBRACE.call(m, [ctx.country.addr(), it, reasons, 1])?))?;
                 Choice::cannot(reasons, Vec::new())
             }
         };

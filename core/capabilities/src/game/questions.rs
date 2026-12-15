@@ -7,7 +7,7 @@ use super::{map_manager, Ctx, GResult, Session};
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::campaign::{self, classes, event, event_option, event_window as window, pending_event as pending, route_options::NO_TAG, world};
+use eu4_harmony_core_native::objects::campaign::{self, classes, event, event_option, event_window as window, pending_event as pending, route_options::NO_TAG};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_core_native::game_text;
 use eu4_harmony_remote::{
@@ -80,11 +80,11 @@ struct Window {
 
 /// The world's pending events: id, event, deadline.
 fn pending(m: &Memory, ctx: &Ctx) -> GResult<Vec<(u32, usize, i32)>> {
-    let count = m.i32(ctx.world + world::PENDING_EVENT_COUNT)?;
+    let count = ctx.world.pending_event_count(m)?;
     if !(0..=MOST as i32).contains(&count) {
         return Err(format!("{count} pending events").into());
     }
-    let data = m.ptr(ctx.world + world::PENDING_EVENTS)?;
+    let data = ctx.world.pending_events(m)?;
     (0..count as usize)
         .map(|i| {
             let record = data + i * pending::SIZE;
@@ -200,6 +200,7 @@ mod tests {
         buffers::{self, Image, Object},
         Caller, Fail, Status, Tag,
     };
+    use eu4_harmony_core_native::objects::campaign::world;
     use std::cell::RefCell;
 
     /// An option the game does not let the player choose, and an event

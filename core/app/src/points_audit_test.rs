@@ -241,12 +241,35 @@ fn every_rva_keep_point_is_declared_once() {
     assert!(twice.is_empty(), "duplicate Point::keep RVAs:\n{twice:#?}");
 }
 
+/// Extracts `(UPPER_FIELD_NAME, offset)` from either a `const NAME: usize = 0x...;`
+/// line or a `native_object!` field line (`[mut | sub ]name: Type @ 0x...,`).
+fn field_offset_from_line(line: &str) -> Option<(String, usize)> {
+    if let Some((field, value)) = line.split_once("const ").and_then(|(_, rest)| rest.split_once(": usize = 0x")) {
+        let offset = usize::from_str_radix(&value.trim_end_matches(';').replace('_', ""), 16).ok()?;
+        return Some((field.trim().to_string(), offset));
+    }
+    let (lhs, rhs) = line.split_once("@ 0x")?;
+    let hex_digits: String = rhs.chars().take_while(|c| c.is_ascii_hexdigit() || *c == '_').collect();
+    if hex_digits.is_empty() {
+        return None;
+    }
+    let offset = usize::from_str_radix(&hex_digits.replace('_', ""), 16).ok()?;
+    let (raw_name, _) = lhs.split_once(':')?;
+    let trimmed = raw_name.trim();
+    let ident = trimmed.strip_prefix("mut ").or_else(|| trimmed.strip_prefix("sub ")).unwrap_or(trimmed).trim();
+    if ident.is_empty() || !ident.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return None;
+    }
+    Some((ident.to_ascii_uppercase(), offset))
+}
+
 /// A field of the game's objects that more than one module reads is
 /// named in `objects`, and no other file names it again. A field is
 /// told by its name and its offset together: small offsets are shared
 /// by many unrelated objects, so only those of at least `0x100` count,
-/// where the same name at the same offset is the same field. The same
-/// field under two names is not found here.
+/// where the same name at the same offset is the same field. Within a
+/// `native_object!`, compile-time assertions also forbid any two fields
+/// from sharing an offset even under different names.
 #[test]
 fn every_field_is_named_in_one_file() {
     const LEAST: usize = 0x100;
@@ -254,11 +277,11 @@ fn every_field_is_named_in_one_file() {
     let mut by_field: std::collections::BTreeMap<(String, usize), std::collections::BTreeSet<String>> = std::collections::BTreeMap::new();
     for src in &files {
         let name = src.rel_display();
-        for line in std::fs::read_to_string(&src.path).unwrap().lines().map(str::trim).filter(|l| !l.starts_with("//")) {
-            let Some((field, value)) = line.split_once("const ").and_then(|(_, rest)| rest.split_once(": usize = 0x")) else { continue };
-            let Ok(offset) = usize::from_str_radix(&value.trim_end_matches(';').replace('_', ""), 16) else { continue };
+        let prod = strip_comments_and_cfg_test(&std::fs::read_to_string(&src.path).unwrap());
+        for line in prod.lines().map(str::trim) {
+            let Some((field, offset)) = field_offset_from_line(line) else { continue };
             if (LEAST..IMAGE).contains(&offset) {
-                by_field.entry((field.to_string(), offset)).or_default().insert(name.clone());
+                by_field.entry((field, offset)).or_default().insert(name.clone());
             }
         }
     }
@@ -268,6 +291,15 @@ fn every_field_is_named_in_one_file() {
         .map(|((field, offset), files)| format!("{field} = {offset:#x}: {}", files.iter().cloned().collect::<Vec<_>>().join(", ")))
         .collect();
     assert!(twice.is_empty(), "{twice:#?}");
+}
+
+#[test]
+fn field_offset_parser_handles_consts_and_native_object_fields() {
+    assert_eq!(field_offset_from_line("pub const DATE: usize = 0x1dd0;"), Some(("DATE".into(), 0x1dd0)));
+    assert_eq!(field_offset_from_line("date: i32 @ 0x1dd0,"), Some(("DATE".into(), 0x1dd0)));
+    assert_eq!(field_offset_from_line("mut speed: i32 @ 0x1e08,"), Some(("SPEED".into(), 0x1e08)));
+    assert_eq!(field_offset_from_line("sub diplomacy: CountryDiplomacy @ 0x14f8,"), Some(("DIPLOMACY".into(), 0x14f8)));
+    assert_eq!(field_offset_from_line("pub const DATE: usize = NativeWorld::DATE;"), None);
 }
 
 /// A game function is called through its [`GameFunction`], which says

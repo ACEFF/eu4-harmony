@@ -332,7 +332,7 @@ fn token_name(m: &Memory, token: u32) -> GResult<String> {
 
 /// The key of the player's primary culture.
 fn primary_culture(m: &Memory, ctx: &Ctx) -> GResult<(usize, String)> {
-    let culture = m.ptr(ctx.country + country::PRIMARY_CULTURE)?;
+    let culture = ctx.country.primary_culture(m)?;
     if culture == 0 {
         return fail(Status::Rejected, "the player has no primary culture");
     }
@@ -385,7 +385,7 @@ fn doing(m: &Memory, ctx: &Ctx, place: &Place, kind: u32) -> GResult<bool> {
 /// Whether the player can take `action` in the province now, with the
 /// game's reasons and the cost.
 fn option(m: &Memory, ctx: &Ctx, place: &Place, action: Action) -> GResult<Choice> {
-    let (country, province) = (ctx.country, place.address);
+    let (country, province) = (ctx.country.addr(), place.address);
     Ok(match action {
         Action::Develop(kind) => {
             let cost = spending_price(m, ctx, DEVELOPING, province, kind.index())?;
@@ -410,7 +410,7 @@ fn option(m: &Memory, ctx: &Ctx, place: &Place, action: Action) -> GResult<Choic
             let (culture, _) = primary_culture(m, ctx)?;
             let cost = vec![Amount::new(Resource::Dip, CULTURE_PRICE.call(m, [province, ctx.player.0 as usize, culture, 0, 0])? as i32 as f64)];
             let price = cost[0].amount;
-            let points = m.i32(ctx.country + country::POWER_DIP)?;
+            let points = ctx.country.power_dip(m)?;
             if m.ptr(province + field::CULTURE)? == culture {
                 Choice::cannot(Vec::new(), cost)
             } else {

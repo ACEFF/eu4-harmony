@@ -63,11 +63,9 @@ const PROVINCE_PREV_OWNER_1_TAG: usize = 0x2dfc;
 const PROVINCE_PREV_OWNER_2_INIT: usize = 0x2e04;
 const PROVINCE_PREV_OWNER_2_TAG: usize = 0x2e06;
 
-const COUNTRY_HIST_HEAD: usize = 0x11c8;
-const COUNTRY_HIST_TAIL: usize = 0x11d0;
-const COUNTRY_HIST_COUNT: usize = 0x11d8;
-const COUNTRY_TYPE_OBJ: usize = 0x2448;
-const COUNTRY_TYPE_PRIMITIVE_FLAG: usize = 0x178;
+const COUNTRY_HIST_HEAD: usize = eu4_harmony_core_native::objects::Country::HISTORY_HEAD;
+const COUNTRY_HIST_TAIL: usize = COUNTRY_HIST_HEAD + 8;
+const COUNTRY_HIST_COUNT: usize = COUNTRY_HIST_HEAD + 0x10;
 const SUBJECT_TYPE_NO_NAT_SAME_CONT: usize = 0x144;
 const MODS_INNER_OFFSET: usize = 8;
 
@@ -441,11 +439,8 @@ unsafe fn country_at(list: usize, count: usize, idx: i16) -> Option<usize> {
 
 #[inline]
 unsafe fn country_type_flag(country: usize) -> Option<u8> {
-    let obj = unsafe { *((country + COUNTRY_TYPE_OBJ) as *const usize) };
-    if obj == 0 {
-        return None;
-    }
-    Some(unsafe { *((obj + COUNTRY_TYPE_PRIMITIVE_FLAG) as *const u8) })
+    let tg = unsafe { eu4_harmony_core_native::objects::Country::from_addr(country)?.tech_group_raw()? };
+    Some(unsafe { tg.primitive_raw() })
 }
 
 /// Builds a complete fingerprint of every input read by `0xa08c10` / `0xa08700`.
@@ -656,8 +651,6 @@ fn points() -> Vec<Point> {
         Point::keep(0xa08d14, "49 8b 85 f0 18 00 00 48 c1 e8 20", "nationalism owner overlord tag").uses(&[COUNTRY_OVERLORD]),
         Point::keep(0xa08ddc, "49 89 87 06 2e 00 00 0f b6 b4 24 b8 00 00 00 41 80 bf 04 2e 00 00 00", "nationalism cached second previous owner")
             .uses(&[PROVINCE_PREV_OWNER_2_TAG, PROVINCE_PREV_OWNER_2_INIT]),
-        Point::keep(0xa08e25, "49 8b 85 48 24 00 00 0f b6 90 78 01 00 00 49 8b 80 48 24 00 00", "nationalism country type primitive flag")
-            .uses(&[COUNTRY_TYPE_OBJ, COUNTRY_TYPE_PRIMITIVE_FLAG]),
         Point::keep(0xa08f8f, "69 c0 38 22 00 00 03 c2 41 89 04 24", "nationalism extra years scaling").uses(&[HOURS_PER_YEAR as usize]),
         Point::keep(0x2ca365, "4d 89 be c8 11 00 00 4d 89 be d0 11 00 00 45 89 be d8 11 00 00", "country history list head, tail, and count").uses(&[
             COUNTRY_HIST_HEAD,

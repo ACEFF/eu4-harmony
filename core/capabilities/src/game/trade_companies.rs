@@ -88,14 +88,14 @@ fn read(m: &Memory, ctx: &Ctx, province: usize, id: u32) -> GResult<TradeCompany
         Choice::cannot(Vec::new(), Vec::new())
     } else {
         // Allowed, it writes what adding does instead of reasons.
-        let (may, text) = game_string::written(m, |out| MAY_ADD.call(m, [ctx.country, province, out]))?;
+        let (may, text) = game_string::written(m, |out| MAY_ADD.call(m, [ctx.country.addr(), province, out]))?;
         if may as u8 != 0 {
             Choice::can(Vec::new())
         } else {
             Choice::cannot(envoys::lines(&text), Vec::new())
         }
     };
-    let remove = if in_trade_company && MAY_REMOVE.call(m, [ctx.country, province, 0])? as u8 != 0 {
+    let remove = if in_trade_company && MAY_REMOVE.call(m, [ctx.country.addr(), province, 0])? as u8 != 0 {
         Choice::can(Vec::new())
     } else {
         Choice::cannot(Vec::new(), Vec::new())

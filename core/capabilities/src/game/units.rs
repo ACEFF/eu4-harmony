@@ -228,7 +228,7 @@ fn may_merge(m: &Memory, ctx: &Ctx, units: &[usize]) -> GResult<Choice> {
     m.write(h + list::HEAD, &(addresses.first().copied().unwrap_or(0) as u64).to_le_bytes())?;
     m.write(h + list::TAIL, &(addresses.last().copied().unwrap_or(0) as u64).to_le_bytes())?;
     m.write(h + list::COUNT, &(units.len() as i32).to_le_bytes())?;
-    answered(m, |t| MAY_MERGE.call(m, [ctx.country, h, t, 0]))
+    answered(m, |t| MAY_MERGE.call(m, [ctx.country.addr(), h, t, 0]))
 }
 
 fn may_split(m: &Memory, unit: usize) -> GResult<Choice> {
@@ -237,7 +237,7 @@ fn may_split(m: &Memory, unit: usize) -> GResult<Choice> {
 }
 
 fn may_disband(m: &Memory, ctx: &Ctx, unit: usize) -> GResult<Choice> {
-    answered(m, |t| MAY_DISBAND.call(m, [ctx.country, unit, t]))
+    answered(m, |t| MAY_DISBAND.call(m, [ctx.country.addr(), unit, t]))
 }
 
 fn may_consolidate(m: &Memory, unit: usize) -> GResult<Choice> {
@@ -300,7 +300,7 @@ fn may_to_transport(m: &Memory, unit: usize) -> GResult<Choice> {
 }
 
 fn may_detach_special(m: &Memory, ctx: &Ctx, unit: usize) -> GResult<Choice> {
-    answered(m, |t| MAY_DETACH_SPECIAL.call(m, [ctx.country, unit, t]))
+    answered(m, |t| MAY_DETACH_SPECIAL.call(m, [ctx.country.addr(), unit, t]))
 }
 
 /// The fleet panel's automatic transportation, as its button asks it: not

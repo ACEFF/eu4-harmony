@@ -3,7 +3,7 @@
 //! (docs/game/countries/government.md, "Ideas").
 use super::commands::{write, Block};
 use super::content::checks;
-use super::{action, conditions, content, power, GResult, Session, Tag};
+use super::{action, conditions, content, power, Country, GResult, Session, Tag};
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
@@ -115,8 +115,8 @@ fn groups(m: &Memory) -> GResult<Vec<Group>> {
 
 /// The player's idea groups taken, in the order taken, with the count of
 /// ideas bought in each.
-fn taken(m: &Memory, country: usize) -> GResult<Vec<(usize, u32)>> {
-    let (begin, end) = (m.ptr(country + country::IDEA_GROUPS)?, m.ptr(country + country::IDEA_GROUPS + 8)?);
+fn taken(m: &Memory, country: Country) -> GResult<Vec<(usize, u32)>> {
+    let (begin, end) = (country.idea_groups(m)?, m.ptr(country.addr() + country::IDEA_GROUPS + 8)?);
     (0..containers::span(begin, end, country::IDEA_GROUP_SIZE, MOST)?)
         .map(|i| Ok((m.ptr(begin + i * country::IDEA_GROUP_SIZE)?, m.i32(begin + i * country::IDEA_GROUP_SIZE + country::IDEA_GROUP_COUNT)?.max(0) as u32)))
         .collect()
@@ -150,7 +150,7 @@ fn idea_index(m: &Memory, idea: usize) -> GResult<u32> {
 }
 
 /// Whether the player can buy `idea` of `group`, why not, and its cost.
-fn buy_choice(m: &Memory, country: usize, player: Tag, group: &Group, idea: usize) -> GResult<Choice> {
+fn buy_choice(m: &Memory, country: Country, player: Tag, group: &Group, idea: usize) -> GResult<Choice> {
     let mut spending = power::Spending::new(m, BUY_IDEA, power_of(group.category), idea_index(m, idea)? as i32)?;
     let cost = spending.cost(m, player)?;
     let cost = vec![Amount::new(category(group.category).1, cost as f64)];
@@ -158,7 +158,7 @@ fn buy_choice(m: &Memory, country: usize, player: Tag, group: &Group, idea: usiz
         return Ok(Choice::can(cost));
     }
     let mut reasons = conditions::failing(m, group.at + group::CAN_BUY, player, 0)?;
-    let (kind, points, needed) = (category(group.category).0, power::points_of(m, country, power_of(group.category))?, cost[0].amount);
+    let (kind, points, needed) = (category(group.category).0, power::points_of(m, country.addr(), power_of(group.category))?, cost[0].amount);
     if (points as f64) < needed {
         reasons.push(format!("buying it takes {needed} {kind} points, and the player has {points}"));
     }
@@ -166,10 +166,10 @@ fn buy_choice(m: &Memory, country: usize, player: Tag, group: &Group, idea: usiz
 }
 
 /// Whether the player can take `group`, and why not.
-fn take_choice(m: &Memory, country: usize, player: Tag, group: &Group) -> GResult<Choice> {
+fn take_choice(m: &Memory, country: Country, player: Tag, group: &Group) -> GResult<Choice> {
     let allowed = GROUP_ALLOWED.call(m, [group.at, player.0 as usize])? & 0xff != 0;
     let mut reasons = if allowed { Vec::new() } else { conditions::failing(m, group.at + group::TRIGGER, player, 0)? };
-    if SLOT_FREE.call(m, [country])? & 0xff == 0 {
+    if SLOT_FREE.call(m, [country.addr()])? & 0xff == 0 {
         reasons.push("the player has no free idea group slot".to_string());
     }
     Ok(match reasons.is_empty() && allowed {

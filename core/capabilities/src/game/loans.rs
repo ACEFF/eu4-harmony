@@ -2,7 +2,7 @@
 //! and repaying one with its repay button (docs/game/countries/power-spending.md,
 //! "Loans").
 use super::commands::{write, Block};
-use super::{action, power, thousandths, Fail, GResult, Session, Status, Tag};
+use super::{action, power, thousandths, Country, Fail, GResult, Session, Status, Tag};
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{
@@ -44,8 +44,8 @@ pub fn points() -> Vec<Point> {
 }
 
 /// The player's loans, in the list's order: each loan's address.
-fn loans_of(m: &Memory, country: usize) -> GResult<Vec<usize>> {
-    Ok(containers::items(m, country + country::LOANS, MOST)?)
+fn loans_of(m: &Memory, country: Country) -> GResult<Vec<usize>> {
+    Ok(containers::items(m, country.addr() + country::LOANS, MOST)?)
 }
 
 /// What repaying the loan at `loan` costs now, in thousandths of ducats: its
@@ -57,11 +57,11 @@ fn price(m: &Memory, loan: usize) -> GResult<i64> {
     Ok(m.i32(loan + fields::AMOUNT)? as i64 * 1000 + fee as i64)
 }
 
-fn read(m: &Memory, country: usize, loan: usize) -> GResult<PlayerLoan> {
+fn read(m: &Memory, country: Country, loan: usize) -> GResult<PlayerLoan> {
     let lender = Tag(m.u64(loan + fields::LENDER)?);
     let price = price(m, loan)?;
     let cost = vec![Amount::new(Resource::Ducats, price as f64 / 1000.0)];
-    let repay = if m.i32(country + country::TREASURY)? as i64 >= price {
+    let repay = if country.treasury(m)? as i64 >= price {
         Choice::can(cost)
     } else {
         let values = [(c"VAL", format!("{:.2}", price as f64 / 1000.0))];
@@ -99,7 +99,7 @@ pub fn repay(Session { m, ctx, commands, .. }: Session, args::Repay { loan: id }
     action::carry_out(commands, &choice, "repay the loan", || Ok(written(ctx.player.letters(), id, m.u32(loan + ID_TYPE)?)))
 }
 
-fn find(m: &Memory, country: usize, id: u32) -> GResult<Option<usize>> {
+fn find(m: &Memory, country: Country, id: u32) -> GResult<Option<usize>> {
     for loan in loans_of(m, country)? {
         if m.u32(loan + ID)? == id {
             return Ok(Some(loan));

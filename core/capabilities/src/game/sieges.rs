@@ -69,7 +69,7 @@ fn cost(m: &Memory, ctx: &Ctx, category: i32, province: u32) -> GResult<Amount> 
 
 fn action(m: &Memory, ctx: &Ctx, siege: usize, province: u32, (name, category, may): (&str, i32, GameFunction<3>)) -> GResult<SiegeAction> {
     let cost = vec![cost(m, ctx, category, province)?];
-    let (can, text) = game_string::written(m, |t| may.call(m, [ctx.country, siege, t]))?;
+    let (can, text) = game_string::written(m, |t| may.call(m, [ctx.country.addr(), siege, t]))?;
     let choice = if can as u8 != 0 { Choice::can(cost) } else { Choice::cannot(super::reasons(&text), cost) };
     Ok(SiegeAction { action: name.into(), choice })
 }

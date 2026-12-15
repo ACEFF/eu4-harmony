@@ -487,7 +487,7 @@ fn fill(m: &Memory, ctx: &Ctx, at: usize, recipient: Tag, order: &PanelOrder) ->
     };
     // The window's money slider goes up to the player's treasury.
     let within_treasury = |ducats: u32| -> GResult<()> {
-        let treasury = m.i32(ctx.country + country_fields::TREASURY)? as i64 / 1000;
+        let treasury = ctx.country.treasury(m)? as i64 / 1000;
         if ducats as i64 > treasury {
             return Err(invalid(format!("{ducats} ducats is more than the treasury's {treasury}, as far as {}'s window goes", act.name())));
         }
@@ -507,7 +507,7 @@ fn fill(m: &Memory, ctx: &Ctx, at: usize, recipient: Tag, order: &PanelOrder) ->
             if owner(address)? != ctx.player || controller(address)? != ctx.player {
                 return Err(invalid(format!("province {id} is not one the player owns and controls, which the sell province window lists")));
             }
-            if m.ptr(ctx.country + country_fields::CAPITAL)? == address {
+            if ctx.country.capital(m)?.is_some_and(|c| c.addr() == address) {
                 return Err(invalid(format!("province {id} is the player's capital, which the sell province window leaves out")));
             }
             i32_at(FIELDS, *price as i64)?;
@@ -562,7 +562,7 @@ fn fill(m: &Memory, ctx: &Ctx, at: usize, recipient: Tag, order: &PanelOrder) ->
         }
         PanelOrder::SupportRebels { rebels } => {
             let at_country = crate::game::country(m, ctx, recipient)?;
-            let Some(faction) = crate::game::countries::rebel_faction(m, at_country, rebels)? else {
+            let Some(faction) = crate::game::countries::rebel_faction(m, at_country.addr(), rebels)? else {
                 return fail(Status::Rejected, format!("{} has no {rebels} faction", letters(recipient)));
             };
             Ok(m.write(at + FIELDS, &(faction as u64).to_le_bytes())?)
@@ -574,7 +574,7 @@ fn fill(m: &Memory, ctx: &Ctx, at: usize, recipient: Tag, order: &PanelOrder) ->
         PanelOrder::TradeFavorsForTrust { favors, trust } => {
             let (step, trust_step) = (m.i32(m.at(TRUST_STEP_FAVORS))? as i64, m.i32(m.at(TRUST_STEP_TRUST))? as i64);
             let other = crate::game::country(m, ctx, recipient)?;
-            let record = m.ptr(other + country_fields::RELATIONS)? + ctx.player.index() as usize * country_fields::RELATION_SIZE;
+            let record = other.relations(m)? + ctx.player.index() as usize * country_fields::RELATION_SIZE;
             let owed = m.i32(record + country_fields::RELATION_FAVORS)? as i64 / 1000;
             let current_trust = m.u8(record + country_fields::RELATION_TRUST)? as i64;
             let bought = check_trust_favors(&letters(recipient), *favors, *trust, owed, current_trust, step, trust_step)?;
@@ -692,7 +692,7 @@ impl<'a> Panel<'a> {
         list[action_list::ITEMS / 8] = (at + action_list::INLINE) as u64;
         list[action_list::CAPACITY / 8] = ROOM as u64;
         let mut panel = Self { m, list, actions: Vec::new() };
-        PANEL_ACTIONS.call(m, [ctx.country, country.0 as usize, at])?;
+        PANEL_ACTIONS.call(m, [ctx.country.addr(), country.0 as usize, at])?;
         let (items, count) = panel.items()?;
         for i in 0..count {
             let action = m.ptr(items + i * 8)?;

@@ -37,7 +37,7 @@ const MOST: usize = 1_000;
 /// transfer occupation button and window tell the player.
 pub fn options(Session { m, ctx, .. }: Session, args::Options { province: ProvinceId(province) }: args::Options) -> GResult<Transfers> {
     let at = with_state(|s| s.geography.province_address(m, &ctx, province))?;
-    let (allies, reasons) = check(m, ctx.country, at)?;
+    let (allies, reasons) = check(m, ctx.country.addr(), at)?;
     Ok(match allies {
         Some(allies) => Transfers { choice: Choice::can(Vec::new()), allies: allies.into_iter().map(|a| CountryTag(a.letters())).collect() },
         None => Transfers { choice: Choice::cannot(reasons, Vec::new()), allies: Vec::new() },
@@ -50,7 +50,7 @@ pub fn transfer(Session { m, ctx, commands, .. }: Session, args::Transfer { prov
     let ally = countries::named(m, &ctx, country)?;
     diplomacy::other(m, &ctx, ally)?;
     let at = with_state(|s| s.geography.province_address(m, &ctx, province))?;
-    let (allies, reasons) = check(m, ctx.country, at)?;
+    let (allies, reasons) = check(m, ctx.country.addr(), at)?;
     let Some(allies) = allies else {
         return Err(action::not_allowed("hand it over", &reasons));
     };

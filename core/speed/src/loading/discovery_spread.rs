@@ -46,14 +46,13 @@ const TECH_SPREAD_YEARS: usize = 0x233f5c4;
 const REL_SPREAD_YEARS: usize = 0x233f5c8;
 const HOURS_PER_YEAR: i32 = 0x2238;
 
-const COUNTRY_TECH_GROUP: usize = 0x2448;
-const TECH_GROUP_INDEX: usize = 0x34;
-const COUNTRY_RELIGION: usize = 0xf30;
-const RELIGION_INDEX: usize = 0x70;
+const COUNTRY_TECH_GROUP: usize = eu4_harmony_core_native::objects::Country::TECH_GROUP;
+const TECH_GROUP_INDEX: usize = eu4_harmony_core_native::objects::TechGroup::INDEX;
+const RELIGION_INDEX: usize = eu4_harmony_core_native::objects::Religion::INDEX;
 
 const PROV_TECH_DATES: usize = 0x5a8;
 const PROV_REL_DATES: usize = 0x5c0;
-const PROV_DISCOVERED_BY: usize = 0x5e0;
+const PROV_DISCOVERED_BY: usize = eu4_harmony_core_native::objects::Province::DISCOVERED_BY;
 
 const PENDING_DATA: usize = 0x10;
 const PENDING_CAP: usize = 0x18;
@@ -158,28 +157,15 @@ unsafe fn rebuild_cache(m: &eu4_harmony_core_native::memory::Memory, world_ptr: 
             if idx_i32 == sp0 || idx_i32 == sp1 || idx_i32 == sp2 || idx_i32 < 0 || (idx_i32 as usize) >= countries_count {
                 continue;
             }
-            let country = unsafe { *countries_data.add(idx_i32 as usize) };
-            if country == 0 {
+            let Some(country) = eu4_harmony_core_native::objects::Country::from_addr(unsafe { *countries_data.add(idx_i32 as usize) }) else {
                 continue;
-            }
-            let tech_group = unsafe { *((country + COUNTRY_TECH_GROUP) as *const usize) };
-            let religion = unsafe { *((country + COUNTRY_RELIGION) as *const usize) };
-            let tech_idx = if tech_group != 0 {
-                let raw = unsafe { *((tech_group + TECH_GROUP_INDEX) as *const i32) };
-                usize::try_from(raw).ok()
-            } else {
-                None
             };
-            let rel_idx = if religion != 0 {
-                let raw = unsafe { *((religion + RELIGION_INDEX) as *const i32) };
-                usize::try_from(raw).ok()
-            } else {
-                None
-            };
+            let tech_idx = unsafe { country.tech_group_raw() }.and_then(|tg| usize::try_from(unsafe { tg.index_raw() }).ok());
+            let rel_idx = unsafe { country.state_religion_raw() }.and_then(|r| usize::try_from(unsafe { r.index_raw() }).ok());
             if tech_idx.is_none() && rel_idx.is_none() {
                 continue;
             }
-            let is_primitive = unsafe { is_prim_fn(country) } != 0;
+            let is_primitive = unsafe { is_prim_fn(country.addr()) } != 0;
             let idx_u32 = idx_i32 as u32;
             cache.entries.push(CountryEntry { tag: t, word_idx: (idx_u32 >> 5) as usize, bit_mask: 1u32 << (idx_u32 & 31), tech_idx, rel_idx, is_primitive });
         }

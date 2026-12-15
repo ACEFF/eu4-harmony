@@ -111,8 +111,8 @@ pub fn points() -> Vec<Point> {
 
 /// The nodes, by their place: (place, address); place 0 is left out.
 pub(super) fn nodes(m: &Memory, ctx: &Ctx) -> GResult<Vec<usize>> {
-    let data = m.ptr(ctx.world + NODES)?;
-    let count = m.i32(ctx.world + NODE_COUNT)?;
+    let data = ctx.world.read_at::<usize>(m, NODES)?;
+    let count = ctx.world.read_at::<i32>(m, NODE_COUNT)?;
     if !(0..=MOST as i32).contains(&count) {
         return Err("trade node count".to_string().into());
     }

@@ -62,11 +62,11 @@ pub fn points() -> Vec<Point> {
 
 /// Whether the player can set the native policy `policy` (its number) now.
 fn native_policy(m: &Memory, ctx: &Ctx, policy: usize) -> GResult<Choice> {
-    let (may, why) = game_string::written(m, |out| MAY_SET_NATIVE_POLICY.call(m, [ctx.country, out]))?;
+    let (may, why) = game_string::written(m, |out| MAY_SET_NATIVE_POLICY.call(m, [ctx.country.addr(), out]))?;
     if may & 0xff == 0 {
         return Ok(Choice::cannot(super::reasons(&why), Vec::new()));
     }
-    if m.i32(ctx.country + NATIVE_POLICY)? == policy as i32 {
+    if ctx.country.read_at::<i32>(m, NATIVE_POLICY)? == policy as i32 {
         return Ok(Choice::cannot(vec![checks::SET_ALREADY.to_string()], Vec::new()));
     }
     Ok(Choice::can(Vec::new()))
@@ -83,7 +83,7 @@ fn native_policy_written(tag: super::Tag, policy: usize) -> String {
 fn war_exhaustion(m: &Memory, ctx: &Ctx) -> GResult<Choice> {
     let cost = power::cost(m, ctx.player, REDUCE_WAR_EXHAUSTION, PowerKind::Dip, 0)?;
     let price = vec![Amount::new(Resource::Dip, cost as f64)];
-    let (may, why) = game_string::written(m, |out| MAY_REDUCE_WAR_EXHAUSTION.call(m, [ctx.country, out]))?;
+    let (may, why) = game_string::written(m, |out| MAY_REDUCE_WAR_EXHAUSTION.call(m, [ctx.country.addr(), out]))?;
     if may & 0xff != 0 {
         return Ok(Choice::can(price));
     }
@@ -100,14 +100,14 @@ fn war_exhaustion(m: &Memory, ctx: &Ctx) -> GResult<Choice> {
 fn choice(Session { m, ctx, .. }: Session) -> GResult<Choice> {
     let cost = power::cost(m, ctx.player, BOOST_STABILITY, PowerKind::Adm, 0)?;
     let price = vec![Amount::new(Resource::Adm, cost as f64)];
-    if m.i32(ctx.country + STABILITY)? >= MOST {
+    if ctx.country.stability(m)? >= MOST {
         return Ok(Choice::cannot(power::tooltip(m, c"STABILITY_BOOST_MAXED", &[])?, price));
     }
     let (allowed, why) = power::scripted(m, CAN_INCREASE_STABILITY, ctx.player)?;
     if !allowed {
         return Ok(Choice::cannot(why, price));
     }
-    let have = power::points_of(m, ctx.country, PowerKind::Adm)?;
+    let have = power::points_of(m, ctx.country.addr(), PowerKind::Adm)?;
     if cost > have {
         let values = [(c"POWER_COST", power::whole(cost)), (c"POWER_AVAILABLE", power::whole(have))];
         return Ok(Choice::cannot(power::tooltip(m, c"STABILITY_BOOST_NOPOWER", &values)?, price));

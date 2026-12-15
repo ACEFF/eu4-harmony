@@ -306,7 +306,12 @@ mod tests {
         put(camera.at(), fields::GOAL_POSITION, [2.0, 500.0, 1.0]);
         let manager = Object::new(layout::IN_MAP_MANAGER + 8).u64(0, m.at(classes::MAP_MANAGER) as u64).u64(layout::IN_MAP_MANAGER, camera.at() as u64);
         provinces.world_object().set(world::MAP_MANAGER, &(manager.at() as u64).to_le_bytes());
-        let world = World { world: provinces.world(), date: 0, countries: 0, player: Player::Plays(tur()) };
+        let world = World {
+            world: super::super::NativeWorld::from_addr(provinces.world()).unwrap(),
+            date: 0,
+            countries: super::super::CountryTable::new(std::num::NonZeroUsize::MIN),
+            player: Player::Plays(tur()),
+        };
         let session = WorldSession { m, world, view: View::Full, caller: Caller::Remote(As::Player), commands: Commands::Recorded };
         Map { _image: image, _provinces: provinces, _objects: vec![ids, camera, manager], session }
     }

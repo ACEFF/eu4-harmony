@@ -7,7 +7,6 @@ use super::{action, power, thousandths, Ctx, GResult, Session, Tag};
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::campaign::country;
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::choices::{Amount, Choice, Resource};
 use eu4_harmony_remote::naval_doctrines::{args, NavalDoctrineOption};
@@ -81,13 +80,13 @@ fn whole(thousandths: i32) -> i32 {
 /// Whether the player can choose the doctrine `it` now, as the view's
 /// list and the doctrine's tooltip say, and its cost.
 fn choice(m: &Memory, ctx: &Ctx, it: usize) -> GResult<Choice> {
-    let cost_of = written(m, COST, ctx.country, it)?;
+    let cost_of = written(m, COST, ctx.country.addr(), it)?;
     let cost = vec![Amount::new(Resource::Ducats, thousandths(cost_of))];
     let least = m.i32(m.at(LEAST_FORCE_LIMIT))?;
-    if whole(written(m, FORCE_LIMIT, ctx.country, 0)?) < least {
+    if whole(written(m, FORCE_LIMIT, ctx.country.addr(), 0)?) < least {
         return Ok(Choice::cannot(power::tooltip(m, c"NAVAL_DOCTRINE_NOT_ENOUGH_FORCE_LIMIT", &[(c"VALUE", least.to_string())])?, cost));
     }
-    if m.ptr(ctx.country + DOCTRINE)? == it {
+    if ctx.country.read_at::<usize>(m, DOCTRINE)? == it {
         return Ok(Choice::cannot(power::tooltip(m, c"NAVAL_DOCTRINE_CURRENT", &[])?, cost));
     }
     let (can, mut reasons) = content::checked(m, |reasons| Ok(CAN_SELECT.call(m, [it, ctx.player.0 as usize, reasons])?))?;
@@ -96,7 +95,7 @@ fn choice(m: &Memory, ctx: &Ctx, it: usize) -> GResult<Choice> {
         lines.append(&mut reasons);
         return Ok(Choice::cannot(lines, cost));
     }
-    if m.i32(ctx.country + country::TREASURY)? < cost_of {
+    if ctx.country.treasury(m)? < cost_of {
         return Ok(Choice::cannot(power::tooltip(m, c"NAVAL_DOCTRINE_CANNOT_AFFORD", &[])?, cost));
     }
     Ok(Choice::can(cost))
@@ -105,7 +104,7 @@ fn choice(m: &Memory, ctx: &Ctx, it: usize) -> GResult<Choice> {
 /// What the list offers for one doctrine.
 fn offered(m: &Memory, ctx: &Ctx, it: usize) -> GResult<NavalDoctrineOption> {
     let key = game_string::key(m, it + KEY)?;
-    let current = m.ptr(ctx.country + DOCTRINE)? == it;
+    let current = ctx.country.read_at::<usize>(m, DOCTRINE)? == it;
     Ok(NavalDoctrineOption { name: content::name(m, &key)?, doctrine: key, current, choice: choice(m, ctx, it)? })
 }
 

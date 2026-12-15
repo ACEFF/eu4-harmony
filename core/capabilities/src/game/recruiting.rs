@@ -47,7 +47,7 @@ pub fn recruit(Session { m, ctx, commands, .. }: Session, args::Order { province
         return Err(eu4_harmony_remote::checks::provinces::not_found(0).into());
     }
     let address = with_state(|s| s.geography.province_address(m, &ctx, id))?;
-    let Some(unit_type) = unit_type(m, ctx.country, kind)? else {
+    let Some(unit_type) = unit_type(m, ctx.country.addr(), kind)? else {
         return Err(no_unit_type(kind.key()));
     };
     let (allowed, reasons) = can_recruit(m, &ctx, address, unit_type)?;

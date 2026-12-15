@@ -4,7 +4,7 @@
 //! game's own checks (docs/game/provinces/religion.md, "The papacy and the
 //! curia").
 use super::super::commands::{write, Block};
-use super::super::{action, conditions, content, Ctx, GResult, Session, Tag};
+use super::super::{action, conditions, content, Country, Ctx, GResult, Session, Tag};
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
@@ -134,18 +134,17 @@ pub fn points() -> Vec<Point> {
 }
 
 /// The player's papacy and its curia, while its religion has a papacy.
-fn papacy(m: &Memory, country: usize) -> GResult<Option<(usize, usize)>> {
-    let religion = m.ptr(country + country::STATE_RELIGION)?;
-    if religion == 0 {
+fn papacy(m: &Memory, country: Country) -> GResult<Option<(usize, usize)>> {
+    let Some(religion) = country.state_religion(m)? else {
         return Ok(None);
-    }
-    match m.ptr(religion + RELIGION_PAPACY)? {
+    };
+    match religion.papacy(m)? {
         0 => Ok(None),
         papacy => Ok(Some((papacy, CURIA.call(m, [papacy])?))),
     }
 }
 
-fn own_papacy(m: &Memory, country: usize) -> GResult<(usize, usize)> {
+fn own_papacy(m: &Memory, country: Country) -> GResult<(usize, usize)> {
     papacy(m, country)?.ok_or_else(|| super::checks::not_of_religion("papacy"))
 }
 
@@ -203,7 +202,7 @@ fn action_choice(m: &Memory, ctx: &Ctx, curia: usize, action: usize) -> GResult<
             reasons.push(line(m, "PAPAL_NOT_ALLOW", 0.0)?);
         }
     }
-    if m.i32(ctx.country + country::PAPAL_INFLUENCE)? < influence {
+    if ctx.country.papal_influence(m)? < influence {
         reasons.push(line(m, "PAPAL_NOT_ENOUGH", whole(influence))?);
     }
     if treasury > 0 && m.i32(curia + CURIA_TREASURY)? < treasury {
@@ -249,7 +248,7 @@ fn bulls(m: &Memory) -> GResult<Vec<(String, usize)>> {
 }
 
 fn bull_choice(m: &Memory, ctx: &Ctx, curia: usize, bull: usize) -> GResult<Choice> {
-    let base = m.ptr(ctx.world + WORLD_CURIA_BASE)?;
+    let base = ctx.world.age(m)?;
     let cost = match base {
         0 => Vec::new(),
         base => {

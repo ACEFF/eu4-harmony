@@ -13,7 +13,6 @@
 use super::{countries, GResult, InWorld, Tag};
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::campaign::world as world_fields;
 
 /// The most wars the game is believed to keep.
 const MOST_WARS: usize = 10_000;
@@ -85,8 +84,8 @@ impl Watch {
 /// The wars going on, as the game keeps them; one whose sides cannot be read
 /// is left out.
 fn wars_now(m: &Memory, ctx: &impl InWorld) -> GResult<Vec<Seen>> {
-    let data = m.ptr(ctx.world() + world_fields::WARS)?;
-    let count = m.i32(ctx.world() + world_fields::WAR_COUNT)?;
+    let data = ctx.world().wars(m)?;
+    let count = ctx.world().war_count(m)?;
     if !(0..=MOST_WARS as i32).contains(&count) {
         return Err("war array bound".to_string().into());
     }
