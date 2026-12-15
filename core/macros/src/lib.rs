@@ -7,10 +7,14 @@
 //! framework-succeeds-or-fails-as-a-whole).
 use proc_macro::TokenStream;
 use quote::{format_ident, quote};
+use std::collections::BTreeMap;
 use syn::{
     braced,
+    ext::IdentExt,
     parse::{Parse, ParseStream},
-    parse_macro_input, Attribute, Expr, Ident, ItemFn, ReturnType, Token, Type, Visibility,
+    parse_macro_input,
+    punctuated::Punctuated,
+    Attribute, Expr, ExprLit, Ident, ItemFn, Lit, Path, ReturnType, Token, Type, Visibility,
 };
 
 #[proc_macro_attribute]
@@ -36,66 +40,95 @@ pub fn called_by_game(args: TokenStream, item: TokenStream) -> TokenStream {
 }
 
 enum FieldKind {
-    ReadOnly,
-    Mutable,
-    Embedded,
+    ReadOnly(Type),
+    Mutable(Type),
+    Embedded(Type),
+    AddressOnly,
 }
 
 struct ObjectField {
     attrs: Vec<Attribute>,
     kind: FieldKind,
     name: Ident,
-    ty: Type,
     offset: Expr,
 }
 
 impl Parse for ObjectField {
     fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
         let attrs = input.call(Attribute::parse_outer)?;
-        let kind = if input.peek(Token![mut]) {
+        let (kind_tag, name) = if input.peek(Token![mut]) {
             input.parse::<Token![mut]>()?;
-            FieldKind::Mutable
+            ("mut", input.parse::<Ident>()?)
         } else if input.peek(Ident) && input.peek2(Ident) {
             let kw: Ident = input.parse()?;
-            if kw != "sub" {
-                return Err(syn::Error::new_spanned(kw, "expected `mut`, `sub`, or field name"));
+            if kw == "sub" {
+                ("sub", input.parse::<Ident>()?)
+            } else if kw == "addr" {
+                ("addr", input.parse::<Ident>()?)
+            } else {
+                return Err(syn::Error::new_spanned(kw, "expected `mut`, `sub`, `addr`, or field name"));
             }
-            FieldKind::Embedded
         } else {
-            FieldKind::ReadOnly
+            ("ro", input.parse::<Ident>()?)
         };
-        let name: Ident = input.parse()?;
-        input.parse::<Token![:]>()?;
-        let ty: Type = input.parse()?;
+
+        let kind = match kind_tag {
+            "addr" => FieldKind::AddressOnly,
+            "mut" => {
+                input.parse::<Token![:]>()?;
+                FieldKind::Mutable(input.parse()?)
+            }
+            "sub" => {
+                input.parse::<Token![:]>()?;
+                FieldKind::Embedded(input.parse()?)
+            }
+            _ => {
+                input.parse::<Token![:]>()?;
+                FieldKind::ReadOnly(input.parse()?)
+            }
+        };
         input.parse::<Token![@]>()?;
         let offset: Expr = input.parse()?;
-        Ok(Self { attrs, kind, name, ty, offset })
+        Ok(Self { attrs, kind, name, offset })
     }
 }
 
 struct NativeObjectDef {
+    crate_path: Path,
     attrs: Vec<Attribute>,
     vis: Visibility,
     name: Ident,
-    fields: Vec<ObjectField>,
+    fields: Punctuated<ObjectField, Token![,]>,
 }
 
 impl Parse for NativeObjectDef {
     fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        let crate_path = if input.peek(Token![@]) {
+            input.parse::<Token![@]>()?;
+            input.parse::<Token![crate]>()?;
+            input.parse::<Token![=]>()?;
+            let path: Path = input.parse()?;
+            input.parse::<Token![;]>()?;
+            path
+        } else {
+            syn::parse_quote!(crate)
+        };
         let attrs = input.call(Attribute::parse_outer)?;
         let vis: Visibility = input.parse()?;
         input.parse::<Token![struct]>()?;
         let name: Ident = input.parse()?;
         let content;
         braced!(content in input);
-        let mut fields = Vec::new();
-        while !content.is_empty() {
-            fields.push(content.parse()?);
-            if content.peek(Token![,]) {
-                content.parse::<Token![,]>()?;
-            }
-        }
-        Ok(Self { attrs, vis, name, fields })
+        let fields = content.parse_terminated(ObjectField::parse, Token![,])?;
+        Ok(Self { crate_path, attrs, vis, name, fields })
+    }
+}
+
+fn literal_usize(expr: &Expr) -> Option<usize> {
+    if let Expr::Lit(ExprLit { lit: Lit::Int(int), .. }) = expr {
+        int.base10_parse::<usize>().ok()
+    } else {
+        None
     }
 }
 
@@ -107,61 +140,87 @@ impl Parse for NativeObjectDef {
 /// - writers (`obj.set_field(m, v)` / `unsafe { obj.set_field_raw(v) }`) for
 ///   `mut` fields;
 /// - zero-dereference sub-object accessors (`obj.sub_field()`) for `sub` fields;
-/// - a compile-time assertion that no two declared fields share an offset.
+/// - zero-dereference address accessors (`obj.field_addr()`) for `addr` fields
+///   (inline fixed-size tables or opaque embedded blocks);
+/// - compile-time checks that no two declared fields share an offset.
 #[proc_macro]
 pub fn native_object(input: TokenStream) -> TokenStream {
     let def = parse_macro_input!(input as NativeObjectDef);
-    let NativeObjectDef { attrs, vis, name, fields } = def;
+    let NativeObjectDef { crate_path, attrs, vis, name, fields } = def;
 
     let mut consts = Vec::with_capacity(fields.len());
-    let mut const_names = Vec::with_capacity(fields.len());
+    let mut offset_entries = Vec::with_capacity(fields.len());
     let mut methods = Vec::with_capacity(fields.len());
+    let mut seen_literals: BTreeMap<usize, Ident> = BTreeMap::new();
 
     for field in &fields {
-        let f_attrs = &field.attrs;
+        let doc_attrs: Vec<&Attribute> = field.attrs.iter().filter(|a| a.path().is_ident("doc")).collect();
+        let cfg_attrs: Vec<&Attribute> = field.attrs.iter().filter(|a| a.path().is_ident("cfg")).collect();
         let f_name = &field.name;
-        let f_ty = &field.ty;
+        let raw_ident_str = f_name.unraw().to_string();
         let f_offset = &field.offset;
-        let upper = format_ident!("{}", f_name.to_string().to_ascii_uppercase());
+        let upper = format_ident!("{}", raw_ident_str.to_ascii_uppercase(), span = f_name.span());
+
+        if cfg_attrs.is_empty() {
+            if let Some(val) = literal_usize(f_offset) {
+                if let Some(prev) = seen_literals.insert(val, f_name.clone()) {
+                    return syn::Error::new_spanned(
+                        f_offset,
+                        format!("duplicate field offset {val:#x} in {name}: `{prev}` and `{f_name}` share the same offset"),
+                    )
+                    .to_compile_error()
+                    .into();
+                }
+            }
+        }
+
         consts.push(quote! {
-            #(#f_attrs)*
+            #(#doc_attrs)*
+            #(#cfg_attrs)*
             pub const #upper: usize = #f_offset;
         });
-        const_names.push(upper.clone());
+        offset_entries.push(quote! {
+            #(#cfg_attrs)*
+            #name::#upper
+        });
 
-        match field.kind {
-            FieldKind::ReadOnly | FieldKind::Mutable => {
-                let raw_name = format_ident!("{}_raw", f_name);
+        match &field.kind {
+            FieldKind::ReadOnly(f_ty) | FieldKind::Mutable(f_ty) => {
+                let raw_name = format_ident!("{raw_ident_str}_raw", span = f_name.span());
                 methods.push(quote! {
-                    #(#f_attrs)*
+                    #(#doc_attrs)*
+                    #(#cfg_attrs)*
                     #[inline]
-                    pub fn #f_name(self, m: &crate::memory::Memory) -> ::eu4_harmony_core_base::Result<#f_ty> {
+                    pub fn #f_name(self, m: &#crate_path::memory::Memory) -> ::eu4_harmony_core_base::Result<#f_ty> {
                         self.read_at(m, Self::#upper)
                     }
 
-                    #(#f_attrs)*
+                    #(#doc_attrs)*
                     ///
                     /// # Safety
                     /// `self` must point to a live, readable native object of this type.
+                    #(#cfg_attrs)*
                     #[inline(always)]
                     pub unsafe fn #raw_name(self) -> #f_ty {
-                        unsafe { self.raw_at(Self::#upper) }
+                        unsafe { self.read_raw_at(Self::#upper) }
                     }
                 });
-                if matches!(field.kind, FieldKind::Mutable) {
-                    let set_name = format_ident!("set_{}", f_name);
-                    let set_raw_name = format_ident!("set_{}_raw", f_name);
+                if matches!(field.kind, FieldKind::Mutable(_)) {
+                    let set_name = format_ident!("set_{raw_ident_str}", span = f_name.span());
+                    let set_raw_name = format_ident!("set_{raw_ident_str}_raw", span = f_name.span());
                     methods.push(quote! {
-                        #(#f_attrs)*
+                        #(#doc_attrs)*
+                        #(#cfg_attrs)*
                         #[inline]
-                        pub fn #set_name(self, m: &crate::memory::Memory, value: #f_ty) -> ::eu4_harmony_core_base::Result<()> {
+                        pub fn #set_name(self, m: &#crate_path::memory::Memory, value: #f_ty) -> ::eu4_harmony_core_base::Result<()> {
                             self.write_at(m, Self::#upper, value)
                         }
 
-                        #(#f_attrs)*
+                        #(#doc_attrs)*
                         ///
                         /// # Safety
                         /// `self` must point to a live, writable native object of this type.
+                        #(#cfg_attrs)*
                         #[inline(always)]
                         pub unsafe fn #set_raw_name(self, value: #f_ty) {
                             unsafe { self.write_raw_at(Self::#upper, value) }
@@ -169,30 +228,48 @@ pub fn native_object(input: TokenStream) -> TokenStream {
                     });
                 }
             }
-            FieldKind::Embedded => {
+            FieldKind::Embedded(f_ty) => {
                 methods.push(quote! {
-                    #(#f_attrs)*
+                    #(#doc_attrs)*
+                    #(#cfg_attrs)*
                     #[inline(always)]
                     pub const fn #f_name(self) -> #f_ty {
-                        <#f_ty>::new(
-                            ::core::num::NonZeroUsize::new(self.0.get() + Self::#upper)
-                                .expect("embedded native sub-object address overflow"),
-                        )
+                        match self.0.get().checked_add(Self::#upper) {
+                            Some(addr) => match ::core::num::NonZeroUsize::new(addr) {
+                                Some(nz) => <#f_ty>::new(nz),
+                                None => panic!("embedded native sub-object address is null"),
+                            },
+                            None => panic!("embedded native sub-object address overflow"),
+                        }
+                    }
+                });
+            }
+            FieldKind::AddressOnly => {
+                let addr_name = format_ident!("{raw_ident_str}_addr", span = f_name.span());
+                methods.push(quote! {
+                    #(#doc_attrs)*
+                    #(#cfg_attrs)*
+                    #[inline(always)]
+                    pub const fn #addr_name(self) -> usize {
+                        match self.0.get().checked_add(Self::#upper) {
+                            Some(addr) => addr,
+                            None => panic!("inline native field address overflow"),
+                        }
                     }
                 });
             }
         }
     }
 
-    let unique_check = if const_names.len() >= 2 {
+    let unique_check = if offset_entries.len() >= 2 {
         quote! {
             const _: () = {
-                const OFFSETS: &[usize] = &[#(#name::#const_names),*];
+                const OFFSETS: &[usize] = &[#(#offset_entries),*];
                 let mut i = 0;
                 while i < OFFSETS.len() {
                     let mut j = i + 1;
                     while j < OFFSETS.len() {
-                        assert!(OFFSETS[i] != OFFSETS[j], "duplicate field offset in native_object!");
+                        assert!(OFFSETS[i] != OFFSETS[j], concat!("duplicate field offset in ", stringify!(#name)));
                         j += 1;
                     }
                     i += 1;
@@ -209,7 +286,10 @@ pub fn native_object(input: TokenStream) -> TokenStream {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
         #vis struct #name(::core::num::NonZeroUsize);
 
-        impl crate::layout::NativeObject for #name {
+        // SAFETY: `#name` is `#[repr(transparent)]` around `NonZeroUsize`, so
+        // `Option<#name>` has identical size, alignment, and null-niche layout
+        // to `usize`.
+        unsafe impl #crate_path::layout::NativeObject for #name {
             #[inline(always)]
             fn from_addr(addr: usize) -> Option<Self> {
                 Self::from_addr(addr)
@@ -245,45 +325,49 @@ pub fn native_object(input: TokenStream) -> TokenStream {
                 self.0.get()
             }
 
-            /// Reads a typed field at `offset` through SEH-guarded [`crate::memory::Memory`].
+            /// Reads a typed field at `offset` through SEH-guarded [`#crate_path::memory::Memory`].
             #[inline]
-            pub fn read_at<V: crate::layout::NativeValue>(self, m: &crate::memory::Memory, offset: usize) -> ::eu4_harmony_core_base::Result<V> {
-                V::read_mem(m, self.0.get() + offset)
+            pub fn read_at<V: #crate_path::layout::NativeValue>(self, m: &#crate_path::memory::Memory, offset: usize) -> ::eu4_harmony_core_base::Result<V> {
+                let addr = self.0.get().checked_add(offset).ok_or_else(|| "native object address overflow".to_string())?;
+                V::read_mem(m, addr)
             }
 
             /// Reads a typed field at `offset` directly without SEH overhead.
             ///
             /// # Safety
-            /// `self.addr() + offset` must be a valid, readable value of type `V`.
+            /// `self.addr() + offset` must not overflow and must point to a valid,
+            /// readable value of type `V`.
             #[inline(always)]
-            pub unsafe fn raw_at<V: crate::layout::NativeValue>(self, offset: usize) -> V {
-                unsafe { V::read_raw(self.0.get() + offset) }
+            pub unsafe fn read_raw_at<V: #crate_path::layout::NativeValue>(self, offset: usize) -> V {
+                unsafe { V::read_raw(self.0.get().wrapping_add(offset)) }
             }
 
             /// Writes a typed field at `offset` through SEH-guarded in-process memory write.
             #[inline]
-            pub fn write_at<V: crate::layout::NativeWrite>(self, m: &crate::memory::Memory, offset: usize, value: V) -> ::eu4_harmony_core_base::Result<()> {
-                V::write_mem(m, self.0.get() + offset, value)
+            pub fn write_at<V: #crate_path::layout::NativeWrite>(self, m: &#crate_path::memory::Memory, offset: usize, value: V) -> ::eu4_harmony_core_base::Result<()> {
+                let addr = self.0.get().checked_add(offset).ok_or_else(|| "native object address overflow".to_string())?;
+                V::write_mem(m, addr, value)
             }
 
             /// Writes a typed field at `offset` directly without SEH overhead.
             ///
             /// # Safety
-            /// `self.addr() + offset` must be a valid, writable value of type `V`.
+            /// `self.addr() + offset` must not overflow and must point to a valid,
+            /// writable value of type `V`.
             #[inline(always)]
-            pub unsafe fn write_raw_at<V: crate::layout::NativeWrite>(self, offset: usize, value: V) {
-                unsafe { V::write_raw(self.0.get() + offset, value) }
+            pub unsafe fn write_raw_at<V: #crate_path::layout::NativeWrite>(self, offset: usize, value: V) {
+                unsafe { V::write_raw(self.0.get().wrapping_add(offset), value) }
             }
 
-            /// Reads this object's vtable pointer through SEH-guarded [`crate::memory::Memory`].
+            /// Reads this object's vtable pointer through SEH-guarded [`#crate_path::memory::Memory`].
             #[inline]
-            pub fn vtable(self, m: &crate::memory::Memory) -> ::eu4_harmony_core_base::Result<usize> {
+            pub fn vtable(self, m: &#crate_path::memory::Memory) -> ::eu4_harmony_core_base::Result<usize> {
                 m.ptr(self.0.get())
             }
 
             /// Checks whether this object's vtable matches the checked class RVA `class_rva`.
             #[inline]
-            pub fn is_class(self, m: &crate::memory::Memory, class_rva: usize) -> ::eu4_harmony_core_base::Result<bool> {
+            pub fn is_class(self, m: &#crate_path::memory::Memory, class_rva: usize) -> ::eu4_harmony_core_base::Result<bool> {
                 Ok(m.ptr(self.0.get())? == m.at(class_rva))
             }
 
