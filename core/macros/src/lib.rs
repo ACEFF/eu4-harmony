@@ -165,9 +165,11 @@ fn literal_usize(expr: &Expr) -> Option<usize> {
 pub fn native_object(input: TokenStream) -> TokenStream {
     let def = parse_macro_input!(input as NativeObjectDef);
     let NativeObjectDef { crate_path, attrs, vis, name, size, fields } = def;
+    let struct_cfg_attrs: Vec<&Attribute> = attrs.iter().filter(|a| a.path().is_ident("cfg")).collect();
 
     let mut consts = Vec::with_capacity(fields.len());
     let mut offset_entries = Vec::with_capacity(fields.len());
+    let mut size_checks = Vec::with_capacity(fields.len());
     let mut methods = Vec::with_capacity(fields.len());
     let mut seen_literals: BTreeMap<usize, Ident> = BTreeMap::new();
 
@@ -178,6 +180,12 @@ pub fn native_object(input: TokenStream) -> TokenStream {
         let raw_ident_str = f_name.unraw().to_string();
         let f_offset = &field.offset;
         let upper = format_ident!("{}", raw_ident_str.to_ascii_uppercase(), span = f_name.span());
+
+        if size.is_some() && raw_ident_str.eq_ignore_ascii_case("size") {
+            return syn::Error::new_spanned(f_name, format!("field `{f_name}` collides with generated `pub const SIZE` in sized native_object `{name}`"))
+                .to_compile_error()
+                .into();
+        }
 
         if cfg_attrs.is_empty() {
             if let Some(val) = literal_usize(f_offset) {
@@ -204,6 +212,16 @@ pub fn native_object(input: TokenStream) -> TokenStream {
 
         match &field.kind {
             FieldKind::ReadOnly(f_ty) | FieldKind::Mutable(f_ty) => {
+                size_checks.push(quote! {
+                    #(#cfg_attrs)*
+                    assert!(
+                        matches!(
+                            #name::#upper.checked_add(<#f_ty as #crate_path::layout::NativeValue>::SIZE),
+                            Some(end) if end <= #name::SIZE
+                        ),
+                        concat!("field `", stringify!(#f_name), "` extends past struct size in ", stringify!(#name)),
+                    );
+                });
                 let raw_name = format_ident!("{raw_ident_str}_raw", span = f_name.span());
                 methods.push(quote! {
                     #(#doc_attrs)*
@@ -247,6 +265,17 @@ pub fn native_object(input: TokenStream) -> TokenStream {
                 }
             }
             FieldKind::Embedded(f_ty) => {
+                size_checks.push(quote! {
+                    #(#cfg_attrs)*
+                    assert!(
+                        #name::#upper < #name::SIZE
+                            && matches!(
+                                #name::#upper.checked_add(<#f_ty as #crate_path::layout::NativeObject>::MIN_SIZE),
+                                Some(end) if end <= #name::SIZE
+                            ),
+                        concat!("embedded field `", stringify!(#f_name), "` extends past struct size in ", stringify!(#name)),
+                    );
+                });
                 methods.push(quote! {
                     #(#doc_attrs)*
                     #(#cfg_attrs)*
@@ -263,6 +292,13 @@ pub fn native_object(input: TokenStream) -> TokenStream {
                 });
             }
             FieldKind::AddressOnly => {
+                size_checks.push(quote! {
+                    #(#cfg_attrs)*
+                    assert!(
+                        #name::#upper < #name::SIZE,
+                        concat!("field `", stringify!(#f_name), "` exceeds struct size in ", stringify!(#name)),
+                    );
+                });
                 let addr_name = format_ident!("{raw_ident_str}_addr", span = f_name.span());
                 methods.push(quote! {
                     #(#doc_attrs)*
@@ -286,26 +322,30 @@ pub fn native_object(input: TokenStream) -> TokenStream {
         }
     });
 
+    let min_size_const = size.as_ref().map(|_| {
+        quote! {
+            const MIN_SIZE: usize = Self::SIZE;
+        }
+    });
+
     let sized_impl_and_check = size.as_ref().map(|_| {
         quote! {
+            #(#struct_cfg_attrs)*
             impl #crate_path::layout::SizedNativeObject for #name {
                 const SIZE: usize = Self::SIZE;
             }
 
+            #(#struct_cfg_attrs)*
             const _: () = {
                 assert!(#name::SIZE > 0, concat!("native object size must be positive in ", stringify!(#name)));
-                const OFFSETS: &[usize] = &[#(#offset_entries),*];
-                let mut i = 0;
-                while i < OFFSETS.len() {
-                    assert!(OFFSETS[i] < #name::SIZE, concat!("field offset exceeds struct size in ", stringify!(#name)));
-                    i += 1;
-                }
+                #(#size_checks)*
             };
         }
     });
 
     let unique_check = if offset_entries.len() >= 2 {
         quote! {
+            #(#struct_cfg_attrs)*
             const _: () = {
                 const OFFSETS: &[usize] = &[#(#offset_entries),*];
                 let mut i = 0;
@@ -332,7 +372,10 @@ pub fn native_object(input: TokenStream) -> TokenStream {
         // SAFETY: `#name` is `#[repr(transparent)]` around `NonZeroUsize`, so
         // `Option<#name>` has identical size, alignment, and null-niche layout
         // to `usize`.
+        #(#struct_cfg_attrs)*
         unsafe impl #crate_path::layout::NativeObject for #name {
+            #min_size_const
+
             #[inline(always)]
             fn from_addr(addr: usize) -> Option<Self> {
                 Self::from_addr(addr)
@@ -344,6 +387,7 @@ pub fn native_object(input: TokenStream) -> TokenStream {
             }
         }
 
+        #(#struct_cfg_attrs)*
         impl #name {
             #size_const
             #(#consts)*

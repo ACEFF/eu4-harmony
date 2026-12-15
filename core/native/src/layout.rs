@@ -46,6 +46,13 @@ pub const DUMMY_ADDR: std::num::NonZeroUsize = std::num::NonZeroUsize::new(0x10)
 /// `Option<Self>` has the same size, alignment, and bit-level representation as
 /// `usize` (`0` = `None`, non-zero = `Some(addr)`).
 pub unsafe trait NativeObject: Copy + Sized {
+    /// Minimum known inline byte size of this object in `eu4.exe` memory.
+    ///
+    /// Defaults to `1` for unsized structs, and equals [`SizedNativeObject::SIZE`]
+    /// for fixed-size structs and embedded containers so `native_object!` can
+    /// statically verify embedded `sub` fields fit inside sized parent structs.
+    const MIN_SIZE: usize = 1;
+
     /// Wraps a raw address, returning `None` for null (`0`).
     fn from_addr(addr: usize) -> Option<Self>;
     /// Raw address of this native object in `eu4.exe` memory.
@@ -53,7 +60,8 @@ pub unsafe trait NativeObject: Copy + Sized {
 }
 
 /// Marker trait for a [`NativeObject`] whose total inline byte size in
-/// `eu4.exe` memory is known (declared via `native_object! { pub struct Foo (size = 0x...) { ... } }`).
+/// `eu4.exe` memory is known (declared via `native_object! { pub struct Foo (size = 0x...) { ... } }`,
+/// or a fixed-size embedded container handle).
 ///
 /// Used as the element stride by [`StructVec<T>`].
 pub trait SizedNativeObject: NativeObject {
@@ -63,7 +71,18 @@ pub trait SizedNativeObject: NativeObject {
 
 /// A value readable from a native game object field, both through SEH-guarded
 /// [`Memory`] and via direct hot-path dereference.
-pub trait NativeValue: Sized {
+///
+/// # Safety
+/// Implementors MUST guarantee that [`Self::read_raw`]:
+/// 1. Reads strictly within `addr..addr + Self::SIZE` without dereferencing any
+///    pointers stored inside those bytes.
+/// 2. Supports 1-byte alignment (e.g. via [`core::ptr::read_unaligned`]).
+/// 3. Accepts any arbitrary bit pattern in those `Self::SIZE` bytes without
+///    producing an invalid Rust value (e.g. `bool` converts `u8 != 0`).
+/// 4. Does not assume `addr` lies in live game memory (safe bulk readers such
+///    as [`ValVec::read`] and [`InlineArray::read_all`] copy bytes into a local
+///    buffer first and invoke `read_raw` on that buffer).
+pub unsafe trait NativeValue: Sized {
     /// Size in bytes of this value in `eu4.exe` memory (used as element stride
     /// by [`ValVec`] and [`InlineArray`]).
     const SIZE: usize;
@@ -74,7 +93,7 @@ pub trait NativeValue: Sized {
     /// Reads a value directly from `addr` without SEH overhead.
     ///
     /// # Safety
-    /// `addr` must point to a valid, readable value of this type in live game memory.
+    /// `addr..addr + Self::SIZE` must be valid for reads of arbitrary bytes.
     unsafe fn read_raw(addr: usize) -> Self;
 }
 
@@ -90,7 +109,8 @@ pub trait NativeWrite: NativeValue {
     unsafe fn write_raw(addr: usize, value: Self);
 }
 
-impl NativeValue for u8 {
+// SAFETY: reads 1 byte via `read_unaligned`, accepts any bit pattern, no pointer dereference.
+unsafe impl NativeValue for u8 {
     const SIZE: usize = 1;
 
     #[inline]
@@ -116,7 +136,8 @@ impl NativeWrite for u8 {
     }
 }
 
-impl NativeValue for bool {
+// SAFETY: reads 1 byte via `read_unaligned` and normalizes `!= 0`, accepts any bit pattern.
+unsafe impl NativeValue for bool {
     const SIZE: usize = 1;
 
     #[inline]
@@ -142,7 +163,8 @@ impl NativeWrite for bool {
     }
 }
 
-impl NativeValue for u16 {
+// SAFETY: reads 2 bytes via `read_unaligned`, accepts any bit pattern, no pointer dereference.
+unsafe impl NativeValue for u16 {
     const SIZE: usize = 2;
 
     #[inline]
@@ -168,7 +190,8 @@ impl NativeWrite for u16 {
     }
 }
 
-impl NativeValue for u32 {
+// SAFETY: reads 4 bytes via `read_unaligned`, accepts any bit pattern, no pointer dereference.
+unsafe impl NativeValue for u32 {
     const SIZE: usize = 4;
 
     #[inline]
@@ -194,7 +217,8 @@ impl NativeWrite for u32 {
     }
 }
 
-impl NativeValue for i32 {
+// SAFETY: reads 4 bytes via `read_unaligned`, accepts any bit pattern, no pointer dereference.
+unsafe impl NativeValue for i32 {
     const SIZE: usize = 4;
 
     #[inline]
@@ -220,7 +244,8 @@ impl NativeWrite for i32 {
     }
 }
 
-impl NativeValue for u64 {
+// SAFETY: reads 8 bytes via `read_unaligned`, accepts any bit pattern, no pointer dereference.
+unsafe impl NativeValue for u64 {
     const SIZE: usize = 8;
 
     #[inline]
@@ -246,7 +271,8 @@ impl NativeWrite for u64 {
     }
 }
 
-impl NativeValue for i64 {
+// SAFETY: reads 8 bytes via `read_unaligned`, accepts any bit pattern, no pointer dereference.
+unsafe impl NativeValue for i64 {
     const SIZE: usize = 8;
 
     #[inline]
@@ -272,7 +298,8 @@ impl NativeWrite for i64 {
     }
 }
 
-impl NativeValue for usize {
+// SAFETY: reads `size_of::<usize>()` bytes via `read_unaligned`, accepts any bit pattern.
+unsafe impl NativeValue for usize {
     const SIZE: usize = std::mem::size_of::<usize>();
 
     #[inline]
@@ -298,7 +325,8 @@ impl NativeWrite for usize {
     }
 }
 
-impl NativeValue for f32 {
+// SAFETY: reads 4 bytes via `read_unaligned` and converts via `f32::from_bits`, accepts any bit pattern.
+unsafe impl NativeValue for f32 {
     const SIZE: usize = 4;
 
     #[inline]
@@ -324,7 +352,8 @@ impl NativeWrite for f32 {
     }
 }
 
-impl NativeValue for f64 {
+// SAFETY: reads 8 bytes via `read_unaligned` and converts via `f64::from_bits`, accepts any bit pattern.
+unsafe impl NativeValue for f64 {
     const SIZE: usize = 8;
 
     #[inline]
@@ -350,7 +379,8 @@ impl NativeWrite for f64 {
     }
 }
 
-impl NativeValue for Tag {
+// SAFETY: reads 8 bytes via `read_unaligned`, `Tag` wraps `u64` and accepts any bit pattern.
+unsafe impl NativeValue for Tag {
     const SIZE: usize = 8;
 
     #[inline]
@@ -376,7 +406,8 @@ impl NativeWrite for Tag {
     }
 }
 
-impl<T: NativeObject> NativeValue for Option<T> {
+// SAFETY: reads `size_of::<usize>()` bytes via `read_unaligned` and converts `0` to `None`, never dereferencing the address.
+unsafe impl<T: NativeObject> NativeValue for Option<T> {
     const SIZE: usize = std::mem::size_of::<usize>();
 
     #[inline]
@@ -404,24 +435,48 @@ impl<T: NativeObject> NativeWrite for Option<T> {
 
 /// Reads a `std::vector<T*>` (`begin` at `+0`, `end` at `+8`) through SEH-guarded
 /// [`Memory`], preserving slot indices as `Option<T>`.
-pub fn read_ptr_vec_slots<T: NativeObject>(m: &Memory, vec_addr: usize, most: usize) -> Result<Vec<Option<T>>> {
+fn read_ptr_vec_slots<T: NativeObject>(m: &Memory, vec_addr: usize, most: usize) -> Result<Vec<Option<T>>> {
     Ok(containers::pointers(m, vec_addr, most)?.into_iter().map(T::from_addr).collect())
 }
 
 /// Reads non-null elements of a `std::vector<T*>` through SEH-guarded [`Memory`].
-pub fn read_ptr_vec<T: NativeObject>(m: &Memory, vec_addr: usize, most: usize) -> Result<Vec<T>> {
+fn read_ptr_vec<T: NativeObject>(m: &Memory, vec_addr: usize, most: usize) -> Result<Vec<T>> {
     Ok(containers::pointers(m, vec_addr, most)?.into_iter().filter_map(T::from_addr).collect())
 }
 
 /// Reads a Clausewitz `CArray<T*>` (`data` at `+8`, `count: i32` at `+0x14`)
 /// through SEH-guarded [`Memory`], preserving slot indices as `Option<T>`.
-pub fn read_carray_slots<T: NativeObject>(m: &Memory, array_addr: usize, most: usize) -> Result<Vec<Option<T>>> {
+fn read_carray_slots<T: NativeObject>(m: &Memory, array_addr: usize, most: usize) -> Result<Vec<Option<T>>> {
     Ok(containers::array(m, array_addr, most)?.into_iter().map(T::from_addr).collect())
 }
 
 /// Reads non-null elements of a Clausewitz `CArray<T*>` through SEH-guarded [`Memory`].
-pub fn read_carray<T: NativeObject>(m: &Memory, array_addr: usize, most: usize) -> Result<Vec<T>> {
+fn read_carray<T: NativeObject>(m: &Memory, array_addr: usize, most: usize) -> Result<Vec<T>> {
     Ok(containers::array(m, array_addr, most)?.into_iter().filter_map(T::from_addr).collect())
+}
+
+/// Returns `(base_ptr, count)` for a native `std::vector` with `stride`-byte
+/// elements (`begin` at `+0`, `end` at `+8`) without SEH overhead. Returns
+/// `None` when empty, unaligned to `stride`, or malformed.
+///
+/// # Safety
+/// `vec_addr` must point to a live, readable `std::vector` header.
+#[inline(always)]
+unsafe fn raw_vec_bounds(vec_addr: usize, stride: usize) -> Option<(usize, usize)> {
+    if stride == 0 {
+        return None;
+    }
+    let end_addr = vec_addr.checked_add(8)?;
+    let begin = unsafe { std::ptr::read_unaligned(vec_addr as *const usize) };
+    let end = unsafe { std::ptr::read_unaligned(end_addr as *const usize) };
+    if begin == 0 || end <= begin {
+        return None;
+    }
+    let bytes = end - begin;
+    if !bytes.is_multiple_of(stride) || bytes > isize::MAX as usize {
+        return None;
+    }
+    Some((begin, bytes / stride))
 }
 
 /// Returns `(base_ptr, count)` for a native `std::vector<T*>` (`begin` at `+0`,
@@ -430,17 +485,8 @@ pub fn read_carray<T: NativeObject>(m: &Memory, array_addr: usize, most: usize) 
 /// # Safety
 /// `vec_addr` must point to a live, readable `std::vector<T*>` header.
 #[inline(always)]
-pub unsafe fn raw_ptr_vec_bounds(vec_addr: usize) -> Option<(usize, usize)> {
-    let begin = unsafe { std::ptr::read_unaligned(vec_addr as *const usize) };
-    let end = unsafe { std::ptr::read_unaligned((vec_addr + 8) as *const usize) };
-    if begin == 0 || end <= begin {
-        return None;
-    }
-    let bytes = end - begin;
-    if !bytes.is_multiple_of(8) {
-        return None;
-    }
-    Some((begin, bytes / 8))
+unsafe fn raw_ptr_vec_bounds(vec_addr: usize) -> Option<(usize, usize)> {
+    unsafe { raw_vec_bounds(vec_addr, std::mem::size_of::<usize>()) }
 }
 
 /// Returns a raw `&[Option<T>]` slice over a native `std::vector<T*>` without
@@ -474,9 +520,11 @@ pub unsafe fn raw_ptr_vec_slice<'a, T: NativeObject>(vec_addr: usize) -> &'a [Op
 /// # Safety
 /// `array_addr` must point to a live, readable `CArray<T*>` header.
 #[inline(always)]
-pub unsafe fn raw_carray_bounds(array_addr: usize) -> Option<(usize, usize)> {
-    let data = unsafe { std::ptr::read_unaligned((array_addr + containers::ARRAY_DATA) as *const usize) };
-    let count = unsafe { std::ptr::read_unaligned((array_addr + containers::ARRAY_COUNT) as *const i32) };
+unsafe fn raw_carray_bounds(array_addr: usize) -> Option<(usize, usize)> {
+    let data_addr = array_addr.checked_add(containers::ARRAY_DATA)?;
+    let count_addr = array_addr.checked_add(containers::ARRAY_COUNT)?;
+    let data = unsafe { std::ptr::read_unaligned(data_addr as *const usize) };
+    let count = unsafe { std::ptr::read_unaligned(count_addr as *const i32) };
     if data == 0 || count <= 0 {
         return None;
     }
@@ -502,138 +550,14 @@ pub unsafe fn raw_carray_slice<'a, T: NativeObject>(array_addr: usize) -> &'a [O
     let Some(bytes) = count.checked_mul(std::mem::size_of::<Option<T>>()) else {
         return &[];
     };
-    if !data.is_multiple_of(std::mem::align_of::<Option<T>>()) || bytes > isize::MAX as usize {
+    if !data.is_multiple_of(std::mem::align_of::<Option<T>>()) || bytes > isize::MAX as usize || data.checked_add(bytes).is_none() {
         return &[];
     }
     unsafe { std::slice::from_raw_parts(data as *const Option<T>, count) }
 }
 
-crate::native_object! {
-    /// Embedded Clausewitz doubly linked list header (`objects::list`).
-    pub struct NativeList {
-        /// First node pointer (`0` when empty).
-        head: usize @ 0x00,
-        /// Last node pointer (`0` when empty).
-        tail: usize @ 0x08,
-        /// Number of nodes in the list (`i32`).
-        count: i32 @ 0x10,
-        /// Nonzero while the list is currently being walked.
-        changing: bool @ 0x14,
-    }
-}
-
-crate::native_object! {
-    /// Embedded MSVC `std::vector` header (`begin`, `end`, `capacity`).
-    pub struct NativeVec {
-        /// Pointer to the first element (`0` when empty/unallocated).
-        begin: usize @ 0x00,
-        /// One-past-the-end pointer.
-        end: usize @ 0x08,
-        /// End of allocated capacity pointer.
-        cap: usize @ 0x10,
-    }
-}
-
-impl NativeVec {
-    /// Reads `(begin, end)` through SEH-guarded [`Memory`].
-    #[inline]
-    pub fn bounds(self, m: &Memory) -> Result<(usize, usize)> {
-        Ok((self.begin(m)?, self.end(m)?))
-    }
-
-    /// Reads raw pointer elements of a `std::vector<*>` through SEH-guarded [`Memory`].
-    #[inline]
-    pub fn pointers(self, m: &Memory, most: usize) -> Result<Vec<usize>> {
-        containers::pointers(m, self.addr(), most)
-    }
-
-    /// Reads a `std::vector<T*>` through SEH-guarded [`Memory`], preserving null slots.
-    #[inline]
-    pub fn typed_slots<T: NativeObject>(self, m: &Memory, most: usize) -> Result<Vec<Option<T>>> {
-        read_ptr_vec_slots(m, self.addr(), most)
-    }
-
-    /// Reads non-null elements of a `std::vector<T*>` through SEH-guarded [`Memory`].
-    #[inline]
-    pub fn typed<T: NativeObject>(self, m: &Memory, most: usize) -> Result<Vec<T>> {
-        read_ptr_vec(m, self.addr(), most)
-    }
-
-    /// Returns `(begin, count)` for a `std::vector<T*>` without SEH overhead.
-    ///
-    /// # Safety
-    /// `self` must point to a live, readable `std::vector<T*>` header.
-    #[inline(always)]
-    pub unsafe fn raw_bounds(self) -> Option<(usize, usize)> {
-        unsafe { raw_ptr_vec_bounds(self.addr()) }
-    }
-
-    /// Returns a zero-copy `&[Option<T>]` slice over a `std::vector<T*>` without
-    /// SEH overhead, tying the slice lifetime to `&self`.
-    ///
-    /// # Safety
-    /// `self` must point to a live `std::vector<T*>` whose backing buffer stays
-    /// valid and unmutated while the returned slice is in use.
-    #[inline(always)]
-    pub unsafe fn raw_slice<T: NativeObject>(&self) -> &[Option<T>] {
-        unsafe { raw_ptr_vec_slice(self.addr()) }
-    }
-}
-
-crate::native_object! {
-    /// Embedded Clausewitz `CArray` header (`data` at `+0x08`, `count: i32` at `+0x14`).
-    pub struct NativeCArray {
-        /// Pointer to the backing data buffer.
-        data: usize @ 0x08,
-        /// Allocated capacity (`i32`).
-        capacity: i32 @ 0x10,
-        /// Current element count (`i32`).
-        count: i32 @ 0x14,
-    }
-}
-
-impl NativeCArray {
-    /// Reads raw pointer elements of a `CArray<*>` through SEH-guarded [`Memory`].
-    #[inline]
-    pub fn pointers(self, m: &Memory, most: usize) -> Result<Vec<usize>> {
-        containers::array(m, self.addr(), most)
-    }
-
-    /// Reads a `CArray<T*>` through SEH-guarded [`Memory`], preserving null slots.
-    #[inline]
-    pub fn typed_slots<T: NativeObject>(self, m: &Memory, most: usize) -> Result<Vec<Option<T>>> {
-        read_carray_slots(m, self.addr(), most)
-    }
-
-    /// Reads non-null elements of a `CArray<T*>` through SEH-guarded [`Memory`].
-    #[inline]
-    pub fn typed<T: NativeObject>(self, m: &Memory, most: usize) -> Result<Vec<T>> {
-        read_carray(m, self.addr(), most)
-    }
-
-    /// Returns `(data_ptr, count)` for a `CArray<T*>` without SEH overhead.
-    ///
-    /// # Safety
-    /// `self` must point to a live, readable `CArray<T*>` header.
-    #[inline(always)]
-    pub unsafe fn raw_bounds(self) -> Option<(usize, usize)> {
-        unsafe { raw_carray_bounds(self.addr()) }
-    }
-
-    /// Returns a zero-copy `&[Option<T>]` slice over a `CArray<T*>` without
-    /// SEH overhead, tying the slice lifetime to `&self`.
-    ///
-    /// # Safety
-    /// `self` must point to a live `CArray<T*>` whose backing buffer stays
-    /// valid and unmutated while the returned slice is in use.
-    #[inline(always)]
-    pub unsafe fn raw_slice<T: NativeObject>(&self) -> &[Option<T>] {
-        unsafe { raw_carray_slice(self.addr()) }
-    }
-}
-
 macro_rules! impl_typed_container_handle {
-    ($name:ident < $param:ident $(, const $c:ident : usize)? >) => {
+    ($name:ident < $param:ident $(: $bound:path)? $(, const $c:ident : usize)? >, size = $size:expr) => {
         impl<$param $(, const $c: usize)?> Clone for $name<$param $(, $c)?> {
             #[inline(always)]
             fn clone(&self) -> Self {
@@ -680,7 +604,9 @@ macro_rules! impl_typed_container_handle {
         }
 
         // SAFETY: `#[repr(transparent)]` around `NonZeroUsize` with a zero-sized `PhantomData`.
-        unsafe impl<$param $(, const $c: usize)?> NativeObject for $name<$param $(, $c)?> {
+        unsafe impl<$param $(: $bound)? $(, const $c: usize)?> NativeObject for $name<$param $(, $c)?> {
+            const MIN_SIZE: usize = $size;
+
             #[inline(always)]
             fn from_addr(addr: usize) -> Option<Self> {
                 Self::from_addr(addr)
@@ -690,6 +616,10 @@ macro_rules! impl_typed_container_handle {
             fn addr(self) -> usize {
                 self.0.get()
             }
+        }
+
+        impl<$param $(: $bound)? $(, const $c: usize)?> SizedNativeObject for $name<$param $(, $c)?> {
+            const SIZE: usize = $size;
         }
 
         impl<$param $(, const $c: usize)?> $name<$param $(, $c)?> {
@@ -720,7 +650,7 @@ macro_rules! impl_typed_container_handle {
 /// Strongly typed handle to an embedded `std::vector<T*>` (`begin` at `+0`, `end` at `+8`).
 #[repr(transparent)]
 pub struct PtrVec<T>(NonZeroUsize, PhantomData<fn() -> T>);
-impl_typed_container_handle!(PtrVec<T>);
+impl_typed_container_handle!(PtrVec<T>, size = 0x18);
 
 impl<T: NativeObject> PtrVec<T> {
     /// Reads `begin` pointer through SEH-guarded [`Memory`].
@@ -740,6 +670,28 @@ impl<T: NativeObject> PtrVec<T> {
     #[inline]
     pub fn bounds(self, m: &Memory) -> Result<(usize, usize)> {
         Ok((self.begin(m)?, self.end(m)?))
+    }
+
+    /// Returns the number of pointer slots bounded by `most`.
+    #[inline]
+    pub fn len(self, m: &Memory, most: usize) -> Result<usize> {
+        let (begin, end) = self.bounds(m)?;
+        containers::span(begin, end, std::mem::size_of::<usize>(), most)
+    }
+
+    /// Reads the slot at `index`, returning `Ok(None)` when out of bounds or null.
+    #[inline]
+    pub fn get(self, m: &Memory, index: usize, most: usize) -> Result<Option<T>> {
+        let (begin, end) = self.bounds(m)?;
+        let count = containers::span(begin, end, std::mem::size_of::<usize>(), most)?;
+        if index >= count {
+            return Ok(None);
+        }
+        let addr = index
+            .checked_mul(std::mem::size_of::<usize>())
+            .and_then(|off| begin.checked_add(off))
+            .ok_or_else(|| "PtrVec element address overflow".to_string())?;
+        Ok(T::from_addr(m.ptr(addr)?))
     }
 
     /// Reads every pointer slot through SEH-guarded [`Memory`], preserving null slots.
@@ -763,6 +715,21 @@ impl<T: NativeObject> PtrVec<T> {
         unsafe { raw_ptr_vec_bounds(self.addr()) }
     }
 
+    /// Reads the slot at `index` directly without SEH overhead, returning `None`
+    /// when out of bounds or null.
+    ///
+    /// # Safety
+    /// `self` must point to a live `std::vector<T*>` whose backing buffer is readable.
+    #[inline(always)]
+    pub unsafe fn get_raw(self, index: usize) -> Option<T> {
+        let (begin, count) = unsafe { self.raw_bounds() }?;
+        if index >= count {
+            return None;
+        }
+        let addr = index.checked_mul(std::mem::size_of::<usize>()).and_then(|off| begin.checked_add(off))?;
+        T::from_addr(unsafe { std::ptr::read_unaligned(addr as *const usize) })
+    }
+
     /// Returns a zero-copy `&[Option<T>]` slice without SEH overhead.
     ///
     /// # Safety
@@ -777,7 +744,7 @@ impl<T: NativeObject> PtrVec<T> {
 /// Strongly typed handle to an embedded `std::vector<V>` of inline scalar values.
 #[repr(transparent)]
 pub struct ValVec<V>(NonZeroUsize, PhantomData<fn() -> V>);
-impl_typed_container_handle!(ValVec<V>);
+impl_typed_container_handle!(ValVec<V>, size = 0x18);
 
 impl<V: NativeValue> ValVec<V> {
     /// Reads `begin` pointer through SEH-guarded [`Memory`].
@@ -820,18 +787,49 @@ impl<V: NativeValue> ValVec<V> {
         Ok(Some(V::read_mem(m, addr)?))
     }
 
-    /// Reads all elements through SEH-guarded [`Memory`], bounded by `most`.
+    /// Reads all elements through a single SEH-guarded copy, bounded by `most`.
     #[inline]
     pub fn read(self, m: &Memory, most: usize) -> Result<Vec<V>> {
         const { assert!(V::SIZE > 0) };
         let (begin, end) = self.bounds(m)?;
         let count = containers::span(begin, end, V::SIZE, most)?;
+        if count == 0 {
+            return Ok(Vec::new());
+        }
+        let total = count.checked_mul(V::SIZE).ok_or_else(|| "ValVec byte length overflow".to_string())?;
+        let bytes = m.bytes(begin, total)?;
+        let base = bytes.as_ptr() as usize;
         let mut out = Vec::with_capacity(count);
         for i in 0..count {
-            let addr = i.checked_mul(V::SIZE).and_then(|off| begin.checked_add(off)).ok_or_else(|| "ValVec element address overflow".to_string())?;
-            out.push(V::read_mem(m, addr)?);
+            // SAFETY: `bytes` owns `count * V::SIZE` readable bytes copied from game memory.
+            out.push(unsafe { V::read_raw(base + i * V::SIZE) });
         }
         Ok(out)
+    }
+
+    /// Returns `(begin, count)` without SEH overhead.
+    ///
+    /// # Safety
+    /// `self` must point to a live, readable `std::vector<V>` header.
+    #[inline(always)]
+    pub unsafe fn raw_bounds(self) -> Option<(usize, usize)> {
+        const { assert!(V::SIZE > 0) };
+        unsafe { raw_vec_bounds(self.addr(), V::SIZE) }
+    }
+
+    /// Reads element `index` directly without SEH overhead, returning `None` if out of bounds.
+    ///
+    /// # Safety
+    /// `self` must point to a live `std::vector<V>` whose backing buffer is readable.
+    #[inline(always)]
+    pub unsafe fn get_raw(self, index: usize) -> Option<V> {
+        const { assert!(V::SIZE > 0) };
+        let (begin, count) = unsafe { self.raw_bounds() }?;
+        if index >= count {
+            return None;
+        }
+        let addr = index.checked_mul(V::SIZE).and_then(|off| begin.checked_add(off))?;
+        Some(unsafe { V::read_raw(addr) })
     }
 }
 
@@ -839,7 +837,7 @@ impl<V: NativeValue> ValVec<V> {
 /// elements each occupy `T::SIZE` bytes and are accessed as typed handle `T`.
 #[repr(transparent)]
 pub struct StructVec<T>(NonZeroUsize, PhantomData<fn() -> T>);
-impl_typed_container_handle!(StructVec<T>);
+impl_typed_container_handle!(StructVec<T>, size = 0x18);
 
 impl<T: SizedNativeObject> StructVec<T> {
     /// Reads `begin` pointer through SEH-guarded [`Memory`].
@@ -897,13 +895,39 @@ impl<T: SizedNativeObject> StructVec<T> {
         }
         Ok(out)
     }
+
+    /// Returns `(begin, count)` without SEH overhead.
+    ///
+    /// # Safety
+    /// `self` must point to a live, readable `std::vector<T>` header.
+    #[inline(always)]
+    pub unsafe fn raw_bounds(self) -> Option<(usize, usize)> {
+        const { assert!(T::SIZE > 0) };
+        unsafe { raw_vec_bounds(self.addr(), T::SIZE) }
+    }
+
+    /// Returns the typed handle for element `index` without SEH overhead, or
+    /// `None` if out of bounds.
+    ///
+    /// # Safety
+    /// `self` must point to a live, readable `std::vector<T>` header.
+    #[inline(always)]
+    pub unsafe fn get_raw(self, index: usize) -> Option<T> {
+        const { assert!(T::SIZE > 0) };
+        let (begin, count) = unsafe { self.raw_bounds() }?;
+        if index >= count {
+            return None;
+        }
+        let addr = index.checked_mul(T::SIZE).and_then(|off| begin.checked_add(off))?;
+        T::from_addr(addr)
+    }
 }
 
 /// Strongly typed handle to an embedded Clausewitz `CArray<T*>` (`data` at
 /// `+0x08`, `count: i32` at `+0x14`).
 #[repr(transparent)]
 pub struct PtrCArray<T>(NonZeroUsize, PhantomData<fn() -> T>);
-impl_typed_container_handle!(PtrCArray<T>);
+impl_typed_container_handle!(PtrCArray<T>, size = 0x18);
 
 impl<T: NativeObject> PtrCArray<T> {
     /// Reads the backing data buffer pointer (`+0x08`).
@@ -920,6 +944,12 @@ impl<T: NativeObject> PtrCArray<T> {
         m.i32(addr)
     }
 
+    /// Returns the bounded element count (`usize`), rejecting negative counts or counts above `most`.
+    #[inline]
+    pub fn len(self, m: &Memory, most: usize) -> Result<usize> {
+        containers::bounded(self.count(m)?, most)
+    }
+
     /// Reads every slot through SEH-guarded [`Memory`], preserving null slots.
     #[inline]
     pub fn slots(self, m: &Memory, most: usize) -> Result<Vec<Option<T>>> {
@@ -933,6 +963,9 @@ impl<T: NativeObject> PtrCArray<T> {
     }
 
     /// Reads the element at `index`, returning `Ok(None)` when out of bounds or null.
+    ///
+    /// Returns an error if `count > 0` (so `index < count`) while `data == 0`,
+    /// matching [`Self::slots`] and [`Self::read`].
     #[inline]
     pub fn get(self, m: &Memory, index: usize, most: usize) -> Result<Option<T>> {
         let count = containers::bounded(self.count(m)?, most)?;
@@ -941,7 +974,7 @@ impl<T: NativeObject> PtrCArray<T> {
         }
         let data = self.data(m)?;
         if data == 0 {
-            return Ok(None);
+            return Err(format!("PtrCArray at {:#x} has null data pointer for count {count}", self.addr()));
         }
         let addr = index
             .checked_mul(std::mem::size_of::<usize>())
@@ -959,6 +992,21 @@ impl<T: NativeObject> PtrCArray<T> {
         unsafe { raw_carray_bounds(self.addr()) }
     }
 
+    /// Reads the slot at `index` directly without SEH overhead, returning `None`
+    /// when out of bounds or null.
+    ///
+    /// # Safety
+    /// `self` must point to a live `CArray<T*>` whose backing buffer is readable.
+    #[inline(always)]
+    pub unsafe fn get_raw(self, index: usize) -> Option<T> {
+        let (data, count) = unsafe { self.raw_bounds() }?;
+        if index >= count {
+            return None;
+        }
+        let addr = index.checked_mul(std::mem::size_of::<usize>()).and_then(|off| data.checked_add(off))?;
+        T::from_addr(unsafe { std::ptr::read_unaligned(addr as *const usize) })
+    }
+
     /// Returns a zero-copy `&[Option<T>]` slice without SEH overhead.
     ///
     /// # Safety
@@ -973,7 +1021,7 @@ impl<T: NativeObject> PtrCArray<T> {
 /// Strongly typed handle to an inline fixed-size array `[V; N]`.
 #[repr(transparent)]
 pub struct InlineArray<V, const N: usize>(NonZeroUsize, PhantomData<fn() -> V>);
-impl_typed_container_handle!(InlineArray<V, const N: usize>);
+impl_typed_container_handle!(InlineArray<V: NativeValue, const N: usize>, size = N * V::SIZE);
 
 impl<V: NativeValue, const N: usize> InlineArray<V, N> {
     /// Number of inline elements in this array.
@@ -1004,12 +1052,20 @@ impl<V: NativeValue, const N: usize> InlineArray<V, N> {
         Some(unsafe { V::read_raw(addr) })
     }
 
-    /// Reads all `N` elements through SEH-guarded [`Memory`].
+    /// Reads all `N` elements through a single SEH-guarded copy.
     #[inline]
     pub fn read_all(self, m: &Memory) -> Result<Vec<V>> {
+        const { assert!(V::SIZE > 0) };
+        if N == 0 {
+            return Ok(Vec::new());
+        }
+        let total = N.checked_mul(V::SIZE).ok_or_else(|| "InlineArray byte length overflow".to_string())?;
+        let bytes = m.bytes(self.addr(), total)?;
+        let base = bytes.as_ptr() as usize;
         let mut out = Vec::with_capacity(N);
         for i in 0..N {
-            out.push(self.get(m, i)?);
+            // SAFETY: `bytes` owns `N * V::SIZE` readable bytes copied from game memory.
+            out.push(unsafe { V::read_raw(base + i * V::SIZE) });
         }
         Ok(out)
     }
@@ -1019,7 +1075,7 @@ impl<V: NativeValue, const N: usize> InlineArray<V, N> {
 /// whose node item (`+0`) stores a pointer `T*`.
 #[repr(transparent)]
 pub struct PtrList<T>(NonZeroUsize, PhantomData<fn() -> T>);
-impl_typed_container_handle!(PtrList<T>);
+impl_typed_container_handle!(PtrList<T>, size = list::SIZE);
 
 impl<T: NativeObject> PtrList<T> {
     /// First node pointer (`0` when empty).
@@ -1049,16 +1105,10 @@ impl<T: NativeObject> PtrList<T> {
         Ok(m.u8(addr)? != 0)
     }
 
-    /// Walks the list and returns all non-null element handles, bounded by `most`.
+    /// Walks the list and returns all non-null, non-removed element handles, bounded by `most`.
     #[inline]
     pub fn read(self, m: &Memory, most: usize) -> Result<Vec<T>> {
-        let mut out = Vec::new();
-        for node in containers::chain(m, self.head(m)?, list::NEXT, most)? {
-            if let Some(item) = T::from_addr(m.ptr(node + list::ITEM)?) {
-                out.push(item);
-            }
-        }
-        Ok(out)
+        Ok(containers::nodes(m, self.addr(), most)?.into_iter().filter_map(|n| T::from_addr(n.item)).collect())
     }
 }
 
@@ -1066,7 +1116,7 @@ impl<T: NativeObject> PtrList<T> {
 /// whose node item (`+0`) stores an inline value `V` (such as `Tag`).
 #[repr(transparent)]
 pub struct ValList<V>(NonZeroUsize, PhantomData<fn() -> V>);
-impl_typed_container_handle!(ValList<V>);
+impl_typed_container_handle!(ValList<V>, size = list::SIZE);
 
 impl<V: NativeValue> ValList<V> {
     /// First node pointer (`0` when empty).
@@ -1096,12 +1146,18 @@ impl<V: NativeValue> ValList<V> {
         Ok(m.u8(addr)? != 0)
     }
 
-    /// Walks the list and reads every inline value, bounded by `most`.
+    /// Walks the list and reads every non-removed inline value, bounded by `most`.
     #[inline]
     pub fn read(self, m: &Memory, most: usize) -> Result<Vec<V>> {
+        const { assert!(V::SIZE > 0 && V::SIZE <= list::PREVIOUS) };
         let mut out = Vec::new();
         for node in containers::chain(m, self.head(m)?, list::NEXT, most)? {
-            out.push(V::read_mem(m, node + list::ITEM)?);
+            let removed_addr = node.checked_add(list::REMOVED).ok_or_else(|| "ValList removed flag address overflow".to_string())?;
+            if m.u8(removed_addr)? != 0 {
+                continue;
+            }
+            let item_addr = node.checked_add(list::ITEM).ok_or_else(|| "ValList item address overflow".to_string())?;
+            out.push(V::read_mem(m, item_addr)?);
         }
         Ok(out)
     }
@@ -1217,6 +1273,12 @@ mod tests {
         let c2 = Object::new(0x10).i32(Child::VALUE, 22);
         let pvec_obj = Object::new(0x18).vector(0, &[c1.at() as u64, 0, c2.at() as u64]);
         let pvec = PtrVec::<Child>::from_addr(pvec_obj.at()).unwrap();
+        assert_eq!(pvec.len(&m, 10).unwrap(), 3);
+        assert_eq!(pvec.get(&m, 0, 10).unwrap(), Child::from_addr(c1.at()));
+        assert_eq!(pvec.get(&m, 1, 10).unwrap(), None);
+        assert_eq!(pvec.get(&m, 3, 10).unwrap(), None);
+        assert_eq!(unsafe { pvec.get_raw(2) }, Child::from_addr(c2.at()));
+        assert_eq!(unsafe { pvec.get_raw(3) }, None);
         assert_eq!(pvec.slots(&m, 10).unwrap(), vec![Child::from_addr(c1.at()), None, Child::from_addr(c2.at())]);
         assert_eq!(pvec.read(&m, 10).unwrap().len(), 2);
         assert_eq!(unsafe { pvec.raw_slice() }.len(), 3);
@@ -1230,6 +1292,9 @@ mod tests {
         assert_eq!(vvec.get(&m, 1, 10).unwrap(), Some(200));
         assert_eq!(vvec.get(&m, 3, 10).unwrap(), None);
         assert_eq!(vvec.read(&m, 10).unwrap(), vec![100, 200, -300]);
+        assert_eq!(unsafe { vvec.raw_bounds() }, Some((val_buf.at(), 3)));
+        assert_eq!(unsafe { vvec.get_raw(2) }, Some(-300));
+        assert_eq!(unsafe { vvec.get_raw(3) }, None);
 
         // StructVec<Child>
         let sbuf = Object::new(0x20).i32(Child::VALUE, 7).i32(0x10 + Child::VALUE, 9);
@@ -1239,17 +1304,33 @@ mod tests {
         assert_eq!(svec.get(&m, 0, 10).unwrap().unwrap().value(&m).unwrap(), 7);
         assert_eq!(svec.get(&m, 1, 10).unwrap().unwrap().value(&m).unwrap(), 9);
         assert_eq!(svec.get(&m, 2, 10).unwrap(), None);
+        assert_eq!(unsafe { svec.raw_bounds() }, Some((sbuf.at(), 2)));
+        assert_eq!(unsafe { svec.get_raw(1).unwrap().value_raw() }, 9);
+        assert_eq!(unsafe { svec.get_raw(2) }, None);
         let all_s = svec.read(&m, 10).unwrap();
         assert_eq!(all_s.len(), 2);
+        let null_begin_svec_obj = Object::new(0x18).u64(0, 0).u64(8, 0x20);
+        let null_begin_svec = StructVec::<Child>::from_addr(null_begin_svec_obj.at()).unwrap();
+        assert!(null_begin_svec.read(&m, 10).is_err());
+        assert!(null_begin_svec.get(&m, 1, 10).is_err());
 
         // PtrCArray<Child>
         let carray_obj = Object::new(0x18).vector(containers::ARRAY_DATA, &[0, c1.at() as u64, c2.at() as u64]).i32(containers::ARRAY_COUNT, 3);
         let carray = PtrCArray::<Child>::from_addr(carray_obj.at()).unwrap();
+        assert_eq!(carray.len(&m, 10).unwrap(), 3);
+        assert_eq!(<PtrCArray<Child> as SizedNativeObject>::SIZE, 0x18);
+        assert_eq!(<InlineArray<i32, 3> as SizedNativeObject>::SIZE, 12);
         assert_eq!(carray.get(&m, 0, 10).unwrap(), None);
         assert_eq!(carray.get(&m, 1, 10).unwrap(), Child::from_addr(c1.at()));
         assert_eq!(carray.get(&m, 3, 10).unwrap(), None);
+        assert_eq!(unsafe { carray.get_raw(2) }, Child::from_addr(c2.at()));
+        assert_eq!(unsafe { carray.get_raw(3) }, None);
         assert_eq!(carray.read(&m, 10).unwrap().len(), 2);
         assert_eq!(unsafe { carray.raw_slice() }.len(), 3);
+        let empty_carray_obj = Object::new(0x18).u64(containers::ARRAY_DATA, 0).i32(containers::ARRAY_COUNT, 0);
+        assert_eq!(PtrCArray::<Child>::from_addr(empty_carray_obj.at()).unwrap().get(&m, 0, 10).unwrap(), None);
+        let bad_carray_obj = Object::new(0x18).u64(containers::ARRAY_DATA, 0).i32(containers::ARRAY_COUNT, 2);
+        assert!(PtrCArray::<Child>::from_addr(bad_carray_obj.at()).unwrap().get(&m, 0, 10).is_err());
 
         // InlineArray<i32, 3>
         let inline_obj = Object::new(12).i32(0, 5).i32(4, 15).i32(8, 25);
@@ -1260,19 +1341,23 @@ mod tests {
         assert_eq!(unsafe { arr.get_raw(3) }, None);
         assert_eq!(arr.read_all(&m).unwrap(), vec![5, 15, 25]);
 
-        // PtrList<Child>
-        let pn2 = Object::new(list::NODE_SIZE).u64(list::ITEM, c2.at() as u64);
+        // PtrList<Child> skips removed tombstone nodes
+        let c_dead = Object::new(0x10).i32(Child::VALUE, 99);
+        let pn3 = Object::new(list::NODE_SIZE).u64(list::ITEM, c2.at() as u64);
+        let pn2 = Object::new(list::NODE_SIZE).u64(list::ITEM, c_dead.at() as u64).u64(list::NEXT, pn3.at() as u64).u8(list::REMOVED, 1);
         let pn1 = Object::new(list::NODE_SIZE).u64(list::ITEM, c1.at() as u64).u64(list::NEXT, pn2.at() as u64);
-        let plist_obj = Object::new(list::SIZE).u64(list::HEAD, pn1.at() as u64).u64(list::TAIL, pn2.at() as u64).i32(list::COUNT, 2).u8(list::CHANGING, 1);
+        let plist_obj = Object::new(list::SIZE).u64(list::HEAD, pn1.at() as u64).u64(list::TAIL, pn3.at() as u64).i32(list::COUNT, 2).u8(list::CHANGING, 1);
         let plist = PtrList::<Child>::from_addr(plist_obj.at()).unwrap();
         assert_eq!(plist.count(&m).unwrap(), 2);
         assert!(plist.changing(&m).unwrap());
         assert_eq!(plist.read(&m, 10).unwrap(), vec![Child::from_addr(c1.at()).unwrap(), Child::from_addr(c2.at()).unwrap()]);
 
-        // ValList<Tag>
+        // ValList<Tag> skips removed tombstone nodes
         let t1 = Tag(0x0100_0001_0041_5246);
+        let t_dead = Tag(0x0100_0003_0047_4e45);
         let t2 = Tag(0x0100_0002_0052_5554);
-        let vn2 = Object::new(list::NODE_SIZE).u64(list::ITEM, t2.0);
+        let vn3 = Object::new(list::NODE_SIZE).u64(list::ITEM, t2.0);
+        let vn2 = Object::new(list::NODE_SIZE).u64(list::ITEM, t_dead.0).u64(list::NEXT, vn3.at() as u64).u8(list::REMOVED, 1);
         let vn1 = Object::new(list::NODE_SIZE).u64(list::ITEM, t1.0).u64(list::NEXT, vn2.at() as u64);
         let vlist_obj = Object::new(list::SIZE).u64(list::HEAD, vn1.at() as u64).i32(list::COUNT, 2);
         let vlist = ValList::<Tag>::from_addr(vlist_obj.at()).unwrap();
