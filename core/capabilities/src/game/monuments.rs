@@ -126,9 +126,11 @@ struct Mine {
 /// manager's array, its key, and its province, 0 for one the world does not
 /// have.
 fn every(m: &Memory, ctx: &Ctx) -> GResult<Vec<(usize, String, i32)>> {
-    let manager = m.ptr(ctx.world + world::GREAT_PROJECTS)?;
-    let data = m.ptr(manager + world::GREAT_PROJECTS_DATA)?;
-    let count = containers::bounded(m.i32(manager + world::GREAT_PROJECTS_COUNT)?, MOST)?;
+    let Some(manager) = ctx.world.great_projects(m)? else {
+        return Err("no great projects manager".to_string().into());
+    };
+    let data = manager.data(m)?;
+    let count = containers::bounded(manager.count(m)?, MOST)?;
     let mut out = Vec::new();
     for i in 0..count {
         let at = data + i * project::SIZE;
@@ -169,10 +171,10 @@ fn offered(m: &Memory, ctx: &Ctx, it: &Mine) -> GResult<MonumentOption> {
     let mut cost = Vec::new();
     if tier < LAST_TIER {
         let mut out = 0i32;
-        COST.call(m, [it.at, &mut out as *mut i32 as usize, ctx.country, 0])?;
+        COST.call(m, [it.at, &mut out as *mut i32 as usize, ctx.country.addr(), 0])?;
         cost.push(Amount::new(Resource::Ducats, thousandths(out)));
     }
-    let (can, reasons) = content::checked(m, |reasons| Ok(CAN_UPGRADE.call(m, [it.at, ctx.country, 0, reasons])?))?;
+    let (can, reasons) = content::checked(m, |reasons| Ok(CAN_UPGRADE.call(m, [it.at, ctx.country.addr(), 0, reasons])?))?;
     let choice = if can { Choice::can(cost) } else { Choice::cannot(reasons, cost) };
     Ok(MonumentOption { name: content::name(m, &it.key)?, monument: it.key.clone(), kind, province: ProvinceId(it.province), tier: tier as u32, choice })
 }
@@ -213,9 +215,9 @@ fn place(m: &Memory, ctx: &Ctx, id: u32) -> GResult<usize> {
 /// province at `place`, as the build button's check says, and its cost.
 fn build_choice(m: &Memory, ctx: &Ctx, definition: usize, place: usize) -> GResult<Choice> {
     let mut out = 0i32;
-    BUILD_COST.call(m, [definition, &mut out as *mut i32 as usize, ctx.country, place, 0])?;
+    BUILD_COST.call(m, [definition, &mut out as *mut i32 as usize, ctx.country.addr(), place, 0])?;
     let cost = vec![Amount::new(Resource::Ducats, thousandths(out))];
-    let (can, reasons) = content::checked(m, |reasons| Ok(CAN_BUILD.call(m, [definition, ctx.country, place, reasons, 0])?))?;
+    let (can, reasons) = content::checked(m, |reasons| Ok(CAN_BUILD.call(m, [definition, ctx.country.addr(), place, reasons, 0])?))?;
     Ok(if can { Choice::can(cost) } else { Choice::cannot(reasons, cost) })
 }
 
@@ -264,11 +266,10 @@ pub fn build(Session { m, ctx, commands, .. }: Session, args::Build { monument: 
 /// The player's capital, where the window's move button moves a monument:
 /// its address and its ID.
 fn capital(m: &Memory, ctx: &Ctx) -> GResult<(usize, u32)> {
-    let at = m.ptr(ctx.country + country::CAPITAL)?;
-    if at == 0 {
+    let Some(at) = ctx.country.capital(m)? else {
         return Err(Fail { status: Status::Rejected, message: "the player has no capital to move a monument to".into() });
-    }
-    Ok((at, m.i32(at + province::ID)? as u32))
+    };
+    Ok((at.addr(), at.id(m)? as u32))
 }
 
 /// Whether the player can move one of their great projects to their
@@ -277,12 +278,12 @@ fn capital(m: &Memory, ctx: &Ctx) -> GResult<(usize, u32)> {
 fn move_choice(m: &Memory, ctx: &Ctx, it: &Mine) -> GResult<(Choice, u32)> {
     let (at, id) = capital(m, ctx)?;
     let mut out = 0i32;
-    MOVE_COST.call(m, [it.at, &mut out as *mut i32 as usize, ctx.country, at])?;
+    MOVE_COST.call(m, [it.at, &mut out as *mut i32 as usize, ctx.country.addr(), at])?;
     let cost = vec![Amount::new(Resource::Ducats, thousandths(out))];
     if id == it.province {
         return Ok((Choice::cannot(vec![format!("{} is in the capital already", it.key)], cost), id));
     }
-    let (can, reasons) = content::checked(m, |reasons| Ok(CAN_MOVE.call(m, [it.at, ctx.country, at, 0, reasons])?))?;
+    let (can, reasons) = content::checked(m, |reasons| Ok(CAN_MOVE.call(m, [it.at, ctx.country.addr(), at, 0, reasons])?))?;
     Ok((if can { Choice::can(cost) } else { Choice::cannot(reasons, cost) }, id))
 }
 
@@ -316,7 +317,7 @@ struct Building {
 fn building(m: &Memory, ctx: &Ctx) -> GResult<Vec<Building>> {
     let mut out = Vec::new();
     for place in super::geography::provinces_owned_by(m, ctx.world, ctx.player)? {
-        for c in containers::items(m, place + province::CONSTRUCTIONS, MOST_CONSTRUCTIONS)? {
+        for c in containers::items(m, place.addr() + province::CONSTRUCTIONS, MOST_CONSTRUCTIONS)? {
             let token = m.u32(c + construction::KIND)?;
             if commands::type_name(m, token).as_deref() != Some("great_project_construction") {
                 continue;
@@ -325,7 +326,7 @@ fn building(m: &Memory, ctx: &Ctx) -> GResult<Vec<Building>> {
                 continue;
             }
             let key = game_string::key(m, m.ptr(c + construction::MAKES)? + project::DEFINITION_KEY)?;
-            out.push(Building { at: c, key, province: m.i32(place + province::ID)? as u32 });
+            out.push(Building { at: c, key, province: place.id(m)? as u32 });
         }
     }
     Ok(out)

@@ -91,9 +91,9 @@ fn read(m: &Memory, ctx: &Ctx, p: &Province) -> GResult<(bool, Option<f64>, Choi
     let construction = CONSTRUCTION.call(m, [p.address])?;
     let working = construction != 0 && m.u64(construction + SENDER)? == ctx.player.0;
     let progress = (construction != 0).then(|| m.i32(p.address + PROGRESS).map(|v| v as f64 / 1000.0)).transpose()?;
-    let (_, text) = game_string::written(m, |out| WHY_NOT.call(m, [ctx.country, out, p.address]))?;
+    let (_, text) = game_string::written(m, |out| WHY_NOT.call(m, [ctx.country.addr(), out, p.address]))?;
     let reasons = envoys::lines(&text);
-    let may = MAY_SEND.call(m, [ctx.country, p.address])? as u8 != 0;
+    let may = MAY_SEND.call(m, [ctx.country.addr(), p.address])? as u8 != 0;
     let cost = vec![Amount::new(Resource::Missionary, 1.0), Amount::new(Resource::MonthlyDucats, monthly_upkeep(m, ctx, p.address)?)];
     let send = if construction == 0 && may && reasons.is_empty() { Choice::can(cost) } else { Choice::cannot(reasons, cost) };
     let recall = if working { Choice::can(Vec::new()) } else { Choice::cannot(Vec::new(), Vec::new()) };
@@ -104,8 +104,8 @@ fn read(m: &Memory, ctx: &Ctx, p: &Province) -> GResult<(bool, Option<f64>, Choi
 /// ducats, as the send missionary tooltip shows it.
 fn monthly_upkeep(m: &Memory, ctx: &Ctx, province: usize) -> GResult<f64> {
     let mut yearly = 0i32;
-    UPKEEP.call(m, [ctx.country, &mut yearly as *mut i32 as usize, province])?;
-    let factor = m.i32(ctx.country + UPKEEP_FACTOR)? as i64;
+    UPKEEP.call(m, [ctx.country.addr(), &mut yearly as *mut i32 as usize, province])?;
+    let factor = ctx.country.read_at::<i32>(m, UPKEEP_FACTOR)? as i64;
     Ok((yearly as i64 * factor / 1000) as f64 / 1000.0 / 12.0)
 }
 
@@ -137,8 +137,8 @@ pub fn recall(Session { m, ctx, commands, .. }: Session, args::Recall { province
 
 /// The player's missionaries and how many of them the game sends by itself.
 pub fn automatic(Session { m, ctx, .. }: Session) -> GResult<AutomaticMissionaries> {
-    let missionaries = envoys::count(m, ctx.country, Kind::Missionary)?.total;
-    let automatic = m.i32(ctx.country + AUTOMATIC)?.max(0) as u32;
+    let missionaries = envoys::count(m, ctx.country.addr(), Kind::Missionary)?.total;
+    let automatic = ctx.country.read_at::<i32>(m, AUTOMATIC)?.max(0) as u32;
     let choice = |can: bool| if can { Choice::can(Vec::new()) } else { Choice::cannot(Vec::new(), Vec::new()) };
     Ok(AutomaticMissionaries { missionaries, automatic, raise: choice(automatic < missionaries), lower: choice(automatic > 0) })
 }

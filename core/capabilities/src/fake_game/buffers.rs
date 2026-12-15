@@ -245,12 +245,23 @@ impl Drop for Image {
     }
 }
 
+fn test_non_zero(addr: usize) -> std::num::NonZeroUsize {
+    std::num::NonZeroUsize::new(addr).unwrap_or(std::num::NonZeroUsize::MIN)
+}
+
 /// The session of the player `player`, whose country is the object at
 /// `country`, among the countries' list at `countries`, in the world at
 /// `world`, as `caller` reads it in the full view; the commands it posts are
 /// recorded (`commands::record`).
 pub fn session(m: &'static Memory, world: usize, player: Tag, country: usize, countries: usize, caller: Caller) -> Session {
-    Session { m, ctx: Ctx { world, date: 0, player, country, countries }, view: View::Full, caller, commands: Commands::Recorded }
+    let ctx = Ctx {
+        world: eu4_harmony_core_world::NativeWorld::new(test_non_zero(world)),
+        date: 0,
+        player,
+        country: eu4_harmony_core_world::Country::new(test_non_zero(country)),
+        countries: eu4_harmony_core_world::CountryTable::new(test_non_zero(countries)),
+    };
+    Session { m, ctx, view: View::Full, caller, commands: Commands::Recorded }
 }
 
 // ---------- the units, diplomacy, peace, time, console, subjects and
@@ -260,7 +271,12 @@ pub fn session(m: &'static Memory, world: usize, player: Tag, country: usize, co
 /// `date`, among the countries' list at `countries`, as `caller` reads it in
 /// the full view; the commands it posts are recorded.
 pub fn world_session(m: &'static Memory, world: usize, date: i32, player: Tag, countries: usize, caller: Caller) -> crate::game::WorldSession {
-    let world = eu4_harmony_core_world::World { world, date, countries, player: eu4_harmony_core_world::player::Player::Plays(player) };
+    let world = eu4_harmony_core_world::World {
+        world: eu4_harmony_core_world::NativeWorld::new(test_non_zero(world)),
+        date,
+        countries: eu4_harmony_core_world::CountryTable::new(test_non_zero(countries)),
+        player: eu4_harmony_core_world::player::Player::Plays(player),
+    };
     crate::game::WorldSession { m, world, view: View::Full, caller, commands: Commands::Recorded }
 }
 
@@ -653,8 +669,8 @@ mod tests {
         let list = Object::countries(&[&player, &other]);
         let m = Image::new().memory();
         let session = session(m, 0, tur(), player.at(), list.at(), Caller::Remote(As::Player));
-        assert_eq!(eu4_harmony_core_world::country(m, &session.ctx, byz()).unwrap(), other.at());
-        assert_eq!(eu4_harmony_core_world::country(m, &session.ctx, tur()).unwrap(), player.at());
+        assert_eq!(eu4_harmony_core_world::country(m, &session.ctx, byz()).unwrap().addr(), other.at());
+        assert_eq!(eu4_harmony_core_world::country(m, &session.ctx, tur()).unwrap().addr(), player.at());
         assert!(eu4_harmony_core_world::country(m, &session.ctx, wal()).is_err());
     }
 

@@ -4,7 +4,7 @@
 use super::{
     action,
     power::{self, ADVANCE_TECH},
-    GResult, Session, Tag,
+    Country, GResult, Session, Tag,
 };
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
@@ -59,16 +59,18 @@ struct Category {
     last: i32,
 }
 
-fn categories(m: &Memory, country: usize) -> GResult<Vec<Category>> {
+fn categories(m: &Memory, country: Country) -> GResult<Vec<Category>> {
     let database = m.ptr(m.at(CATEGORIES))?;
     if database == 0 {
         return Err("no technology categories".to_string().into());
     }
     let begin = m.ptr(database + CATEGORY_LIST)?;
     let count = containers::span(begin, m.ptr(database + CATEGORY_LIST + 8)?, 8, MOST)?;
-    let technology = m.ptr(country + country::TECHNOLOGY)?;
-    let level_of = m.ptr(technology + levels::LEVELS)?;
-    let known = containers::span(level_of, m.ptr(technology + levels::LEVELS + 8)?, 4, MOST)?;
+    let Some(technology) = country.technology(m)? else {
+        return Err("no country technology".to_string().into());
+    };
+    let level_of = technology.levels(m)?;
+    let known = containers::span(level_of, technology.read_at::<usize>(m, levels::LEVELS + 8)?, 4, MOST)?;
     let mut found = Vec::new();
     for i in 0..count {
         let category = m.ptr(begin + i * 8)?;
@@ -88,7 +90,7 @@ fn categories(m: &Memory, country: usize) -> GResult<Vec<Category>> {
     Ok(found)
 }
 
-fn category(m: &Memory, country: usize, kind: PowerKind) -> GResult<Category> {
+fn category(m: &Memory, country: Country, kind: PowerKind) -> GResult<Category> {
     categories(m, country)?.into_iter().find(|c| c.kind == kind).ok_or_else(|| format!("no {kind:?} technology").into())
 }
 
@@ -96,13 +98,13 @@ fn category(m: &Memory, country: usize, kind: PowerKind) -> GResult<Category> {
 /// view's button says: at the last level it cannot, in the framework's words,
 /// as research refuses it; with too few points the reasons are the tooltip's
 /// lines saying so and when it will have them.
-fn choice(m: &Memory, player: Tag, country: usize, date: i32, category: &Category) -> GResult<Choice> {
+fn choice(m: &Memory, player: Tag, country: Country, date: i32, category: &Category) -> GResult<Choice> {
     if category.level >= category.last {
         return Ok(Choice::cannot(vec![checks::last_level(key(category.kind)).message], Vec::new()));
     }
     let cost = power::cost(m, player, ADVANCE_TECH, category.kind, category.index)?;
     let price = vec![Amount::new(category.kind.resource(), cost as f64)];
-    let have = power::points_of(m, country, category.kind)?;
+    let have = power::points_of(m, country.addr(), category.kind)?;
     if cost <= have {
         return Ok(Choice::can(price));
     }
@@ -125,9 +127,9 @@ fn power_name(kind: PowerKind) -> &'static std::ffi::CStr {
 
 /// The technology view's line of when the country will have `cost` points
 /// of `kind`: the date at its monthly gain, or that it gains none.
-fn when(m: &Memory, country: usize, date: i32, cost: i32, kind: PowerKind) -> GResult<Vec<String>> {
+fn when(m: &Memory, country: Country, date: i32, cost: i32, kind: PowerKind) -> GResult<Vec<String>> {
     let thousandths = cost.saturating_mul(1000);
-    let months = MONTHS_UNTIL.call(m, [country, &thousandths as *const i32 as usize, kind as usize])? as i32;
+    let months = MONTHS_UNTIL.call(m, [country.addr(), &thousandths as *const i32 as usize, kind as usize])? as i32;
     if months <= 0 {
         return power::tooltip(m, c"RESEARCH_NEVER", &[]);
     }

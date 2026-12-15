@@ -3,7 +3,7 @@
 //! "Policies").
 use super::commands::{write, Block};
 use super::content::checks;
-use super::{action, conditions, content, GResult, Session, Tag};
+use super::{action, conditions, content, Country, GResult, Session, Tag};
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
@@ -56,10 +56,10 @@ fn database(m: &Memory) -> GResult<usize> {
 }
 
 /// The policies the player has enabled.
-fn active(m: &Memory, country: usize) -> GResult<Vec<usize>> {
+fn active(m: &Memory, country: Country) -> GResult<Vec<usize>> {
     let mut active = Vec::new();
     for list in 0..3 {
-        for item in containers::array(m, country + ACTIVE + ACTIVE_LISTS + list * ACTIVE_STRIDE - containers::ARRAY_DATA, containers::MOST)? {
+        for item in containers::array(m, country.addr() + ACTIVE + ACTIVE_LISTS + list * ACTIVE_STRIDE - containers::ARRAY_DATA, containers::MOST)? {
             active.push(m.ptr(item + ACTIVE_POLICY)?);
         }
     }
@@ -76,8 +76,8 @@ fn category(category: u32) -> &'static str {
 
 /// Whether the player can enable `policy`, and why not, as the game's check
 /// writes it.
-fn choice(m: &Memory, country: usize, policy: usize) -> GResult<Choice> {
-    let (can, reasons) = content::checked(m, |reasons| Ok(CHECK.call(m, [country + ACTIVE, policy, reasons])?))?;
+fn choice(m: &Memory, country: Country, policy: usize) -> GResult<Choice> {
+    let (can, reasons) = content::checked(m, |reasons| Ok(CHECK.call(m, [country.addr() + ACTIVE, policy, reasons])?))?;
     Ok(if can { Choice::can(Vec::new()) } else { Choice::cannot(reasons, Vec::new()) })
 }
 

@@ -2,7 +2,7 @@
 //! opinion and its parts, the aggressive expansion it holds, its trust and
 //! the favors it owes (docs/game/diplomacy/diplomacy.md, "Opinion").
 use super as countries;
-use super::super::{country, geography, thousandths, GResult, Tag, WorldSession};
+use super::super::{country, geography, thousandths, Country, GResult, Tag, WorldSession};
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::campaign::{country as fields, country_diplomacy, opinion_modifier};
@@ -66,7 +66,7 @@ pub fn opinions(session: WorldSession, args::Opinions { toward }: args::Opinions
             continue;
         }
         let c = country(m, &ctx, from)?;
-        if m.i32(c + fields::OWNED_COUNT)? <= 0 {
+        if c.owned_count(m)? <= 0 {
             continue;
         }
         let stance = stance(session, c, from, to)?;
@@ -90,12 +90,12 @@ struct Stance {
 }
 
 /// The country at `c`, `from`'s, of `to`.
-fn stance(session: WorldSession, c: usize, from: Tag, to: Tag) -> GResult<Stance> {
+fn stance(session: WorldSession, c: Country, from: Tag, to: Tag) -> GResult<Stance> {
     let shown = session.sees_all_of(from) || session.sees_all_of(to);
     let m = session.m;
-    let record = m.ptr(c + fields::RELATIONS)? + to.index() as usize * fields::RELATION_SIZE;
+    let record = c.relations(m)? + to.index() as usize * fields::RELATION_SIZE;
     Ok(Stance {
-        opinion: OPINION.call(m, [c, to.0 as usize, 0])? as u16 as i16 as i32,
+        opinion: OPINION.call(m, [c.addr(), to.0 as usize, 0])? as u16 as i16 as i32,
         aggressive_expansion: thousandths(held(m, record, AGGRESSIVE_EXPANSION)?.saturating_neg()),
         trust: if shown { Some(m.u8(record + fields::RELATION_TRUST)? as i32) } else { None },
         favors: if shown { Some(thousandths(m.i32(record + fields::RELATION_FAVORS)?)) } else { None },
@@ -134,10 +134,10 @@ fn held(m: &Memory, record: usize, key: &str) -> GResult<i32> {
 
 /// The parts of the opinion of the country at `c` of `to`, as its tooltip
 /// lists them.
-fn parts(m: &Memory, c: usize, to: Tag) -> GResult<Vec<OpinionPart>> {
+fn parts(m: &Memory, c: Country, to: Tag) -> GResult<Vec<OpinionPart>> {
     let mut yearly = 0i32;
     let at = &mut yearly as *mut i32 as usize;
-    let (_, text) = game_string::written(m, |out| PARTS.call(m, [c, to.0 as usize, at, out, 0, 0]))?;
+    let (_, text) = game_string::written(m, |out| PARTS.call(m, [c.addr(), to.0 as usize, at, out, 0, 0]))?;
     lines(&game_text::plain(&text))
 }
 

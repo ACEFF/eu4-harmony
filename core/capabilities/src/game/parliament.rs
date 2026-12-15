@@ -120,7 +120,7 @@ fn choice(m: &Memory, parliament: usize, player: Tag, issue: usize) -> GResult<C
 
 /// The player's parliament as the parliament view shows it.
 pub fn options(Session { m, ctx, .. }: Session) -> GResult<Parliament> {
-    let parliament = m.ptr(ctx.country + PARLIAMENT)?;
+    let parliament = ctx.country.read_at::<usize>(m, PARLIAMENT)?;
     if parliament == 0 {
         return Ok(Parliament { parliament: false, debating: None, enacted: None, issues: Vec::new() });
     }
@@ -159,7 +159,7 @@ fn written_seat(command: &str, country: Tag, province: u32) -> String {
 
 /// Brings an issue on offer to debate.
 pub fn debate(Session { m, ctx, commands, .. }: Session, args::Debate { issue: key }: args::Debate) -> GResult<()> {
-    let parliament = m.ptr(ctx.country + PARLIAMENT)?;
+    let parliament = ctx.country.read_at::<usize>(m, PARLIAMENT)?;
     if parliament == 0 {
         return Err(checks::not_now("the player has no parliament"));
     }
@@ -187,7 +187,7 @@ pub fn remove_seat(session: Session, args::RemoveSeat { province: ProvinceId(pro
 }
 
 fn seat(Session { m, ctx, commands, .. }: Session, command: &str, province: u32, what: &str) -> GResult<()> {
-    if m.ptr(ctx.country + PARLIAMENT)? == 0 {
+    if ctx.country.read_at::<usize>(m, PARLIAMENT)? == 0 {
         return Err(checks::not_now("the player has no parliament"));
     }
     action::post(commands, &written_seat(command, ctx.player, province), what)
@@ -241,7 +241,7 @@ fn seat_bribe(m: &Memory, seat: usize) -> GResult<usize> {
 
 /// The seats of the player's parliament, as the view shows them in a debate.
 pub fn seats(Session { m, ctx, .. }: Session) -> GResult<Seats> {
-    let parliament = m.ptr(ctx.country + PARLIAMENT)?;
+    let parliament = ctx.country.read_at::<usize>(m, PARLIAMENT)?;
     if parliament == 0 {
         return Ok(Seats { parliament: false, debating: None, backing: 0, needed: 0, seats: Vec::new() });
     }
@@ -276,7 +276,7 @@ fn written_bribe(country: Tag, province: u32) -> String {
 
 /// Pays the bribe a seat asks.
 pub fn bribe(Session { m, ctx, commands, .. }: Session, args::Bribe { province: ProvinceId(id) }: args::Bribe) -> GResult<()> {
-    let parliament = m.ptr(ctx.country + PARLIAMENT)?;
+    let parliament = ctx.country.read_at::<usize>(m, PARLIAMENT)?;
     if parliament == 0 {
         return Err(checks::not_now("the player has no parliament"));
     }

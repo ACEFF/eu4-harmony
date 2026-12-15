@@ -136,7 +136,7 @@ struct Present {
 /// The player's merchant whose mission is in the node, not recalled, and
 /// the mission.
 fn sent(m: &Memory, ctx: &Ctx, node: &Node) -> GResult<Option<(usize, usize)>> {
-    for envoy in envoys::all(m, ctx.country, Kind::Merchant)? {
+    for envoy in envoys::all(m, ctx.country.addr(), Kind::Merchant)? {
         let mission = m.ptr(envoy + MISSION)?;
         if mission != 0 && m.ptr(mission + MISSION_NODE)? == node.address && m.i32(mission + PHASE)? != RETURNING {
             return Ok(Some((envoy, mission)));
@@ -171,7 +171,7 @@ fn present(m: &Memory, ctx: &Ctx, node: &Node) -> GResult<Option<Present>> {
 
 /// The player's merchants, and where the placed ones are.
 pub fn list(Session { m, ctx, .. }: Session) -> GResult<Merchants> {
-    let count = envoys::count(m, ctx.country, Kind::Merchant)?;
+    let count = envoys::count(m, ctx.country.addr(), Kind::Merchant)?;
     let mut placed = Vec::new();
     for node in nodes(m, &ctx)? {
         if let Some(p) = present(m, &ctx, &node)? {
@@ -203,7 +203,7 @@ fn read(m: &Memory, ctx: &Ctx, node: &Node) -> GResult<MerchantOptions> {
         Some(Mission::Steer) => (Choice::can(Vec::new()), refused(m, "TRADE_MERCHANT_ALREADY_TRANSFERRING")?),
         None => {
             let location = with_province(m, ctx, m.i32(node.definition + LOCATION)?)?;
-            let (may, text) = game_string::written(m, |out| MAY_SEND.call(m, [ctx.country, location, out, 0, 1, 0]))?;
+            let (may, text) = game_string::written(m, |out| MAY_SEND.call(m, [ctx.country.addr(), location, out, 0, 1, 0]))?;
             let cost = vec![Amount::new(Resource::Merchant, 1.0)];
             let send = if may as u8 == 0 {
                 Choice::cannot(envoys::failing(&text), cost.clone())
@@ -252,7 +252,7 @@ fn merchant(m: &Memory, ctx: &Ctx, node: &Node) -> GResult<Option<i32>> {
     if let Some((envoy, _)) = sent(m, ctx, node)? {
         return Ok(Some(m.i32(envoy + ENVOY_ID)?));
     }
-    for envoy in envoys::all(m, ctx.country, Kind::Merchant)? {
+    for envoy in envoys::all(m, ctx.country.addr(), Kind::Merchant)? {
         if envoys::free(m, envoy)? {
             return Ok(Some(m.i32(envoy + ENVOY_ID)?));
         }

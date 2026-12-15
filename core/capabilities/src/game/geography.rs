@@ -1,7 +1,7 @@
 //! Reading the map's provinces and the countries: the provinces' graph,
 //! fog of war and discovery, and who is at war with whom. One army or fleet is
 //! read by [`super::army`].
-use super::{country, fail, player::Eyes, special_countries, GResult, InWorld, Status, Tag};
+use super::{country, fail, player::Eyes, special_countries, GResult, InWorld, NativeWorld, Status, Tag};
 use eu4_harmony_core_native::{
     memory::Memory,
     objects::campaign::{adjacency, countries as countries_fields, country as country_fields, geometry, globals, province},
@@ -114,7 +114,7 @@ impl Node {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct MapKey {
-    world: usize,
+    world: NativeWorld,
     map: usize,
     provinces: ProvinceArray,
 }
@@ -373,11 +373,11 @@ pub fn at_war(m: &Memory, ctx: &impl InWorld, a: Tag, b: Tag) -> GResult<bool> {
     }
     let c = country(m, ctx, a)?;
     country(m, ctx, b)?;
-    let count = m.i32(c + country_fields::HOSTILE_COUNT)?;
+    let count = c.hostile_count(m)?;
     if !(0..=32767).contains(&count) {
         return Err("hostility table bound".to_string().into());
     }
-    let entries = m.ptr(c + country_fields::HOSTILE)?;
+    let entries = c.hostile(m)?;
     for i in 0..count as usize {
         let index = m.i32(entries + i * country_fields::HOSTILE_SIZE)?;
         if !(0..=32767).contains(&index) {

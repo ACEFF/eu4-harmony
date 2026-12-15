@@ -82,7 +82,7 @@ fn reform_cost(m: &eu4_harmony_core_native::memory::Memory) -> GResult<Vec<Amoun
 
 /// The Celestial Empire as its view shows it: its reforms.
 pub fn reforms(Session { m, ctx, .. }: Session) -> GResult<CelestialReforms> {
-    let celestial = ctx.world + CELESTIAL;
+    let celestial = ctx.world.addr() + CELESTIAL;
     let cost = reform_cost(m)?;
     let passed = empire::passed(m, celestial)?;
     let reforms =
@@ -92,7 +92,7 @@ pub fn reforms(Session { m, ctx, .. }: Session) -> GResult<CelestialReforms> {
 
 /// Passes one of the Celestial Empire's reforms.
 pub fn pass_reform(session: Session, args::PassReform { reform }: args::PassReform) -> GResult<()> {
-    let celestial = session.ctx.world + CELESTIAL;
+    let celestial = session.ctx.world.addr() + CELESTIAL;
     empire::pass(session, celestial, CELESTIAL_TOKEN, MAY_PASS, &reform)
 }
 
@@ -118,7 +118,7 @@ fn offered_decrees(m: &eu4_harmony_core_native::memory::Memory, player: super::T
 
 /// The emperor's decrees as the view lists them.
 pub fn decrees(Session { m, ctx, .. }: Session) -> GResult<CelestialDecrees> {
-    let celestial = ctx.world + CELESTIAL;
+    let celestial = ctx.world.addr() + CELESTIAL;
     let in_force = m.ptr(celestial + IN_FORCE)?;
     let (in_force, until) = if in_force == 0 { (None, None) } else { (Some(game_string::key(m, in_force + decree::KEY)?), Some(Date(m.i32(celestial + ENACTED)? + m.i32(in_force + decree::DURATION)? * HOURS_A_DAY))) };
     let mut decrees = Vec::new();

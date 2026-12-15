@@ -3,7 +3,7 @@
 //! makes (docs/game/countries/power-spending.md, "The country's other
 //! spendings").
 use super::super::content::{self, checks};
-use super::super::{power, thousandths, Ctx, GResult, Session};
+use super::super::{power, thousandths, Country, Ctx, GResult, Session};
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
@@ -58,8 +58,8 @@ struct Entry {
     influence: i32,
 }
 
-fn entries(m: &Memory, country_at: usize) -> GResult<Vec<Entry>> {
-    let first = m.ptr(country_at + FACTIONS)?;
+fn entries(m: &Memory, country: Country) -> GResult<Vec<Entry>> {
+    let first = country.read_at::<usize>(m, FACTIONS)?;
     let mut out = Vec::new();
     for at in containers::chain(m, first, ENTRY_NEXT, MOST)? {
         out.push(Entry { kind: m.ptr(at + ENTRY_TYPE)?, influence: m.i32(at + ENTRY_INFLUENCE)? });
@@ -86,7 +86,7 @@ fn choice(m: &Memory, ctx: &Ctx, entry: &Entry) -> GResult<Choice> {
     if entry.influence >= MOST_INFLUENCE {
         return Ok(Choice::cannot(vec![wording::AT_MOST.to_string()], price));
     }
-    let have = power::points_of(m, ctx.country, skill)?;
+    let have = power::points_of(m, ctx.country.addr(), skill)?;
     if cost > have {
         return Ok(Choice::cannot(vec![wording::too_few(cost, have)], price));
     }

@@ -3,7 +3,7 @@
 //! (docs/game/provinces/institutions-ages-monuments.md, "Ages").
 use super::commands::{write, Block};
 use super::content::{self, checks};
-use super::{action, thousandths, Ctx, GResult, Session, Tag};
+use super::{action, thousandths, Country, Ctx, GResult, NativeWorld, Session, Tag};
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::objects::gui::functions::ADD_MONTHS;
@@ -58,8 +58,8 @@ pub fn points() -> Vec<Point> {
 }
 
 /// The age the world is in.
-fn age(m: &Memory, world_at: usize) -> GResult<usize> {
-    match m.ptr(world_at + world::AGE)? {
+fn age(m: &Memory, world: NativeWorld) -> GResult<usize> {
+    match world.age(m)? {
         0 => Err(checks::not_now("the world is in no age yet")),
         age => Ok(age),
     }
@@ -68,17 +68,17 @@ fn age(m: &Memory, world_at: usize) -> GResult<usize> {
 /// The player's golden era: the day it ends while the player is in one, and
 /// whether the player can enact it now, as the button's tooltip says.
 fn golden_era(m: &Memory, ctx: &Ctx) -> GResult<GoldenEra> {
-    let start = m.i32(ctx.country + country::GOLDEN_ERA_START)?;
+    let start = ctx.country.golden_era_start(m)?;
     let mut until = None;
     if start > NO_GOLDEN_ERA {
         let mut end = start.saturating_add(m.i32(m.at(GOLDEN_ERA_YEARS))?.saturating_mul(YEAR));
-        let months = m.i32(ctx.country + country::GOLDEN_ERA_MONTHS)?;
+        let months = ctx.country.golden_era_months(m)?;
         ADD_MONTHS.call(m, [&mut end as *mut i32 as usize, months as i64 as usize])?;
         if end > ctx.date {
             until = Some(eu4_harmony_remote::Date(end));
         }
     }
-    let (may, why) = game_string::written(m, |text| MAY_ENACT_GOLDEN_ERA.call(m, [ctx.country, text]))?;
+    let (may, why) = game_string::written(m, |text| MAY_ENACT_GOLDEN_ERA.call(m, [ctx.country.addr(), text]))?;
     let choice = if may & 0xff != 0 { Choice::can(Vec::new()) } else { Choice::cannot(super::power::plain_lines(&why), Vec::new()) };
     Ok(GoldenEra { until, choice })
 }
@@ -87,7 +87,7 @@ fn golden_era(m: &Memory, ctx: &Ctx) -> GResult<GoldenEra> {
 pub fn get(Session { m, ctx, .. }: Session) -> GResult<Age> {
     let key = game_string::key(m, age(m, ctx.world)? + age_ability::AGE_KEY)?;
     let golden_era = golden_era(m, &ctx)?;
-    Ok(Age { name: content::name(m, &key)?, age: key, splendor: thousandths(m.i32(ctx.country + country::SPLENDOR)?), golden_era })
+    Ok(Age { name: content::name(m, &key)?, age: key, splendor: thousandths(ctx.country.splendor(m)?), golden_era })
 }
 
 /// The command enacting the golden era: the country alone.
@@ -102,8 +102,8 @@ pub fn enact_golden_era(Session { m, ctx, commands, .. }: Session) -> GResult<()
 }
 
 /// The abilities of the age the world is in, in the database's order.
-fn abilities(m: &Memory, world_at: usize) -> GResult<Vec<usize>> {
-    let now = age(m, world_at)?;
+fn abilities(m: &Memory, world: NativeWorld) -> GResult<Vec<usize>> {
+    let now = age(m, world)?;
     let all = containers::pointers(m, AGES.call(m, [])? + age_ability::DATABASE_LIST, MOST)?;
     let mut out = Vec::new();
     for at in all {
@@ -114,19 +114,19 @@ fn abilities(m: &Memory, world_at: usize) -> GResult<Vec<usize>> {
     Ok(out)
 }
 
-fn taken(m: &Memory, country_at: usize) -> GResult<Vec<usize>> {
-    Ok(containers::pointers(m, country_at + country::AGE_ABILITIES, MOST)?)
+fn taken(m: &Memory, country: Country) -> GResult<Vec<usize>> {
+    Ok(containers::pointers(m, country.addr() + country::AGE_ABILITIES, MOST)?)
 }
 
 /// What the view offers for one ability: nothing once taken.
-fn offered(m: &Memory, country_at: usize, taken: &[usize], at: usize) -> GResult<AgeAbilityOption> {
+fn offered(m: &Memory, country: Country, taken: &[usize], at: usize) -> GResult<AgeAbilityOption> {
     let key = game_string::key(m, at + age_ability::KEY)?;
     let had = taken.contains(&at);
     let cost = vec![Amount::new(Resource::Splendor, thousandths(m.i32(m.at(ABILITY_COST))?))];
     let choice = if had {
         Choice::cannot(Vec::new(), Vec::new())
     } else {
-        let (can, reasons) = content::checked(m, |reasons| Ok(CAN_TAKE.call(m, [country_at, at, reasons])?))?;
+        let (can, reasons) = content::checked(m, |reasons| Ok(CAN_TAKE.call(m, [country.addr(), at, reasons])?))?;
         if can {
             Choice::can(cost)
         } else {

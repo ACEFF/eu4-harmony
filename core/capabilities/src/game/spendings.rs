@@ -195,11 +195,11 @@ pub fn in_province(m: &Memory, ctx: &Ctx, province: usize, which: InProvince) ->
     };
     let country = ctx.country;
     match which {
-        InProvince::MoveCapital => answered(m, cost, |t| MAY_MOVE_CAPITAL.call(m, [country, province, t, 0])),
-        InProvince::MoveTradePort => answered(m, cost, |t| MAY_MOVE_TRADE_PORT.call(m, [country, province, t, 0])),
-        InProvince::SiberianFrontier => answered(m, cost, |t| MAY_SIBERIAN_FRONTIER.call(m, [country, province, 0, t])),
+        InProvince::MoveCapital => answered(m, cost, |t| MAY_MOVE_CAPITAL.call(m, [country.addr(), province, t, 0])),
+        InProvince::MoveTradePort => answered(m, cost, |t| MAY_MOVE_TRADE_PORT.call(m, [country.addr(), province, t, 0])),
+        InProvince::SiberianFrontier => answered(m, cost, |t| MAY_SIBERIAN_FRONTIER.call(m, [country.addr(), province, 0, t])),
         // Only a native country has a tribe, and the button.
-        InProvince::TribalLand => match m.ptr(country + country::NATIVE)? {
+        InProvince::TribalLand => match country.native(m)? {
             0 => Ok(Choice::cannot(Vec::new(), cost)),
             tribe => answered(m, cost, |t| MAY_ADD_TRIBAL_LAND.call(m, [tribe, province, t])),
         },
@@ -296,7 +296,7 @@ pub fn by_army(m: &Memory, ctx: &Ctx, unit: usize, which: ByArmy) -> GResult<Cho
     let (data, second) = halves(m.u64(unit + unit::ID)?);
     let points = power::Spending::new(m, which.kind(), PowerKind::Mil, data)?.with_second(second).cost(m, ctx.player)?;
     let cost = vec![Amount::new(Resource::Mil, f64::from(points))];
-    answered(m, cost, |t| which.check().call(m, [ctx.country, unit, t]))
+    answered(m, cost, |t| which.check().call(m, [ctx.country.addr(), unit, t]))
 }
 
 /// Has the player's land army `id` do `which`, as its button does.
@@ -313,7 +313,7 @@ pub fn press_by_army(Session { m, ctx, commands, .. }: Session, id: u64, which: 
 /// `province`, of number `id`.
 pub fn sorties(m: &Memory, ctx: &Ctx, province: usize, id: u32) -> GResult<Choice> {
     let points = power::Spending::new(m, SIEGE_SORTIES, PowerKind::Mil, id as i32)?.cost(m, ctx.player)?;
-    answered(m, vec![Amount::new(Resource::Mil, f64::from(points))], |t| MAY_SORTIE.call(m, [ctx.country, province, t]))
+    answered(m, vec![Amount::new(Resource::Mil, f64::from(points))], |t| MAY_SORTIE.call(m, [ctx.country.addr(), province, t]))
 }
 
 /// The sorties' command for the province.
@@ -340,7 +340,7 @@ impl Faction {
 
 /// The rebel factions against the player.
 pub fn factions(m: &Memory, ctx: &Ctx) -> GResult<Vec<Faction>> {
-    super::countries::rebel_factions(m, ctx.country)?
+    super::countries::rebel_factions(m, ctx.country.addr())?
         .into_iter()
         .map(|at| {
             Ok(Faction {
@@ -356,7 +356,7 @@ pub fn factions(m: &Memory, ctx: &Ctx) -> GResult<Vec<Faction>> {
 /// Whether the player can treat the faction harshly now.
 pub fn harsh_treatment(m: &Memory, ctx: &Ctx, faction: &Faction) -> GResult<Choice> {
     let points = power::Spending::new(m, HARSH_TREATMENT, PowerKind::Mil, 0)?.about_id(faction.id).cost(m, ctx.player)?;
-    answered(m, vec![Amount::new(Resource::Mil, f64::from(points))], |t| MAY_TREAT_HARSHLY.call(m, [ctx.country, faction.at, t, 0]))
+    answered(m, vec![Amount::new(Resource::Mil, f64::from(points))], |t| MAY_TREAT_HARSHLY.call(m, [ctx.country.addr(), faction.at, t, 0]))
 }
 
 /// The harsh treatment's command: the faction by its ID, `{ id type }`.

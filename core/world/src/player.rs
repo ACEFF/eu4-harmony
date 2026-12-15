@@ -10,7 +10,7 @@
 //! panel, a player in the outliner and the menubar's button do: it writes
 //! the country in view and, in observe mode, refreshes the fog of war and
 //! the map.
-use super::{fail, GResult, Status, Tag, View, World};
+use super::{fail, GResult, NativeWorld, Status, Tag, View, World};
 use eu4_harmony_core_native::{
     memory::Memory,
     objects::campaign::world,
@@ -133,7 +133,7 @@ pub fn put_in_view(m: &Memory, world: &World, country: Tag) -> GResult<()> {
     if !country.normal() || super::owned_provinces(m, world.world, country)? == 0 {
         return fail(Status::Rejected, format!("{} owns no province to put in view", super::named(country)));
     }
-    SET_IN_VIEW.call(m, [world.world, country.0 as usize])?;
+    SET_IN_VIEW.call(m, [world.world.addr(), country.0 as usize])?;
     eu4_harmony_core_native::speed_up::note_world_state_changed();
     Ok(())
 }
@@ -143,7 +143,7 @@ pub fn put_in_view(m: &Memory, world: &World, country: Tag) -> GResult<()> {
 pub fn leave_view(m: &Memory, world: &World) -> GResult<()> {
     observing(world)?;
     if world.player.acting().is_some() {
-        SET_IN_VIEW.call(m, [world.world, NO_COUNTRY as usize])?;
+        SET_IN_VIEW.call(m, [world.world.addr(), NO_COUNTRY as usize])?;
         eu4_harmony_core_native::speed_up::note_world_state_changed();
     }
     Ok(())
@@ -165,8 +165,8 @@ pub fn points() -> Vec<Point> {
 }
 
 /// The player of the game whose world is `world`.
-pub fn read(m: &Memory, world: usize) -> GResult<Player> {
-    of(Tag(m.u64(world + world::PLAYER)?), Tag(m.u64(world + world::IN_VIEW)?))
+pub fn read(m: &Memory, world: NativeWorld) -> GResult<Player> {
+    of(world.player(m)?, world.in_view(m)?)
 }
 
 /// The player, from the world's two tags: the player's own and the country

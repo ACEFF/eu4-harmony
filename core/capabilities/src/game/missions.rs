@@ -3,7 +3,7 @@
 //! (docs/game/countries/government.md, "Missions").
 use super::commands::{write, Block};
 use super::content::checks;
-use super::{action, conditions, content, GResult, Session, Tag};
+use super::{action, conditions, content, Country, GResult, Session, Tag};
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
@@ -42,8 +42,8 @@ pub fn points() -> Vec<Point> {
 }
 
 /// The player's missions, column by column.
-fn columns(m: &Memory, country: usize) -> GResult<Vec<Vec<usize>>> {
-    let missions = country + MISSIONS + COLUMNS;
+fn columns(m: &Memory, country: Country) -> GResult<Vec<Vec<usize>>> {
+    let missions = country.addr() + MISSIONS + COLUMNS;
     let (data, count) = (m.ptr(missions + containers::ARRAY_DATA)?, containers::bounded(m.i32(missions + containers::ARRAY_COUNT)?, containers::MOST)?);
     (0..count)
         .map(|i| {
@@ -56,8 +56,8 @@ fn columns(m: &Memory, country: usize) -> GResult<Vec<Vec<usize>>> {
         .collect()
 }
 
-fn completed(m: &Memory, country: usize, mission: usize) -> GResult<bool> {
-    Ok(COMPLETED.call(m, [country, mission])? & 0xff != 0)
+fn completed(m: &Memory, country: Country, mission: usize) -> GResult<bool> {
+    Ok(COMPLETED.call(m, [country.addr(), mission])? & 0xff != 0)
 }
 
 /// Whether the player can complete `mission`, and why not: its conditions

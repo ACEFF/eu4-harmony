@@ -196,7 +196,7 @@ pub fn area(Session { m, ctx, .. }: Session, args::Area { province: ProvinceId(i
     let start = m.ptr(definition + AREA_PROVINCES)?;
     let count = containers::span(start, m.ptr(definition + AREA_PROVINCES + 8)?, 4, 0x10000)?;
     let ids = m.bytes(start, count * 4)?;
-    let country_values = modifiers::values(m, ctx.country)?;
+    let country_values = modifiers::values(m, ctx.country.addr())?;
     let statics = STATICS.call(m, []);
     let in_state = m.ptr(address + province::STATE)? != 0;
     let mut members = Vec::new();

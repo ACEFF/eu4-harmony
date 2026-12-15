@@ -138,7 +138,7 @@ pub fn session_forgotten() {
 }
 
 fn fog_mode(m: &Memory, ctx: &World) -> Result<u8> {
-    m.u8(ctx.world + world::FOG)
+    ctx.world.read_at(m, world::FOG)
 }
 
 fn fow_before(call: &mut Call) {
@@ -174,7 +174,7 @@ fn fow_after(call: &mut Call) {
         let Some((before, fog, revision)) = before else { return };
         let Ok(after) = world_context_any(m) else { return };
         if before == after && revision == b.revision && fog_mode(m, &after).ok() == Some(fog) {
-            b.proof = Some(Proof { world: after.world, date: after.date, player: after.player.seen_as().0, revision: b.revision, thread, fog });
+            b.proof = Some(Proof { world: after.world.addr(), date: after.date, player: after.player.seen_as().0, revision: b.revision, thread, fog });
         }
     });
 }
@@ -468,7 +468,7 @@ fn proof_matches(b: &Boundary, ctx: &World, fog: u8, tid: u32, sim: u32) -> bool
         b.depth == 0
             && p.revision == b.revision
             && (p.thread == tid || (sim != 0 && p.thread == sim))
-            && p.world == ctx.world
+            && p.world == ctx.world.addr()
             && p.date == ctx.date
             && p.player == ctx.player.seen_as().0
             && p.fog == fog
@@ -519,7 +519,12 @@ mod tests {
     #[test]
     fn proof_accepts_main_and_sim_thread_only() {
         let player = eu4_harmony_core_world::player::Player::Plays(Tag(0x1122_3344));
-        let world = World { world: 0x1000, date: 50_000, countries: 0x2000, player };
+        let world = World {
+            world: super::super::NativeWorld::from_addr(0x1000).unwrap(),
+            date: 50_000,
+            countries: super::super::CountryTable::from_addr(0x2000).unwrap(),
+            player,
+        };
         let make_boundary = |thread: u32| Boundary {
             revision: 7,
             depth: 0,

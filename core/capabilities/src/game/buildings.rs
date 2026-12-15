@@ -200,11 +200,11 @@ fn province_address(m: &Memory, ctx: &Ctx, id: u32) -> GResult<usize> {
 /// reasons why not, and the price. The build command's check also wants the
 /// price in the treasury.
 fn can_build(m: &Memory, ctx: &Ctx, province: usize, building: usize) -> GResult<Choice> {
-    let (may, text) = game_string::written(m, |out| CAN_BUILD.call(m, [ctx.country, building, province, out, 0, 0, 0]).map_err(super::Fail::from))?;
+    let (may, text) = game_string::written(m, |out| CAN_BUILD.call(m, [ctx.country.addr(), building, province, out, 0, 0, 0]).map_err(super::Fail::from))?;
     let mut price = 0i32;
-    PRICE.call(m, [ctx.country, &mut price as *mut i32 as usize, building, province])?;
+    PRICE.call(m, [ctx.country.addr(), &mut price as *mut i32 as usize, building, province])?;
     let cost = vec![Amount::new(Resource::Ducats, thousandths(price))];
-    let treasury = m.i32(ctx.country + country::TREASURY)?;
+    let treasury = ctx.country.treasury(m)?;
     if may as u8 != 0 && price <= treasury {
         return Ok(Choice::can(cost));
     }
@@ -251,9 +251,9 @@ pub fn catalog(Session { m, ctx, .. }: Session) -> GResult<Vec<BuildingDefinitio
 }
 
 /// Tags of the player's direct subjects (`country::SUBJECTS`).
-fn subject_tags(m: &Memory, country_ptr: usize) -> GResult<Vec<Tag>> {
-    let begin = m.ptr(country_ptr + country::SUBJECTS)?;
-    let count = containers::span(begin, m.ptr(country_ptr + country::SUBJECTS + 8)?, 8, MOST_SUBJECTS)?;
+fn subject_tags(m: &Memory, c: super::Country) -> GResult<Vec<Tag>> {
+    let begin = c.subjects(m)?;
+    let count = containers::span(begin, m.ptr(c.addr() + country::SUBJECTS + 8)?, 8, MOST_SUBJECTS)?;
     if count == 0 {
         return Ok(Vec::new());
     }
@@ -263,7 +263,7 @@ fn subject_tags(m: &Memory, country_ptr: usize) -> GResult<Vec<Tag>> {
 
 /// Macrobuilder-style candidate evaluation for `building` (or `"manufactory"`).
 pub fn candidates(Session { m, ctx, .. }: Session, args::Candidates { building: asked, include_subjects }: args::Candidates) -> GResult<BuildingCandidates> {
-    let treasury = m.i32(ctx.country + country::TREASURY)?;
+    let treasury = ctx.country.treasury(m)?;
     let generic_manufactory = asked == GENERIC_MANUFACTORY;
     let db_ptr = m.ptr(m.at(DATABASE))?;
     let fixed_target = if generic_manufactory {
@@ -311,10 +311,10 @@ pub fn candidates(Session { m, ctx, .. }: Session, args::Candidates { building: 
             continue;
         }
 
-        let (may, text) = game_string::written(m, |out| CAN_BUILD.call(m, [ctx.country, target, province, out, 0, 0, 0]).map_err(super::Fail::from))?;
+        let (may, text) = game_string::written(m, |out| CAN_BUILD.call(m, [ctx.country.addr(), target, province, out, 0, 0, 0]).map_err(super::Fail::from))?;
         let can_ignore_treasury = may as u8 != 0;
         let mut cost = 0i32;
-        PRICE.call(m, [ctx.country, &mut cost as *mut i32 as usize, target, province])?;
+        PRICE.call(m, [ctx.country.addr(), &mut cost as *mut i32 as usize, target, province])?;
         let can = can_ignore_treasury && cost <= treasury;
         let mut reasons = if can { Vec::new() } else { super::administration::reasons(&text) };
         if cost > treasury {

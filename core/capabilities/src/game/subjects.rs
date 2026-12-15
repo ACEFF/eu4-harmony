@@ -9,7 +9,7 @@
 //! command, has the game read it, asks its checks, and posts it through the
 //! command layer.
 use super::commands::{write, Block};
-use super::{action, commands, countries, country, fail, modifiers, with_state, Ctx, GResult, Session, Status, Tag};
+use super::{action, commands, countries, country, fail, modifiers, with_state, Country, Ctx, GResult, Session, Status, Tag};
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::campaign::{country as country_fields, functions, tag};
@@ -394,10 +394,10 @@ fn clamp_i32(value: i32, min: i32, max: i32) -> i32 {
 pub fn liberty_desire(Session { m, ctx, .. }: Session, args::LibertyDesire { subject }: args::LibertyDesire) -> GResult<SubjectLibertyDesire> {
     let subject = countries::named(m, &ctx, subject)?;
     let country = subject_of(m, &ctx, subject)?;
-    let values = modifiers::values(m, country)?;
+    let values = modifiers::values(m, country.addr())?;
     let mut raw = 0i32;
     let out = &mut raw as *mut i32 as usize;
-    if LIBERTY_DESIRE.call(m, [country, out, values, 0, 0, 0])? != out {
+    if LIBERTY_DESIRE.call(m, [country.addr(), out, values, 0, 0, 0])? != out {
         return Err("liberty desire getter returned an unexpected pointer".to_string().into());
     }
     let min = m.i32(m.at(MIN_LIBERTY_DESIRE))?;
@@ -461,12 +461,12 @@ fn release_written(first: &str, second: &str, subject: Tag, overlord: Tag) -> St
 /// Whether the player can release `subject`, the country at `country`, as
 /// the view's button lets it; none when its subject type is not one the
 /// view offers to release.
-fn release_choice(m: &Memory, ctx: &Ctx, subject: Tag, country: usize) -> GResult<Option<Choice>> {
-    let kind = functions::SUBJECT_TYPE.call(m, [country])?;
+fn release_choice(m: &Memory, ctx: &Ctx, subject: Tag, country: Country) -> GResult<Option<Choice>> {
+    let kind = functions::SUBJECT_TYPE.call(m, [country.addr()])?;
     if kind == 0 || m.u8(kind + CAN_RELEASE_AND_PLAY)? == 0 {
         return Ok(None);
     }
-    let (may, reasons) = super::content::checked(m, |text| Ok(MAY_RELEASE.call(m, [ctx.country, text])?))?;
+    let (may, reasons) = super::content::checked(m, |text| Ok(MAY_RELEASE.call(m, [ctx.country.addr(), text])?))?;
     if !may {
         return Ok(Some(Choice::cannot(reasons, Vec::new())));
     }
@@ -519,10 +519,10 @@ pub fn interact(Session { m, ctx, commands, .. }: Session, args::Interact { subj
 const USE: &str = "use this interaction";
 
 /// The country of `subject`, one of the player's subjects.
-fn subject_of(m: &Memory, ctx: &Ctx, subject: Tag) -> GResult<usize> {
+fn subject_of(m: &Memory, ctx: &Ctx, subject: Tag) -> GResult<Country> {
     let at = country(m, ctx, subject)?;
-    let overlord = Tag(m.u64(at + country_fields::OVERLORD)?);
-    if m.u8(at + OVERLORD_VALID)? == 0 || overlord.index() != ctx.player.index() {
+    let overlord = at.overlord(m)?;
+    if at.read_at::<u8>(m, OVERLORD_VALID)? == 0 || overlord.index() != ctx.player.index() {
         return fail(Status::Rejected, format!("{} is not a subject of the player's", letters(subject)));
     }
     Ok(at)
@@ -539,21 +539,21 @@ fn object(m: &Memory, i: &Interaction) -> GResult<usize> {
 
 /// Whether the view offers the interaction: the player's country may use it
 /// and the subject's type allows it.
-fn offered(m: &Memory, ctx: &Ctx, subject: usize, object: usize) -> GResult<bool> {
+fn offered(m: &Memory, ctx: &Ctx, subject: Country, object: usize) -> GResult<bool> {
     if m.call(m.vslot(object, FOR_OVERLORD)?, &[object, ctx.player.0 as usize])? as u8 == 0 {
         return Ok(false);
     }
-    let kind = functions::SUBJECT_TYPE.call(m, [subject])?;
+    let kind = functions::SUBJECT_TYPE.call(m, [subject.addr()])?;
     Ok(kind != 0 && TYPE_ALLOWS.call(m, [kind, object])? as u8 != 0)
 }
 
 /// Whether the interaction goes on with the subject, as the check reads it.
-fn ongoing(m: &Memory, subject: usize, object: usize) -> GResult<bool> {
+fn ongoing(m: &Memory, subject: Country, object: usize) -> GResult<bool> {
     let bit = m.call(m.vslot(object, ONGOING)?, &[object])? as i32;
     if bit <= 0 {
         return Ok(false);
     }
-    let word = m.u32(subject + ONGOING_BITS + (bit as usize >> 5) * 4)?;
+    let word = subject.read_at::<u32>(m, ONGOING_BITS + (bit as usize >> 5) * 4)?;
     Ok(word >> (bit & 31) & 1 == 1)
 }
 
@@ -612,20 +612,20 @@ fn tribute_reason_lines(text: &[u8]) -> Vec<String> {
 /// Whether `subject`'s country exists (`OWNED_COUNT != 0` or special tag 7, as
 /// `0x2bf050` and `0xf59660` require) and its subject type supports tribute
 /// under the active DLCs.
-fn can_send_tribute(m: &Memory, subject: Tag, country: usize) -> GResult<bool> {
-    if m.i32(country + country_fields::OWNED_COUNT)? == 0 && subject.kind() != tag::REBELS {
+fn can_send_tribute(m: &Memory, subject: Tag, country: Country) -> GResult<bool> {
+    if country.owned_count(m)? == 0 && subject.kind() != tag::REBELS {
         return Ok(false);
     }
-    let kind = functions::SUBJECT_TYPE.call(m, [country])?;
+    let kind = functions::SUBJECT_TYPE.call(m, [country.addr()])?;
     Ok(kind != 0 && CAN_SEND_TRIBUTE.call(m, [kind])? as u8 != 0)
 }
 
 /// Active one-month tribute change cooldown expiry date on `country`, if any,
 /// scanning past expired `0x35bf` entries to match `0xb1bcc0` and `0xf59660`.
-fn tribute_cooldown_until(m: &Memory, country: usize, today: i32) -> GResult<Option<Date>> {
+fn tribute_cooldown_until(m: &Memory, country: Country, today: i32) -> GResult<Option<Date>> {
     const MAX_COOLDOWN_ENTRIES: usize = 4096;
-    let begin = m.ptr(country + COUNTRY_COOLDOWNS_BEGIN)?;
-    let end = m.ptr(country + COUNTRY_COOLDOWNS_END)?;
+    let begin = country.read_at::<usize>(m, COUNTRY_COOLDOWNS_BEGIN)?;
+    let end = country.read_at::<usize>(m, COUNTRY_COOLDOWNS_END)?;
     if begin == 0 && end == 0 {
         return Ok(None);
     }
@@ -689,7 +689,7 @@ pub fn tribute_options(Session { m, ctx, .. }: Session, args::TributeOptions { s
     if !can_send_tribute(m, subject, country)? {
         return Ok(SubjectTributeOptions { can_send_tribute: false, current: None, cooldown_until: None, options: Vec::new() });
     }
-    let current = tribute_from_code(m.u8(country + COUNTRY_TRIBUTE_TYPE)?);
+    let current = tribute_from_code(country.read_at::<u8>(m, COUNTRY_TRIBUTE_TYPE)?);
     let cooldown_until = tribute_cooldown_until(m, country, ctx.date)?;
     let mut options = Vec::with_capacity(TributeType::ALL.len());
     for kind in TributeType::ALL {
@@ -713,7 +713,7 @@ pub fn set_tribute(Session { m, ctx, commands, .. }: Session, args::SetTribute {
     if !can_send_tribute(m, subject, country)? {
         return fail(Status::Rejected, format!("{} cannot send tribute", letters(subject)));
     }
-    let current = tribute_from_code(m.u8(country + COUNTRY_TRIBUTE_TYPE)?);
+    let current = tribute_from_code(country.read_at::<u8>(m, COUNTRY_TRIBUTE_TYPE)?);
     if current == Some(tribute_type) {
         let msg = if tribute_type == TributeType::None {
             format!("{} already sends no tribute", letters(subject))
@@ -748,7 +748,13 @@ mod tests {
 
     #[test]
     fn the_command_names_both_countries_and_the_interaction_s_number() {
-        let ctx = Ctx { world: 0, date: 0, player: game_tag(b"TUR", 1), country: 0, countries: 0 };
+        let ctx = Ctx {
+            world: crate::game::NativeWorld::new(std::num::NonZeroUsize::MIN),
+            date: 0,
+            player: game_tag(b"TUR", 1),
+            country: Country::new(std::num::NonZeroUsize::MIN),
+            countries: crate::game::CountryTable::new(std::num::NonZeroUsize::MIN),
+        };
         let scutage = INTERACTIONS.iter().find(|i| i.key == "scutage").unwrap();
         assert_eq!(command(&ctx, game_tag(b"SER", 2), scutage, false, None, None), "subject={ overlord=\"TUR\" subject=\"SER\" interaction=12767 }");
         assert_eq!(

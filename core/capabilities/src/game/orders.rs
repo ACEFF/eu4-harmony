@@ -164,7 +164,7 @@ fn preflight(m: &Memory, ctx: &Ctx, army: usize, caller: Caller) -> GResult<Orde
     Ok(OrderState {
         origin,
         path: read_path(m, army + unit::PATH)?,
-        identity: vec![ctx.world, army, m.u64(army + unit::ID)? as usize, ctx.player.0 as usize, ctx.date as usize, origin_ptr, begin, end],
+        identity: vec![ctx.world.addr(), army, m.u64(army + unit::ID)? as usize, ctx.player.0 as usize, ctx.date as usize, origin_ptr, begin, end],
     })
 }
 
@@ -443,7 +443,7 @@ pub fn transport(session: &Session, army: usize, id: u64, goal: u32) -> GResult<
     let (m, ctx) = (session.m, &session.ctx);
     let mut vector = [0u64; 3];
     let at = vector.as_mut_ptr() as usize;
-    let called = TRANSPORTS.call(m, [ctx.country, at, army]);
+    let called = TRANSPORTS.call(m, [ctx.country.addr(), at, army]);
     let (begin, end, capacity) = (vector[0] as usize, vector[1] as usize, vector[2] as usize);
     let fleets = (|| -> GResult<Vec<u64>> {
         called?;
