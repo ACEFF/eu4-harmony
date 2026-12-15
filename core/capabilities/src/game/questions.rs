@@ -31,7 +31,7 @@ const OPTION_OPEN: GameFunction<2> = GameFunction::at(0x6f6b30);
 /// The map manager's method that shows one of the game's events to the
 /// player ([`campaign::map_manager::SHOW_EVENT`]): the window it makes is
 /// added to the popups, where questions are read from.
-const SHOW_EVENT: usize = 0x828c00;
+use eu4_harmony_core_native::objects::campaign::functions::SHOW_EVENT;
 
 /// More than any game shows.
 const MOST: usize = 10_000;
