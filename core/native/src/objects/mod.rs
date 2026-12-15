@@ -17,11 +17,18 @@ pub mod application;
 pub mod camera;
 pub mod campaign;
 pub mod console;
+pub mod country;
 pub mod diplomacy;
 pub mod gui;
+pub mod province;
 pub mod session;
 pub mod setup;
 pub mod text;
+pub mod world;
+
+pub use country::{Country, CountryDiplomacy, CountryModifiers, Religion, TechGroup, Technology};
+pub use province::Province;
+pub use world::{CountryArray, CountryManager, CountryTable, GreatProjects, InGameIdler, ReligionStates, World};
 
 /// The game's doubly linked lists: a header with the first and the last
 /// node, their count (i32) and a byte set while the list is being walked,
@@ -129,8 +136,8 @@ pub fn gui_scale(m: &Memory) -> Option<(f32, f32)> {
 /// Reads the current game date (hours since 5000 BC) directly from the global
 /// world pointer when available, for crash records without depending on `world`.
 pub fn current_date(m: &Memory) -> Option<i32> {
-    let world = m.ptr(m.at(campaign::globals::WORLD)).ok().filter(|&w| w != 0)?;
-    let date = m.i32(world + campaign::world::DATE).ok()?;
+    let world = World::current(m).ok()??;
+    let date = world.date(m).ok()?;
     (date > 0).then_some(date)
 }
 
@@ -206,6 +213,8 @@ pub mod map_rva {
 
 pub fn points() -> Vec<Point> {
     let mut all = campaign::points();
+    all.extend(world::points());
+    all.extend(country::points());
     all.extend(stream::points());
     all.extend(gui::points());
     all.extend(text::points());

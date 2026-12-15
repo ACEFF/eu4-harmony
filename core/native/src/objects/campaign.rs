@@ -162,101 +162,114 @@ impl Tag {
 }
 
 /// The world, at [`globals::WORLD`].
+///
+/// Field offsets are aliases of [`crate::objects::World`] so every offset is
+/// declared once.
 pub mod world {
+    use crate::objects::world::{GreatProjects, ReligionStates, World};
+
     /// The date, i32 (docs/game/day/dates.md).
-    pub const DATE: usize = 0x1dd0;
+    pub const DATE: usize = World::DATE;
     /// Nonzero once the player chose to play on past the end date
     /// ([`super::globals::END_DATE`]), u8: set as the end-of-game summary
     /// the end date shows is closed (docs/game/day/time.md).
-    pub const PLAY_ON: usize = 0x1dd8;
+    pub const PLAY_ON: usize = World::PLAY_ON;
     /// Nonzero when the game lets the player run time with a tag whose last
     /// byte is clear, u8: the pause key resumes such a game only then
     /// (docs/game/day/time.md).
-    pub const OBSERVER_RUNS_TIME: usize = 0x74dc;
+    pub const OBSERVER_RUNS_TIME: usize = World::OBSERVER_RUNS_TIME;
     /// The map manager.
-    pub const MAP_MANAGER: usize = 0x1e00;
+    pub const MAP_MANAGER: usize = World::MAP_MANAGER;
     /// Nonzero while the daily update runs, u8.
-    pub const DAILY_UPDATE: usize = 0x1e10;
+    pub const DAILY_UPDATE: usize = World::DAILY_UPDATE;
     /// The game speed, i32: 0 for speed 1 to 4 for speed 5.
-    pub const SPEED: usize = 0x1e08;
+    pub const SPEED: usize = World::SPEED;
     /// The player's own tag: the country they play, or in observe mode the
     /// observer's tag, whose kind ([`PLAYER_KIND`], u8) is [`OBSERVE`].
-    pub const PLAYER: usize = 0x1e60;
-    pub const PLAYER_KIND: usize = PLAYER + 6;
+    pub const PLAYER: usize = World::PLAYER;
+    pub const PLAYER_KIND: usize = World::PLAYER_KIND;
     /// The kind of the observer's tag `O00`, the rebels' kind
     /// ([`super::tag::REBELS`]).
-    pub const OBSERVE: u8 = 7;
+    pub const OBSERVE: u8 = World::OBSERVE;
     /// The country in view in observe mode, a tag, when its last byte
     /// ([`IN_VIEW_VALID`], u8) is nonzero (GLOSSARY: Country in view).
-    pub const IN_VIEW: usize = 0x1e68;
-    pub const IN_VIEW_VALID: usize = IN_VIEW + 7;
+    pub const IN_VIEW: usize = World::IN_VIEW;
+    pub const IN_VIEW_VALID: usize = World::IN_VIEW_VALID;
+    /// All province pointer slots (`std::vector<CProvince*>` begin/end).
+    pub const PROVINCE_SLOTS_BEGIN: usize = World::PROVINCE_SLOTS_BEGIN;
+    pub const PROVINCE_SLOTS_END: usize = World::PROVINCE_SLOTS_END;
     /// The provinces, [`super::province::SIZE`] bytes each, by ID.
-    pub const PROVINCES: usize = 0x1ca8;
+    pub const PROVINCES: usize = World::PROVINCES;
     /// Active province pointers array (`CArray<CProvince*>`).
-    pub const PROVINCE_PTRS: usize = 0x1cd8;
+    pub const PROVINCE_PTRS: usize = World::PROVINCE_PTRS;
+    /// All countries pointer vector (`std::vector<CCountry*>` begin/end).
+    pub const ALL_COUNTRIES_BEGIN: usize = World::ALL_COUNTRIES_BEGIN;
+    pub const ALL_COUNTRIES_END: usize = World::ALL_COUNTRIES_END;
     /// Active countries array (pointers to countries) and its count (i32).
-    pub const COUNTRIES: usize = 0x1d08;
-    pub const COUNTRIES_COUNT: usize = 0x1d14;
+    pub const COUNTRIES: usize = World::COUNTRIES;
+    pub const COUNTRIES_COUNT: usize = World::COUNTRIES_COUNT;
     /// Whether each institution has appeared, a vector (begin, end) of i32
     /// by the institution's [`super::institution::INDEX`], nonzero once it
     /// has.
-    pub const INSTITUTIONS: usize = 0x22a0;
+    pub const INSTITUTIONS: usize = World::INSTITUTIONS;
     /// The age the world is in, a pointer to the age (its key a
     /// `std::string` at [`super::age_ability::AGE_KEY`]).
-    pub const AGE: usize = 0x2420;
+    pub const AGE: usize = World::AGE;
     /// The great projects' manager: the projects, [`super::great_project`]s
     /// of [`super::great_project::SIZE`] bytes, in an array of the game's
     /// own, its data at [`GREAT_PROJECTS_DATA`] and its length (i32) at
     /// [`GREAT_PROJECTS_COUNT`] of the manager.
-    pub const GREAT_PROJECTS: usize = 0x25b0;
-    pub const GREAT_PROJECTS_DATA: usize = 0x58;
-    pub const GREAT_PROJECTS_COUNT: usize = 0x64;
+    pub const GREAT_PROJECTS: usize = World::GREAT_PROJECTS;
+    pub const GREAT_PROJECTS_DATA: usize = GreatProjects::DATA;
+    pub const GREAT_PROJECTS_COUNT: usize = GreatProjects::COUNT;
     /// Nonzero while there is fog of war, u8.
-    pub const FOG: usize = 0x23a6;
+    pub const FOG: usize = World::FOG;
     /// The wars going on: pointers to [`super::war`]s, and their count (i32).
-    pub const WARS: usize = 0x1e30;
-    pub const WAR_COUNT: usize = 0x1e3c;
+    pub const WARS: usize = World::WARS;
+    pub const WAR_COUNT: usize = World::WAR_COUNT;
     /// The events shown to players and not answered yet: an array of
     /// [`super::pending_event`]s, its data at [`PENDING_EVENTS`] and its
     /// length (i32) at [`PENDING_EVENT_COUNT`].
-    pub const PENDING_EVENTS: usize = 0x1ea0;
-    pub const PENDING_EVENT_COUNT: usize = 0x1eac;
+    pub const PENDING_EVENTS: usize = World::PENDING_EVENTS;
+    pub const PENDING_EVENT_COUNT: usize = World::PENDING_EVENT_COUNT;
     /// 0 in single player, i32.
-    pub const MULTIPLAYER: usize = 0x747c;
+    pub const MULTIPLAYER: usize = World::MULTIPLAYER;
     /// Set to 1 (i32) before the single player setup is entered to continue
     /// a save (docs/game/interface/main-menu.md).
-    pub const SETUP: usize = 0x23b4;
+    pub const SETUP: usize = World::SETUP;
     /// The session is ironman, u8, as its save says.
-    pub const IRONMAN: usize = 0x24d0;
+    pub const IRONMAN: usize = World::IRONMAN;
     /// Nonzero when the ironman session saves to Steam Cloud rather than local
     /// disk (`0x5cc282`), u8. The world's own reset and in-game load leave it
     /// unchanged (docs/game/interface/main-menu.md).
-    pub const CLOUD_IRONMAN: usize = 0x7481;
+    pub const CLOUD_IRONMAN: usize = World::CLOUD_IRONMAN;
     /// The Empire's religious status, u32, which saves call
     /// `hre_religion_status`: 0 at a new start. The world's own reset leaves
     /// it (docs/game/interface/main-menu.md).
-    pub const HRE_RELIGION_STATUS: usize = 0x2418;
+    pub const HRE_RELIGION_STATUS: usize = World::HRE_RELIGION_STATUS;
     /// Nonzero while the world's own reset clears it (`0x74a260`), u8: a
     /// rebel faction's destructor then leaves its provinces be.
-    pub const CLEARING: usize = 0x7485;
+    pub const CLEARING: usize = World::CLEARING;
     /// What the world keeps of each religion, a pointer to an object whose
     /// [`RELIGION_STATES_DATA`] is an array of [`RELIGION_STATE_SIZE`]-byte
     /// records by the religion's [`super::religion::INDEX`] less one
     /// (docs/game/provinces/religion.md, "The defender of the faith").
-    pub const RELIGION_STATES: usize = 0x25a8;
-    pub const RELIGION_STATES_DATA: usize = 0x30;
-    pub const RELIGION_STATE_SIZE: usize = 0x50;
+    pub const RELIGION_STATES: usize = World::RELIGION_STATES;
+    pub const RELIGION_STATES_DATA: usize = ReligionStates::DATA;
+    pub const RELIGION_STATE_SIZE: usize = World::RELIGION_STATE_SIZE;
     /// A religion's record: the tag of the country that defends it, whose
     /// valid byte is clear while none does.
-    pub const RELIGION_DEFENDER: usize = 0x34;
+    pub const RELIGION_DEFENDER: usize = World::RELIGION_DEFENDER;
 }
 
 /// A religion, as a country's [`country::STATE_RELIGION`] points to it.
 pub mod religion {
+    use crate::objects::country::Religion;
+
     /// Its index among the religions, from 1.
-    pub const INDEX: usize = 0x70;
+    pub const INDEX: usize = Religion::INDEX;
     /// Its papacy, null for a religion without one (Catholicism has it).
-    pub const PAPACY: usize = 0x578;
+    pub const PAPACY: usize = Religion::PAPACY;
 }
 
 /// The religions, at [`globals::RELIGIONS`].
@@ -311,11 +324,13 @@ pub mod load_request {
 
 /// The country manager, at [`globals::COUNTRY_MANAGER`].
 pub mod countries {
+    use crate::objects::world::CountryManager;
+
     /// The countries: an array whose data, pointers by tag index, is at
     /// [`LIST`] and whose length (i32) is at [`COUNT`].
-    pub const ARRAY: usize = 0x110;
-    pub const LIST: usize = ARRAY + 8;
-    pub const COUNT: usize = ARRAY + 0x14;
+    pub const ARRAY: usize = CountryManager::ARRAY;
+    pub const LIST: usize = CountryManager::LIST;
+    pub const COUNT: usize = CountryManager::COUNT;
 
     /// Reads `(data_ptr, count)` from `CCountryManager`'s `CArray<CCountry*>`
     /// (`+0x118` data pointer, `+0x120` capacity `i32`, `+0x124` count `i32`).
@@ -325,216 +340,103 @@ pub mod countries {
     /// returns `None`).
     #[inline]
     pub unsafe fn list_and_count(country_mgr: usize) -> Option<(usize, usize)> {
-        if country_mgr == 0 {
-            return None;
-        }
-        let list = unsafe { *((country_mgr + LIST) as *const usize) };
-        let count = unsafe { *((country_mgr + COUNT) as *const i32) };
-        if list == 0 || count <= 0 {
-            return None;
-        }
-        Some((list, count as usize))
+        unsafe { CountryManager::from_addr(country_mgr)?.list_and_count_raw() }
     }
 }
 
+/// Country field offsets (aliases of [`crate::objects::Country`]).
 pub mod country {
-    /// Its tag.
-    pub const TAG: usize = 0x20;
-    /// The age abilities it has taken (`active_age_ability` in saves): a
-    /// vector (begin, end) of pointers to [`super::age_ability`]s.
-    pub const AGE_ABILITIES: usize = 0x30;
-    /// Its splendor, i32 thousandths.
-    pub const SPLENDOR: usize = 0x48;
-    /// The date its golden era started (`golden_era_date` in saves), i32,
-    /// and the months the golden era is lengthened by, i32.
-    pub const GOLDEN_ERA_START: usize = 0x2788;
-    pub const GOLDEN_ERA_MONTHS: usize = 0x278c;
-    /// Whether it has embraced each institution (`institutions` in saves): a
-    /// vector (begin, end) of i32 by the institution's
-    /// [`super::institution::INDEX`], 1 once embraced.
-    pub const EMBRACED: usize = 0xc68;
-    /// A byte for each idea group of the game's database (`[0x242bce0]`),
-    /// set when the country has taken it: an array the country tags' setup
-    /// (`0x283d20`) gives each country that has none, and that the
-    /// country's destructor never frees (docs/game/interface/main-menu.md).
-    pub const ENTRY_BYTES: usize = 0x10a0;
-    /// The countries it shares a support of independence with, either way,
-    /// while it has an overlord (`support_independence` in saves): a list of
-    /// 0x20-byte nodes (a tag, the previous node, the next) that its refresh
-    /// of its diplomatic caches (`0x93fe30`) clears and builds again
-    /// (docs/game/diplomacy/dependency-teardown.md).
-    pub const SUPPORT_INDEPENDENCE: usize = 0x19a0;
-    /// The countries in a coalition against it: a list of 0x20-byte nodes
-    /// (a member's tag, the previous node, the next, a byte marking it to
-    /// leave), which the interface shows as the coalition's members.
-    pub const COALITION: usize = 0x1928;
-    /// The rebel factions in it, which it owns: a vector (begin, end) of
-    /// pointers. The country's clear (`0x2e1a30`) lets the vector go
-    /// without destroying them (docs/game/interface/main-menu.md).
-    pub const REBEL_FACTIONS: usize = 0xe68;
-    /// A native country's tribe, its `native` object; null for a country
-    /// that is not a native one (docs/game/countries/power-spending.md, "The
-    /// province view's and the army panel's spendings").
-    pub const NATIVE: usize = 0x9a78;
-    /// Its armies and fleets, a [`super::list`].
-    pub const UNITS: usize = 0xd18;
-    /// The countries it is at war with: a pointer to [`HOSTILE_SIZE`]-byte
-    /// records whose first i32 is the other country's index, and their count
-    /// (i32).
-    pub const HOSTILE: usize = 0x1548;
-    pub const HOSTILE_COUNT: usize = 0x1554;
-    pub const HOSTILE_SIZE: usize = 16;
-    /// The regiments and ships it recruits now: [`UNIT_KINDS`] pointers to
-    /// [`super::unit_type`]s, by kind (infantry, cavalry, artillery, heavy
-    /// ship, light ship, galley, transport).
-    pub const UNIT_TYPES: usize = 0xd48;
-    pub const UNIT_KINDS: usize = 7;
-    /// Fixed-point numbers, i32 thousandths, as the game keeps its numbers:
-    /// the treasury in ducats, stability, prestige, and manpower and its
-    /// maximum in thousands of men (so in men).
-    pub const TREASURY: usize = 0xbb0;
-    pub const STABILITY: usize = 0xbd8;
-    /// Its estates: a `std::vector` (begin, end) of 0xa8-byte entries,
-    /// each with its estate, loyalty, land share (thousandths of a
-    /// percentage point) and the privileges granted, a `std::map` whose
-    /// head node is at `+0x90`.
-    pub const ESTATES: usize = 0x21b0;
-    pub const PRESTIGE: usize = 0xcf8;
-    pub const MANPOWER: usize = 0xdb8;
-    pub const MAX_MANPOWER: usize = 0xdbc;
-    /// Monarch points, an i32 each: administrative, diplomatic, military.
-    pub const POWER: usize = 0x260;
-    pub const POWER_DIP: usize = POWER + 4;
-    pub const POWER_MIL: usize = POWER + 8;
-    /// Its overlord's tag, not valid when it has none.
-    pub const OVERLORD: usize = 0x18f0;
-    /// Its allies, a [`super::list`] whose items are the allies' tags.
-    pub const ALLIES: usize = 0x19b8;
-    /// Its subjects' tags, a vector (begin, end).
-    pub const SUBJECTS: usize = 0x1a18;
-    /// Its embedded diplomacy sub-object (`CCountryDiplomacy`).
-    pub const DIPLOMACY: usize = 0x14f8;
-    /// How it stands to each other country: a pointer to records of
-    /// [`RELATION_SIZE`] bytes by the other's index, each starting with a
-    /// pointer to a [`super::country_diplomacy`] and holding the other's tag
-    /// at [`RELATION_OTHER`].
-    pub const RELATIONS: usize = 0x1510;
-    pub const RELATION_SIZE: usize = 0x48;
-    pub const RELATION_OTHER: usize = 0x10;
-    /// In a record, its trust in the other (u8, up to 100), and the favors
-    /// it owes the other (i32, thousandths).
-    pub const RELATION_TRUST: usize = 0x1e;
-    pub const RELATION_FAVORS: usize = 0x20;
-    /// Special-unit modifier entries (`data` pointer and `i32` count).
-    pub const SPECIAL_MODS: usize = 0x210;
-    pub const SPECIAL_MODS_COUNT: usize = 0x21c;
-    /// Its capital, a pointer to the [`super::province`].
-    pub const CAPITAL: usize = 0x14b0;
-    /// The countries it rivals: the first of a chain of nodes, each with the
-    /// rival's tag at [`RIVAL_TAG`] and the next node at [`RIVAL_NEXT`].
-    pub const RIVALS: usize = 0x2248;
-    pub const RIVAL_TAG: usize = 0x10;
-    pub const RIVAL_NEXT: usize = 0x28;
-    /// Its [`super::technology`], a pointer.
-    pub const TECHNOLOGY: usize = 0x2440;
-    /// The idea groups it has taken: a vector (begin, end) of
-    /// [`IDEA_GROUP_SIZE`]-byte items, each a pointer to an
-    /// [`super::idea_group`] and, at [`IDEA_GROUP_COUNT`], how many of its
-    /// ideas are taken (i32). The national ideas come first.
-    pub const IDEA_GROUPS: usize = 0x1438;
-    pub const IDEA_GROUP_SIZE: usize = 0x10;
-    pub const IDEA_GROUP_COUNT: usize = 8;
-    /// The governing capacity it uses, fixed point.
-    pub const USED_GOVERNING_CAPACITY: usize = 0xe2c;
-    /// Its modifiers, which the game's getter (`0x93d750`) turns into the
-    /// values its other getters read.
-    pub const MODIFIERS: usize = 0x28c0;
-    /// Its provinces: an array of their IDs (i32), and its count (i32).
-    pub const OWNED: usize = 0x1338;
-    pub const OWNED_COUNT: usize = 0x1344;
-    /// Its primary culture and its state religion, pointers to a culture and
-    /// a religion as a province's ([`super::province::CULTURE`]).
-    pub const PRIMARY_CULTURE: usize = 0x1228;
-    pub const STATE_RELIGION: usize = 0xf30;
-    /// The personal deity it follows, a pointer to one of the game's
-    /// deities, null for none; and its cult, a pointer to a cult or the
-    /// game's no-cult object (docs/game/provinces/religion.md).
-    pub const PERSONAL_DEITY: usize = 0xfa0;
-    pub const CULT: usize = 0xfa8;
-    /// Its church, a pointer to the object that keeps its church power and
-    /// the aspects its church has chosen; and the blessings it has taken, a
-    /// `std::vector` of pointers to aspects (docs/game/provinces/religion.md).
-    pub const CHURCH: usize = 0xf68;
-    pub const BLESSINGS: usize = 0xf70;
-    /// Its religious reforms, a `std::vector` of entries, one for each reform
-    /// group of its religion: the group and which of its reforms are passed
-    /// (docs/game/provinces/religion.md).
-    pub const RELIGIOUS_REFORMS: usize = 0x1450;
-    /// Its fervor, a pointer to the object that keeps it and the fervor
-    /// effects active (docs/game/provinces/religion.md).
-    pub const FERVOR: usize = 0xf60;
-    /// The religion it is harmonizing with now and the religion group, each a
-    /// pointer, null while it harmonizes with none (docs/game/provinces/religion.md).
-    pub const HARMONIZING: usize = 0x1040;
-    pub const HARMONIZING_GROUP: usize = 0x1048;
-    /// Its patriarch authority, i32 thousandths of the whole, and the icon it
-    /// has commissioned, a pointer, null for none (docs/game/provinces/religion.md).
-    pub const PATRIARCH_AUTHORITY: usize = 0xf88;
-    pub const ICON: usize = 0xf90;
-    /// Its papal influence, i32 thousandths, which the papacy's actions
-    /// spend (docs/game/provinces/religion.md).
-    pub const PAPAL_INFLUENCE: usize = 0xf50;
-    /// The Islamic school it follows, a pointer, null for none: a country
-    /// follows one, and invites a scholar of another from a country that
-    /// follows it (docs/game/provinces/religion.md).
-    pub const SCHOOL: usize = 0x28b8;
-    /// Its secondary religion (Tengri's syncretic faith), a pointer to the
-    /// game's no-religion while it has none (docs/game/provinces/religion.md).
-    pub const SECONDARY_RELIGION: usize = 0xf38;
-    /// The gurus' teachings it has taken (Sikhism), the game's own array of
-    /// pointers (docs/game/provinces/religion.md).
-    pub const TEACHINGS: usize = 0x9aa8;
-    /// The named modifiers its scripts put on it, a [`super::super::list`]
-    /// of [`super::named_modifier`]s.
-    pub const NAMED_MODIFIERS: usize = 0x1f0;
-    /// Its ruler, heir and consort (`monarch`, `heir` and `queen` in saves),
-    /// each a pointer to a [`super::person`]: the game's null person of its
-    /// kind while it has none, whose [`super::person::PRESENT`] method says
-    /// no.
-    pub const RULER: usize = 0x1280;
-    pub const HEIR: usize = 0x1298;
-    pub const CONSORT: usize = 0x12b0;
-    /// Its legitimacy of each kind, i32 thousandths from 0 to 100: a
-    /// monarchy's legitimacy, which is a horde's horde unity as well,
-    /// republican tradition, devotion and meritocracy. Which one its
-    /// government has, the government says (docs/game/countries/government.md).
-    pub const LEGITIMACY: usize = 0x1090;
-    pub const REPUBLICAN_TRADITION: usize = 0x1094;
-    pub const DEVOTION: usize = 0x1430;
-    pub const MERITOCRACY: usize = 0x1434;
-    /// Army and navy tradition, corruption and absolutism, i32 thousandths.
-    pub const ARMY_TRADITION: usize = 0xe40;
-    pub const NAVY_TRADITION: usize = 0xe44;
-    pub const CORRUPTION: usize = 0xed0;
-    pub const ABSOLUTISM: usize = 0x4c;
-    /// Army professionalism, an i64 fixed-point number with 15 bits after
-    /// the point: [`ARMY_PROFESSIONALISM_ONE`] is the whole, 100%.
-    pub const ARMY_PROFESSIONALISM: usize = 0x50;
-    pub const ARMY_PROFESSIONALISM_ONE: i64 = 1 << 15;
-    /// Inflation and mercantilism, fixed point, in percent.
-    pub const INFLATION: usize = 0xbd4;
-    pub const MERCANTILISM: usize = 0x1098;
-    /// Its loans, a [`super::super::list`] of [`super::loan`]s.
-    pub const LOANS: usize = 0xde8;
-    /// Whether its war taxes are raised, a byte.
-    pub const WAR_TAXES: usize = 0xd08;
-    /// Its ledger's tables of this month's income ([`INCOME_CATEGORIES`]
-    /// i32 thousandths of a ducat) and expenses ([`EXPENSE_CATEGORIES`]), in
-    /// the order of the categories' names.
-    pub const INCOME: usize = 0xab4;
-    pub const INCOME_CATEGORIES: usize = 19;
-    pub const EXPENSES: usize = 0xb00;
-    pub const EXPENSE_CATEGORIES: usize = 38;
+    use crate::objects::country::Country;
+
+    pub const TAG: usize = Country::TAG;
+    pub const AGE_ABILITIES: usize = Country::AGE_ABILITIES;
+    pub const SPLENDOR: usize = Country::SPLENDOR;
+    pub const GOLDEN_ERA_START: usize = Country::GOLDEN_ERA_START;
+    pub const GOLDEN_ERA_MONTHS: usize = Country::GOLDEN_ERA_MONTHS;
+    pub const EMBRACED: usize = Country::EMBRACED;
+    pub const ENTRY_BYTES: usize = Country::ENTRY_BYTES;
+    pub const HISTORY_HEAD: usize = Country::HISTORY_HEAD;
+    pub const SUPPORT_INDEPENDENCE: usize = Country::SUPPORT_INDEPENDENCE;
+    pub const COALITION: usize = Country::COALITION;
+    pub const REBEL_FACTIONS: usize = Country::REBEL_FACTIONS;
+    pub const NATIVE: usize = Country::NATIVE;
+    pub const UNITS: usize = Country::UNITS;
+    pub const HOSTILE: usize = Country::HOSTILE;
+    pub const HOSTILE_COUNT: usize = Country::HOSTILE_COUNT;
+    pub const HOSTILE_SIZE: usize = Country::HOSTILE_SIZE;
+    pub const UNIT_TYPES: usize = Country::UNIT_TYPES;
+    pub const UNIT_KINDS: usize = Country::UNIT_KINDS;
+    pub const TREASURY: usize = Country::TREASURY;
+    pub const STABILITY: usize = Country::STABILITY;
+    pub const ESTATES: usize = Country::ESTATES;
+    pub const PRESTIGE: usize = Country::PRESTIGE;
+    pub const MANPOWER: usize = Country::MANPOWER;
+    pub const MAX_MANPOWER: usize = Country::MAX_MANPOWER;
+    pub const POWER: usize = Country::POWER;
+    pub const POWER_DIP: usize = Country::POWER_DIP;
+    pub const POWER_MIL: usize = Country::POWER_MIL;
+    pub const OVERLORD: usize = Country::OVERLORD;
+    pub const ALLIES: usize = Country::ALLIES;
+    pub const SUBJECTS: usize = Country::SUBJECTS;
+    pub const DIPLOMACY: usize = Country::DIPLOMACY;
+    pub const RELATIONS: usize = Country::RELATIONS;
+    pub const RELATION_SIZE: usize = Country::RELATION_SIZE;
+    pub const RELATION_OTHER: usize = Country::RELATION_OTHER;
+    pub const RELATION_TRUST: usize = Country::RELATION_TRUST;
+    pub const RELATION_FAVORS: usize = Country::RELATION_FAVORS;
+    pub const SPECIAL_MODS: usize = Country::SPECIAL_MODS;
+    pub const SPECIAL_MODS_COUNT: usize = Country::SPECIAL_MODS_COUNT;
+    pub const CAPITAL: usize = Country::CAPITAL;
+    pub const RIVALS: usize = Country::RIVALS;
+    pub const RIVAL_TAG: usize = Country::RIVAL_TAG;
+    pub const RIVAL_NEXT: usize = Country::RIVAL_NEXT;
+    pub const TECHNOLOGY: usize = Country::TECHNOLOGY;
+    pub const TECH_GROUP: usize = Country::TECH_GROUP;
+    pub const IDEA_GROUPS: usize = Country::IDEA_GROUPS;
+    pub const IDEA_GROUP_SIZE: usize = Country::IDEA_GROUP_SIZE;
+    pub const IDEA_GROUP_COUNT: usize = Country::IDEA_GROUP_COUNT;
+    pub const USED_GOVERNING_CAPACITY: usize = Country::USED_GOVERNING_CAPACITY;
+    pub const MODIFIERS: usize = Country::MODIFIERS;
+    pub const OWNED: usize = Country::OWNED;
+    pub const OWNED_COUNT: usize = Country::OWNED_COUNT;
+    pub const PRIMARY_CULTURE: usize = Country::PRIMARY_CULTURE;
+    pub const STATE_RELIGION: usize = Country::STATE_RELIGION;
+    pub const PERSONAL_DEITY: usize = Country::PERSONAL_DEITY;
+    pub const CULT: usize = Country::CULT;
+    pub const CHURCH: usize = Country::CHURCH;
+    pub const BLESSINGS: usize = Country::BLESSINGS;
+    pub const RELIGIOUS_REFORMS: usize = Country::RELIGIOUS_REFORMS;
+    pub const FERVOR: usize = Country::FERVOR;
+    pub const HARMONIZING: usize = Country::HARMONIZING;
+    pub const HARMONIZING_GROUP: usize = Country::HARMONIZING_GROUP;
+    pub const PATRIARCH_AUTHORITY: usize = Country::PATRIARCH_AUTHORITY;
+    pub const ICON: usize = Country::ICON;
+    pub const PAPAL_INFLUENCE: usize = Country::PAPAL_INFLUENCE;
+    pub const SCHOOL: usize = Country::SCHOOL;
+    pub const SECONDARY_RELIGION: usize = Country::SECONDARY_RELIGION;
+    pub const TEACHINGS: usize = Country::TEACHINGS;
+    pub const NAMED_MODIFIERS: usize = Country::NAMED_MODIFIERS;
+    pub const RULER: usize = Country::RULER;
+    pub const HEIR: usize = Country::HEIR;
+    pub const CONSORT: usize = Country::CONSORT;
+    pub const LEGITIMACY: usize = Country::LEGITIMACY;
+    pub const REPUBLICAN_TRADITION: usize = Country::REPUBLICAN_TRADITION;
+    pub const DEVOTION: usize = Country::DEVOTION;
+    pub const MERITOCRACY: usize = Country::MERITOCRACY;
+    pub const ARMY_TRADITION: usize = Country::ARMY_TRADITION;
+    pub const NAVY_TRADITION: usize = Country::NAVY_TRADITION;
+    pub const CORRUPTION: usize = Country::CORRUPTION;
+    pub const ABSOLUTISM: usize = Country::ABSOLUTISM;
+    pub const ARMY_PROFESSIONALISM: usize = Country::ARMY_PROFESSIONALISM;
+    pub const ARMY_PROFESSIONALISM_ONE: i64 = Country::ARMY_PROFESSIONALISM_ONE;
+    pub const INFLATION: usize = Country::INFLATION;
+    pub const MERCANTILISM: usize = Country::MERCANTILISM;
+    pub const LOANS: usize = Country::LOANS;
+    pub const WAR_TAXES: usize = Country::WAR_TAXES;
+    pub const INCOME: usize = Country::INCOME;
+    pub const INCOME_CATEGORIES: usize = Country::INCOME_CATEGORIES;
+    pub const EXPENSES: usize = Country::EXPENSES;
+    pub const EXPENSE_CATEGORIES: usize = Country::EXPENSE_CATEGORIES;
 }
 
 /// A ruler, an heir or a consort (`CMonarch`, monarch.cpp), as its save
@@ -562,10 +464,12 @@ pub mod person {
 
 /// What a country keeps of its technology.
 pub mod technology {
+    use crate::objects::country::Technology;
+
     /// The levels, a vector (begin, end) of i32 by technology category;
     /// which index is which kind is in the globals [`ADM`], [`DIP`] and
     /// [`MIL`], set as the categories are read.
-    pub const LEVELS: usize = 0x128;
+    pub const LEVELS: usize = Technology::LEVELS;
     pub const ADM: usize = 0x2340000;
     pub const DIP: usize = 0x233fffc;
     pub const MIL: usize = 0x233fff8;
@@ -638,24 +542,17 @@ pub mod ai_king {
 
 /// A country's diplomacy, which its [`country::RELATIONS`] records point to.
 pub mod country_diplomacy {
-    /// The subject relations it takes part in, by the other country: a
-    /// pointer to [`SUBJECT_SIZE`]-byte items, each the other country's index
-    /// (i32) and at [`SUBJECT_RELATION`] a [`super::subject_relation`], and
-    /// their count (i32).
-    pub const SUBJECTS: usize = 0x128;
-    pub const SUBJECT_COUNT: usize = 0x134;
-    pub const SUBJECT_SIZE: usize = 16;
-    pub const SUBJECT_RELATION: usize = 8;
-    /// The opinion modifiers its country has toward each other country: a
-    /// pointer to [`OPINIONS_SIZE`]-byte items by the other's index, and
-    /// their count (i32); in an item, a pointer to the
-    /// [`super::opinion_modifier`]s' pointers at [`OPINIONS_LIST`] and their
-    /// count (i32) at [`OPINIONS_COUNT`].
-    pub const OPINIONS: usize = 0x308;
-    pub const OPINIONS_ITEMS: usize = 0x314;
-    pub const OPINIONS_SIZE: usize = 0x18;
-    pub const OPINIONS_LIST: usize = 8;
-    pub const OPINIONS_COUNT: usize = 0x14;
+    use crate::objects::country::CountryDiplomacy;
+
+    pub const SUBJECTS: usize = CountryDiplomacy::SUBJECTS;
+    pub const SUBJECT_COUNT: usize = CountryDiplomacy::SUBJECT_COUNT;
+    pub const SUBJECT_SIZE: usize = CountryDiplomacy::SUBJECT_SIZE;
+    pub const SUBJECT_RELATION: usize = CountryDiplomacy::SUBJECT_RELATION;
+    pub const OPINIONS: usize = CountryDiplomacy::OPINIONS;
+    pub const OPINIONS_ITEMS: usize = CountryDiplomacy::OPINIONS_ITEMS;
+    pub const OPINIONS_SIZE: usize = CountryDiplomacy::OPINIONS_SIZE;
+    pub const OPINIONS_LIST: usize = CountryDiplomacy::OPINIONS_LIST;
+    pub const OPINIONS_COUNT: usize = CountryDiplomacy::OPINIONS_COUNT;
 }
 
 /// One opinion modifier a country has toward another (an `opinion` in
@@ -693,120 +590,66 @@ pub mod war {
     pub const DEFENDERS: usize = 0x78;
 }
 
+/// Province field offsets (aliases of [`crate::objects::Province`]).
 pub mod province {
-    pub const SIZE: usize = 0x2e10;
-    /// Its own modifiers, a [`super::modifier_set`]: what its buildings,
-    /// terrain, named modifiers and the like give it.
-    pub const MODIFIERS: usize = 0x998;
-    /// The named modifiers its scripts put on it, a vector (begin, end) of
-    /// pointers to [`super::named_modifier`]s.
-    pub const NAMED_MODIFIERS: usize = 0x2f0;
-    /// Its ID, i32.
-    pub const ID: usize = 0x20;
-    /// Its map data (see [`super::geometry`]).
-    pub const GEOMETRY: usize = 0x28;
-    /// The units in it, a [`super::list`].
-    pub const UNITS: usize = 0x350;
-    /// The tags of its owner and its controller.
-    pub const OWNER: usize = 0x468;
-    pub const CONTROLLER: usize = 0x470;
-    /// Fog of war hides it from the player when [`FOGGED_BIT`] of the byte
-    /// at [`FOGGED`] and [`HIDDEN_BIT`] of the byte at [`HIDDEN`] are set.
-    pub const HIDDEN: usize = 0x958;
-    pub const HIDDEN_BIT: u8 = 2;
-    pub const FOGGED: usize = 0x959;
-    pub const FOGGED_BIT: u8 = 0x20;
-    /// A province with [`UNDISCOVERED_BIT`] of the byte at [`FOGGED`] set is
-    /// terra incognita to a country whose index is not set in the bits at
-    /// [`DISCOVERED_BY`], a pointer to u32 words, as the fog of war refresh
-    /// reads them for the player (docs/game/provinces/fog-of-war.md).
-    pub const UNDISCOVERED_BIT: u8 = 0x10;
-    pub const DISCOVERED_BY: usize = 0x5e0;
-    /// Its base tax, production and manpower, i32 in thousandths. The game's
-    /// own getters add a native country's tribal development to its capital
-    /// (docs/game/provinces/provinces.md).
-    pub const BASE_MANPOWER: usize = 0x3e0;
-    pub const BASE_TAX: usize = 0x3e4;
-    pub const BASE_PRODUCTION: usize = 0x3e8;
-    /// Its buildings: a vector (begin, end) of [`BUILDING_SLOT`]-byte slots,
-    /// one per kind of building by its [`super::building::INDEX`], each
-    /// holding the building there (the placeholder, index 0, where there is
-    /// none) and the tag of who built it.
-    pub const BUILDINGS: usize = 0x3b0;
-    pub const BUILDING_SLOT: usize = 0x10;
-    /// Its fort's state, u8 ([`MOTHBALLED`] when mothballed), and its fort
-    /// levels (i32): [`FORT_LEVEL`], and [`FORT_LEVEL_MOTHBALLED`], what is
-    /// left of it while mothballed (a capital's own).
-    pub const MOTHBALL: usize = 0x8f4;
-    pub const MOTHBALLED: u8 = 2;
-    pub const FORT_LEVEL_MOTHBALLED: usize = 0x2ddc;
-    pub const FORT_LEVEL: usize = 0x2de0;
-    /// Its culture, religion and trade good, pointers; each object's key is
-    /// the name of the token at [`CULTURE_TOKEN`], [`RELIGION_TOKEN`] and
-    /// [`TRADE_GOOD_TOKEN`] in it. A culture or religion is valid when its
-    /// method [`VALID`] says so.
-    pub const CULTURE: usize = 0x440;
-    pub const RELIGION: usize = 0x448;
-    pub const TRADE_GOOD: usize = 0x458;
-    pub const CULTURE_TOKEN: usize = 0x10;
-    pub const RELIGION_TOKEN: usize = 0xd0;
-    pub const TRADE_GOOD_TOKEN: usize = 0x10;
-    pub const VALID: usize = 0x40;
-    /// Its trade node, a pointer to an object whose definition, at
-    /// [`TRADE_NODE_DEFINITION`], has its key, a `std::string`, at
-    /// [`TRADE_NODE_KEY`].
-    pub const TRADE_NODE: usize = 0xe8;
-    pub const TRADE_NODE_DEFINITION: usize = 0xa8;
-    pub const TRADE_NODE_KEY: usize = 0x10;
-    /// Its center of trade, a pointer, null for none: the object at its
-    /// `+8` has the level, i32, at [`CENTER_OF_TRADE_LEVEL`].
-    pub const CENTER_OF_TRADE: usize = 0x960;
-    pub const CENTER_OF_TRADE_DATA: usize = 8;
-    pub const CENTER_OF_TRADE_LEVEL: usize = 0x14;
-    /// Bits of the byte at [`HIDDEN`]: in a trade company; a city, not a
-    /// colony.
-    pub const TRADE_COMPANY_BIT: u8 = 4;
-    pub const CITY_BIT: u8 = 0x10;
-    /// Its owner's country state in its area, null when it is not in a
-    /// state; the state's edict, a pointer at [`STATE_EDICT`], has its
-    /// definition at [`EDICT_DEFINITION`], whose key is a `std::string` at
-    /// [`EDICT_KEY`].
-    pub const STATE: usize = 0x2e0;
-    pub const STATE_EDICT: usize = 0x28;
-    pub const EDICT_DEFINITION: usize = 0x10;
-    pub const EDICT_KEY: usize = 0x10;
-    /// The countries with a core on it, a vector (begin, end) of tags.
-    pub const CORES: usize = 0x490;
-    /// The countries with a claim on it, a list of nodes each with the tag
-    /// at 0 and the next node at `+0x10`.
-    pub const CLAIMS: usize = 0x4c0;
-    /// What is being built or done there, a list of nodes each with a
-    /// [`super::construction`] at 0 and the next node at `+0x10`.
-    pub const CONSTRUCTIONS: usize = 0x4d8;
-    /// The missionary's progress, fixed point, 100 when done.
-    pub const MISSIONARY_PROGRESS: usize = 0x894;
-    /// A colony's size, fixed point, in settlers.
-    pub const COLONY_SIZE: usize = 0x3f8;
-    /// Its devastation, fixed point, in percent.
-    pub const DEVASTATION: usize = 0x42c;
-    /// The years of separatism left, i32 (saved as `nationalism`).
-    pub const SEPARATISM: usize = 0x5a0;
-    /// Its colonial region (`CColonialRegion*`), null outside colonial regions.
-    pub const COLONIAL_REGION: usize = 0x8a0;
-    /// Its owner-change and core-change history vectors (`begin`, `end`), each
-    /// pointing to history entries whose date is at [`HISTORY_ENTRY_DATE`] and
-    /// tag at [`HISTORY_ENTRY_TAG`].
-    pub const OWNER_HISTORY: usize = 0x88;
-    pub const CORE_HISTORY: usize = 0xa0;
-    pub const HISTORY_ENTRY_DATE: usize = 0x10;
-    pub const HISTORY_ENTRY_TAG: usize = 0x58;
-    /// Its progress toward each institution, a vector (begin, end) of i32
-    /// in fixed point by the institution's [`super::institution::INDEX`],
-    /// 100 when it has it.
-    pub const INSTITUTIONS: usize = 0xd0;
-    /// The prosperity of the country state at [`STATE`], fixed point, in
-    /// percent.
-    pub const STATE_PROSPERITY: usize = 0x18;
+    use crate::objects::province::Province;
+
+    pub const SIZE: usize = Province::SIZE;
+    pub const MODIFIERS: usize = Province::MODIFIERS;
+    pub const NAMED_MODIFIERS: usize = Province::NAMED_MODIFIERS;
+    pub const ID: usize = Province::ID;
+    pub const GEOMETRY: usize = Province::GEOMETRY;
+    pub const UNITS: usize = Province::UNITS;
+    pub const OWNER: usize = Province::OWNER;
+    pub const CONTROLLER: usize = Province::CONTROLLER;
+    pub const HIDDEN: usize = Province::HIDDEN;
+    pub const HIDDEN_BIT: u8 = Province::HIDDEN_BIT;
+    pub const FOGGED: usize = Province::FOGGED;
+    pub const FOGGED_BIT: u8 = Province::FOGGED_BIT;
+    pub const UNDISCOVERED_BIT: u8 = Province::UNDISCOVERED_BIT;
+    pub const DISCOVERED_BY: usize = Province::DISCOVERED_BY;
+    pub const BASE_MANPOWER: usize = Province::BASE_MANPOWER;
+    pub const BASE_TAX: usize = Province::BASE_TAX;
+    pub const BASE_PRODUCTION: usize = Province::BASE_PRODUCTION;
+    pub const BUILDINGS: usize = Province::BUILDINGS;
+    pub const BUILDING_SLOT: usize = Province::BUILDING_SLOT;
+    pub const MOTHBALL: usize = Province::MOTHBALL;
+    pub const MOTHBALLED: u8 = Province::MOTHBALLED;
+    pub const FORT_LEVEL_MOTHBALLED: usize = Province::FORT_LEVEL_MOTHBALLED;
+    pub const FORT_LEVEL: usize = Province::FORT_LEVEL;
+    pub const CULTURE: usize = Province::CULTURE;
+    pub const RELIGION: usize = Province::RELIGION;
+    pub const TRADE_GOOD: usize = Province::TRADE_GOOD;
+    pub const CULTURE_TOKEN: usize = Province::CULTURE_TOKEN;
+    pub const RELIGION_TOKEN: usize = Province::RELIGION_TOKEN;
+    pub const TRADE_GOOD_TOKEN: usize = Province::TRADE_GOOD_TOKEN;
+    pub const VALID: usize = Province::VALID;
+    pub const TRADE_NODE: usize = Province::TRADE_NODE;
+    pub const TRADE_NODE_DEFINITION: usize = Province::TRADE_NODE_DEFINITION;
+    pub const TRADE_NODE_KEY: usize = Province::TRADE_NODE_KEY;
+    pub const CENTER_OF_TRADE: usize = Province::CENTER_OF_TRADE;
+    pub const CENTER_OF_TRADE_DATA: usize = Province::CENTER_OF_TRADE_DATA;
+    pub const CENTER_OF_TRADE_LEVEL: usize = Province::CENTER_OF_TRADE_LEVEL;
+    pub const TRADE_COMPANY_BIT: u8 = Province::TRADE_COMPANY_BIT;
+    pub const CITY_BIT: u8 = Province::CITY_BIT;
+    pub const STATE: usize = Province::STATE;
+    pub const STATE_EDICT: usize = Province::STATE_EDICT;
+    pub const EDICT_DEFINITION: usize = Province::EDICT_DEFINITION;
+    pub const EDICT_KEY: usize = Province::EDICT_KEY;
+    pub const CORES: usize = Province::CORES;
+    pub const CLAIMS: usize = Province::CLAIMS;
+    pub const CONSTRUCTIONS: usize = Province::CONSTRUCTIONS;
+    pub const MISSIONARY_PROGRESS: usize = Province::MISSIONARY_PROGRESS;
+    pub const COLONY_SIZE: usize = Province::COLONY_SIZE;
+    pub const DEVASTATION: usize = Province::DEVASTATION;
+    pub const SEPARATISM: usize = Province::SEPARATISM;
+    pub const COLONIAL_REGION: usize = Province::COLONIAL_REGION;
+    pub const OWNER_HISTORY: usize = Province::OWNER_HISTORY;
+    pub const CORE_HISTORY: usize = Province::CORE_HISTORY;
+    pub const HISTORY_ENTRY_DATE: usize = Province::HISTORY_ENTRY_DATE;
+    pub const HISTORY_ENTRY_TAG: usize = Province::HISTORY_ENTRY_TAG;
+    pub const INSTITUTIONS: usize = Province::INSTITUTIONS;
+    pub const STATE_PROSPERITY: usize = Province::STATE_PROSPERITY;
 }
 
 /// One of the game's institutions (`common/institutions`), as its database
