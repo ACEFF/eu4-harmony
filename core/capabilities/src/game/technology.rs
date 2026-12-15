@@ -69,8 +69,8 @@ fn categories(m: &Memory, country: Country) -> GResult<Vec<Category>> {
     let Some(technology) = country.technology(m)? else {
         return Err("no country technology".to_string().into());
     };
-    let level_of = technology.levels(m)?;
-    let known = containers::span(level_of, technology.read_at::<usize>(m, levels::LEVELS + 8)?, 4, MOST)?;
+    let (level_of, end) = technology.levels().bounds(m)?;
+    let known = containers::span(level_of, end, 4, MOST)?;
     let mut found = Vec::new();
     for i in 0..count {
         let category = m.ptr(begin + i * 8)?;

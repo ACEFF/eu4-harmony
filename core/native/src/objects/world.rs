@@ -1,7 +1,7 @@
 //! Strongly typed handles for the campaign world (`CWorld`) and country
 //! manager (`CCountryManager`) singletons.
 use crate::{
-    layout,
+    layout::{self, NativeVec},
     memory::Memory,
     objects::{
         campaign::{globals, Tag},
@@ -45,7 +45,8 @@ impl CountryTable {
     /// Reads the country handle at tag `index`, returning `None` for null slots.
     #[inline]
     pub fn get(self, m: &Memory, index: usize) -> Result<Option<Country>> {
-        Ok(Country::from_addr(m.ptr(self.addr() + index * 8)?))
+        let addr = index.checked_mul(8).and_then(|off| self.addr().checked_add(off)).ok_or_else(|| "country table index overflow".to_string())?;
+        Ok(Country::from_addr(m.ptr(addr)?))
     }
 
     /// Reads the country handle at tag `index` directly without SEH overhead.
@@ -71,11 +72,11 @@ native_object! {
 native_object! {
     /// The country manager singleton (`CCountryManager`, at [`globals::COUNTRY_MANAGER`]).
     pub struct CountryManager {
-        /// Embedded `CArray<CCountry*>` header.
+        /// Embedded `CArray<CCountry*>` header (`0x110..0x128`).
         sub array: CountryArray @ 0x110,
-        /// Backing `CCountry**` table indexed by tag index.
+        /// Convenience alias for `array.data` (`+0x118`): backing `CCountry**` table indexed by tag index.
         list: Option<CountryTable> @ 0x118,
-        /// Number of slots in [`Self::LIST`] (`i32`).
+        /// Convenience alias for `array.count` (`+0x124`): number of slots in [`Self::LIST`] (`i32`).
         count: i32 @ 0x124,
     }
 }
@@ -115,9 +116,9 @@ impl CountryManager {
     /// Returns a zero-copy slice over the country table without SEH overhead.
     ///
     /// # Safety
-    /// `self` must point to a live `CCountryManager` whose backing array stays valid for `'a`.
+    /// `self` must point to a live `CCountryManager` whose backing array stays valid while the returned slice is in use.
     #[inline(always)]
-    pub unsafe fn countries_raw<'a>(self) -> &'a [Option<Country>] {
+    pub unsafe fn countries_raw(&self) -> &[Option<Country>] {
         unsafe { layout::raw_carray_slice(self.array().addr()) }
     }
 }
@@ -137,6 +138,8 @@ native_object! {
         provinces: usize @ 0x1ca8,
         /// Active province pointers array (`CArray<CProvince*>` data).
         province_ptrs: usize @ 0x1cd8,
+        /// Number of active province pointers in [`Self::PROVINCE_PTRS`] (`i32`).
+        province_ptrs_count: i32 @ 0x1ce4,
         /// All countries pointer vector (`std::vector<CCountry*>` begin).
         all_countries_begin: usize @ 0x1ce8,
         /// All countries pointer vector (`std::vector<CCountry*>` end).
@@ -167,8 +170,8 @@ native_object! {
         pending_events: usize @ 0x1ea0,
         /// Number of pending events (`i32`).
         pending_event_count: i32 @ 0x1eac,
-        /// Institution appearance flags (`std::vector<i32>` begin).
-        institutions: usize @ 0x22a0,
+        /// Institution appearance flags (`std::vector<i32>`).
+        sub institutions: NativeVec @ 0x22a0,
         /// Nonzero while fog of war is active.
         fog: bool @ 0x23a6,
         /// Set to `1` before entering single-player setup to continue a save.
@@ -230,9 +233,9 @@ impl World {
     /// Returns a zero-copy slice over the province pointer vector (`0x1c90..0x1c98`).
     ///
     /// # Safety
-    /// `self` must point to a live `CWorld` whose province pointer vector stays valid for `'a`.
+    /// `self` must point to a live `CWorld` whose province pointer vector stays valid while the returned slice is in use.
     #[inline(always)]
-    pub unsafe fn province_slots_raw<'a>(self) -> &'a [Option<Province>] {
+    pub unsafe fn province_slots_raw(&self) -> &[Option<Province>] {
         unsafe { layout::raw_ptr_vec_slice(self.addr() + Self::PROVINCE_SLOTS_BEGIN) }
     }
 
@@ -245,9 +248,9 @@ impl World {
     /// Returns a zero-copy slice over the all-countries pointer vector (`0x1ce8..0x1cf0`).
     ///
     /// # Safety
-    /// `self` must point to a live `CWorld` whose all-countries vector stays valid for `'a`.
+    /// `self` must point to a live `CWorld` whose all-countries vector stays valid while the returned slice is in use.
     #[inline(always)]
-    pub unsafe fn all_countries_raw<'a>(self) -> &'a [Option<Country>] {
+    pub unsafe fn all_countries_raw(&self) -> &[Option<Country>] {
         unsafe { layout::raw_ptr_vec_slice(self.addr() + Self::ALL_COUNTRIES_BEGIN) }
     }
 }

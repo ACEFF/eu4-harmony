@@ -2,6 +2,7 @@
 //! referenced sub-objects (`CReligion`, `CTechGroup`, `CTechnology`,
 //! `CCountryDiplomacy`).
 use crate::{
+    layout::{NativeCArray, NativeList, NativeVec},
     objects::{campaign::Tag, province::Province, world::World},
     points::Point,
 };
@@ -22,7 +23,9 @@ native_object! {
     pub struct TechGroup {
         /// Zero-based technology group index (`i32`).
         index: i32 @ 0x34,
-        /// Nonzero when countries in this tech group count as primitive (`u8`).
+        /// Nonzero when countries in this tech group count as primitive; kept as
+        /// raw `u8` (rather than `bool`) so exact-byte cache fingerprints
+        /// (`nationalism_timeout`) preserve bit-for-bit equality.
         primitive: u8 @ 0x178,
     }
 }
@@ -30,8 +33,8 @@ native_object! {
 native_object! {
     /// A country's technology object (`CTechnology`, pointed to by [`Country::TECHNOLOGY`]).
     pub struct Technology {
-        /// Technology levels vector (`std::vector<i32>` begin, indexed by category).
-        levels: usize @ 0x128,
+        /// Technology levels vector (`std::vector<i32>`, indexed by category).
+        sub levels: NativeVec @ 0x128,
     }
 }
 
@@ -67,8 +70,8 @@ native_object! {
     pub struct Country {
         /// Country tag (`Tag`).
         tag: Tag @ 0x20,
-        /// Active age abilities (`std::vector<CAgeAbility*>` begin).
-        age_abilities: usize @ 0x30,
+        /// Active age abilities (`std::vector<CAgeAbility*>`).
+        sub age_abilities: NativeVec @ 0x30,
         /// Splendor (`i32` thousandths).
         splendor: i32 @ 0x48,
         /// Absolutism (`i32` thousandths).
@@ -76,7 +79,7 @@ native_object! {
         /// Army professionalism (`i64` fixed-point with 15 fractional bits).
         army_professionalism: i64 @ 0x50,
         /// Scripted named modifiers (`list` header).
-        named_modifiers: usize @ 0x1f0,
+        sub named_modifiers: NativeList @ 0x1f0,
         /// Special-unit modifier entries (`data` pointer).
         special_mods: usize @ 0x210,
         /// Special-unit modifier count (`i32`).
@@ -87,36 +90,40 @@ native_object! {
         power_dip: i32 @ 0x264,
         /// Military monarch points (`i32`).
         power_mil: i32 @ 0x268,
+        /// Inline ledger table of this month's income (`[i32; INCOME_CATEGORIES]`).
+        addr income @ 0xab4,
+        /// Inline ledger table of this month's expenses (`[i32; EXPENSE_CATEGORIES]`).
+        addr expenses @ 0xb00,
         /// Treasury in thousandths of a ducat (`i32`).
         treasury: i32 @ 0xbb0,
         /// Inflation in fixed-point percent (`i32` thousandths).
         inflation: i32 @ 0xbd4,
         /// Stability (`i32` thousandths).
         stability: i32 @ 0xbd8,
-        /// Embraced institutions (`std::vector<i32>` begin, `1` once embraced).
-        embraced: usize @ 0xc68,
+        /// Embraced institutions (`std::vector<i32>`, `1` once embraced).
+        sub embraced: NativeVec @ 0xc68,
         /// Prestige (`i32` thousandths).
         prestige: i32 @ 0xcf8,
         /// Whether war taxes are currently raised.
         mut war_taxes: bool @ 0xd08,
         /// Armies and fleets (`list` header).
-        units: usize @ 0xd18,
-        /// Currently recruited unit types (`[CUnitType*; 7]`).
-        unit_types: usize @ 0xd48,
+        sub units: NativeList @ 0xd18,
+        /// Currently recruited unit types (`[CUnitType*; UNIT_KINDS]`).
+        addr unit_types @ 0xd48,
         /// Current manpower in men (`i32` thousandths of 1,000 men).
         manpower: i32 @ 0xdb8,
         /// Maximum manpower in men (`i32` thousandths of 1,000 men).
         max_manpower: i32 @ 0xdbc,
         /// Active loans (`list` header).
-        loans: usize @ 0xde8,
+        sub loans: NativeList @ 0xde8,
         /// Used governing capacity (`i32` thousandths).
         used_governing_capacity: i32 @ 0xe2c,
         /// Army tradition (`i32` thousandths).
         army_tradition: i32 @ 0xe40,
         /// Navy tradition (`i32` thousandths).
         navy_tradition: i32 @ 0xe44,
-        /// Owned rebel factions (`std::vector<CRebelFaction*>` begin).
-        rebel_factions: usize @ 0xe68,
+        /// Owned rebel factions (`std::vector<CRebelFaction*>`).
+        sub rebel_factions: NativeVec @ 0xe68,
         /// Corruption (`i32` thousandths).
         corruption: i32 @ 0xed0,
         /// State religion (`CReligion*`).
@@ -129,8 +136,8 @@ native_object! {
         fervor: usize @ 0xf60,
         /// Church power / aspects object pointer.
         church: usize @ 0xf68,
-        /// Active blessings (`std::vector<CChurchAspect*>` begin).
-        blessings: usize @ 0xf70,
+        /// Active blessings (`std::vector<CChurchAspect*>`).
+        sub blessings: NativeVec @ 0xf70,
         /// Patriarch authority (`i32` thousandths).
         patriarch_authority: i32 @ 0xf88,
         /// Commissioned Orthodox icon pointer.
@@ -170,9 +177,9 @@ native_object! {
         /// Meritocracy (`i32` thousandths).
         meritocracy: i32 @ 0x1434,
         /// Taken idea groups (`std::vector` of `IDEA_GROUP_SIZE`-byte entries).
-        idea_groups: usize @ 0x1438,
+        sub idea_groups: NativeVec @ 0x1438,
         /// Passed religious reforms (`std::vector`).
-        religious_reforms: usize @ 0x1450,
+        sub religious_reforms: NativeVec @ 0x1450,
         /// Capital province (`CProvince*`).
         capital: Option<Province> @ 0x14b0,
         /// Embedded diplomacy sub-object (`CCountryDiplomacy`).
@@ -186,15 +193,15 @@ native_object! {
         /// Overlord tag (invalid when independent).
         overlord: Tag @ 0x18f0,
         /// Coalition members (`list` header of tags).
-        coalition: usize @ 0x1928,
+        sub coalition: NativeList @ 0x1928,
         /// Support-independence relations (`list` header of tags).
-        support_independence: usize @ 0x19a0,
+        sub support_independence: NativeList @ 0x19a0,
         /// Allies (`list` header of tags).
-        allies: usize @ 0x19b8,
-        /// Subjects (`std::vector<Tag>` begin).
-        subjects: usize @ 0x1a18,
+        sub allies: NativeList @ 0x19b8,
+        /// Subjects (`std::vector<Tag>`).
+        sub subjects: NativeVec @ 0x1a18,
         /// Estates (`std::vector` of `0xa8`-byte entries).
-        estates: usize @ 0x21b0,
+        sub estates: NativeVec @ 0x21b0,
         /// Head of rival node chain.
         rivals: usize @ 0x2248,
         /// Technology state (`CTechnology*`).
@@ -212,7 +219,7 @@ native_object! {
         /// Native tribe object pointer (`0` for non-natives).
         native: usize @ 0x9a78,
         /// Sikh guru teachings (`CArray` of pointers).
-        teachings: usize @ 0x9aa8,
+        sub teachings: NativeCArray @ 0x9aa8,
     }
 }
 
@@ -228,11 +235,7 @@ impl Country {
     pub const IDEA_GROUP_SIZE: usize = 0x10;
     pub const IDEA_GROUP_COUNT: usize = 8;
     pub const ARMY_PROFESSIONALISM_ONE: i64 = 1 << 15;
-    /// Inline ledger table of this month's income (`INCOME_CATEGORIES` `i32` thousandths).
-    pub const INCOME: usize = 0xab4;
     pub const INCOME_CATEGORIES: usize = 19;
-    /// Inline ledger table of this month's expenses (`EXPENSE_CATEGORIES` `i32` thousandths).
-    pub const EXPENSES: usize = 0xb00;
     pub const EXPENSE_CATEGORIES: usize = 38;
 }
 

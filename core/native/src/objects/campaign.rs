@@ -207,8 +207,9 @@ pub mod world {
     pub const PROVINCE_SLOTS_END: usize = World::PROVINCE_SLOTS_END;
     /// The provinces, [`super::province::SIZE`] bytes each, by ID.
     pub const PROVINCES: usize = World::PROVINCES;
-    /// Active province pointers array (`CArray<CProvince*>`).
+    /// Active province pointers array (`CArray<CProvince*>` data and count).
     pub const PROVINCE_PTRS: usize = World::PROVINCE_PTRS;
+    pub const PROVINCE_PTRS_COUNT: usize = World::PROVINCE_PTRS_COUNT;
     /// All countries pointer vector (`std::vector<CCountry*>` begin/end).
     pub const ALL_COUNTRIES_BEGIN: usize = World::ALL_COUNTRIES_BEGIN;
     pub const ALL_COUNTRIES_END: usize = World::ALL_COUNTRIES_END;

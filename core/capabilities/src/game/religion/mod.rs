@@ -926,7 +926,7 @@ struct Reform {
 /// The country's religious reforms, group by group, each in its group's
 /// order.
 fn reforms(m: &Memory, country: Country) -> GResult<Vec<Reform>> {
-    let (begin, end) = (country.religious_reforms(m)?, m.ptr(country.addr() + country::RELIGIOUS_REFORMS + 8)?);
+    let (begin, end) = country.religious_reforms().bounds(m)?;
     let mut out = Vec::new();
     for i in 0..containers::span(begin, end, REFORMS_ENTRY, containers::MOST)? {
         let entry = begin + i * REFORMS_ENTRY;

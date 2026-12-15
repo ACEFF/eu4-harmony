@@ -116,7 +116,7 @@ fn groups(m: &Memory) -> GResult<Vec<Group>> {
 /// The player's idea groups taken, in the order taken, with the count of
 /// ideas bought in each.
 fn taken(m: &Memory, country: Country) -> GResult<Vec<(usize, u32)>> {
-    let (begin, end) = (country.idea_groups(m)?, m.ptr(country.addr() + country::IDEA_GROUPS + 8)?);
+    let (begin, end) = country.idea_groups().bounds(m)?;
     (0..containers::span(begin, end, country::IDEA_GROUP_SIZE, MOST)?)
         .map(|i| Ok((m.ptr(begin + i * country::IDEA_GROUP_SIZE)?, m.i32(begin + i * country::IDEA_GROUP_SIZE + country::IDEA_GROUP_COUNT)?.max(0) as u32)))
         .collect()

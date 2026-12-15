@@ -113,7 +113,7 @@ pub fn points() -> Vec<Point> {
 
 /// The player's estates, by their entries.
 fn entries(m: &Memory, country: Country) -> GResult<Vec<usize>> {
-    let (begin, end) = (country.estates(m)?, m.ptr(country.addr() + ESTATES + 8)?);
+    let (begin, end) = country.estates().bounds(m)?;
     Ok((0..containers::span(begin, end, ENTRY, MOST)?).map(|i| begin + i * ENTRY).collect())
 }
 

@@ -432,8 +432,8 @@ fn technology_of(m: &Memory, c: NativeCountry) -> GResult<Technology> {
     let Some(technology) = c.technology(m)? else {
         return Err("country has no technology".to_string().into());
     };
-    let begin = technology.levels(m)?;
-    let count = containers::span(begin, m.ptr(technology.addr() + technology::LEVELS + 8)?, 4, MOST)?;
+    let (begin, end) = technology.levels().bounds(m)?;
+    let count = containers::span(begin, end, 4, MOST)?;
     let level = |kind: usize| -> GResult<i32> {
         let index = m.i32(m.at(kind))?;
         if !(0..count as i32).contains(&index) {
@@ -446,8 +446,8 @@ fn technology_of(m: &Memory, c: NativeCountry) -> GResult<Technology> {
 
 /// The idea groups the country has taken, each named by its token's name.
 fn ideas_of(m: &Memory, c: NativeCountry) -> GResult<Vec<IdeaGroup>> {
-    let begin = c.idea_groups(m)?;
-    let count = containers::span(begin, m.ptr(c.addr() + fields::IDEA_GROUPS + 8)?, fields::IDEA_GROUP_SIZE, MOST)?;
+    let (begin, end) = c.idea_groups().bounds(m)?;
+    let count = containers::span(begin, end, fields::IDEA_GROUP_SIZE, MOST)?;
     let mut out = Vec::with_capacity(count);
     for item in (0..count).map(|i| begin + i * fields::IDEA_GROUP_SIZE) {
         let group = m.ptr(item)?;
@@ -830,7 +830,7 @@ mod tests {
             world: super::super::NativeWorld::from_addr(world.at()).unwrap(),
             date: 0,
             player: a,
-            country: NativeCountry::new(std::num::NonZeroUsize::MIN),
+            country: NativeCountry::new(eu4_harmony_core_native::layout::DUMMY_ADDR),
             countries: super::super::CountryTable::from_addr(countries.at()).unwrap(),
         };
         let first_war = War { name: String::new(), attackers: vec![a, c], defenders: vec![b] };

@@ -11,9 +11,9 @@ use eu4_harmony_core_native::game_text;
 use eu4_harmony_core_native::hooks::Call;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{
-        campaign::{building as fields, construction, country, province as field},
-        list,
-    };
+    campaign::{building as fields, construction, province as field},
+    list,
+};
 use eu4_harmony_core_native::physfs;
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::buildings::{
@@ -252,8 +252,8 @@ pub fn catalog(Session { m, ctx, .. }: Session) -> GResult<Vec<BuildingDefinitio
 
 /// Tags of the player's direct subjects (`country::SUBJECTS`).
 fn subject_tags(m: &Memory, c: super::Country) -> GResult<Vec<Tag>> {
-    let begin = c.subjects(m)?;
-    let count = containers::span(begin, m.ptr(c.addr() + country::SUBJECTS + 8)?, 8, MOST_SUBJECTS)?;
+    let (begin, end) = c.subjects().bounds(m)?;
+    let count = containers::span(begin, end, 8, MOST_SUBJECTS)?;
     if count == 0 {
         return Ok(Vec::new());
     }
@@ -829,6 +829,7 @@ crate::catalogue::bind! {
 mod tests {
     use super::*;
     use crate::game::As;
+    use eu4_harmony_core_native::objects::campaign::country;
 
     const CAS: Tag = Tag(0x0100_0001_0053_4143);
 

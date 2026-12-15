@@ -247,7 +247,7 @@ pub fn seen(m: &Memory, ctx: &Ctx, id: u64) -> GResult<usize> {
 
 /// Every own army and fleet: (id, address, land).
 pub fn roster(m: &Memory, ctx: &Ctx) -> GResult<Vec<(u64, usize, bool)>> {
-    let head = ctx.country.units(m)?;
+    let head = ctx.country.units().head(m)?;
     let mut ids = BTreeSet::new();
     let mut out = Vec::new();
     for node in containers::chain(m, head, list::NEXT, MAX_UNITS)? {
@@ -262,7 +262,7 @@ pub fn roster(m: &Memory, ctx: &Ctx) -> GResult<Vec<(u64, usize, bool)>> {
         };
         out.push((id, unit, land));
     }
-    if ctx.country.units(m)? != head {
+    if ctx.country.units().head(m)? != head {
         return Err("own unit list changed while reading".to_string().into());
     }
     Ok(out)

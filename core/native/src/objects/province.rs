@@ -1,10 +1,16 @@
 //! Strongly typed handle for provinces (`CProvince`).
 use crate::{
+    layout::{NativeList, NativeVec},
     memory::Memory,
     objects::{campaign::Tag, country::Religion},
 };
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_macros::native_object;
+
+native_object! {
+    /// Embedded modifier set (`campaign::modifier_set`, at [`Province::MODIFIERS`]).
+    pub struct ModifierSet {}
+}
 
 native_object! {
     /// A province (`CProvince`, `Province::SIZE` bytes per element in `World::PROVINCES`).
@@ -13,22 +19,22 @@ native_object! {
         id: i32 @ 0x20,
         /// Map geometry data pointer (`campaign::geometry`).
         geometry: usize @ 0x28,
-        /// Owner-change history vector (`std::vector` begin).
-        owner_history: usize @ 0x88,
-        /// Core-change history vector (`std::vector` begin).
-        core_history: usize @ 0xa0,
-        /// Institution progress vector (`std::vector<i32>` begin, fixed-point thousandths).
-        institutions: usize @ 0xd0,
+        /// Owner-change history vector (`std::vector`).
+        sub owner_history: NativeVec @ 0x88,
+        /// Core-change history vector (`std::vector`).
+        sub core_history: NativeVec @ 0xa0,
+        /// Institution progress vector (`std::vector<i32>`, fixed-point thousandths).
+        sub institutions: NativeVec @ 0xd0,
         /// Trade node pointer.
         trade_node: usize @ 0xe8,
         /// Owner's country state in this area (`0` when not in a state).
         state: usize @ 0x2e0,
-        /// Scripted named modifiers (`std::vector<CNamedModifier*>` begin).
-        named_modifiers: usize @ 0x2f0,
+        /// Scripted named modifiers (`std::vector<CNamedModifier*>`).
+        sub named_modifiers: NativeVec @ 0x2f0,
         /// Units currently located in this province (`list` header).
-        units: usize @ 0x350,
+        sub units: NativeList @ 0x350,
         /// Building slots (`std::vector` of `BUILDING_SLOT`-byte items).
-        buildings: usize @ 0x3b0,
+        sub buildings: NativeVec @ 0x3b0,
         /// Base manpower (`i32` thousandths).
         base_manpower: i32 @ 0x3e0,
         /// Base tax (`i32` thousandths).
@@ -49,12 +55,12 @@ native_object! {
         owner: Tag @ 0x468,
         /// Controller country tag.
         controller: Tag @ 0x470,
-        /// Countries holding a core (`std::vector<Tag>` begin).
-        cores: usize @ 0x490,
+        /// Countries holding a core (`std::vector<Tag>`).
+        sub cores: NativeVec @ 0x490,
         /// Countries holding a claim (`list` header).
-        claims: usize @ 0x4c0,
+        sub claims: NativeList @ 0x4c0,
         /// Active constructions (`list` header).
-        constructions: usize @ 0x4d8,
+        sub constructions: NativeList @ 0x4d8,
         /// Years of separatism left (`i32`, saved as `nationalism`).
         separatism: i32 @ 0x5a0,
         /// Discovery bitset (`u32*`, indexed by country tag index).
@@ -72,7 +78,7 @@ native_object! {
         /// Center of trade pointer (`0` for none).
         center_of_trade: usize @ 0x960,
         /// Embedded modifier set (`campaign::modifier_set`).
-        modifiers: usize @ 0x998,
+        sub modifiers: ModifierSet @ 0x998,
         /// Residual fort level while mothballed (`i32`).
         fort_level_mothballed: i32 @ 0x2ddc,
         /// Active fort level (`i32`).
@@ -105,13 +111,20 @@ impl Province {
     pub const HISTORY_ENTRY_TAG: usize = 0x58;
     pub const STATE_PROSPERITY: usize = 0x18;
 
-    /// Returns the province at `index` inside a contiguous `World::PROVINCES` array.
+    /// Returns the province at `index` inside a contiguous `World::PROVINCES` array,
+    /// returning `None` on null base or address overflow.
     #[inline(always)]
     pub const fn at_index(array_base: usize, index: usize) -> Option<Self> {
         if array_base == 0 {
             return None;
         }
-        Self::from_addr(array_base + index * Self::SIZE)
+        match index.checked_mul(Self::SIZE) {
+            Some(off) => match array_base.checked_add(off) {
+                Some(addr) => Self::from_addr(addr),
+                None => None,
+            },
+            None => None,
+        }
     }
 
     /// Whether this province is a finished city (not a colony) via SEH-guarded [`Memory`].
