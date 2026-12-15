@@ -3,12 +3,12 @@
 //! (docs/game/provinces/institutions-ages-monuments.md, "Institutions").
 use super::commands::{write, Block};
 use super::content::{self, checks};
-use super::provinces::{i32s, INSTITUTIONS};
+use super::provinces::INSTITUTIONS;
 use super::{action, thousandths, Country, GResult, NativeWorld, Session, Tag};
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::campaign::{country, institution, world};
+use eu4_harmony_core_native::objects::campaign::{country, institution};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::choices::{Amount, Choice, Resource};
 use eu4_harmony_remote::institutions::{args, InstitutionOption};
@@ -41,12 +41,15 @@ pub fn points() -> Vec<Point> {
 fn database(m: &Memory, world: NativeWorld) -> GResult<Vec<(usize, bool)>> {
     let database = INSTITUTIONS.call(m, [])?;
     let all = containers::pointers(m, database + institution::DATABASE_LIST, MOST)?;
-    let appeared = i32s(m, world.addr() + world::INSTITUTIONS)?;
+    let appeared = world.institutions().read(m, MOST)?;
     Ok(all.into_iter().enumerate().map(|(i, at)| (at, appeared.get(i).copied().unwrap_or(0) != 0)).collect())
 }
 
 fn embraced(m: &Memory, country: Country, index: i32) -> GResult<bool> {
-    Ok(i32s(m, country.addr() + country::EMBRACED)?.get(index as usize).copied().unwrap_or(0) != 0)
+    let Ok(idx) = usize::try_from(index) else {
+        return Ok(false);
+    };
+    Ok(country.embraced().get(m, idx, MOST)?.unwrap_or(0) != 0)
 }
 
 /// An i32 a function of the game's writes into the place it is given.

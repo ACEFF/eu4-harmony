@@ -432,24 +432,23 @@ fn technology_of(m: &Memory, c: NativeCountry) -> GResult<Technology> {
     let Some(technology) = c.technology(m)? else {
         return Err("country has no technology".to_string().into());
     };
-    let (begin, end) = technology.levels().bounds(m)?;
-    let count = containers::span(begin, end, 4, MOST)?;
+    let levels = technology.levels().read(m, MOST)?;
     let level = |kind: usize| -> GResult<i32> {
         let index = m.i32(m.at(kind))?;
-        if !(0..count as i32).contains(&index) {
-            return Err(format!("technology category {index} of {count}").into());
-        }
-        Ok(m.i32(begin + index as usize * 4)?)
+        usize::try_from(index)
+            .ok()
+            .and_then(|i| levels.get(i).copied())
+            .ok_or_else(|| format!("technology category {index} of {}", levels.len()).into())
     };
     Ok(Technology { adm: level(technology::ADM)?, dip: level(technology::DIP)?, mil: level(technology::MIL)? })
 }
 
 /// The idea groups the country has taken, each named by its token's name.
 fn ideas_of(m: &Memory, c: NativeCountry) -> GResult<Vec<IdeaGroup>> {
-    let (begin, end) = c.idea_groups().bounds(m)?;
-    let count = containers::span(begin, end, fields::IDEA_GROUP_SIZE, MOST)?;
-    let mut out = Vec::with_capacity(count);
-    for item in (0..count).map(|i| begin + i * fields::IDEA_GROUP_SIZE) {
+    let items = c.idea_groups().read(m, MOST)?;
+    let mut out = Vec::with_capacity(items.len());
+    for entry in items {
+        let item = entry.addr();
         let group = m.ptr(item)?;
         let token = m.u32(group + idea_group::TOKEN)?;
         let key = commands::type_name(m, token).ok_or_else(|| format!("idea group token {token:#x} has no name"))?;
@@ -575,22 +574,22 @@ pub fn budget(session: WorldSession, args::Budget { country: asked }: args::Budg
     if !session.sees_all_of(tag) {
         return Ok(Budget { country: letters, income: None, expenses: None, loans: None });
     }
-    let entries = |table: usize, keys: &[&str]| -> GResult<Vec<Entry>> {
+    let entries = |read_at: &dyn Fn(usize) -> eu4_harmony_core_base::Result<i32>, keys: &[&str]| -> GResult<Vec<Entry>> {
         let mut out = Vec::new();
         for (i, key) in keys.iter().enumerate().filter(|(_, k)| **k != "NONE") {
             let name = std::ffi::CString::new(*key).map_err(|e| e.to_string())?;
             out.push(Entry {
                 category: key.to_string(),
                 name: game_text::plain(&game_string::localized(m, name.as_ptr() as usize)?),
-                ducats: thousandths(c.read_at::<i32>(m, table + i * 4)?),
+                ducats: thousandths(read_at(i)?),
             });
         }
         Ok(out)
     };
     Ok(Budget {
         country: letters,
-        income: Some(entries(fields::INCOME, &INCOME_KEYS)?),
-        expenses: Some(entries(fields::EXPENSES, &EXPENSE_KEYS)?),
+        income: Some(entries(&|i| c.income().get(m, i), &INCOME_KEYS)?),
+        expenses: Some(entries(&|i| c.expenses().get(m, i), &EXPENSE_KEYS)?),
         loans: Some(loans_of(m, &ctx, c)?),
     })
 }

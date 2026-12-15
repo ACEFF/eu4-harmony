@@ -1,8 +1,11 @@
 //! Strongly typed handle for provinces (`CProvince`).
 use crate::{
-    layout::{NativeList, NativeVec},
+    layout::{PtrList, PtrVec, StructVec, ValList, ValVec},
     memory::Memory,
-    objects::{campaign::Tag, country::Religion},
+    objects::{
+        campaign::Tag,
+        country::{NamedModifier, Religion, Unit},
+    },
 };
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_macros::native_object;
@@ -13,28 +16,43 @@ native_object! {
 }
 
 native_object! {
+    /// A province owner/core history entry (`Province::OWNER_HISTORY`, `Province::CORE_HISTORY`).
+    pub struct HistoryEntry {}
+}
+
+native_object! {
+    /// An inline building slot (`0x10` bytes: building pointer + builder tag) in `Province::BUILDINGS`.
+    pub struct BuildingSlot (size = 0x10) {}
+}
+
+native_object! {
+    /// An active province construction (`campaign::construction`).
+    pub struct Construction {}
+}
+
+native_object! {
     /// A province (`CProvince`, `Province::SIZE` bytes per element in `World::PROVINCES`).
-    pub struct Province {
+    pub struct Province (size = 0x2e10) {
         /// Province ID (`i32`).
         id: i32 @ 0x20,
         /// Map geometry data pointer (`campaign::geometry`).
         geometry: usize @ 0x28,
-        /// Owner-change history vector (`std::vector`).
-        sub owner_history: NativeVec @ 0x88,
-        /// Core-change history vector (`std::vector`).
-        sub core_history: NativeVec @ 0xa0,
+        /// Owner-change history vector (`std::vector<HistoryEntry*>`).
+        sub owner_history: PtrVec<HistoryEntry> @ 0x88,
+        /// Core-change history vector (`std::vector<HistoryEntry*>`).
+        sub core_history: PtrVec<HistoryEntry> @ 0xa0,
         /// Institution progress vector (`std::vector<i32>`, fixed-point thousandths).
-        sub institutions: NativeVec @ 0xd0,
+        sub institutions: ValVec<i32> @ 0xd0,
         /// Trade node pointer.
         trade_node: usize @ 0xe8,
         /// Owner's country state in this area (`0` when not in a state).
         state: usize @ 0x2e0,
         /// Scripted named modifiers (`std::vector<CNamedModifier*>`).
-        sub named_modifiers: NativeVec @ 0x2f0,
-        /// Units currently located in this province (`list` header).
-        sub units: NativeList @ 0x350,
-        /// Building slots (`std::vector` of `BUILDING_SLOT`-byte items).
-        sub buildings: NativeVec @ 0x3b0,
+        sub named_modifiers: PtrVec<NamedModifier> @ 0x2f0,
+        /// Units currently located in this province (`list` of `CUnit*`).
+        sub units: PtrList<Unit> @ 0x350,
+        /// Building slots (`std::vector` of `BuildingSlot`).
+        sub buildings: StructVec<BuildingSlot> @ 0x3b0,
         /// Base manpower (`i32` thousandths).
         base_manpower: i32 @ 0x3e0,
         /// Base tax (`i32` thousandths).
@@ -56,11 +74,11 @@ native_object! {
         /// Controller country tag.
         controller: Tag @ 0x470,
         /// Countries holding a core (`std::vector<Tag>`).
-        sub cores: NativeVec @ 0x490,
-        /// Countries holding a claim (`list` header).
-        sub claims: NativeList @ 0x4c0,
-        /// Active constructions (`list` header).
-        sub constructions: NativeList @ 0x4d8,
+        sub cores: ValVec<Tag> @ 0x490,
+        /// Countries holding a claim (`list` of `Tag`).
+        sub claims: ValList<Tag> @ 0x4c0,
+        /// Active constructions (`list` of `Construction*`).
+        sub constructions: PtrList<Construction> @ 0x4d8,
         /// Years of separatism left (`i32`, saved as `nationalism`).
         separatism: i32 @ 0x5a0,
         /// Discovery bitset (`u32*`, indexed by country tag index).
@@ -87,12 +105,10 @@ native_object! {
 }
 
 impl Province {
-    /// Stride in bytes of each `CProvince` in `World::PROVINCES`.
-    pub const SIZE: usize = 0x2e10;
     pub const HIDDEN_BIT: u8 = 2;
     pub const FOGGED_BIT: u8 = 0x20;
     pub const UNDISCOVERED_BIT: u8 = 0x10;
-    pub const BUILDING_SLOT: usize = 0x10;
+    pub const BUILDING_SLOT: usize = BuildingSlot::SIZE;
     pub const MOTHBALLED: u8 = 2;
     pub const CULTURE_TOKEN: usize = 0x10;
     pub const RELIGION_TOKEN: usize = 0xd0;

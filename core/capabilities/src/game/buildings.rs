@@ -252,13 +252,7 @@ pub fn catalog(Session { m, ctx, .. }: Session) -> GResult<Vec<BuildingDefinitio
 
 /// Tags of the player's direct subjects (`country::SUBJECTS`).
 fn subject_tags(m: &Memory, c: super::Country) -> GResult<Vec<Tag>> {
-    let (begin, end) = c.subjects().bounds(m)?;
-    let count = containers::span(begin, end, 8, MOST_SUBJECTS)?;
-    if count == 0 {
-        return Ok(Vec::new());
-    }
-    let bytes = m.bytes(begin, count * 8)?;
-    Ok(bytes.chunks_exact(8).map(|b| Tag(u64::from_le_bytes(b.try_into().unwrap()))).filter(|t| t.valid()).collect())
+    Ok(c.subjects().read(m, MOST_SUBJECTS)?.into_iter().filter(|t| t.valid()).collect())
 }
 
 /// Macrobuilder-style candidate evaluation for `building` (or `"manufactory"`).

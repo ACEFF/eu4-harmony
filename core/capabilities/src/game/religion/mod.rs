@@ -84,11 +84,10 @@ const MAY_BLESS: GameFunction<3> = GameFunction::at(0x37adb0);
 const ADD: u8 = 0;
 const REMOVE: u8 = 1;
 
-/// A country's religious reforms ([`country::RELIGIOUS_REFORMS`]): entries of
-/// [`REFORMS_ENTRY`] bytes, each a reform group (`common/religious_reforms`)
-/// and, from [`REFORMS_PASSED`], a `std::vector` of i32, one for each of the
-/// group's reforms, nonzero once it is passed.
-const REFORMS_ENTRY: usize = 0x20;
+/// A country's religious reforms ([`country::RELIGIOUS_REFORMS`]): `0x20`-byte
+/// entries (stride owned by `Country::religious_reforms`), each a reform group
+/// (`common/religious_reforms`) and, from [`REFORMS_PASSED`], a `std::vector`
+/// of i32, one for each of the group's reforms, nonzero once it is passed.
 const REFORMS_PASSED: usize = 8;
 /// A reform group, laid out as an idea group: its reforms (a `std::vector`
 /// of pointers), its `can_buy_idea` and its category, the kind of monarch
@@ -499,7 +498,7 @@ pub fn options(Session { m, ctx, .. }: Session) -> GResult<Vec<ReligionOption>> 
             });
         }
     }
-    let taken = containers::pointers(m, ctx.country.addr() + country::BLESSINGS, containers::MOST)?;
+    let taken: Vec<usize> = ctx.country.blessings().read(m, containers::MOST)?.into_iter().map(|a| a.addr()).collect();
     for blessing in religion_list(m, ctx.country, RELIGION_BLESSINGS)? {
         let key = game_string::key(m, blessing + ASPECT_KEY)?;
         out.push(option(m, "choose_blessing", key, taken.contains(&blessing), blessing_choice(m, ctx.country, blessing)?)?);
@@ -613,7 +612,7 @@ fn teachings(m: &Memory, country: Country) -> GResult<Vec<usize>> {
 }
 
 fn teachings_taken(m: &Memory, country: Country) -> GResult<Vec<usize>> {
-    Ok(containers::array(m, country.addr() + country::TEACHINGS, containers::MOST)?)
+    Ok(country.teachings().read(m, containers::MOST)?.into_iter().map(|t| t.addr()).collect())
 }
 
 /// Whether the country may take `teaching` now, as the select command's
@@ -926,10 +925,9 @@ struct Reform {
 /// The country's religious reforms, group by group, each in its group's
 /// order.
 fn reforms(m: &Memory, country: Country) -> GResult<Vec<Reform>> {
-    let (begin, end) = country.religious_reforms().bounds(m)?;
     let mut out = Vec::new();
-    for i in 0..containers::span(begin, end, REFORMS_ENTRY, containers::MOST)? {
-        let entry = begin + i * REFORMS_ENTRY;
+    for entry in country.religious_reforms().read(m, containers::MOST)? {
+        let entry = entry.addr();
         let group = m.ptr(entry)?;
         let (flags, flags_end) = (m.ptr(entry + REFORMS_PASSED)?, m.ptr(entry + REFORMS_PASSED + 8)?);
         let count = containers::span(flags, flags_end, 4, containers::MOST)?;

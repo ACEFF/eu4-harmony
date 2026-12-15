@@ -18,7 +18,8 @@ use eu4_harmony_remote::{
 
 use eu4_harmony_core_native::objects::campaign::country::ESTATES;
 /// An entry of the country's estates ([`ESTATES`]).
-const ENTRY: usize = 0xa8;
+#[cfg(test)]
+const ENTRY: usize = eu4_harmony_core_native::objects::EstateEntry::SIZE;
 const ENTRY_ESTATE: usize = 0x10;
 const ENTRY_LOYALTY: usize = 0x18;
 const ENTRY_LAND: usize = 0x20;
@@ -113,8 +114,7 @@ pub fn points() -> Vec<Point> {
 
 /// The player's estates, by their entries.
 fn entries(m: &Memory, country: Country) -> GResult<Vec<usize>> {
-    let (begin, end) = country.estates().bounds(m)?;
-    Ok((0..containers::span(begin, end, ENTRY, MOST)?).map(|i| begin + i * ENTRY).collect())
+    Ok(country.estates().read(m, MOST)?.into_iter().map(|e| e.addr()).collect())
 }
 
 /// The privileges a `std::map` with its head at `head` holds.

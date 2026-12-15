@@ -2,7 +2,7 @@
 //! referenced sub-objects (`CReligion`, `CTechGroup`, `CTechnology`,
 //! `CCountryDiplomacy`).
 use crate::{
-    layout::{NativeCArray, NativeList, NativeVec},
+    layout::{InlineArray, PtrCArray, PtrList, PtrVec, StructVec, ValList, ValVec},
     objects::{campaign::Tag, province::Province, world::World},
     points::Point,
 };
@@ -34,8 +34,63 @@ native_object! {
     /// A country's technology object (`CTechnology`, pointed to by [`Country::TECHNOLOGY`]).
     pub struct Technology {
         /// Technology levels vector (`std::vector<i32>`, indexed by category).
-        sub levels: NativeVec @ 0x128,
+        sub levels: ValVec<i32> @ 0x128,
     }
+}
+
+native_object! {
+    /// An active age ability (`campaign::age_ability`).
+    pub struct AgeAbility {}
+}
+
+native_object! {
+    /// A scripted named modifier (`campaign::named_modifier`).
+    pub struct NamedModifier {}
+}
+
+native_object! {
+    /// An army or fleet (`CUnit`, `campaign::unit`).
+    pub struct Unit {}
+}
+
+native_object! {
+    /// A regiment or ship unit type (`campaign::unit_type`).
+    pub struct UnitType {}
+}
+
+native_object! {
+    /// A country loan (`campaign::loan`).
+    pub struct Loan {}
+}
+
+native_object! {
+    /// A rebel faction (`campaign::rebel_faction`).
+    pub struct RebelFaction {}
+}
+
+native_object! {
+    /// A church aspect / blessing (`Country::BLESSINGS`).
+    pub struct ChurchAspect {}
+}
+
+native_object! {
+    /// An inline entry in `Country::IDEA_GROUPS` (`0x10` bytes: idea group pointer + count).
+    pub struct IdeaGroupEntry (size = 0x10) {}
+}
+
+native_object! {
+    /// An inline entry in `Country::RELIGIOUS_REFORMS` (`0x20` bytes per reform group).
+    pub struct ReligiousReformEntry (size = 0x20) {}
+}
+
+native_object! {
+    /// An inline entry in `Country::ESTATES` (`0xa8` bytes per estate).
+    pub struct EstateEntry (size = 0xa8) {}
+}
+
+native_object! {
+    /// A Sikh guru teaching (`Country::TEACHINGS`).
+    pub struct GuruTeaching {}
 }
 
 native_object! {
@@ -71,15 +126,15 @@ native_object! {
         /// Country tag (`Tag`).
         tag: Tag @ 0x20,
         /// Active age abilities (`std::vector<CAgeAbility*>`).
-        sub age_abilities: NativeVec @ 0x30,
+        sub age_abilities: PtrVec<AgeAbility> @ 0x30,
         /// Splendor (`i32` thousandths).
         splendor: i32 @ 0x48,
         /// Absolutism (`i32` thousandths).
         absolutism: i32 @ 0x4c,
         /// Army professionalism (`i64` fixed-point with 15 fractional bits).
         army_professionalism: i64 @ 0x50,
-        /// Scripted named modifiers (`list` header).
-        sub named_modifiers: NativeList @ 0x1f0,
+        /// Scripted named modifiers (`list` of `CNamedModifier*`).
+        sub named_modifiers: PtrList<NamedModifier> @ 0x1f0,
         /// Special-unit modifier entries (`data` pointer).
         special_mods: usize @ 0x210,
         /// Special-unit modifier count (`i32`).
@@ -91,9 +146,9 @@ native_object! {
         /// Military monarch points (`i32`).
         power_mil: i32 @ 0x268,
         /// Inline ledger table of this month's income (`[i32; INCOME_CATEGORIES]`).
-        addr income @ 0xab4,
+        sub income: InlineArray<i32, 19> @ 0xab4,
         /// Inline ledger table of this month's expenses (`[i32; EXPENSE_CATEGORIES]`).
-        addr expenses @ 0xb00,
+        sub expenses: InlineArray<i32, 38> @ 0xb00,
         /// Treasury in thousandths of a ducat (`i32`).
         treasury: i32 @ 0xbb0,
         /// Inflation in fixed-point percent (`i32` thousandths).
@@ -101,21 +156,21 @@ native_object! {
         /// Stability (`i32` thousandths).
         stability: i32 @ 0xbd8,
         /// Embraced institutions (`std::vector<i32>`, `1` once embraced).
-        sub embraced: NativeVec @ 0xc68,
+        sub embraced: ValVec<i32> @ 0xc68,
         /// Prestige (`i32` thousandths).
         prestige: i32 @ 0xcf8,
         /// Whether war taxes are currently raised.
         mut war_taxes: bool @ 0xd08,
-        /// Armies and fleets (`list` header).
-        sub units: NativeList @ 0xd18,
-        /// Currently recruited unit types (`[CUnitType*; UNIT_KINDS]`).
-        addr unit_types @ 0xd48,
+        /// Armies and fleets (`list` of `CUnit*`).
+        sub units: PtrList<Unit> @ 0xd18,
+        /// Currently recruited unit types (`[Option<UnitType>; UNIT_KINDS]`).
+        sub unit_types: InlineArray<Option<UnitType>, 7> @ 0xd48,
         /// Current manpower in men (`i32` thousandths of 1,000 men).
         manpower: i32 @ 0xdb8,
         /// Maximum manpower in men (`i32` thousandths of 1,000 men).
         max_manpower: i32 @ 0xdbc,
-        /// Active loans (`list` header).
-        sub loans: NativeList @ 0xde8,
+        /// Active loans (`list` of `CLoan*`).
+        sub loans: PtrList<Loan> @ 0xde8,
         /// Used governing capacity (`i32` thousandths).
         used_governing_capacity: i32 @ 0xe2c,
         /// Army tradition (`i32` thousandths).
@@ -123,7 +178,7 @@ native_object! {
         /// Navy tradition (`i32` thousandths).
         navy_tradition: i32 @ 0xe44,
         /// Owned rebel factions (`std::vector<CRebelFaction*>`).
-        sub rebel_factions: NativeVec @ 0xe68,
+        sub rebel_factions: PtrVec<RebelFaction> @ 0xe68,
         /// Corruption (`i32` thousandths).
         corruption: i32 @ 0xed0,
         /// State religion (`CReligion*`).
@@ -137,7 +192,7 @@ native_object! {
         /// Church power / aspects object pointer.
         church: usize @ 0xf68,
         /// Active blessings (`std::vector<CChurchAspect*>`).
-        sub blessings: NativeVec @ 0xf70,
+        sub blessings: PtrVec<ChurchAspect> @ 0xf70,
         /// Patriarch authority (`i32` thousandths).
         patriarch_authority: i32 @ 0xf88,
         /// Commissioned Orthodox icon pointer.
@@ -176,10 +231,10 @@ native_object! {
         devotion: i32 @ 0x1430,
         /// Meritocracy (`i32` thousandths).
         meritocracy: i32 @ 0x1434,
-        /// Taken idea groups (`std::vector` of `IDEA_GROUP_SIZE`-byte entries).
-        sub idea_groups: NativeVec @ 0x1438,
-        /// Passed religious reforms (`std::vector`).
-        sub religious_reforms: NativeVec @ 0x1450,
+        /// Taken idea groups (`std::vector` of `IdeaGroupEntry`).
+        sub idea_groups: StructVec<IdeaGroupEntry> @ 0x1438,
+        /// Passed religious reforms (`std::vector` of `ReligiousReformEntry`).
+        sub religious_reforms: StructVec<ReligiousReformEntry> @ 0x1450,
         /// Capital province (`CProvince*`).
         capital: Option<Province> @ 0x14b0,
         /// Embedded diplomacy sub-object (`CCountryDiplomacy`).
@@ -192,16 +247,16 @@ native_object! {
         hostile_count: i32 @ 0x1554,
         /// Overlord tag (invalid when independent).
         overlord: Tag @ 0x18f0,
-        /// Coalition members (`list` header of tags).
-        sub coalition: NativeList @ 0x1928,
-        /// Support-independence relations (`list` header of tags).
-        sub support_independence: NativeList @ 0x19a0,
-        /// Allies (`list` header of tags).
-        sub allies: NativeList @ 0x19b8,
+        /// Coalition members (`list` of `Tag`).
+        sub coalition: ValList<Tag> @ 0x1928,
+        /// Support-independence relations (`list` of `Tag`).
+        sub support_independence: ValList<Tag> @ 0x19a0,
+        /// Allies (`list` of `Tag`).
+        sub allies: ValList<Tag> @ 0x19b8,
         /// Subjects (`std::vector<Tag>`).
-        sub subjects: NativeVec @ 0x1a18,
-        /// Estates (`std::vector` of `0xa8`-byte entries).
-        sub estates: NativeVec @ 0x21b0,
+        sub subjects: ValVec<Tag> @ 0x1a18,
+        /// Estates (`std::vector` of `EstateEntry`).
+        sub estates: StructVec<EstateEntry> @ 0x21b0,
         /// Head of rival node chain.
         rivals: usize @ 0x2248,
         /// Technology state (`CTechnology*`).
@@ -218,8 +273,8 @@ native_object! {
         sub modifiers: CountryModifiers @ 0x28c0,
         /// Native tribe object pointer (`0` for non-natives).
         native: usize @ 0x9a78,
-        /// Sikh guru teachings (`CArray` of pointers).
-        sub teachings: NativeCArray @ 0x9aa8,
+        /// Sikh guru teachings (`CArray` of `GuruTeaching*`).
+        sub teachings: PtrCArray<GuruTeaching> @ 0x9aa8,
     }
 }
 
@@ -232,7 +287,7 @@ impl Country {
     pub const RELATION_FAVORS: usize = 0x20;
     pub const RIVAL_TAG: usize = 0x10;
     pub const RIVAL_NEXT: usize = 0x28;
-    pub const IDEA_GROUP_SIZE: usize = 0x10;
+    pub const IDEA_GROUP_SIZE: usize = IdeaGroupEntry::SIZE;
     pub const IDEA_GROUP_COUNT: usize = 8;
     pub const ARMY_PROFESSIONALISM_ONE: i64 = 1 << 15;
     pub const INCOME_CATEGORIES: usize = 19;

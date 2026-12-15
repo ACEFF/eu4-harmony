@@ -1,7 +1,7 @@
 //! Strongly typed handles for the campaign world (`CWorld`) and country
 //! manager (`CCountryManager`) singletons.
 use crate::{
-    layout::{self, NativeVec},
+    layout::{self, PtrCArray, PtrVec, ValVec},
     memory::Memory,
     objects::{
         campaign::{globals, Tag},
@@ -59,21 +59,14 @@ impl CountryTable {
     }
 }
 
-native_object! {
-    /// Embedded `CArray<CCountry*>` header inside [`CountryManager`].
-    pub struct CountryArray {
-        /// Pointer to the backing `CCountry**` table.
-        data: Option<CountryTable> @ 0x08,
-        /// Number of allocated country slots (`i32`).
-        count: i32 @ 0x14,
-    }
-}
+/// Embedded `CArray<CCountry*>` header inside [`CountryManager`].
+pub type CountryArray = PtrCArray<Country>;
 
 native_object! {
     /// The country manager singleton (`CCountryManager`, at [`globals::COUNTRY_MANAGER`]).
     pub struct CountryManager {
         /// Embedded `CArray<CCountry*>` header (`0x110..0x128`).
-        sub array: CountryArray @ 0x110,
+        sub array: PtrCArray<Country> @ 0x110,
         /// Convenience alias for `array.data` (`+0x118`): backing `CCountry**` table indexed by tag index.
         list: Option<CountryTable> @ 0x118,
         /// Convenience alias for `array.count` (`+0x124`): number of slots in [`Self::LIST`] (`i32`).
@@ -101,7 +94,7 @@ impl CountryManager {
     /// preserving tag indices as `Option<Country>`.
     #[inline]
     pub fn countries(self, m: &Memory, most: usize) -> Result<Vec<Option<Country>>> {
-        layout::read_carray_slots(m, self.array().addr(), most)
+        self.array().slots(m, most)
     }
 
     /// Reads `(data_ptr, count)` from the embedded `CArray<CCountry*>` without SEH overhead.
@@ -110,7 +103,7 @@ impl CountryManager {
     /// `self` must point to a live, readable `CCountryManager`.
     #[inline(always)]
     pub unsafe fn list_and_count_raw(self) -> Option<(usize, usize)> {
-        unsafe { layout::raw_carray_bounds(self.array().addr()) }
+        unsafe { self.array().raw_bounds() }
     }
 
     /// Returns a zero-copy slice over the country table without SEH overhead.
@@ -171,7 +164,7 @@ native_object! {
         /// Number of pending events (`i32`).
         pending_event_count: i32 @ 0x1eac,
         /// Institution appearance flags (`std::vector<i32>`).
-        sub institutions: NativeVec @ 0x22a0,
+        sub institutions: ValVec<i32> @ 0x22a0,
         /// Nonzero while fog of war is active.
         fog: bool @ 0x23a6,
         /// Set to `1` before entering single-player setup to continue a save.
@@ -224,10 +217,34 @@ impl World {
         Self::from_addr(unsafe { std::ptr::read_unaligned(m.at(globals::WORLD) as *const usize) })
     }
 
+    /// Typed view of the province pointer vector (`0x1c90..0x1c98`).
+    #[inline(always)]
+    pub const fn province_slots_vec(self) -> PtrVec<Province> {
+        match self.addr().checked_add(Self::PROVINCE_SLOTS_BEGIN) {
+            Some(addr) => match core::num::NonZeroUsize::new(addr) {
+                Some(nz) => PtrVec::new(nz),
+                None => panic!("province_slots_vec address is null"),
+            },
+            None => panic!("province_slots_vec address overflow"),
+        }
+    }
+
+    /// Typed view of the all-countries pointer vector (`0x1ce8..0x1cf0`).
+    #[inline(always)]
+    pub const fn all_countries_vec(self) -> PtrVec<Country> {
+        match self.addr().checked_add(Self::ALL_COUNTRIES_BEGIN) {
+            Some(addr) => match core::num::NonZeroUsize::new(addr) {
+                Some(nz) => PtrVec::new(nz),
+                None => panic!("all_countries_vec address is null"),
+            },
+            None => panic!("all_countries_vec address overflow"),
+        }
+    }
+
     /// Reads the province pointer vector (`0x1c90..0x1c98`) through SEH-guarded [`Memory`].
     #[inline]
     pub fn province_slots(self, m: &Memory, most: usize) -> Result<Vec<Option<Province>>> {
-        layout::read_ptr_vec_slots(m, self.addr() + Self::PROVINCE_SLOTS_BEGIN, most)
+        self.province_slots_vec().slots(m, most)
     }
 
     /// Returns a zero-copy slice over the province pointer vector (`0x1c90..0x1c98`).
@@ -236,13 +253,13 @@ impl World {
     /// `self` must point to a live `CWorld` whose province pointer vector stays valid while the returned slice is in use.
     #[inline(always)]
     pub unsafe fn province_slots_raw(&self) -> &[Option<Province>] {
-        unsafe { layout::raw_ptr_vec_slice(self.addr() + Self::PROVINCE_SLOTS_BEGIN) }
+        unsafe { layout::raw_ptr_vec_slice(self.province_slots_vec().addr()) }
     }
 
     /// Reads the all-countries pointer vector (`0x1ce8..0x1cf0`) through SEH-guarded [`Memory`].
     #[inline]
     pub fn all_countries(self, m: &Memory, most: usize) -> Result<Vec<Option<Country>>> {
-        layout::read_ptr_vec_slots(m, self.addr() + Self::ALL_COUNTRIES_BEGIN, most)
+        self.all_countries_vec().slots(m, most)
     }
 
     /// Returns a zero-copy slice over the all-countries pointer vector (`0x1ce8..0x1cf0`).
@@ -251,7 +268,7 @@ impl World {
     /// `self` must point to a live `CWorld` whose all-countries vector stays valid while the returned slice is in use.
     #[inline(always)]
     pub unsafe fn all_countries_raw(&self) -> &[Option<Country>] {
-        unsafe { layout::raw_ptr_vec_slice(self.addr() + Self::ALL_COUNTRIES_BEGIN) }
+        unsafe { layout::raw_ptr_vec_slice(self.all_countries_vec().addr()) }
     }
 }
 
