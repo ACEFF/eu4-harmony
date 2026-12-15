@@ -332,8 +332,11 @@ fn supply_limit(m: &Memory, province: usize, seen_as: Tag) -> GResult<i32> {
 /// the world, as the map's tooltip lists them.
 fn institutions(m: &Memory, ctx: &impl InWorld, province: NativeProvince) -> GResult<Vec<remote::InstitutionProgress>> {
     let db = INSTITUTIONS.call(m, [])?;
-    let Some(list) = db.checked_add(Institution::DATABASE_LIST).and_then(PtrVec::<Institution>::from_addr) else {
+    if db == 0 {
         return Err("institutions database is null".to_string().into());
+    }
+    let Some(list) = db.checked_add(Institution::DATABASE_LIST).and_then(PtrVec::<Institution>::from_addr) else {
+        return Err("institutions database address overflow".to_string().into());
     };
     let all = list.slots(m, MOST_KINDS)?;
     let appeared = ctx.world().institutions().read(m, MOST_KINDS)?;

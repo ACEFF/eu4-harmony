@@ -1,7 +1,7 @@
 //! Strongly typed handles for the campaign world (`CWorld`) and country
 //! manager (`CCountryManager`) singletons.
 use crate::{
-    layout::{self, NativeString, PtrCArray, PtrList, PtrVec, ValList, ValVec},
+    layout::{self, NativeString, PtrCArray, PtrList, PtrVec, ValVec},
     memory::Memory,
     objects::{
         campaign::{globals, Tag},
@@ -126,11 +126,11 @@ native_object! {
         /// Previous map mode (`i32`).
         previous_mode: i32 @ 0x30,
         /// Open popup windows (`list` of window pointers).
-        sub popups: ValList<usize> @ 0x78,
+        addr popups @ 0x78,
         /// Per-frame active GUI windows (`list` of `CWindow*`).
-        sub windows: ValList<usize> @ 0x90,
+        addr windows @ 0x90,
         /// Open diplomatic dialogs (`list` of dialog pointers).
-        sub open_dialogs: ValList<usize> @ 0x370,
+        addr open_dialogs @ 0x370,
         /// Pause state pointer (`PauseState*`).
         pause: Option<PauseState> @ 0x418,
         /// Menubar message windows (`list` of `MessageWindow*`).

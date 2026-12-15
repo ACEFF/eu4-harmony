@@ -59,10 +59,8 @@ const MOST_SUBJECTS: usize = 4096;
 /// Whether a country may cancel the building being built: (province,
 /// building, tag, reasons).
 const CAN_CANCEL: GameFunction<4> = GameFunction::at(0xa1b540);
-/// A building construction's kind, and its fields besides a
-/// [`Construction`]'s: its builder's tag and its province.
+/// A building construction's kind, and its province field beyond [`Construction`].
 const BUILDING_CONSTRUCTION: u32 = 0x28c7;
-const BUILDER: usize = 0x88;
 const PROVINCE: usize = 0x38;
 /// The building construction's class, and its method that finishes it,
 /// `(construction)`: the building is put in the province.
@@ -88,7 +86,7 @@ pub fn points() -> Vec<Point> {
         Point::keep(CAN_CANCEL, "48 89 5c 24 08 48 89 6c 24 18 48 89 74 24 20 57 48 83 ec 60", "cancel building check"),
         // The cancel check reads the construction's building and builder.
         Point::keep(0xa1b576usize, "48 8b 80 80 00 00 00", "construction building").uses(&[Construction::MAKES]),
-        Point::keep(0xa1b663usize, "48 8b 81 88 00 00 00", "construction builder").uses(&[BUILDER]),
+        Point::keep(0xa1b663usize, "48 8b 81 88 00 00 00", "construction builder").uses(&[Construction::BUILDER]),
         // The building construction's constructor sets its class.
         Point::keep(0x253358usize, "48 8d 05 39 81 9f 01 48 89 01", "building construction class").uses(&[CONSTRUCTION_CLASS]),
         Point::method(CONSTRUCTION_CLASS, 0xb8, 0x24fff0, "construction progress method"),
@@ -886,12 +884,12 @@ mod tests {
         image.u64(DATABASE, database.at() as u64);
         let slots = Object::new(4 * field::BUILDING_SLOT).u64(field::BUILDING_SLOT, marketplace.at() as u64);
         let (begin, end) = (slots.at() as u64, (slots.at() + 4 * field::BUILDING_SLOT) as u64);
-        let construction = Object::new(BUILDER + 8)
+        let construction = Object::new(Construction::BUILDER + 8)
             .u32(Construction::KIND, BUILDING_CONSTRUCTION)
             .u64(Construction::MAKES, workshop.at() as u64)
             .i32(Construction::PROGRESS, 500)
             .i32(Construction::END, 7)
-            .u64(BUILDER, tur().0);
+            .u64(Construction::BUILDER, tur().0);
         let node = Object::new(list::NODE_SIZE).u64(list::ITEM, construction.at() as u64);
         let provinces = Provinces::new(&image, 4);
         provinces.owner(1, tur()).u64(1, field::BUILDINGS, begin).u64(1, field::BUILDINGS + 8, end).u64(1, field::CONSTRUCTIONS, node.at() as u64);

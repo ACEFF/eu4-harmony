@@ -38,12 +38,24 @@ pub fn points() -> Vec<Point> {
 /// with the world's appearances.
 fn database(m: &Memory, world: NativeWorld) -> GResult<Vec<(Institution, bool)>> {
     let db = INSTITUTIONS.call(m, [])?;
-    let Some(list) = db.checked_add(Institution::DATABASE_LIST).and_then(PtrVec::<Institution>::from_addr) else {
+    if db == 0 {
         return Err("institutions database is null".to_string().into());
+    }
+    let Some(list) = db.checked_add(Institution::DATABASE_LIST).and_then(PtrVec::<Institution>::from_addr) else {
+        return Err("institutions database address overflow".to_string().into());
     };
-    let all = list.read(m, MOST)?;
+    let slots = list.slots(m, MOST)?;
     let appeared = world.institutions().read(m, MOST)?;
-    Ok(all.into_iter().enumerate().map(|(i, it)| (it, appeared.get(i).copied().unwrap_or(0) != 0)).collect())
+    slots
+        .into_iter()
+        .enumerate()
+        .map(|(i, slot)| {
+            let Some(it) = slot else {
+                return Err(format!("null institution in slot {i}").into());
+            };
+            Ok((it, appeared.get(i).copied().unwrap_or(0) != 0))
+        })
+        .collect()
 }
 
 fn embraced(m: &Memory, country: Country, index: i32) -> GResult<bool> {

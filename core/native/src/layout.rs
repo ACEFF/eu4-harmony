@@ -1242,15 +1242,6 @@ impl NativeString {
     pub unsafe fn raw_bytes(&self) -> &[u8] {
         unsafe { game_string::text(self.addr() as *const u8) }
     }
-
-    /// Zero-copy mutable view of the string's raw bytes without SEH overhead.
-    ///
-    /// # Safety
-    /// `self` must point to a live `std::string` with exclusive access while the returned slice is in use.
-    #[inline(always)]
-    pub unsafe fn raw_bytes_mut(&mut self) -> &mut [u8] {
-        unsafe { game_string::text_mut(self.addr() as *mut u8) }
-    }
 }
 
 /// Strongly typed handle to an embedded MSVC `std::map` / `std::set` tree
@@ -1316,7 +1307,11 @@ impl NativeMap {
     /// Walks all live tree nodes, bounded by `most`.
     #[inline]
     pub fn nodes(self, m: &Memory, most: usize) -> Result<Vec<usize>> {
-        containers::map(m, self.head(m)?, most)
+        let head = self.head(m)?;
+        if head == 0 {
+            return Err("NativeMap head is null".to_string());
+        }
+        containers::map(m, head, most)
     }
 
     /// Walks all live tree nodes and reads the pointer stored at `map::VALUE` (`+0x20`).
@@ -1354,7 +1349,11 @@ impl<T: NativeObject> PtrTree<T> {
     /// Walks all live tree nodes, bounded by `most`.
     #[inline]
     pub fn nodes(self, m: &Memory, most: usize) -> Result<Vec<usize>> {
-        containers::map(m, self.head(m)?, most)
+        let head = self.head(m)?;
+        if head == 0 {
+            return Err("PtrTree head is null".to_string());
+        }
+        containers::map(m, head, most)
     }
 
     /// Walks all live tree nodes and returns all non-null element handles at `map::VALUE`.
@@ -1585,6 +1584,10 @@ mod tests {
         let heap_nstr = NativeString::from_addr(heap_str_obj.at()).unwrap();
         assert_eq!(heap_nstr.key(&m).unwrap(), "ab_justified_wars");
         assert_eq!(unsafe { heap_nstr.raw_bytes() }, b"ab_justified_wars");
+        let empty_str_obj = Object::new(game_string::OBJECT).u64(game_string::SIZE, 0).u64(game_string::CAPACITY, game_string::INLINE as u64);
+        assert_eq!(unsafe { NativeString::from_addr(empty_str_obj.at()).unwrap().raw_bytes() }, b"");
+        let null_heap_str_obj = Object::new(game_string::OBJECT).u64(0, 0).u64(game_string::SIZE, 10).u64(game_string::CAPACITY, 31);
+        assert_eq!(unsafe { NativeString::from_addr(null_heap_str_obj.at()).unwrap().raw_bytes() }, b"");
 
         // NativeMap & PtrTree<Child>
         assert_eq!(std::mem::size_of::<NativeMap>(), std::mem::size_of::<usize>());
@@ -1605,6 +1608,9 @@ mod tests {
         let mut expected_c = vec![Child::from_addr(c1.at()).unwrap(), Child::from_addr(c2.at()).unwrap()];
         expected_c.sort_unstable();
         assert_eq!(children, expected_c);
+        let null_tree_hdr = Object::new(0x10);
+        assert!(NativeMap::from_addr(null_tree_hdr.at()).unwrap().nodes(&m, 10).is_err());
+        assert!(PtrTree::<Child>::from_addr(null_tree_hdr.at()).unwrap().nodes(&m, 10).is_err());
     }
 
     #[test]

@@ -131,7 +131,16 @@ pub fn text_address(m: &Memory, string: usize) -> Result<usize> {
 /// `string` is a live `std::string` that nothing else changes while the
 /// slice is in use.
 pub unsafe fn text<'a>(string: *const u8) -> &'a [u8] {
-    text_mut(string.cast_mut())
+    let size = (string.add(SIZE) as *const usize).read_unaligned();
+    if size == 0 {
+        return &[];
+    }
+    let capacity = (string.add(CAPACITY) as *const usize).read_unaligned();
+    let ptr = text_at(string as usize, capacity, || (string as *const usize).read_unaligned()) as *const u8;
+    if ptr.is_null() {
+        return &[];
+    }
+    std::slice::from_raw_parts(ptr, size)
 }
 
 /// [`text`], to change the text in place (not its length).
@@ -140,9 +149,15 @@ pub unsafe fn text<'a>(string: *const u8) -> &'a [u8] {
 /// As [`text`], and nothing else reads the text while it changes.
 pub unsafe fn text_mut<'a>(string: *mut u8) -> &'a mut [u8] {
     let size = (string.add(SIZE) as *const usize).read_unaligned();
+    if size == 0 {
+        return &mut [];
+    }
     let capacity = (string.add(CAPACITY) as *const usize).read_unaligned();
-    let text = text_at(string as usize, capacity, || (string as *const usize).read_unaligned()) as *mut u8;
-    std::slice::from_raw_parts_mut(text, size)
+    let ptr = text_at(string as usize, capacity, || (string as *const usize).read_unaligned()) as *mut u8;
+    if ptr.is_null() {
+        return &mut [];
+    }
+    std::slice::from_raw_parts_mut(ptr, size)
 }
 
 /// Shortens the string at `string` to `size` bytes.
@@ -150,7 +165,11 @@ pub unsafe fn text_mut<'a>(string: *mut u8) -> &'a mut [u8] {
 /// # Safety
 /// `string` is a live `std::string` at least `size` long.
 pub unsafe fn truncate(string: *mut u8, size: usize) {
-    *text_mut(string).as_mut_ptr().add(size) = 0;
+    let capacity = (string.add(CAPACITY) as *const usize).read_unaligned();
+    let ptr = text_at(string as usize, capacity, || (string as *const usize).read_unaligned()) as *mut u8;
+    if !ptr.is_null() {
+        *ptr.add(size) = 0;
+    }
     (string.add(SIZE) as *mut usize).write_unaligned(size);
 }
 

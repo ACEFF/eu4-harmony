@@ -133,7 +133,13 @@ fn find(m: &Memory, ctx: &Ctx, id: u32) -> GResult<Window> {
 }
 
 pub(super) fn options(m: &Memory, event: Event) -> GResult<Vec<EventOption>> {
-    Ok(event.options().read(m, MOST_OPTIONS)?)
+    event
+        .options()
+        .slots(m, MOST_OPTIONS)?
+        .into_iter()
+        .enumerate()
+        .map(|(i, slot)| slot.ok_or_else(|| format!("null event option in slot {i}").into()))
+        .collect()
 }
 
 fn may_choose(m: &Memory, option: EventOption, scope: usize) -> GResult<bool> {

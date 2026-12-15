@@ -107,11 +107,11 @@ native_object! {
     pub struct AiKing {
         /// Working child agents (`list` of agent pointers).
         #[cfg(feature = "dev")]
-        sub children: ValList<usize> @ 0x40,
+        addr children @ 0x40,
         /// Agents retired since the last update (`list` of agent pointers).
-        sub retired: ValList<usize> @ 0xac8,
+        addr retired @ 0xac8,
         /// Agents started by this king (`list` of agent pointers).
-        sub agents: ValList<usize> @ 0xc50,
+        addr agents @ 0xc50,
     }
 }
 

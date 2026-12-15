@@ -104,8 +104,11 @@ pub fn enact_golden_era(Session { m, ctx, commands, .. }: Session) -> GResult<()
 /// All age abilities in the database, in order.
 fn all_abilities(m: &Memory) -> GResult<Vec<AgeAbility>> {
     let db = AGES.call(m, [])?;
-    let Some(list) = db.checked_add(AgeAbility::DATABASE_LIST).and_then(PtrVec::<AgeAbility>::from_addr) else {
+    if db == 0 {
         return Err("ages database is null".to_string().into());
+    }
+    let Some(list) = db.checked_add(AgeAbility::DATABASE_LIST).and_then(PtrVec::<AgeAbility>::from_addr) else {
+        return Err("ages database address overflow".to_string().into());
     };
     Ok(list.read(m, MOST)?)
 }
