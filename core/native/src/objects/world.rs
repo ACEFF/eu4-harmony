@@ -59,9 +59,6 @@ impl CountryTable {
     }
 }
 
-/// Embedded `CArray<CCountry*>` header inside [`CountryManager`].
-pub type CountryArray = PtrCArray<Country>;
-
 native_object! {
     /// The country manager singleton (`CCountryManager`, at [`globals::COUNTRY_MANAGER`]).
     pub struct CountryManager {

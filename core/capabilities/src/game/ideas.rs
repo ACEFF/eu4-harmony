@@ -120,10 +120,7 @@ fn taken(m: &Memory, country: Country) -> GResult<Vec<(usize, u32)>> {
         .idea_groups()
         .read(m, MOST)?
         .into_iter()
-        .map(|entry| {
-            let item = entry.addr();
-            Ok((m.ptr(item)?, m.i32(item + country::IDEA_GROUP_COUNT)?.max(0) as u32))
-        })
+        .map(|entry| Ok((entry.group(m)?, entry.count(m)?.max(0) as u32)))
         .collect()
 }
 

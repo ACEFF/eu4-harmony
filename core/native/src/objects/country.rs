@@ -3,10 +3,18 @@
 //! `CCountryDiplomacy`).
 use crate::{
     layout::{InlineArray, PtrCArray, PtrList, PtrVec, StructVec, ValList, ValVec},
-    objects::{campaign::Tag, province::Province, world::World},
+    objects::{
+        campaign::Tag,
+        province::{ModifierSet, Province},
+        world::World,
+    },
     points::Point,
 };
 use eu4_harmony_core_macros::native_object;
+
+const UNIT_KINDS: usize = 7;
+const INCOME_CATEGORIES: usize = 19;
+const EXPENSE_CATEGORIES: usize = 38;
 
 native_object! {
     /// A religion (`CReligion`, pointed to by [`Country::STATE_RELIGION`] and [`Province::RELIGION`]).
@@ -40,57 +48,214 @@ native_object! {
 
 native_object! {
     /// An active age ability (`campaign::age_ability`).
-    pub struct AgeAbility {}
+    pub struct AgeAbility {
+        /// Index among all ages' abilities (`i32`).
+        index: i32 @ 0x10,
+        /// Owning age pointer.
+        age: usize @ 0x18,
+        /// Ability key (`std::string`, e.g. `ab_justified_wars`).
+        addr key @ 0x98,
+    }
 }
 
 native_object! {
     /// A scripted named modifier (`campaign::named_modifier`).
-    pub struct NamedModifier {}
-}
-
-native_object! {
-    /// An army or fleet (`CUnit`, `campaign::unit`).
-    pub struct Unit {}
+    pub struct NamedModifier {
+        /// Modifier set granted by this named modifier (`CModifierSet*`).
+        set: Option<ModifierSet> @ 0x30,
+        /// Expiration date (`i32`; `<= campaign::named_modifier::NEVER` when permanent).
+        expires: i32 @ 0x44,
+        /// Nonzero when the modifier does not expire.
+        permanent: bool @ 0x4a,
+        /// Nonzero when hidden by script.
+        hidden: bool @ 0x4b,
+    }
 }
 
 native_object! {
     /// A regiment or ship unit type (`campaign::unit_type`).
-    pub struct UnitType {}
+    pub struct UnitType {
+        /// Unit kind index (`i32`, `0..Country::UNIT_KINDS`).
+        kind: i32 @ 0x10,
+        /// Full-strength value (`i32` fixed-point).
+        max_strength: i32 @ 0x58,
+        /// Unit type key (`std::string`, e.g. `western_medieval_infantry`).
+        addr name @ 0x60,
+    }
+}
+
+native_object! {
+    /// A regiment of an army or a ship of a fleet (`campaign::regiment`).
+    pub struct Regiment {
+        /// Regiment ID type (`u32`).
+        id: u32 @ 0x10,
+        /// Regiment ID number (`u32`).
+        number: u32 @ 0x14,
+        /// Regiment unit type (`CUnitType*`).
+        r#type: Option<UnitType> @ 0x20,
+        /// Current strength (`i32` fixed-point).
+        strength: i32 @ 0x28,
+        /// Current morale (`i32` fixed-point).
+        morale: i32 @ 0x2c,
+        /// Regiment name (`std::string`).
+        addr name @ 0x68,
+    }
+}
+
+native_object! {
+    /// An army or fleet (`CUnit`, `campaign::unit`).
+    pub struct Unit {
+        /// Embedded ID holder registered in the game's ID lookup table.
+        addr id_holder @ 0x10,
+        /// Persistent unit ID (`u64`).
+        id: u64 @ 0x20,
+        /// Regiments or ships in this unit (`std::vector<CRegiment*>`).
+        sub regiments: PtrVec<Regiment> @ 0x30,
+        /// Army this unit is attached to (`CUnit*`).
+        attached_to: Option<Unit> @ 0x50,
+        /// Units attached to this army (`list` of `CUnit*`).
+        sub followers: PtrList<Unit> @ 0x58,
+        /// Active task-side context pointers (`[usize; 2]`).
+        sub contexts: InlineArray<usize, 2> @ 0x98,
+        /// Additional active task-side contexts (`std::vector`).
+        addr context_vector @ 0xa8,
+        /// Active battle pointer (`0` when not in battle).
+        battle: usize @ 0xc0,
+        /// Active siege pointer (`0` when not besieging).
+        siege: usize @ 0xc8,
+        /// Owning country tag (`Tag`).
+        owner: Tag @ 0xd0,
+        /// Province the unit is currently in (`CProvince*`).
+        location: Option<Province> @ 0xe8,
+        /// Planned movement path (`list` of province IDs `i32`).
+        sub path: ValList<i32> @ 0x100,
+        /// Current task pointer (`globals::IDLE_TASK` or null when idle).
+        task: usize @ 0x1f8,
+        /// Nonzero once movement into the next province is locked.
+        movement_locked: bool @ 0x202,
+        /// Retreating flags (`[bool; 2]`).
+        sub retreating: InlineArray<bool, 2> @ 0x203,
+        /// Nonzero when exiled (black-flagged).
+        exiled: bool @ 0x207,
+        /// Nonzero when attached to transports for automatic embarkation.
+        to_transport: bool @ 0x20d,
+        /// On an army: carrying fleet (`Option<Unit>`); on a fleet: `aboard()` (`PtrList<Unit>`).
+        fleet: Option<Unit> @ 0x218,
+        /// Nonzero when a fleet is set to automatic transport.
+        auto_transport: bool @ 0x280,
+        /// Nonzero when a fleet is mothballed.
+        mothballed: bool @ 0x281,
+    }
+}
+
+impl Unit {
+    /// On a fleet, the same offset as [`Self::FLEET`] holds the `list` of armies aboard.
+    pub const ABOARD: usize = Self::FLEET;
+
+    /// Typed view of the `list` of armies aboard a fleet (`+0x218`).
+    #[inline(always)]
+    pub const fn aboard(self) -> PtrList<Unit> {
+        match self.addr().checked_add(Self::ABOARD) {
+            Some(addr) => match core::num::NonZeroUsize::new(addr) {
+                Some(nz) => PtrList::new(nz),
+                None => panic!("unit aboard list address is null"),
+            },
+            None => panic!("unit aboard list address overflow"),
+        }
+    }
 }
 
 native_object! {
     /// A country loan (`campaign::loan`).
-    pub struct Loan {}
+    pub struct Loan {
+        /// Lender country tag (`---` for the bank).
+        lender: Tag @ 0x20,
+        /// Interest rate (`i32`, fixed-point percent).
+        interest: i32 @ 0x28,
+        /// Principal in whole ducats (`i32`).
+        amount: i32 @ 0x2c,
+        /// Due date (`i32`).
+        due: i32 @ 0x30,
+    }
 }
 
 native_object! {
     /// A rebel faction (`campaign::rebel_faction`).
-    pub struct RebelFaction {}
+    pub struct RebelFaction {
+        /// Persistent faction ID (`u64`: type in low 32 bits, number in high 32 bits).
+        id: u64 @ 0x10,
+        /// Rebel type definition pointer (its key `std::string` is at `+0x18`).
+        r#type: usize @ 0x20,
+        /// Localized faction name (`std::string`).
+        addr name @ 0x60,
+        /// Uprising progress (`i32`, fixed-point percent).
+        progress: i32 @ 0x148,
+    }
 }
 
 native_object! {
-    /// A church aspect / blessing (`Country::BLESSINGS`).
-    pub struct ChurchAspect {}
+    /// A church aspect or blessing (`common/church_aspects`, `Country::BLESSINGS`).
+    pub struct ChurchAspect {
+        /// Aspect key (`std::string`).
+        addr key @ 0x10,
+        /// Cost in church power (`i32` thousandths).
+        cost: i32 @ 0x358,
+    }
 }
 
 native_object! {
-    /// An inline entry in `Country::IDEA_GROUPS` (`0x10` bytes: idea group pointer + count).
-    pub struct IdeaGroupEntry (size = 0x10) {}
+    /// An inline entry in `Country::IDEA_GROUPS` (`0x10` bytes).
+    pub struct IdeaGroupEntry (size = 0x10) {
+        /// Idea group definition pointer (`campaign::idea_group`).
+        group: usize @ 0x00,
+        /// Number of ideas bought in this group (`i32`).
+        count: i32 @ 0x08,
+    }
 }
 
 native_object! {
     /// An inline entry in `Country::RELIGIOUS_REFORMS` (`0x20` bytes per reform group).
-    pub struct ReligiousReformEntry (size = 0x20) {}
+    pub struct ReligiousReformEntry (size = 0x20) {
+        /// Reform group definition pointer (`common/religious_reforms`).
+        group: usize @ 0x00,
+        /// Per-reform passed flags (`std::vector<i32>`, nonzero once passed).
+        sub passed: ValVec<i32> @ 0x08,
+    }
 }
 
 native_object! {
     /// An inline entry in `Country::ESTATES` (`0xa8` bytes per estate).
-    pub struct EstateEntry (size = 0xa8) {}
+    pub struct EstateEntry (size = 0xa8) {
+        /// Estate definition pointer.
+        estate: usize @ 0x10,
+        /// Estate loyalty (`i32` thousandths).
+        loyalty: i32 @ 0x18,
+        /// Estate land share (`i32` thousandths).
+        land: i32 @ 0x20,
+        /// Head pointer of the `std::map` of granted privileges.
+        granted: usize @ 0x90,
+    }
 }
 
 native_object! {
-    /// A Sikh guru teaching (`Country::TEACHINGS`).
-    pub struct GuruTeaching {}
+    /// A Sikh guru teaching (`Country::TEACHINGS`, inherits [`ModifierSet`]).
+    pub struct GuruTeaching {
+        /// Base modifier set (`CModifierSet`, whose `NAME` at `+0x158` is the teaching key).
+        sub modifiers: ModifierSet @ 0x00,
+        /// Monarch power category (`i32`: 0 ADM, 1 DIP, 2 MIL).
+        power: i32 @ 0x178,
+    }
+}
+
+impl GuruTeaching {
+    /// Teaching key offset (`std::string`, inherited from [`ModifierSet::NAME`]).
+    pub const KEY: usize = ModifierSet::NAME;
+
+    /// Address of the teaching key (`std::string`).
+    #[inline(always)]
+    pub const fn key_addr(self) -> usize {
+        self.modifiers().name_addr()
+    }
 }
 
 native_object! {
@@ -116,8 +281,30 @@ impl CountryDiplomacy {
 }
 
 native_object! {
-    /// Embedded country modifier cache (`CCountryModifiers`, at [`Country::MODIFIERS`]).
-    pub struct CountryModifiers {}
+    /// Embedded country modifier cache (`CCountryModifiers`, at `country + 0x28c8`,
+    /// inside [`CountryCachedData::MODIFIERS`]).
+    pub struct CountryModifiers {
+        /// Calculation state (`i32`: `0` empty/reset, `1` calculating, `2` ready).
+        state: i32 @ 0x00,
+        /// Primary embedded modifier set (`CModifierSet`).
+        sub own: ModifierSet @ 0x08,
+        /// Legitimacy effects modifier set (`CModifierSet`).
+        sub legitimacy_effects: ModifierSet @ 0x2f08,
+        /// Secondary legitimacy effects modifier set for low republican tradition (`CModifierSet`).
+        sub legitimacy_effects_second: ModifierSet @ 0x2fc8,
+        /// Copied modifier sets added to [`Self::OWN`] (`std::vector<CModifierSet*>`).
+        sub copies: PtrVec<ModifierSet> @ 0x6440,
+    }
+}
+
+native_object! {
+    /// Embedded country cached-modifier wrapper (`CCountryCachedData`, at [`Country::MODIFIERS`]).
+    pub struct CountryCachedData {
+        /// Owning country pointer (`CCountry*`).
+        owner: Option<Country> @ 0x00,
+        /// Embedded modifier cache (`CCountryModifiers`, at `country + 0x28c8`).
+        sub modifiers: CountryModifiers @ 0x08,
+    }
 }
 
 native_object! {
@@ -146,9 +333,9 @@ native_object! {
         /// Military monarch points (`i32`).
         power_mil: i32 @ 0x268,
         /// Inline ledger table of this month's income (`[i32; INCOME_CATEGORIES]`).
-        sub income: InlineArray<i32, 19> @ 0xab4,
+        sub income: InlineArray<i32, INCOME_CATEGORIES> @ 0xab4,
         /// Inline ledger table of this month's expenses (`[i32; EXPENSE_CATEGORIES]`).
-        sub expenses: InlineArray<i32, 38> @ 0xb00,
+        sub expenses: InlineArray<i32, EXPENSE_CATEGORIES> @ 0xb00,
         /// Treasury in thousandths of a ducat (`i32`).
         treasury: i32 @ 0xbb0,
         /// Inflation in fixed-point percent (`i32` thousandths).
@@ -164,7 +351,7 @@ native_object! {
         /// Armies and fleets (`list` of `CUnit*`).
         sub units: PtrList<Unit> @ 0xd18,
         /// Currently recruited unit types (`[Option<UnitType>; UNIT_KINDS]`).
-        sub unit_types: InlineArray<Option<UnitType>, 7> @ 0xd48,
+        sub unit_types: InlineArray<Option<UnitType>, UNIT_KINDS> @ 0xd48,
         /// Current manpower in men (`i32` thousandths of 1,000 men).
         manpower: i32 @ 0xdb8,
         /// Maximum manpower in men (`i32` thousandths of 1,000 men).
@@ -269,8 +456,8 @@ native_object! {
         golden_era_months: i32 @ 0x278c,
         /// Islamic school pointer (`0` for none).
         school: usize @ 0x28b8,
-        /// Embedded country modifier cache (`CCountryModifiers`).
-        sub modifiers: CountryModifiers @ 0x28c0,
+        /// Embedded country cached-modifier wrapper (`CCountryCachedData`; `+0x08` is `CountryModifiers`).
+        sub modifiers: CountryCachedData @ 0x28c0,
         /// Native tribe object pointer (`0` for non-natives).
         native: usize @ 0x9a78,
         /// Sikh guru teachings (`CArray` of `GuruTeaching*`).
@@ -280,7 +467,7 @@ native_object! {
 
 impl Country {
     pub const HOSTILE_SIZE: usize = 16;
-    pub const UNIT_KINDS: usize = 7;
+    pub const UNIT_KINDS: usize = UNIT_KINDS;
     pub const RELATION_SIZE: usize = 0x48;
     pub const RELATION_OTHER: usize = 0x10;
     pub const RELATION_TRUST: usize = 0x1e;
@@ -288,10 +475,10 @@ impl Country {
     pub const RIVAL_TAG: usize = 0x10;
     pub const RIVAL_NEXT: usize = 0x28;
     pub const IDEA_GROUP_SIZE: usize = IdeaGroupEntry::SIZE;
-    pub const IDEA_GROUP_COUNT: usize = 8;
+    pub const IDEA_GROUP_COUNT: usize = IdeaGroupEntry::COUNT;
     pub const ARMY_PROFESSIONALISM_ONE: i64 = 1 << 15;
-    pub const INCOME_CATEGORIES: usize = 19;
-    pub const EXPENSE_CATEGORIES: usize = 38;
+    pub const INCOME_CATEGORIES: usize = INCOME_CATEGORIES;
+    pub const EXPENSE_CATEGORIES: usize = EXPENSE_CATEGORIES;
 }
 
 pub(super) fn points() -> Vec<Point> {

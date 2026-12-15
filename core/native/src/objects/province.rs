@@ -11,23 +11,57 @@ use eu4_harmony_core_base::Result;
 use eu4_harmony_core_macros::native_object;
 
 native_object! {
-    /// Embedded modifier set (`campaign::modifier_set`, at [`Province::MODIFIERS`]).
-    pub struct ModifierSet {}
+    /// A set of modifiers (`CModifierSet`, `campaign::modifier_set`).
+    pub struct ModifierSet {
+        /// Nonzero when values are indexed directly by modifier ID rather than stored as `(id, value)` pairs.
+        by_modifier: bool @ 0x10,
+        /// Added modifier sets (`std::vector<CModifierSet*>`).
+        sub added: PtrVec<ModifierSet> @ 0x38,
+        /// Backing array of `(id: i32, value: i32)` pairs.
+        pairs: usize @ 0x58,
+        /// Number of active entries in [`Self::PAIRS`] (`i32`).
+        count: i32 @ 0x64,
+        /// Named modifier set key (`std::string`).
+        addr name @ 0x158,
+    }
 }
 
 native_object! {
     /// A province owner/core history entry (`Province::OWNER_HISTORY`, `Province::CORE_HISTORY`).
-    pub struct HistoryEntry {}
+    pub struct HistoryEntry {
+        /// Game date (`i32`) of the history record.
+        date: i32 @ 0x10,
+        /// Country tag (`Tag`) recorded by the history entry.
+        tag: Tag @ 0x58,
+    }
 }
 
 native_object! {
-    /// An inline building slot (`0x10` bytes: building pointer + builder tag) in `Province::BUILDINGS`.
-    pub struct BuildingSlot (size = 0x10) {}
+    /// An inline building slot (`0x10` bytes) in `Province::BUILDINGS`.
+    pub struct BuildingSlot (size = 0x10) {
+        /// Building definition pointer (`0` when empty).
+        building: usize @ 0x00,
+    }
 }
 
 native_object! {
-    /// An active province construction (`campaign::construction`).
-    pub struct Construction {}
+    /// An active province construction (`CConstruction`, `campaign::construction`).
+    pub struct Construction {
+        /// Construction kind token (`u32`, e.g. `building_construction`).
+        kind: u32 @ 0x08,
+        /// Start date (`i32`).
+        start: i32 @ 0x20,
+        /// Expected completion date (`i32`).
+        end: i32 @ 0x24,
+        /// Completion progress (`i32`, fixed-point thousandths from 0 to 1000).
+        progress: i32 @ 0x30,
+        /// Owning country tag (`Tag`).
+        country: Tag @ 0x40,
+        /// Pointer to what is being constructed (`CBuilding`, `CUnitType`, or great project definition).
+        makes: usize @ 0x80,
+        /// Builder country tag (`Tag`, checked by great project cancel/boost commands).
+        builder: Tag @ 0x88,
+    }
 }
 
 native_object! {
@@ -123,8 +157,8 @@ impl Province {
     pub const STATE_EDICT: usize = 0x28;
     pub const EDICT_DEFINITION: usize = 0x10;
     pub const EDICT_KEY: usize = 0x10;
-    pub const HISTORY_ENTRY_DATE: usize = 0x10;
-    pub const HISTORY_ENTRY_TAG: usize = 0x58;
+    pub const HISTORY_ENTRY_DATE: usize = HistoryEntry::DATE;
+    pub const HISTORY_ENTRY_TAG: usize = HistoryEntry::TAG;
     pub const STATE_PROSPERITY: usize = 0x18;
 
     /// Returns the province at `index` inside a contiguous `World::PROVINCES` array,

@@ -493,27 +493,31 @@ pub mod idea_group {
 
 /// A loan.
 pub mod loan {
+    use super::super::country::Loan;
+
     /// The lender's tag letters, `---` for none (the bank).
-    pub const LENDER: usize = 0x20;
+    pub const LENDER: usize = Loan::LENDER;
     /// Interest, fixed point, in percent.
-    pub const INTEREST: usize = 0x28;
+    pub const INTEREST: usize = Loan::INTEREST;
     /// Whole ducats.
-    pub const AMOUNT: usize = 0x2c;
+    pub const AMOUNT: usize = Loan::AMOUNT;
     /// When it falls due, a date.
-    pub const DUE: usize = 0x30;
+    pub const DUE: usize = Loan::DUE;
 }
 
 /// A rebel faction.
 pub mod rebel_faction {
+    use super::super::country::RebelFaction;
+
     /// Its ID, u64: its type in the low half, its number in the high.
-    pub const ID: usize = 0x10;
+    pub const ID: usize = RebelFaction::ID;
     /// Its rebel type, whose key is a `std::string` at [`TYPE_KEY`].
-    pub const TYPE: usize = 0x20;
+    pub const TYPE: usize = RebelFaction::TYPE;
     pub const TYPE_KEY: usize = 0x18;
     /// Its name, a `std::string`.
-    pub const NAME: usize = 0x60;
+    pub const NAME: usize = RebelFaction::NAME;
     /// Its progress, fixed point, in percent.
-    pub const PROGRESS: usize = 0x148;
+    pub const PROGRESS: usize = RebelFaction::PROGRESS;
 }
 
 /// A mercenary company, which a country keeps among those it can hire.
@@ -679,12 +683,14 @@ pub mod institution {
 /// `[0x242b9e0]`; its abilities of every age are a vector (begin, end) of
 /// pointers at [`DATABASE_LIST`], in order of their [`INDEX`].
 pub mod age_ability {
+    use super::super::country::AgeAbility;
+
     /// Its index among every age's abilities, i32: what the command writes.
-    pub const INDEX: usize = 0x10;
+    pub const INDEX: usize = AgeAbility::INDEX;
     /// The age it is of, a pointer to the age.
-    pub const AGE: usize = 0x18;
+    pub const AGE: usize = AgeAbility::AGE;
     /// Its key (`ab_justified_wars`), a `std::string`.
-    pub const KEY: usize = 0x98;
+    pub const KEY: usize = AgeAbility::KEY;
     /// The database's vector of every age's abilities.
     pub const DATABASE_LIST: usize = 0x60;
     /// An age's key (`age_of_discovery`), a `std::string`.
@@ -753,34 +759,38 @@ pub mod building {
 /// Something being built or done in a province: a building, regiments or
 /// ships, a missionary's work, a colony, a core, a culture conversion.
 pub mod construction {
+    use super::super::province::Construction;
+
     /// What it is, a token whose name is its key (`building_construction`).
-    pub const KIND: usize = 8;
+    pub const KIND: usize = Construction::KIND;
     /// Its start and end dates.
-    pub const START: usize = 0x20;
-    pub const END: usize = 0x24;
+    pub const START: usize = Construction::START;
+    pub const END: usize = Construction::END;
     /// Its progress, fixed point, from 0 to 1.
-    pub const PROGRESS: usize = 0x30;
+    pub const PROGRESS: usize = Construction::PROGRESS;
     /// Whose it is, a tag.
-    pub const COUNTRY: usize = 0x40;
+    pub const COUNTRY: usize = Construction::COUNTRY;
     /// What a building's or a military construction makes: a
     /// [`super::building`] or a [`super::unit_type`]; a great project's
     /// construction, the project's definition
     /// ([`super::great_project::DEFINITION`]).
-    pub const MAKES: usize = 0x80;
+    pub const MAKES: usize = Construction::MAKES;
     /// A great project's construction's builder, a tag, which its cancel
     /// and boost commands check against the country.
-    pub const BUILDER: usize = 0x88;
+    pub const BUILDER: usize = Construction::BUILDER;
 }
 
 /// A kind of regiment or ship, of class [`classes::UNIT_TYPE`].
 pub mod unit_type {
+    use super::super::country::UnitType;
+
     /// Which of a country's [`super::country::UNIT_KINDS`] it is, i32.
-    pub const KIND: usize = 0x10;
+    pub const KIND: usize = UnitType::KIND;
     /// Its key as in common/units (`western_medieval_infantry`), a
     /// `std::string`.
-    pub const NAME: usize = 0x60;
+    pub const NAME: usize = UnitType::NAME;
     /// The strength a regiment of it has at full, fixed point.
-    pub const MAX_STRENGTH: usize = 0x58;
+    pub const MAX_STRENGTH: usize = UnitType::MAX_STRENGTH;
 }
 
 /// A connection to a neighbor, [`SIZE`] bytes: the neighbor's ID, the
@@ -810,46 +820,48 @@ pub mod map {
 
 /// An army or a fleet.
 pub mod unit {
+    use super::super::country::Unit;
+
     /// What the game's ID lookup answers for it: the unit is registered
     /// under its ID from here (docs/game/military/armies.md, "Identity").
-    pub const ID_HOLDER: usize = 0x10;
+    pub const ID_HOLDER: usize = Unit::ID_HOLDER;
     /// Its ID, u64, kept in saves.
-    pub const ID: usize = 0x20;
+    pub const ID: usize = Unit::ID;
     /// Its regiments: a vector (begin, end) of pointers.
-    pub const REGIMENTS: usize = 0x30;
+    pub const REGIMENTS: usize = Unit::REGIMENTS;
     /// The army it is attached to, and the [`super::list`] of those
     /// attached to it.
-    pub const ATTACHED_TO: usize = 0x50;
-    pub const FOLLOWERS: usize = 0x58;
+    pub const ATTACHED_TO: usize = Unit::ATTACHED_TO;
+    pub const FOLLOWERS: usize = Unit::FOLLOWERS;
     /// Two pointers and a vector (begin, end) of what it is busy with besides
     /// its task; all empty when it is idle.
-    pub const CONTEXTS: [usize; 2] = [0x98, 0xa0];
-    pub const CONTEXT_VECTOR: usize = 0xa8;
+    pub const CONTEXTS: [usize; 2] = [Unit::CONTEXTS, Unit::CONTEXTS + 8];
+    pub const CONTEXT_VECTOR: usize = Unit::CONTEXT_VECTOR;
     /// The battle and the siege it is in.
-    pub const BATTLE: usize = 0xc0;
-    pub const SIEGE: usize = 0xc8;
+    pub const BATTLE: usize = Unit::BATTLE;
+    pub const SIEGE: usize = Unit::SIEGE;
     /// Its owner's tag.
-    pub const OWNER: usize = 0xd0;
+    pub const OWNER: usize = Unit::OWNER;
     /// The province it is in.
-    pub const LOCATION: usize = 0xe8;
+    pub const LOCATION: usize = Unit::LOCATION;
     /// Its route, a [`super::list`] of province IDs (i32).
-    pub const PATH: usize = 0x100;
+    pub const PATH: usize = Unit::PATH;
     /// Its task; [`super::globals::IDLE_TASK`] or null when idle.
-    pub const TASK: usize = 0x1f8;
+    pub const TASK: usize = Unit::TASK;
     /// An army's fleet while it is aboard one, null on land; a fleet's
     /// armies aboard, a [`super::list`] of them.
-    pub const FLEET: usize = 0x218;
-    pub const ABOARD: usize = 0x218;
+    pub const FLEET: usize = Unit::FLEET;
+    pub const ABOARD: usize = Unit::ABOARD;
     /// u8 each.
-    pub const MOVEMENT_LOCKED: usize = 0x202;
-    pub const RETREATING: [usize; 2] = [0x203, 0x204];
-    pub const EXILED: usize = 0x207;
+    pub const MOVEMENT_LOCKED: usize = Unit::MOVEMENT_LOCKED;
+    pub const RETREATING: [usize; 2] = [Unit::RETREATING, Unit::RETREATING + 1];
+    pub const EXILED: usize = Unit::EXILED;
     /// u8: an army attached to the transports in its port, which it embarks
     /// on when they leave.
-    pub const TO_TRANSPORT: usize = 0x20d;
+    pub const TO_TRANSPORT: usize = Unit::TO_TRANSPORT;
     /// u8 each: a fleet carrying armies on its own, and a fleet mothballed.
-    pub const AUTO_TRANSPORT: usize = 0x280;
-    pub const MOTHBALLED: usize = 0x281;
+    pub const AUTO_TRANSPORT: usize = Unit::AUTO_TRANSPORT;
+    pub const MOTHBALLED: usize = Unit::MOTHBALLED;
     /// Methods of [`super::classes::ARMY`], by vtable offset.
     pub const CAN_ENTER: usize = 0x120;
     pub const MILITARY_TAG: usize = 0x138;
@@ -861,17 +873,19 @@ pub mod unit {
 /// A regiment of an army, or a ship of a fleet, as [`unit::REGIMENTS`]
 /// holds them.
 pub mod regiment {
+    use super::super::country::Regiment;
+
     /// Its ID: the type, u32, then the number, u32.
-    pub const ID: usize = 0x10;
-    pub const NUMBER: usize = 0x14;
+    pub const ID: usize = Regiment::ID;
+    pub const NUMBER: usize = Regiment::NUMBER;
     /// Its unit type (see [`super::unit_type`]).
-    pub const TYPE: usize = 0x20;
+    pub const TYPE: usize = Regiment::TYPE;
     /// Its strength and its morale, fixed point; a strength of 1 is a full
     /// regiment's, 1000 men.
-    pub const STRENGTH: usize = 0x28;
-    pub const MORALE: usize = 0x2c;
+    pub const STRENGTH: usize = Regiment::STRENGTH;
+    pub const MORALE: usize = Regiment::MORALE;
     /// Its name, a `std::string`.
-    pub const NAME: usize = 0x68;
+    pub const NAME: usize = Regiment::NAME;
 }
 
 /// A task's methods an idle task has as [`super::classes::IDLE_TASK`] does,
@@ -977,25 +991,26 @@ pub mod map_manager {
 /// A country's modifiers, at `+0x28c8`, which the country makes again in
 /// place as they change, and copies whole from ones it makes on the stack.
 pub mod modifiers {
+    use super::super::country::CountryModifiers;
     use std::sync::{
         atomic::{AtomicUsize, Ordering},
         Mutex,
     };
 
     /// Calculation state (`0` empty/reset, `1` calculating, `2` ready), i32.
-    pub const STATE: usize = 0;
+    pub const STATE: usize = CountryModifiers::STATE;
     /// Sets of modifiers they copy from others and add to their own, a vector
     /// of pointers to [`super::classes::MODIFIER_SET`]s nothing else owns.
     /// Their destructor frees the vector, not the sets; their copy copies
     /// the pointers.
-    pub const COPIES: usize = 0x6440;
+    pub const COPIES: usize = CountryModifiers::COPIES;
     /// Their own set, the [`super::modifier_set`] the copies are added to.
-    pub const OWN: usize = 8;
+    pub const OWN: usize = CountryModifiers::OWN;
     /// The sets of what its legitimacy adds, made again as the modifiers are
     /// ([`super::modifier_set`]s): the first for every kind of legitimacy,
     /// the second a republic's for republican tradition below its whole.
-    pub const LEGITIMACY_EFFECTS: usize = 0x2f08;
-    pub const LEGITIMACY_EFFECTS_SECOND: usize = 0x2fc8;
+    pub const LEGITIMACY_EFFECTS: usize = CountryModifiers::LEGITIMACY_EFFECTS;
+    pub const LEGITIMACY_EFFECTS_SECOND: usize = CountryModifiers::LEGITIMACY_EFFECTS_SECOND;
 
     static WAITING_COUNT: AtomicUsize = AtomicUsize::new(0);
     static WAITING_OWNERS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
@@ -1038,22 +1053,24 @@ pub mod modifiers {
 /// A set of modifiers, the base of [`classes::MODIFIER_SET`] and of the sets
 /// a country's modifiers hold.
 pub mod modifier_set {
+    use super::super::province::ModifierSet;
+
     /// The sets added to it, a vector of pointers it does not own. A set's
     /// copy leaves the destination's as it was; its destructor frees the
     /// vector.
-    pub const ADDED: usize = 0x38;
+    pub const ADDED: usize = ModifierSet::ADDED;
     /// Its values: a byte set when it keeps them by modifier, each at the
     /// modifier's place; otherwise as pairs. Either way an array of
     /// [`PAIR`]-byte pairs at [`PAIRS`], a modifier's index (i32), then its
     /// value (i32 thousandths), and their count (i32) at [`COUNT`]; a place
     /// kept by modifier that holds none holds [`NONE`].
-    pub const BY_MODIFIER: usize = 0x10;
-    pub const PAIRS: usize = 0x58;
-    pub const COUNT: usize = 0x64;
+    pub const BY_MODIFIER: usize = ModifierSet::BY_MODIFIER;
+    pub const PAIRS: usize = ModifierSet::PAIRS;
+    pub const COUNT: usize = ModifierSet::COUNT;
     pub const PAIR: usize = 8;
     pub const NONE: i32 = 0x286;
     /// A named set's key, such as an event modifier's: a `std::string`.
-    pub const NAME: usize = 0x158;
+    pub const NAME: usize = ModifierSet::NAME;
 }
 
 /// A named modifier a country or a province has: the named set of
@@ -1062,11 +1079,13 @@ pub mod modifier_set {
 /// -1.1.1), and bytes set when it does not end and when the scripts hide
 /// it.
 pub mod named_modifier {
-    pub const SET: usize = 0x30;
-    pub const EXPIRES: usize = 0x44;
+    use super::super::country::NamedModifier;
+
+    pub const SET: usize = NamedModifier::SET;
+    pub const EXPIRES: usize = NamedModifier::EXPIRES;
     pub const NEVER: i32 = 0x29c77f8;
-    pub const PERMANENT: usize = 0x4a;
-    pub const HIDDEN: usize = 0x4b;
+    pub const PERMANENT: usize = NamedModifier::PERMANENT;
+    pub const HIDDEN: usize = NamedModifier::HIDDEN;
 }
 
 /// The kinds of modifier, built into the code: a vector (begin, end) at

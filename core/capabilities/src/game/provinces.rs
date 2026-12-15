@@ -356,7 +356,7 @@ fn institutions(m: &Memory, ctx: &impl InWorld, province: usize) -> GResult<Vec<
 }
 
 /// The i32s of a vector (begin, end) at `vector`.
-pub(super) fn i32s(m: &Memory, vector: usize) -> GResult<Vec<i32>> {
+fn i32s(m: &Memory, vector: usize) -> GResult<Vec<i32>> {
     let begin = m.ptr(vector)?;
     let count = containers::span(begin, m.ptr(vector + 8)?, 4, MOST_KINDS)?;
     (0..count).map(|i| Ok(m.i32(begin + i * 4)?)).collect()

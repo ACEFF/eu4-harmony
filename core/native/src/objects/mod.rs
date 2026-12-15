@@ -26,13 +26,13 @@ pub mod setup;
 pub mod text;
 pub mod world;
 
-pub use crate::layout::{InlineArray, NativeCArray, NativeList, NativeVec, PtrCArray, PtrList, PtrVec, SizedNativeObject, StructVec, ValList, ValVec};
+pub use crate::layout::{InlineArray, PtrCArray, PtrList, PtrVec, SizedNativeObject, StructVec, ValList, ValVec};
 pub use country::{
-    AgeAbility, ChurchAspect, Country, CountryDiplomacy, CountryModifiers, EstateEntry, GuruTeaching, IdeaGroupEntry, Loan, NamedModifier, RebelFaction,
-    Religion, ReligiousReformEntry, TechGroup, Technology, Unit, UnitType,
+    AgeAbility, ChurchAspect, Country, CountryCachedData, CountryDiplomacy, CountryModifiers, EstateEntry, GuruTeaching, IdeaGroupEntry, Loan, NamedModifier,
+    RebelFaction, Regiment, Religion, ReligiousReformEntry, TechGroup, Technology, Unit, UnitType,
 };
 pub use province::{BuildingSlot, Construction, HistoryEntry, ModifierSet, Province};
-pub use world::{CountryArray, CountryManager, CountryTable, GreatProjects, InGameIdler, ReligionStates, World};
+pub use world::{CountryManager, CountryTable, GreatProjects, InGameIdler, ReligionStates, World};
 
 /// The game's doubly linked lists: a header with the first and the last
 /// node, their count (i32) and a byte set while the list is being walked,

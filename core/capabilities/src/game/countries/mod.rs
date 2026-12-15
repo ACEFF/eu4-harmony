@@ -448,11 +448,10 @@ fn ideas_of(m: &Memory, c: NativeCountry) -> GResult<Vec<IdeaGroup>> {
     let items = c.idea_groups().read(m, MOST)?;
     let mut out = Vec::with_capacity(items.len());
     for entry in items {
-        let item = entry.addr();
-        let group = m.ptr(item)?;
+        let group = entry.group(m)?;
         let token = m.u32(group + idea_group::TOKEN)?;
         let key = commands::type_name(m, token).ok_or_else(|| format!("idea group token {token:#x} has no name"))?;
-        out.push(IdeaGroup { group: key, ideas: m.i32(item + fields::IDEA_GROUP_COUNT)?, national: m.u8(group + idea_group::FREE)? != 0 });
+        out.push(IdeaGroup { group: key, ideas: entry.count(m)?, national: m.u8(group + idea_group::FREE)? != 0 });
     }
     Ok(out)
 }
@@ -498,12 +497,12 @@ pub(super) fn maximum_governing_capacity(m: &Memory, c: NativeCountry) -> GResul
 /// The country's loans, in the order it keeps them.
 fn loans_of(m: &Memory, ctx: &impl InWorld, c: NativeCountry) -> GResult<Vec<Loan>> {
     let mut out = Vec::new();
-    for l in containers::items(m, c.addr() + fields::LOANS, MOST)? {
-        let lender = Tag(m.u64(l + loan::LENDER)?);
+    for l in c.loans().read(m, MOST)? {
+        let lender = l.lender(m)?;
         // A lender that is no country now, as one gone since, leaves the loan
         // with none rather than the whole read failing.
         let lender = (lender.normal() && country(m, ctx, lender).is_ok()).then(|| CountryTag(lender.letters()));
-        out.push(Loan { lender, ducats: m.i32(l + loan::AMOUNT)? as f64, interest: thousandths(m.i32(l + loan::INTEREST)?), due: Date(m.i32(l + loan::DUE)?) });
+        out.push(Loan { lender, ducats: l.amount(m)? as f64, interest: thousandths(l.interest(m)?), due: Date(l.due(m)?) });
     }
     Ok(out)
 }
@@ -574,22 +573,24 @@ pub fn budget(session: WorldSession, args::Budget { country: asked }: args::Budg
     if !session.sees_all_of(tag) {
         return Ok(Budget { country: letters, income: None, expenses: None, loans: None });
     }
-    let entries = |read_at: &dyn Fn(usize) -> eu4_harmony_core_base::Result<i32>, keys: &[&str]| -> GResult<Vec<Entry>> {
+    let entries = |values: &[i32], keys: &[&str]| -> GResult<Vec<Entry>> {
         let mut out = Vec::new();
-        for (i, key) in keys.iter().enumerate().filter(|(_, k)| **k != "NONE") {
-            let name = std::ffi::CString::new(*key).map_err(|e| e.to_string())?;
+        for (&value, &key) in values.iter().zip(keys.iter()).filter(|(_, k)| **k != "NONE") {
+            let name = std::ffi::CString::new(key).map_err(|e| e.to_string())?;
             out.push(Entry {
                 category: key.to_string(),
                 name: game_text::plain(&game_string::localized(m, name.as_ptr() as usize)?),
-                ducats: thousandths(read_at(i)?),
+                ducats: thousandths(value),
             });
         }
         Ok(out)
     };
+    let income = c.income().read_all(m)?;
+    let expenses = c.expenses().read_all(m)?;
     Ok(Budget {
         country: letters,
-        income: Some(entries(&|i| c.income().get(m, i), &INCOME_KEYS)?),
-        expenses: Some(entries(&|i| c.expenses().get(m, i), &EXPENSE_KEYS)?),
+        income: Some(entries(&income, &INCOME_KEYS)?),
+        expenses: Some(entries(&expenses, &EXPENSE_KEYS)?),
         loans: Some(loans_of(m, &ctx, c)?),
     })
 }

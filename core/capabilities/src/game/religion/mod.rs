@@ -9,7 +9,7 @@ mod piety;
 use super::commands::{write, Block};
 use super::{action, conditions, content, power, Country, GResult, Session, Tag};
 use eu4_harmony_core_native::objects::campaign::country;
-use eu4_harmony_core_native::objects::Religion;
+use eu4_harmony_core_native::objects::{ChurchAspect, GuruTeaching, Religion};
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
@@ -58,9 +58,6 @@ const MAY_CHANGE_CULT: GameFunction<2> = GameFunction::at(0x3d7850);
 /// `std::vector`s of pointers to aspects (`common/church_aspects`).
 const RELIGION_ASPECTS: usize = 0x730;
 const RELIGION_BLESSINGS: usize = 0x760;
-/// An aspect: its key, and its cost in church power, i32 thousandths.
-const ASPECT_KEY: usize = 0x10;
-const ASPECT_COST: usize = 0x358;
 /// A country's church, at [`country::CHURCH`]: its church power, i32
 /// thousandths, and its slots, a `std::vector` of pointers to the aspects
 /// chosen, the game's no-aspect ([`NO_ASPECT`]) in a free one.
@@ -84,11 +81,6 @@ const MAY_BLESS: GameFunction<3> = GameFunction::at(0x37adb0);
 const ADD: u8 = 0;
 const REMOVE: u8 = 1;
 
-/// A country's religious reforms ([`country::RELIGIOUS_REFORMS`]): `0x20`-byte
-/// entries (stride owned by `Country::religious_reforms`), each a reform group
-/// (`common/religious_reforms`) and, from [`REFORMS_PASSED`], a `std::vector`
-/// of i32, one for each of the group's reforms, nonzero once it is passed.
-const REFORMS_PASSED: usize = 8;
 /// A reform group, laid out as an idea group: its reforms (a `std::vector`
 /// of pointers), its `can_buy_idea` and its category, the kind of monarch
 /// power a reform is spent in.
@@ -231,8 +223,6 @@ const SECONDARY_TOKEN: u32 = 0x327f;
 /// check read them.
 const RELIGION_GURUS: usize = 0x7e0;
 const GURU_TEACHINGS: usize = 0x1a8;
-const TEACHING_KEY: usize = 0x158;
-const TEACHING_POWER: usize = 0x178;
 /// A teaching's cost to a country, in whole points: `(teaching, country)
 /// -> i32`.
 const TEACHING_COST: GameFunction<2> = GameFunction::at(0x7dc7f0);
@@ -265,7 +255,7 @@ pub fn points() -> Vec<Point> {
         // The church aspect command's execute: the country's church; the
         // add check: the aspect's cost against the church power, the slots.
         Point::keep(0xaae7c7usize, "48 8b b8 68 0f 00 00", "country's church").uses(&[country::CHURCH]),
-        Point::keep(0x7f8fe2usize, "8b 87 58 03 00 00 39 43 10", "aspect cost, church power").uses(&[ASPECT_COST, CHURCH_POWER]),
+        Point::keep(0x7f8fe2usize, "8b 87 58 03 00 00 39 43 10", "aspect cost, church power").uses(&[ChurchAspect::COST, CHURCH_POWER]),
         Point::keep(0x7f8bf2usize, "48 8b 4b 28 48 8b 43 20", "church slots").uses(&[CHURCH_SLOTS]),
         Point::keep(0x7f8ed4usize, "4c 8b 05 05 fd c5 01", "no aspect").uses(&[NO_ASPECT]),
         // The blessing check: the country's blessings.
@@ -371,8 +361,8 @@ pub fn points() -> Vec<Point> {
         Point::keep(0xa7ff76usize, "48 63 81 f4 07 00 00", "religion's gurus' count").uses(&[RELIGION_GURUS + containers::ARRAY_COUNT]),
         Point::keep(0xa7ff95usize, "44 8b b7 bc 01 00 00", "guru's teachings' count").uses(&[GURU_TEACHINGS + containers::ARRAY_COUNT]),
         Point::keep(0xa7ffa9usize, "48 8b bf b0 01 00 00", "guru's teachings").uses(&[GURU_TEACHINGS + containers::ARRAY_DATA]),
-        Point::keep(0xa7ffb6usize, "48 8d 8d 58 01 00 00", "teaching key").uses(&[TEACHING_KEY]),
-        Point::keep(0xc3d4cusize, "48 63 80 78 01 00 00", "teaching's power").uses(&[TEACHING_POWER]),
+        Point::keep(0xa7ffb6usize, "48 8d 8d 58 01 00 00", "teaching key").uses(&[GuruTeaching::KEY]),
+        Point::keep(0xc3d4cusize, "48 63 80 78 01 00 00", "teaching's power").uses(&[GuruTeaching::POWER]),
         Point::keep(0xc3d5busize, "8b 9c 87 60 02 00 00", "country's points for a teaching").uses(&[country::POWER]),
         Point::keep(TEACHING_COST, "40 53 48 83 ec 20 48 8b d9 48 8d 8a c0 28 00 00", "teaching's cost"),
         Point::keep(0xc3db8usize, "48 8d 8f a8 9a 00 00", "country's teachings").uses(&[country::TEACHINGS]),
@@ -490,7 +480,7 @@ pub fn options(Session { m, ctx, .. }: Session) -> GResult<Vec<ReligionOption>> 
     if let Some(church) = church(m, ctx.country)? {
         let chosen = slots(m, church)?;
         for aspect in religion_list(m, ctx.country, RELIGION_ASPECTS)? {
-            let key = game_string::key(m, aspect + ASPECT_KEY)?;
+            let key = game_string::key(m, aspect + ChurchAspect::KEY)?;
             out.push(if chosen.contains(&aspect) {
                 option(m, "remove_aspect", key, true, remove_choice(m, church)?)?
             } else {
@@ -500,7 +490,7 @@ pub fn options(Session { m, ctx, .. }: Session) -> GResult<Vec<ReligionOption>> 
     }
     let taken: Vec<usize> = ctx.country.blessings().read(m, containers::MOST)?.into_iter().map(|a| a.addr()).collect();
     for blessing in religion_list(m, ctx.country, RELIGION_BLESSINGS)? {
-        let key = game_string::key(m, blessing + ASPECT_KEY)?;
+        let key = game_string::key(m, blessing + ChurchAspect::KEY)?;
         out.push(option(m, "choose_blessing", key, taken.contains(&blessing), blessing_choice(m, ctx.country, blessing)?)?);
     }
     if let Some(fervor) = fervor(m, ctx.country)? {
@@ -558,7 +548,7 @@ pub fn options(Session { m, ctx, .. }: Session) -> GResult<Vec<ReligionOption>> 
     }
     let taken = teachings_taken(m, ctx.country)?;
     for teaching in teachings(m, ctx.country)? {
-        let key = game_string::key(m, teaching + TEACHING_KEY)?;
+        let key = game_string::key(m, teaching + GuruTeaching::KEY)?;
         let current = taken.contains(&teaching);
         let choice = if current { Choice::can(Vec::new()) } else { teaching_choice(m, ctx.country, teaching)? };
         out.push(option(m, "select_teaching", key, current, choice)?);
@@ -618,7 +608,7 @@ fn teachings_taken(m: &Memory, country: Country) -> GResult<Vec<usize>> {
 /// Whether the country may take `teaching` now, as the select command's
 /// check asks: enough points of its kind; with its cost.
 fn teaching_choice(m: &Memory, country: Country, teaching: usize) -> GResult<Choice> {
-    let power = match m.i32(teaching + TEACHING_POWER)? {
+    let power = match m.i32(teaching + GuruTeaching::POWER)? {
         1 => PowerKind::Dip,
         2 => PowerKind::Mil,
         _ => PowerKind::Adm,
@@ -635,7 +625,7 @@ pub fn select_teaching(Session { m, ctx, commands, .. }: Session, args::SelectTe
     if teachings.is_empty() {
         return Err(checks::not_of_religion("gurus' teachings"));
     }
-    let teaching = find(m, teachings, TEACHING_KEY, "teaching", &key)?;
+    let teaching = find(m, teachings, GuruTeaching::KEY, "teaching", &key)?;
     if teachings_taken(m, ctx.country)?.contains(&teaching) {
         return Err(content::checks::not_now("the player has taken this teaching already"));
     }
@@ -927,12 +917,10 @@ struct Reform {
 fn reforms(m: &Memory, country: Country) -> GResult<Vec<Reform>> {
     let mut out = Vec::new();
     for entry in country.religious_reforms().read(m, containers::MOST)? {
-        let entry = entry.addr();
-        let group = m.ptr(entry)?;
-        let (flags, flags_end) = (m.ptr(entry + REFORMS_PASSED)?, m.ptr(entry + REFORMS_PASSED + 8)?);
-        let count = containers::span(flags, flags_end, 4, containers::MOST)?;
+        let group = entry.group(m)?;
+        let flags = entry.passed().read(m, containers::MOST)?;
         for (n, reform) in containers::pointers(m, group + REFORM_GROUP_REFORMS, containers::MOST)?.into_iter().enumerate() {
-            let passed = n < count && m.i32(flags + n * 4)? != 0;
+            let passed = flags.get(n).copied().unwrap_or(0) != 0;
             out.push(Reform { key: game_string::key(m, reform + REFORM_KEY)?, group, index: m.i32(reform + REFORM_INDEX)?, passed });
         }
     }
@@ -1007,7 +995,7 @@ fn slots(m: &Memory, church: usize) -> GResult<Vec<usize>> {
 
 /// An aspect's cost, in church power.
 fn aspect_cost(m: &Memory, aspect: usize) -> GResult<Vec<Amount>> {
-    Ok(vec![Amount::new(Resource::ChurchPower, f64::from(m.i32(aspect + ASPECT_COST)?) / 1000.0)])
+    Ok(vec![Amount::new(Resource::ChurchPower, f64::from(m.i32(aspect + ChurchAspect::COST)?) / 1000.0)])
 }
 
 /// Whether the church may take `aspect` into a free slot now, with the
@@ -1089,7 +1077,7 @@ fn own_church(m: &Memory, country: Country) -> GResult<usize> {
 /// Adds an aspect to the player's church.
 pub fn add_aspect(Session { m, ctx, commands, .. }: Session, args::AddAspect { aspect: key }: args::AddAspect) -> GResult<()> {
     let church = own_church(m, ctx.country)?;
-    let aspect = find(m, religion_list(m, ctx.country, RELIGION_ASPECTS)?, ASPECT_KEY, "church aspect", &key)?;
+    let aspect = find(m, religion_list(m, ctx.country, RELIGION_ASPECTS)?, ChurchAspect::KEY, "church aspect", &key)?;
     if slots(m, church)?.contains(&aspect) {
         return Err(content::checks::not_now(format!("the church has {key} already")));
     }
@@ -1099,7 +1087,7 @@ pub fn add_aspect(Session { m, ctx, commands, .. }: Session, args::AddAspect { a
 /// Removes an aspect from the player's church.
 pub fn remove_aspect(Session { m, ctx, commands, .. }: Session, args::RemoveAspect { aspect: key }: args::RemoveAspect) -> GResult<()> {
     let church = own_church(m, ctx.country)?;
-    find(m, slots(m, church)?, ASPECT_KEY, "aspect of the church", &key)?;
+    find(m, slots(m, church)?, ChurchAspect::KEY, "aspect of the church", &key)?;
     action::carry_out(commands, &remove_choice(m, church)?, "remove this aspect", || Ok(aspect_text(ctx.player, &key, REMOVE)))
 }
 
@@ -1109,7 +1097,7 @@ pub fn choose_blessing(Session { m, ctx, commands, .. }: Session, args::ChooseBl
     if blessings.is_empty() {
         return Err(checks::not_of_religion("blessings"));
     }
-    let blessing = find(m, blessings, ASPECT_KEY, "blessing", &key)?;
+    let blessing = find(m, blessings, ChurchAspect::KEY, "blessing", &key)?;
     action::carry_out(commands, &blessing_choice(m, ctx.country, blessing)?, "take this blessing", || Ok(blessing_text(ctx.player, &key)))
 }
 
