@@ -8,7 +8,7 @@
 //! (ADR remote-control-uses-capabilities).
 use super::{army, geography, orders, signals, thousandths, with_state, Caller, GResult, Session};
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::campaign::unit;
+use eu4_harmony_core_native::objects::Unit;
 use eu4_harmony_remote::checks::armies as checks;
 use eu4_harmony_remote::armies::{self as remote, args, ArmyKind, Blocked, RouteBy};
 use eu4_harmony_remote::ArmyId;
@@ -107,7 +107,7 @@ fn shown(a: &Army, detail: Detail, route: Vec<ProvinceId>, source: RouteSource) 
 /// An own army with its route, as `caller` sees it.
 fn own(m: &Memory, caller: Caller, address: usize, id: u64) -> GResult<remote::Army> {
     let army = army::record(m, &super::special_countries(m)?, address)?;
-    let route = orders::read_path(m, address + unit::PATH)?.ids.into_iter().map(ProvinceId).collect();
+    let route = orders::read_path(m, address + Unit::PATH)?.ids.into_iter().map(ProvinceId).collect();
     let source = with_state(|s| s.orders.route_source(m, address, id, caller))?;
     Ok(shown(&army, Detail::of(m, address, true)?, route, source))
 }
@@ -237,7 +237,7 @@ pub fn selected(Session { m, ctx, .. }: Session) -> GResult<u64> {
     if !super::army::is_own_army(m, ctx.player, army)? {
         return Err(eu4_harmony_remote::checks::armies::none_selected().into());
     }
-    Ok(m.u64(army + eu4_harmony_core_native::objects::campaign::unit::ID)?)
+    Ok(m.u64(army + Unit::ID)?)
 }
 
 /// The group's dependency points: none of its own.
@@ -291,8 +291,8 @@ mod tests {
         Fail, Status, Tag,
     };
     use eu4_harmony_core_native::objects::{
-        campaign::{classes, country, globals, regiment},
-        list, UnitType,
+        campaign::{classes, globals},
+        list, Country, Regiment, UnitType,
     };
     use std::cell::RefCell;
 
@@ -319,7 +319,7 @@ mod tests {
     /// The game's lookup of an object by its ID: where a unit keeps it.
     extern "C" fn find_id(key: *const u64) -> usize {
         let id = unsafe { *key };
-        UNITS.with(|u| u.borrow().iter().find(|(i, _)| *i == id).map_or(0, |(_, at)| at + unit::ID_HOLDER))
+        UNITS.with(|u| u.borrow().iter().find(|(i, _)| *i == id).map_or(0, |(_, at)| at + Unit::ID_HOLDER))
     }
 
     /// The units: the Ottomans' army 11 in province 1, of `regiments`
@@ -348,25 +348,25 @@ mod tests {
         // A regiment of infantry at 900 men, its type full at 1000.
         let unit_type = Object::new(0x80).i32(UnitType::KIND, 0).i32(UnitType::MAX_STRENGTH, 1000).string(UnitType::NAME, "tercio");
         let regiment = Object::new(0x88)
-            .u32(regiment::NUMBER, 7)
-            .u64(regiment::TYPE, unit_type.at() as u64)
-            .i32(regiment::STRENGTH, 900)
-            .i32(regiment::MORALE, 2500)
-            .string(regiment::NAME, "1st Regiment");
+            .u32(Regiment::NUMBER, 7)
+            .u64(Regiment::TYPE, unit_type.at() as u64)
+            .i32(Regiment::STRENGTH, 900)
+            .i32(Regiment::MORALE, 2500)
+            .string(Regiment::NAME, "1st Regiment");
         let unit = |class: usize, id: u64, owner: Tag, province: u32, regiments: usize| {
             Object::new(0x240)
                 .u64(0, m.at(class) as u64)
-                .u64(unit::ID, id)
-                .u64(unit::OWNER, owner.0)
-                .u64(unit::LOCATION, provinces.province(province) as u64)
-                .vector(unit::REGIMENTS, &vec![regiment.at() as u64; regiments])
+                .u64(Unit::ID, id)
+                .u64(Unit::OWNER, owner.0)
+                .u64(Unit::LOCATION, provinces.province(province) as u64)
+                .vector(Unit::REGIMENTS, &vec![regiment.at() as u64; regiments])
         };
-        let army = unit(classes::ARMY, 11, tur(), 1, regiments).u64(unit::BATTLE, fighting.into());
+        let army = unit(classes::ARMY, 11, tur(), 1, regiments).u64(Unit::BATTLE, fighting.into());
         let (fleet, theirs) = (unit(classes::FLEET, 12, tur(), 1, 1), unit(classes::ARMY, 21, byz(), 2, 1));
         UNITS.with(|u| *u.borrow_mut() = vec![(11, army.at()), (12, fleet.at()), (21, theirs.at())]);
         let second = Object::new(list::NODE_SIZE).u64(list::ITEM, fleet.at() as u64);
         let first = Object::new(list::NODE_SIZE).u64(list::ITEM, army.at() as u64).u64(list::NEXT, second.at() as u64);
-        let player = Object::country(tur(), country::UNITS + 8).u64(country::UNITS, first.at() as u64);
+        let player = Object::country(tur(), Country::UNITS + 8).u64(Country::UNITS, first.at() as u64);
         let countries = Object::countries(&[&player]);
         let session = buffers::session(m, provinces.world(), tur(), player.at(), countries.at(), Caller::Remote(As::Player));
         Units { _image: image, _provinces: provinces, _objects: vec![unit_type, regiment, army, fleet, theirs, second, first, player, countries], session }
@@ -436,10 +436,7 @@ mod tests {
 
     #[test]
     fn can_step_reuses_army_lookup_and_resolves_military_tag_only_for_straits() {
-        use eu4_harmony_core_native::objects::{
-            campaign::{geometry, province},
-            Adjacency,
-        };
+        use eu4_harmony_core_native::objects::{Adjacency, Province, ProvinceGeometry};
         use std::cell::Cell;
 
         thread_local! {
@@ -476,8 +473,8 @@ mod tests {
         image.function(army::CAN_ENTER.rva(), fake_can_enter as *const ());
         image.function(army::MILITARY_TAG.rva(), fake_military_tag as *const ());
         image.function(geography::STRAIT_BLOCKED.rva(), fake_strait_blocked as *const ());
-        image.u64(classes::ARMY + unit::CAN_ENTER, m.at(army::CAN_ENTER) as u64);
-        image.u64(classes::ARMY + unit::MILITARY_TAG, m.at(army::MILITARY_TAG) as u64);
+        image.u64(classes::ARMY + Unit::CAN_ENTER, m.at(army::CAN_ENTER) as u64);
+        image.u64(classes::ARMY + Unit::MILITARY_TAG, m.at(army::MILITARY_TAG) as u64);
         for rva in globals::SPECIAL_COUNTRIES {
             image.i32(rva, 0);
         }
@@ -485,8 +482,8 @@ mod tests {
         // Provinces 1, 2, 3, 5 are land; province 4 is the sea crossed by the strait 1 -> 3.
         let provinces = Provinces::new(&image, 6);
         provinces.owner(1, tur()).owner(2, tur()).owner(3, byz()).owner(5, tur());
-        let sea_geom = m.ptr(provinces.province(4) + province::GEOMETRY).unwrap();
-        m.write(sea_geom + geometry::TERRAIN, &[0]).unwrap();
+        let sea_geom = m.ptr(provinces.province(4) + Province::GEOMETRY).unwrap();
+        m.write(sea_geom + ProvinceGeometry::TERRAIN, &[0]).unwrap();
 
         let mut edges = vec![0u8; Adjacency::SIZE * 3];
         let write_edge = |buf: &mut [u8], to: u32, from: u32, through: i32, kind: i32| {
@@ -500,22 +497,22 @@ mod tests {
         write_edge(&mut edges[Adjacency::SIZE * 2..], 5, 1, 0, Adjacency::RIVER);
         let edge_buf = Object::new(edges.len());
         edge_buf.set(0, &edges);
-        let geom1 = m.ptr(provinces.province(1) + province::GEOMETRY).unwrap();
-        m.write(geom1 + geometry::ADJACENT, &(edge_buf.at() as u64).to_le_bytes()).unwrap();
-        m.write(geom1 + geometry::ADJACENT + 8, &((edge_buf.at() + edges.len()) as u64).to_le_bytes()).unwrap();
+        let geom1 = m.ptr(provinces.province(1) + Province::GEOMETRY).unwrap();
+        m.write(geom1 + ProvinceGeometry::ADJACENT, &(edge_buf.at() as u64).to_le_bytes()).unwrap();
+        m.write(geom1 + ProvinceGeometry::ADJACENT + 8, &((edge_buf.at() + edges.len()) as u64).to_le_bytes()).unwrap();
 
         let army_obj = Object::new(0x240)
             .u64(0, m.at(classes::ARMY) as u64)
-            .u64(unit::ID, 11)
-            .u64(unit::OWNER, tur().0)
-            .u64(unit::LOCATION, provinces.province(1) as u64);
+            .u64(Unit::ID, 11)
+            .u64(Unit::OWNER, tur().0)
+            .u64(Unit::LOCATION, provinces.province(1) as u64);
         let fleet_obj = Object::new(0x240)
             .u64(0, m.at(classes::FLEET) as u64)
-            .u64(unit::ID, 12)
-            .u64(unit::OWNER, tur().0)
-            .u64(unit::LOCATION, provinces.province(4) as u64);
+            .u64(Unit::ID, 12)
+            .u64(Unit::OWNER, tur().0)
+            .u64(Unit::LOCATION, provinces.province(4) as u64);
         UNITS.with(|u| *u.borrow_mut() = vec![(11, army_obj.at()), (12, fleet_obj.at())]);
-        let player = Object::country(tur(), country::UNITS + 8);
+        let player = Object::country(tur(), Country::UNITS + 8);
         let countries = Object::countries(&[&player]);
         let session = buffers::session(m, provinces.world(), tur(), player.at(), countries.at(), Caller::Remote(As::Player));
 
@@ -582,15 +579,15 @@ mod tests {
         let leader = UNITS.with(|u| u.borrow().iter().find(|(id, _)| *id == 11).unwrap().1);
         let follower_node = Object::new(list::NODE_SIZE);
         // Mark army 11 as having attached followers: it must not report blocked and remains orderable.
-        m.write(leader + unit::FOLLOWERS, &(follower_node.at() as u64).to_le_bytes()).unwrap();
+        m.write(leader + Unit::FOLLOWERS, &(follower_node.at() as u64).to_le_bytes()).unwrap();
         let shown_leader = get(some.session, args::Get { army: ArmyId(11) }).unwrap();
         assert!(shown_leader.blocked.is_empty(), "{:?}", shown_leader.blocked);
         stop(some.session, args::Stop { army: ArmyId(11) }).unwrap();
         move_to(some.session, ordered(11, 1)).unwrap();
 
         // Mark army 11 as attached to another army: it must still report Blocked::Attached and be refused.
-        m.write(leader + unit::FOLLOWERS, &0u64.to_le_bytes()).unwrap();
-        m.write(leader + unit::ATTACHED_TO, &(follower_node.at() as u64).to_le_bytes()).unwrap();
+        m.write(leader + Unit::FOLLOWERS, &0u64.to_le_bytes()).unwrap();
+        m.write(leader + Unit::ATTACHED_TO, &(follower_node.at() as u64).to_le_bytes()).unwrap();
         let shown_attached = get(some.session, args::Get { army: ArmyId(11) }).unwrap();
         assert_eq!(shown_attached.blocked, [Blocked::Attached]);
         assert_eq!(refused(stop(some.session, args::Stop { army: ArmyId(11) })), (Status::Rejected, "army is attached to another army".into()));

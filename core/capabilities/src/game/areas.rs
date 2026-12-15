@@ -5,7 +5,7 @@ use super::{geography, modifiers, with_state, GResult, Session, Status, Tag};
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::campaign::province;
+use eu4_harmony_core_native::objects::Province;
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::{
     provinces::{args, AreaSnapshot, StateKind},
@@ -43,7 +43,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(COST_FACTOR, "40 55 53 56 57 41 54 41 55 41 56 41 57 48 8d 6c 24 b8 48 81 ec 48 01 00 00", "province governing cost factor"),
         Point::keep(COST, "48 8b c4 48 89 58 08 48 89 68 10 48 89 70 20 4c 89 40 18 57 41 56 41 57 48 83 ec 50", "province governing cost"),
         Point::keep(USED, "41 54 41 57 48 83 ec 68 c7 02 00 00 00 00 4c 8b e2 80 b9 b8 98 00 00 00", "current governing capacity used").uses(&[AREAS_CURRENT]),
-        Point::keep(0x133ece8usize, "49 8b 46 28 4c 8b 60 40", "province area definition").uses(&[province::GEOMETRY, MAP_AREA]),
+        Point::keep(0x133ece8usize, "49 8b 46 28 4c 8b 60 40", "province area definition").uses(&[Province::GEOMETRY, MAP_AREA]),
         Point::keep(0xac2c36usize, "48 83 c3 48", "area content key").uses(&[AREA_KEY]),
         Point::keep(0x3f130eusize, "8b f2 4c 8b 95 88 00 00 00 48 8b 85 90 00 00 00", "area province numbers").uses(&[AREA_PROVINCES, AREA_PROVINCES + 8]),
         Point::keep(0x95d31dusize, "4d 8b 82 b0 04 00 00 49 8b 8a a8 04 00 00", "territorial core countries").uses(&[TERRITORIAL_CORES, TERRITORIAL_CORES + 8]),
@@ -184,10 +184,10 @@ pub fn area(Session { m, ctx, .. }: Session, args::Area { province: ProvinceId(i
         return Err(eu4_harmony_remote::checks::provinces::not_found(0).into());
     }
     let address = with_state(|s| s.geography.province_address(m, &ctx, id))?;
-    if Tag(m.u64(address + province::OWNER)?).index() != ctx.player.index() {
+    if Tag(m.u64(address + Province::OWNER)?).index() != ctx.player.index() {
         return super::fail(Status::Rejected, "the province is not owned by the country acted as");
     }
-    let geometry = m.ptr(address + province::GEOMETRY)?;
+    let geometry = m.ptr(address + Province::GEOMETRY)?;
     let definition = m.ptr(geometry + MAP_AREA)?;
     if definition == 0 {
         return super::fail(Status::NotFound, "the province has no area");
@@ -198,7 +198,7 @@ pub fn area(Session { m, ctx, .. }: Session, args::Area { province: ProvinceId(i
     let ids = m.bytes(start, count * 4)?;
     let country_values = modifiers::values(m, ctx.country.addr())?;
     let statics = STATICS.call(m, []);
-    let in_state = m.ptr(address + province::STATE)? != 0;
+    let in_state = m.ptr(address + Province::STATE)? != 0;
     let mut members = Vec::new();
     let mut provinces = Vec::new();
     let mut trade_company = false;
@@ -206,17 +206,17 @@ pub fn area(Session { m, ctx, .. }: Session, args::Area { province: ProvinceId(i
     for number in ids.chunks_exact(4) {
         let id = u32::from_le_bytes(number.try_into().unwrap());
         let p = with_state(|s| s.geography.province_address(m, &ctx, id))?;
-        if Tag(m.u64(p + province::OWNER)?).index() != ctx.player.index() {
+        if Tag(m.u64(p + Province::OWNER)?).index() != ctx.player.index() {
             continue;
         }
-        if (m.ptr(p + province::STATE)? != 0) != in_state {
+        if (m.ptr(p + Province::STATE)? != 0) != in_state {
             return Err("owned provinces of an area disagree on statehood".to_string().into());
         }
         provinces.push(ProvinceId(id));
         let dev = geography::development(m, p)?;
         development = sum([development, dev])?;
-        trade_company |= m.u8(p + province::HIDDEN)? & province::TRADE_COMPANY_BIT != 0;
-        let set = p + province::MODIFIERS;
+        trade_company |= m.u8(p + Province::HIDDEN)? & Province::TRADE_COMPANY_BIT != 0;
+        let set = p + Province::MODIFIERS;
         let local = value(m, set, LOCAL)?;
         let flat = value(m, set, FLAT)?;
         let area_flat = value(m, set, AREA_FLAT)?;
@@ -229,7 +229,7 @@ pub fn area(Session { m, ctx, .. }: Session, args::Area { province: ProvinceId(i
                 return Ok(transition);
             }
             let statics = *statics.as_ref().map_err(Clone::clone)?;
-            let core = has_tag(m, p, province::CORES, ctx.player)?;
+            let core = has_tag(m, p, Province::CORES, ctx.player)?;
             let old = if core { TERRITORY_CORE } else { TERRITORY_NON_CORE };
             let new = if !core {
                 NON_CORE

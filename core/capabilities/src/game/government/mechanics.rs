@@ -9,7 +9,7 @@ use super::super::{action, conditions, content, modifiers, thousandths, Country,
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::campaign::modifier_set;
+use eu4_harmony_core_native::objects::ModifierSet;
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::government::args;
 use eu4_harmony_remote::{
@@ -205,7 +205,7 @@ fn effects(m: &Memory, player: Tag, definition: usize, value: i32) -> GResult<Ve
             let pairs = m.ptr(set + entry::PAIRS)?;
             for i in 0..containers::bounded(m.i32(set + entry::PAIR_COUNT)?, MOST)? {
                 let (modifier, amount) = (m.i32(pairs + i * 8)?, m.i32(pairs + i * 8 + 4)?);
-                if modifier == modifier_set::NONE {
+                if modifier == ModifierSet::NONE {
                     continue;
                 }
                 let added = amount as i64 * share / 1000;

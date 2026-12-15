@@ -18,7 +18,7 @@
 use super::LettingGo;
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::{
-    objects::campaign::country,
+    objects::Country,
     points::{Function, Point},
 };
 use std::cell::RefCell;
@@ -56,7 +56,7 @@ pub(super) fn points() -> Vec<Point> {
             &ORIGINAL_REFRESH,
         ),
         Point::mid_hook(WALK, "48 8b 9e a0 19 00 00 48 85 db 0f 84 a0 01 00 00", "subject relation's end walks the supporters", &WALK_HOOK)
-            .uses(&[country::SUPPORT_INDEPENDENCE]),
+            .uses(&[Country::SUPPORT_INDEPENDENCE]),
         Point::keep(WALK_FIRST, "0f 1f 00 48 8b 03", "subject relation's end at the first supporter"),
         // `mov rax, [r14 + 0x18]` the subject, `lea rdx, [relation.cpp:1248]`,
         // `call 0x93fe30`: the refresh that frees the list.
@@ -158,7 +158,7 @@ fn walk_ended() {
 /// A country's tag, from its three letters.
 fn tag(country: usize) -> String {
     let m = eu4_harmony_core_native::hooked_memory();
-    match m.u64(country + country::TAG) {
+    match m.u64(country + Country::TAG) {
         Ok(tag) => String::from_utf8_lossy(&tag.to_le_bytes()[..3]).into_owned(),
         Err(_) => "?".into(),
     }
@@ -168,7 +168,7 @@ fn tag(country: usize) -> String {
 fn listed(country: usize) -> String {
     let m = eu4_harmony_core_native::hooked_memory();
     let mut tags = Vec::new();
-    let mut node = m.ptr(country + country::SUPPORT_INDEPENDENCE).unwrap_or(0);
+    let mut node = m.ptr(country + Country::SUPPORT_INDEPENDENCE).unwrap_or(0);
     while node != 0 && tags.len() < 32 {
         let Ok(tag) = m.u64(node) else { break };
         tags.push(String::from_utf8_lossy(&tag.to_le_bytes()[..3]).into_owned());
@@ -187,7 +187,7 @@ mid_hook! {
     /// Replaces the start of the walk: the list's first node, and the walk
     /// marked when there is one.
     WALK_HOOK(ctx) -> Empty = PAST_WALK, First = WALK_FIRST => {
-        let head = unsafe { *((ctx.rsi + country::SUPPORT_INDEPENDENCE) as *const usize) };
+        let head = unsafe { *((ctx.rsi + Country::SUPPORT_INDEPENDENCE) as *const usize) };
         ctx.rbx = head;
         if head == 0 {
             return Exit::Empty;

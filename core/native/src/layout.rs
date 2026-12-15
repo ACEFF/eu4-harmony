@@ -164,6 +164,33 @@ impl NativeWrite for bool {
 }
 
 // SAFETY: reads 2 bytes via `read_unaligned`, accepts any bit pattern, no pointer dereference.
+unsafe impl NativeValue for i16 {
+    const SIZE: usize = 2;
+
+    #[inline]
+    fn read_mem(m: &Memory, addr: usize) -> Result<Self> {
+        Ok(m.u16(addr)? as i16)
+    }
+
+    #[inline(always)]
+    unsafe fn read_raw(addr: usize) -> Self {
+        unsafe { std::ptr::read_unaligned(addr as *const i16) }
+    }
+}
+
+impl NativeWrite for i16 {
+    #[inline]
+    fn write_mem(m: &Memory, addr: usize, value: Self) -> Result<()> {
+        m.write_in_process(addr, &value.to_le_bytes())
+    }
+
+    #[inline(always)]
+    unsafe fn write_raw(addr: usize, value: Self) {
+        unsafe { std::ptr::write_unaligned(addr as *mut i16, value) }
+    }
+}
+
+// SAFETY: reads 2 bytes via `read_unaligned`, accepts any bit pattern, no pointer dereference.
 unsafe impl NativeValue for u16 {
     const SIZE: usize = 2;
 
@@ -1502,6 +1529,16 @@ mod tests {
         assert_eq!(unsafe { vvec.raw_bounds() }, Some((val_buf.at(), 3)));
         assert_eq!(unsafe { vvec.get_raw(2) }, Some(-300));
         assert_eq!(unsafe { vvec.get_raw(3) }, None);
+
+        // ValVec<i16>
+        let i16_buf = Object::new(6);
+        i16_buf.set(0, &(-12i16).to_le_bytes());
+        i16_buf.set(2, &42i16.to_le_bytes());
+        i16_buf.set(4, &300i16.to_le_bytes());
+        let i16_vec_obj = Object::new(0x18).u64(0, i16_buf.at() as u64).u64(8, (i16_buf.at() + 6) as u64);
+        let i16_vec = ValVec::<i16>::from_addr(i16_vec_obj.at()).unwrap();
+        assert_eq!(i16_vec.read(&m, 10).unwrap(), vec![-12, 42, 300]);
+        assert_eq!(unsafe { i16_vec.get_raw(0) }, Some(-12));
 
         // StructVec<Child>
         let sbuf = Object::new(0x20).i32(Child::VALUE, 7).i32(0x10 + Child::VALUE, 9);

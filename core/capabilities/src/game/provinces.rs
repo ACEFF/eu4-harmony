@@ -7,9 +7,8 @@ use super::{commands, modifiers, player::Eyes, signals, thousandths, with_state,
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{
-    campaign::{building, classes, province as field, world as world_field},
-    list, Building, Construction as NativeConstruction, Country as NativeCountry, Institution, Map, Province as NativeProvince, ProvinceGeometry, PtrVec,
-    UnitType,
+    campaign::classes, list, Building, Construction as NativeConstruction, Country as NativeCountry, Institution, Map, Province as NativeProvince,
+    ProvinceGeometry, PtrVec, UnitType, World as NativeWorld,
 };
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_core_native::game_text;
@@ -112,7 +111,7 @@ pub fn province(session: WorldSession, args::Get { province: ProvinceId(id) }: a
 /// the player's view, as its snapshot is.
 pub fn modifiers(session: WorldSession, args::Modifiers { province: ProvinceId(id), keys }: args::Modifiers) -> GResult<Vec<ModifierValue>> {
     let address = session.readable_province(id)?;
-    modifiers::totals(session.m, address + field::MODIFIERS, &keys.0)
+    modifiers::totals(session.m, address + NativeProvince::MODIFIERS, &keys.0)
 }
 
 /// Whether a country can recruit a unit type in a province: (country,
@@ -158,61 +157,61 @@ pub fn points() -> Vec<Point> {
         ),
         // The province's save writer.
         Point::keep(0x9d782ausize, "49 8b 8f 40 04 00 00 48 8b 01 ff 50 40 84 c0 74 29 49 8b 87 40 04 00 00 8b 58 10", "province culture").uses(&[
-            field::CULTURE,
-            field::VALID,
-            field::CULTURE_TOKEN,
+            NativeProvince::CULTURE,
+            NativeProvince::VALID,
+            NativeProvince::CULTURE_TOKEN,
         ]),
         Point::keep(0x9d7864usize, "49 8b 8f 48 04 00 00 48 8b 01 ff 50 40 84 c0 74 2c 49 8b 87 48 04 00 00 8b 98 d0 00 00 00", "province religion").uses(&[
-            field::RELIGION,
-            field::VALID,
-            field::RELIGION_TOKEN,
+            NativeProvince::RELIGION,
+            NativeProvince::VALID,
+            NativeProvince::RELIGION_TOKEN,
         ]),
-        Point::keep(0x9d7d15usize, "49 8b 87 58 04 00 00 8b 58 10", "province trade good").uses(&[field::TRADE_GOOD, field::TRADE_GOOD_TOKEN]),
+        Point::keep(0x9d7d15usize, "49 8b 87 58 04 00 00 8b 58 10", "province trade good").uses(&[NativeProvince::TRADE_GOOD, NativeProvince::TRADE_GOOD_TOKEN]),
         Point::keep(0x9d758eusize, "49 8b 87 e8 00 00 00 48 8b 98 a8 00 00 00 48 83 c3 10", "province trade node").uses(&[
-            field::TRADE_NODE,
-            field::TRADE_NODE_DEFINITION,
-            field::TRADE_NODE_KEY,
+            NativeProvince::TRADE_NODE,
+            NativeProvince::TRADE_NODE_DEFINITION,
+            NativeProvince::TRADE_NODE_KEY,
         ]),
         Point::keep(0x9d8ea7usize, "49 8b 87 60 09 00 00 48 85 c0 74 15 48 8b 40 08 44 8b 40 14", "province center of trade").uses(&[
-            field::CENTER_OF_TRADE,
-            field::CENTER_OF_TRADE_DATA,
-            field::CENTER_OF_TRADE_LEVEL,
+            NativeProvince::CENTER_OF_TRADE,
+            NativeProvince::CENTER_OF_TRADE_DATA,
+            NativeProvince::CENTER_OF_TRADE_LEVEL,
         ]),
-        Point::keep(0x9d75c8usize, "41 f6 87 58 09 00 00 04", "province in a trade company").uses(&[field::HIDDEN, field::TRADE_COMPANY_BIT as usize]),
+        Point::keep(0x9d75c8usize, "41 f6 87 58 09 00 00 04", "province in a trade company").uses(&[NativeProvince::HIDDEN, NativeProvince::TRADE_COMPANY_BIT as usize]),
         // is_city: the bit 4 of the byte.
-        Point::keep(0x9d7914usize, "41 0f b6 9f 58 09 00 00 c0 eb 04 80 e3 01", "province is a city").uses(&[field::HIDDEN]),
-        Point::keep(0x9d7962usize, "41 8b 9f f8 03 00 00", "province colony size").uses(&[field::COLONY_SIZE]),
-        Point::keep(0x9d7c64usize, "41 8b 9f 94 08 00 00", "province missionary progress").uses(&[field::MISSIONARY_PROGRESS]),
-        Point::keep(0x9d754eusize, "49 8d 97 90 04 00 00", "province cores").uses(&[field::CORES]),
+        Point::keep(0x9d7914usize, "41 0f b6 9f 58 09 00 00 c0 eb 04 80 e3 01", "province is a city").uses(&[NativeProvince::HIDDEN]),
+        Point::keep(0x9d7962usize, "41 8b 9f f8 03 00 00", "province colony size").uses(&[NativeProvince::COLONY_SIZE]),
+        Point::keep(0x9d7c64usize, "41 8b 9f 94 08 00 00", "province missionary progress").uses(&[NativeProvince::MISSIONARY_PROGRESS]),
+        Point::keep(0x9d754eusize, "49 8d 97 90 04 00 00", "province cores").uses(&[NativeProvince::CORES]),
         Point::keep(0x9d893eusize, "49 8b 8f f0 02 00 00 49 8b 87 f8 02 00 00", "province named modifiers")
-            .uses(&[field::NAMED_MODIFIERS, field::NAMED_MODIFIERS + 8]),
+            .uses(&[NativeProvince::NAMED_MODIFIERS, NativeProvince::NAMED_MODIFIERS + 8]),
         // A province's own modifiers, a value read from them.
-        Point::keep(0xa1091cusize, "49 8d 8d 98 09 00 00 e8 a8 62 ed ff", "province modifiers").uses(&[field::MODIFIERS]),
+        Point::keep(0xa1091cusize, "49 8d 8d 98 09 00 00 e8 a8 62 ed ff", "province modifiers").uses(&[NativeProvince::MODIFIERS]),
         // Whether a claim is permanent walks the claims.
         Point::keep(
             0xa07294usize,
             "48 8b 81 c0 04 00 00 4c 8b c2 48 85 c0 74 23 4c 8b ca 49 c1 e9 20 66 0f 1f 44 00 00 48 8b 10 48 c1 ea 20 66 41 3b d1 74 10 48 8b 40 10",
             "province claims",
         )
-        .uses(&[field::CLAIMS, list::NEXT]),
+        .uses(&[NativeProvince::CLAIMS, list::NEXT]),
         // is_state, and has_state_edict through the state.
-        Point::keep(0xce2eb2usize, "48 83 bc 0a e0 02 00 00 00", "province state").uses(&[field::STATE]),
+        Point::keep(0xce2eb2usize, "48 83 bc 0a e0 02 00 00 00", "province state").uses(&[NativeProvince::STATE]),
         Point::keep(0xcf57f2usize, "48 8b 8c 0a e0 02 00 00 48 85 c9 74 c3 48 8b 49 28 48 85 c9 74 ba 48 8b 43 68 48 39 41 10", "province state edict")
-            .uses(&[field::STATE, field::STATE_EDICT, field::EDICT_DEFINITION]),
-        Point::keep(0xcf585eusize, "48 83 c2 10", "state edict key").uses(&[field::EDICT_KEY]),
+            .uses(&[NativeProvince::STATE, NativeProvince::STATE_EDICT, NativeProvince::EDICT_DEFINITION]),
+        Point::keep(0xcf585eusize, "48 83 c2 10", "state edict key").uses(&[NativeProvince::EDICT_KEY]),
         // The writer walks the constructions, writing each under its kind.
         Point::keep(
             0x9d8a5busize,
             "49 8b 9f d8 04 00 00 48 85 db 74 2f 66 0f 1f 84 00 00 00 00 00 48 8b 33 4c 8b 73 10 49 8b de 8b 56 08",
             "province constructions",
         )
-        .uses(&[field::CONSTRUCTIONS, list::NEXT, NativeConstruction::KIND]),
+        .uses(&[NativeProvince::CONSTRUCTIONS, list::NEXT, NativeConstruction::KIND]),
         Point::keep(0x24f9e8usize, "48 83 c1 20", "construction start").uses(&[NativeConstruction::START]),
         Point::keep(0xa1bc53usize, "48 8d 4e 24", "construction end").uses(&[NativeConstruction::END]),
         // The building construction's progress method answers its progress.
         Point::keep(0x24fff0usize, "8b 41 30 89 02 48 8b c2", "construction progress").uses(&[NativeConstruction::PROGRESS]),
         Point::keep(0xcd1db1usize, "48 8b 4f 40", "construction country").uses(&[NativeConstruction::COUNTRY]),
-        Point::keep(0x25368dusize, "48 8b 87 80 00 00 00 8b 58 14", "building construction's building").uses(&[NativeConstruction::MAKES, building::INDEX]),
+        Point::keep(0x25368dusize, "48 8b 87 80 00 00 00 8b 58 14", "building construction's building").uses(&[NativeConstruction::MAKES, Building::INDEX]),
         Point::keep(0x9d9977usize, "48 8b 8b 80 00 00 00", "military construction's unit type").uses(&[NativeConstruction::MAKES]),
         Point::keep(LOCAL_MANPOWER, "48 89 5c 24 18 55 56 57 41 54 41 55 41 56 41 57 48 8d 6c 24 d0 48 81 ec 30 01 00 00", "province manpower getter"),
         Point::keep(
@@ -227,14 +226,14 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x1f786eusize, "48 8d 51 18", "institution key").uses(&[Institution::KEY]),
         // Whether an institution has appeared in the world.
         Point::keep(0x770fe0usize, "48 8b 81 a0 22 00 00 8b 52 10 83 3c 90 00 0f 95 c0 c3", "institution appeared")
-            .uses(&[world_field::INSTITUTIONS, Institution::INDEX]),
+            .uses(&[NativeWorld::INSTITUTIONS, Institution::INDEX]),
         // A province's progress toward an institution.
         Point::keep(0xa28650usize, "48 8b 81 d0 00 00 00 45 8b 40 10 42 8b 0c 80 48 8b c2 89 0a c3", "province institution progress")
-            .uses(&[field::INSTITUTIONS, Institution::INDEX]),
-        Point::keep(0x9d7fc7usize, "41 8b 9f 2c 04 00 00", "province devastation").uses(&[field::DEVASTATION]),
-        Point::keep(0x9d88f0usize, "45 8b 87 a0 05 00 00", "province separatism").uses(&[field::SEPARATISM]),
+            .uses(&[NativeProvince::INSTITUTIONS, Institution::INDEX]),
+        Point::keep(0x9d7fc7usize, "41 8b 9f 2c 04 00 00", "province devastation").uses(&[NativeProvince::DEVASTATION]),
+        Point::keep(0x9d88f0usize, "45 8b 87 a0 05 00 00", "province separatism").uses(&[NativeProvince::SEPARATISM]),
         // The country state's writer, before the token prosperity.
-        Point::keep(0xabbae8usize, "8b 59 18", "state prosperity").uses(&[field::STATE_PROSPERITY]),
+        Point::keep(0xabbae8usize, "8b 59 18", "state prosperity").uses(&[NativeProvince::STATE_PROSPERITY]),
     ]
 }
 
@@ -246,7 +245,7 @@ fn snapshot(m: &Memory, ctx: &World, address: usize, eyes: Eyes) -> GResult<Prov
         return Err("province has no geometry".to_string().into());
     };
     let letters = |tag: Option<Tag>| tag.map(|t| CountryTag(t.letters()));
-    let mothballed = prov.mothball(m)? == field::MOTHBALLED;
+    let mothballed = prov.mothball(m)? == NativeProvince::MOTHBALLED;
     let owner = Some(prov.owner(m)?).filter(|t| t.valid());
     let controller = Some(prov.controller(m)?).filter(|t| t.valid());
     // The province view shows another country's province without these.
@@ -269,20 +268,20 @@ fn snapshot(m: &Memory, ctx: &World, address: usize, eyes: Eyes) -> GResult<Prov
         fort: Fort { level: if mothballed { prov.fort_level_mothballed(m)? } else { prov.fort_level(m)? }, mothballed },
         buildings: buildings(m, prov)?,
         autonomy: thousandths(shown(m, AUTONOMY, address)?),
-        culture: token_key(m, address, field::CULTURE, field::CULTURE_TOKEN, true)?,
-        religion: token_key(m, address, field::RELIGION, field::RELIGION_TOKEN, true)?,
-        trade_good: token_key(m, address, field::TRADE_GOOD, field::TRADE_GOOD_TOKEN, false)?,
+        culture: token_key(m, address, NativeProvince::CULTURE, NativeProvince::CULTURE_TOKEN, true)?,
+        religion: token_key(m, address, NativeProvince::RELIGION, NativeProvince::RELIGION_TOKEN, true)?,
+        trade_good: token_key(m, address, NativeProvince::TRADE_GOOD, NativeProvince::TRADE_GOOD_TOKEN, false)?,
         unrest: if all { Some(thousandths(shown(m, UNREST, address)?)) } else { None },
         trade_node: trade_node_of(m, address)?,
         center_of_trade: center_of_trade(m, address)?,
-        trade_company: flags & field::TRADE_COMPANY_BIT != 0,
+        trade_company: flags & NativeProvince::TRADE_COMPANY_BIT != 0,
         state,
         edict,
         cores,
         claims,
         constructions: if all { Some(constructions) } else { None },
         missionary: if all && missionary { Some(thousandths(prov.missionary_progress(m)?)) } else { None },
-        colony_size: if colony > 0 && flags & field::CITY_BIT == 0 { Some(thousandths(colony)) } else { None },
+        colony_size: if colony > 0 && flags & NativeProvince::CITY_BIT == 0 { Some(thousandths(colony)) } else { None },
         named_modifiers: modifiers::named_modifiers(m, prov.named_modifiers().read(m, MOST_KINDS)?, eyes == Eyes::All)?,
         prosperity: prosperity(m, prov)?,
         devastation: thousandths(prov.devastation(m)?),
@@ -299,7 +298,7 @@ fn prosperity(m: &Memory, province: NativeProvince) -> GResult<Option<f64>> {
     if state == 0 {
         return Ok(None);
     }
-    Ok(Some(thousandths(m.i32(state + field::STATE_PROSPERITY)?)))
+    Ok(Some(thousandths(m.i32(state + NativeProvince::STATE_PROSPERITY)?)))
 }
 
 /// The manpower the province gives its owner, fixed point, as the province
@@ -377,7 +376,7 @@ fn shown(m: &Memory, getter: GameFunction<3>, province: usize) -> GResult<i32> {
 /// says is not.
 fn token_key(m: &Memory, province: usize, at: usize, token: usize, valid: bool) -> GResult<Option<String>> {
     let object = m.ptr(province + at)?;
-    if object == 0 || (valid && m.call(m.vslot(object, field::VALID)?, &[object])? as u8 == 0) {
+    if object == 0 || (valid && m.call(m.vslot(object, NativeProvince::VALID)?, &[object])? as u8 == 0) {
         return Ok(None);
     }
     let token = m.u32(object + token)?;
@@ -386,23 +385,23 @@ fn token_key(m: &Memory, province: usize, at: usize, token: usize, valid: bool) 
 
 /// The key of the province's trade node.
 fn trade_node_of(m: &Memory, province: usize) -> GResult<Option<String>> {
-    let node = m.ptr(province + field::TRADE_NODE)?;
+    let node = m.ptr(province + NativeProvince::TRADE_NODE)?;
     if node == 0 {
         return Ok(None);
     }
-    let definition = m.ptr(node + field::TRADE_NODE_DEFINITION)?;
+    let definition = m.ptr(node + NativeProvince::TRADE_NODE_DEFINITION)?;
     if definition == 0 {
         return Err("a trade node without its definition".to_string().into());
     }
-    Ok(Some(text_at(m, definition + field::TRADE_NODE_KEY)?))
+    Ok(Some(text_at(m, definition + NativeProvince::TRADE_NODE_KEY)?))
 }
 
 fn center_of_trade(m: &Memory, province: usize) -> GResult<i32> {
-    let center = m.ptr(province + field::CENTER_OF_TRADE)?;
+    let center = m.ptr(province + NativeProvince::CENTER_OF_TRADE)?;
     if center == 0 {
         return Ok(0);
     }
-    Ok(m.i32(m.ptr(center + field::CENTER_OF_TRADE_DATA)? + field::CENTER_OF_TRADE_LEVEL)?)
+    Ok(m.i32(m.ptr(center + NativeProvince::CENTER_OF_TRADE_DATA)? + NativeProvince::CENTER_OF_TRADE_LEVEL)?)
 }
 
 /// Whether it is in its owner's state or a territory, and the state's
@@ -411,12 +410,12 @@ fn state_of(m: &Memory, province: usize, owner: Option<Tag>) -> GResult<(Option<
     if owner.is_none() {
         return Ok((None, None));
     }
-    let state = m.ptr(province + field::STATE)?;
+    let state = m.ptr(province + NativeProvince::STATE)?;
     if state == 0 {
         return Ok((Some(StateKind::Territory), None));
     }
-    let edict = m.ptr(state + field::STATE_EDICT)?;
-    let key = if edict == 0 { None } else { Some(text_at(m, m.ptr(edict + field::EDICT_DEFINITION)? + field::EDICT_KEY)?) };
+    let edict = m.ptr(state + NativeProvince::STATE_EDICT)?;
+    let key = if edict == 0 { None } else { Some(text_at(m, m.ptr(edict + NativeProvince::EDICT_DEFINITION)? + NativeProvince::EDICT_KEY)?) };
     Ok((Some(StateKind::State), key))
 }
 

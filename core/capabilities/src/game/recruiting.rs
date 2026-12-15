@@ -92,7 +92,7 @@ mod tests {
         Caller, Tag,
     };
     use eu4_harmony_core_native::game_string;
-    use eu4_harmony_core_native::objects::campaign::{classes, country};
+    use eu4_harmony_core_native::objects::{campaign::classes, Country};
     use eu4_harmony_remote::recruiting::UnitKind as Kind;
 
     /// The game's recruit check: no, for want of money.
@@ -118,7 +118,7 @@ mod tests {
         let provinces = Provinces::new(&image, 3);
         let fra = Tag(u64::from_le_bytes(*b"FRA\0\0\0\0\0"));
         let infantry = Object::new(UnitType::NAME + game_string::OBJECT).u64(0, m.at(classes::UNIT_TYPE) as u64).string(UnitType::NAME, "w_infantry");
-        let france = Object::country(fra, country::UNIT_TYPES + 8 * country::UNIT_KINDS).points_to(country::UNIT_TYPES, infantry);
+        let france = Object::country(fra, Country::UNIT_TYPES + 8 * Country::UNIT_KINDS).points_to(Country::UNIT_TYPES, infantry);
         let countries = Object::countries(&[&france]);
         let session = buffers::session(m, provinces.world(), fra, france.at(), countries.at(), Caller::Remote(As::Player));
         France { _image: image, _provinces: provinces, _objects: vec![france, countries], session }

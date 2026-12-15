@@ -6,7 +6,7 @@ use super::commands::{write, Block};
 use super::{action, envoys, with_state, Ctx, GResult, Session, Tag};
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::campaign::province as province_fields;
+use eu4_harmony_core_native::objects::Province;
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_core_native::game_text;
 use eu4_harmony_remote::trade_companies::args;
@@ -125,7 +125,7 @@ fn database(m: &Memory) -> GResult<Vec<(usize, String)>> {
 }
 
 fn investments(m: &Memory, ctx: &Ctx, province: usize) -> GResult<Vec<Investment>> {
-    let area = m.ptr(m.ptr(province + province_fields::GEOMETRY)? + AREA)?;
+    let area = m.ptr(m.ptr(province + Province::GEOMETRY)? + AREA)?;
     database(m)?
         .into_iter()
         .map(|(at, key)| {

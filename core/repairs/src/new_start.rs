@@ -2,7 +2,7 @@
 //! outside a load, whose save sets it again: put back as a new start has it.
 use eu4_harmony_core_native::{
     memory::Memory,
-    objects::campaign::{achievements, globals, religions, world},
+    objects::{campaign::globals, Achievements, ReligionDatabase, World},
     points::{GameFunction, Point},
 };
 use std::sync::Mutex;
@@ -49,7 +49,7 @@ fn main_menu_shown(m: &Memory) {
         if manager == 0 {
             return Err("no religions yet".to_string());
         }
-        Ok((m.ptr(manager + religions::ORIGINAL_HRE)?, m.ptr(manager + religions::ORIGINAL_HRE_HERETIC)?))
+        Ok((m.ptr(manager + ReligionDatabase::ORIGINAL_HRE)?, m.ptr(manager + ReligionDatabase::ORIGINAL_HRE_HERETIC)?))
     })();
     match read {
         Ok((hre, heretic)) if hre != 0 && heretic != 0 => *defined = Some((hre, heretic)),
@@ -63,21 +63,24 @@ fn main_menu_shown(m: &Memory) {
 /// the campaign's achievements. Answers what it found otherwise.
 pub(super) fn as_a_new_start(m: &Memory, world: usize, with_achievements: bool) -> eu4_harmony_core_base::Result<String> {
     let mut found = Vec::new();
-    let status = m.u32(world + world::HRE_RELIGION_STATUS)?;
+    let status = m.u32(world + World::HRE_RELIGION_STATUS)?;
     if status != 0 {
-        m.write(world + world::HRE_RELIGION_STATUS, &0u32.to_le_bytes())?;
+        m.write(world + World::HRE_RELIGION_STATUS, &0u32.to_le_bytes())?;
         found.push(format!("the Empire's religious status {status}"));
     }
-    if with_achievements && m.u8(world + world::CLOUD_IRONMAN)? != 0 {
-        m.write(world + world::CLOUD_IRONMAN, &[0])?;
+    if with_achievements && m.u8(world + World::CLOUD_IRONMAN)? != 0 {
+        m.write(world + World::CLOUD_IRONMAN, &[0])?;
         found.push("the cloud ironman flag".to_string());
     }
     let defined = *DEFINED_RELIGIONS.lock().unwrap_or_else(|e| e.into_inner());
     let manager = m.ptr(m.at(globals::RELIGIONS))?;
     if let (Some((hre, heretic)), true) = (defined, manager != 0) {
-        for (field, religion) in
-            [(religions::HRE, hre), (religions::ORIGINAL_HRE, hre), (religions::HRE_HERETIC, heretic), (religions::ORIGINAL_HRE_HERETIC, heretic)]
-        {
+        for (field, religion) in [
+            (ReligionDatabase::HRE, hre),
+            (ReligionDatabase::ORIGINAL_HRE, hre),
+            (ReligionDatabase::HRE_HERETIC, heretic),
+            (ReligionDatabase::ORIGINAL_HRE_HERETIC, heretic),
+        ] {
             if m.ptr(manager + field)? != religion {
                 m.write(manager + field, &religion.to_le_bytes())?;
                 found.push(format!("the Empire's religion at {field:#x}"));
@@ -87,7 +90,7 @@ pub(super) fn as_a_new_start(m: &Memory, world: usize, with_achievements: bool) 
     let manager = m.ptr(m.at(globals::ACHIEVEMENTS))?;
     if with_achievements && manager != 0 {
         let mut cleared = 0;
-        for list in achievements::LISTS {
+        for list in Achievements::LISTS {
             let (begin, end) = (m.ptr(manager + list)?, m.ptr(manager + list + 8)?);
             cleared += end.saturating_sub(begin) / 2;
             m.write(manager + list + 8, &begin.to_le_bytes())?;
@@ -136,9 +139,9 @@ fn clear_achievement_player_tag(m: &Memory) -> eu4_harmony_core_base::Result<boo
     if manager == 0 {
         return Ok(false);
     }
-    let current = m.u64(manager + achievements::PLAYER_TAG)?;
-    if current != achievements::EMPTY_PLAYER_TAG {
-        m.write(manager + achievements::PLAYER_TAG, &achievements::EMPTY_PLAYER_TAG.to_le_bytes())?;
+    let current = m.u64(manager + Achievements::PLAYER_TAG)?;
+    if current != Achievements::EMPTY_PLAYER_TAG {
+        m.write(manager + Achievements::PLAYER_TAG, &Achievements::EMPTY_PLAYER_TAG.to_le_bytes())?;
         return Ok(true);
     }
     Ok(false)
@@ -178,13 +181,13 @@ mod tests {
         spa_bytes[7] = 1;
         let spa = u64::from_le_bytes(spa_bytes);
 
-        let ach = Object::new(achievements::PLAYER_TAG + 8).u64(achievements::PLAYER_TAG, spa);
+        let ach = Object::new(Achievements::PLAYER_TAG + 8).u64(Achievements::PLAYER_TAG, spa);
         let image = Image::new();
         image.u64(globals::ACHIEVEMENTS, ach.at() as u64);
         let m = image.memory();
 
         assert!(clear_achievement_player_tag(m).unwrap());
-        assert_eq!(m.u64(ach.at() + achievements::PLAYER_TAG).unwrap(), achievements::EMPTY_PLAYER_TAG);
+        assert_eq!(m.u64(ach.at() + Achievements::PLAYER_TAG).unwrap(), Achievements::EMPTY_PLAYER_TAG);
         assert!(!clear_achievement_player_tag(m).unwrap());
 
         let no_ach = Image::new();

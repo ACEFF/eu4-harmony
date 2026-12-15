@@ -21,12 +21,13 @@
 //! Checked mode (`speed::checked`) compares every pass's 10-byte pending array
 //! byte for byte against the game's original `0x9d56a0`.
 use eu4_harmony_core_native::game_heap;
-use eu4_harmony_core_native::objects::campaign::{
-    countries,
-    functions::IS_PRIMITIVE as COUNTRY_IS_PRIMITIVE,
-    globals::{COUNTRY_MANAGER, SPECIAL_COUNTRIES, WORLD},
-    tag,
-    world::{self, PROVINCE_PTRS as WORLD_PROVINCE_PTRS},
+use eu4_harmony_core_native::objects::{
+    campaign::{
+        functions::IS_PRIMITIVE as COUNTRY_IS_PRIMITIVE,
+        globals::{COUNTRY_MANAGER, SPECIAL_COUNTRIES, WORLD},
+        tag,
+    },
+    Country, CountryManager, Province, Religion, TechGroup, World,
 };
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
@@ -46,13 +47,13 @@ const TECH_SPREAD_YEARS: usize = 0x233f5c4;
 const REL_SPREAD_YEARS: usize = 0x233f5c8;
 const HOURS_PER_YEAR: i32 = 0x2238;
 
-const COUNTRY_TECH_GROUP: usize = eu4_harmony_core_native::objects::Country::TECH_GROUP;
-const TECH_GROUP_INDEX: usize = eu4_harmony_core_native::objects::TechGroup::INDEX;
-const RELIGION_INDEX: usize = eu4_harmony_core_native::objects::Religion::INDEX;
+const COUNTRY_TECH_GROUP: usize = Country::TECH_GROUP;
+const TECH_GROUP_INDEX: usize = TechGroup::INDEX;
+const RELIGION_INDEX: usize = Religion::INDEX;
 
 const PROV_TECH_DATES: usize = 0x5a8;
 const PROV_REL_DATES: usize = 0x5c0;
-const PROV_DISCOVERED_BY: usize = eu4_harmony_core_native::objects::Province::DISCOVERED_BY;
+const PROV_DISCOVERED_BY: usize = Province::DISCOVERED_BY;
 
 const PENDING_DATA: usize = 0x10;
 const PENDING_CAP: usize = 0x18;
@@ -131,7 +132,7 @@ fn points() -> Vec<Point> {
 
 unsafe fn rebuild_cache(m: &eu4_harmony_core_native::memory::Memory, world_ptr: usize, cache: &mut DiscoveryCache) {
     cache.entries.clear();
-    cache.cur_date = unsafe { *((world_ptr + world::DATE) as *const i32) };
+    cache.cur_date = unsafe { *((world_ptr + World::DATE) as *const i32) };
     cache.tech_delay = unsafe { *(m.at(TECH_SPREAD_YEARS) as *const i32) }.wrapping_mul(HOURS_PER_YEAR);
     cache.rel_delay = unsafe { *(m.at(REL_SPREAD_YEARS) as *const i32) }.wrapping_mul(HOURS_PER_YEAR);
 
@@ -142,7 +143,7 @@ unsafe fn rebuild_cache(m: &eu4_harmony_core_native::memory::Memory, world_ptr: 
     let tags_ptr = unsafe { *((world_ptr + WORLD_ACTIVE_TAGS) as *const *const u64) };
     let tags_count = unsafe { *((world_ptr + WORLD_ACTIVE_TAGS_COUNT) as *const i32) };
     let country_mgr = unsafe { *(m.at(COUNTRY_MANAGER) as *const usize) };
-    let Some((countries_data, countries_count)) = (unsafe { countries::list_and_count(country_mgr) }) else {
+    let Some((countries_data, countries_count)) = CountryManager::from_addr(country_mgr).and_then(|cm| unsafe { cm.list_and_count_raw() }) else {
         cache.active = true;
         return;
     };
@@ -157,7 +158,7 @@ unsafe fn rebuild_cache(m: &eu4_harmony_core_native::memory::Memory, world_ptr: 
             if idx_i32 == sp0 || idx_i32 == sp1 || idx_i32 == sp2 || idx_i32 < 0 || (idx_i32 as usize) >= countries_count {
                 continue;
             }
-            let Some(country) = eu4_harmony_core_native::objects::Country::from_addr(unsafe { *countries_data.add(idx_i32 as usize) }) else {
+            let Some(country) = Country::from_addr(unsafe { *countries_data.add(idx_i32 as usize) }) else {
                 continue;
             };
             let tech_idx = unsafe { country.tech_group_raw() }.and_then(|tg| usize::try_from(unsafe { tg.index_raw() }).ok());
@@ -214,7 +215,7 @@ unsafe fn run_province_spread(iter_ptr: usize, end_ptr: usize, prov: usize, pend
         return;
     }
 
-    let first_ptr = unsafe { *((world_ptr + WORLD_PROVINCE_PTRS) as *const usize) };
+    let first_ptr = unsafe { *((world_ptr + World::PROVINCE_PTRS) as *const usize) };
     let checked = speed::checked(&SPEED_UP);
 
     let fallback_native = || {

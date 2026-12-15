@@ -13,10 +13,7 @@ use super::{conditions, countries, country, with_state, Country, GResult, Status
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{
-    campaign::{country as country_fields, globals::WORLD, province as province_fields, route_options::NO_TAG},
-    Event, Person,
-};
+use eu4_harmony_core_native::objects::{campaign::globals::WORLD, Event, Person, Province, RouteOptions};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::checks::script::{self as checks, Use};
 use eu4_harmony_remote::{
@@ -115,18 +112,18 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x611bd7usize, "48 81 c1 70 02 00 00 41 b8 f8 77 9c 02", "a country's flags").uses(&[kept::COUNTRY_FLAGS, BEFORE_ANY_DAY]),
         // set_ruler_flag: the ruler's flags while it is a person, else the
         // country's for a ruler it has not.
-        Point::keep(0x612381usize, "48 8b b0 80 12 00 00", "a country's ruler").uses(&[country_fields::RULER]),
+        Point::keep(0x612381usize, "48 8b b0 80 12 00 00", "a country's ruler").uses(&[Country::RULER]),
         Point::keep(0x612397usize, "48 8b 16 48 8b ce ff 52 58", "a monarch being a person").uses(&[kept::IS_PERSON]),
         Point::keep(0x6123adusize, "48 8d 8e a0 00 00 00", "a monarch's flags").uses(&[kept::MONARCH_FLAGS]),
         Point::keep(0x6123c8usize, "48 81 c1 b0 02 00 00", "a rulerless country's ruler flags").uses(&[kept::COUNTRY_RULERLESS_FLAGS]),
-        Point::keep(0x612b17usize, "48 8b b0 98 12 00 00", "a country's heir").uses(&[country_fields::HEIR]),
+        Point::keep(0x612b17usize, "48 8b b0 98 12 00 00", "a country's heir").uses(&[Country::HEIR]),
         // set_consort_flag: the ruler when it is a consort ruling as regent,
         // else the consort.
         Point::keep(0x613273usize, "ff 50 60 84 c0 74 09 48 8b 9b 80 12 00 00 eb 07 48 8b 9b b0 12 00 00", "a country's consort")
-            .uses(&[kept::IS_CONSORT_REGENT, country_fields::RULER, country_fields::CONSORT]),
+            .uses(&[kept::IS_CONSORT_REGENT, Country::RULER, Country::CONSORT]),
         // set_province_flag: the province by its number, and its flags.
         Point::keep(0x6139ccusize, "4c 69 c1 10 2e 00 00 48 8b 0d 9e c4 d2 01 48 8b 89 a8 1c 00 00 48 81 c1 b8 01 00 00", "a province's flags")
-            .uses(&[province_fields::SIZE, WORLD, kept::PROVINCE_FLAGS]),
+            .uses(&[Province::SIZE, WORLD, kept::PROVINCE_FLAGS]),
         Point::keep(0x61410dusize, "48 8b 0d 64 bd d2 01 41 b8 f8 77 9c 02 48 81 c1 38 0b 00 00", "the game's flags").uses(&[WORLD, BEFORE_ANY_DAY, kept::GLOBAL_FLAGS]),
         // The variables of a scope's country, else of its province.
         Point::keep(0xd7cc81usize, "48 05 30 03 00 00", "a country's variables").uses(&[kept::COUNTRY_VARIABLES]),
@@ -208,10 +205,10 @@ pub fn fire_event(WorldSession { m, world, .. }: WorldSession, args::FireEvent {
         Scope::Country(tag) => (countries::named(m, &world, tag)?, 0),
         Scope::Province(ProvinceId(number)) => {
             let at = province_address(m, &world, number)?;
-            if !Tag(m.u64(at + province_fields::OWNER)?).valid() {
+            if !Tag(m.u64(at + Province::OWNER)?).valid() {
                 return super::fail(Status::NotFound, format!("no one owns province {number}, whose owner an event is for"));
             }
-            (Tag(NO_TAG), number)
+            (Tag(RouteOptions::NO_TAG), number)
         }
         _ => unreachable!("checked: an event's scope is a country or a province"),
     };

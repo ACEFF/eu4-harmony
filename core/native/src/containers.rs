@@ -6,10 +6,7 @@
 //! them is read reaches every reader.
 use crate::{
     memory::Memory,
-    objects::{
-        campaign::{countries, globals},
-        list, map,
-    },
+    objects::{campaign::globals, list, map, CountryManager},
 };
 use eu4_harmony_core_base::Result;
 use std::collections::BTreeSet;
@@ -160,7 +157,7 @@ pub fn countries(m: &Memory) -> Result<Vec<usize>> {
     if manager == 0 {
         return Ok(Vec::new());
     }
-    Ok(array(m, manager + countries::ARRAY, MOST_COUNTRIES)?.into_iter().filter(|&c| c != 0).collect())
+    Ok(array(m, manager + CountryManager::ARRAY, MOST_COUNTRIES)?.into_iter().filter(|&c| c != 0).collect())
 }
 
 #[cfg(test)]

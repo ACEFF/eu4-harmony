@@ -8,8 +8,8 @@ use eu4_harmony_core_native::{
     hooks::Call,
     memory::Memory,
     objects::{
-        campaign::{classes, country, functions, leader},
-        AiKing, MercenaryCompany,
+        campaign::{classes, functions},
+        AiKing, Country, Leader, MercenaryCompany,
     },
     points::Point,
 };
@@ -58,12 +58,12 @@ fn since_reset() -> String {
 static AGENTS_LEFT: InFlight<Vec<usize>> = InFlight::new();
 
 /// A country's destructor begins: its array of bytes
-/// ([`country::ENTRY_BYTES`]), which the destructor leaves, is freed.
+/// ([`Country::ENTRY_BYTES`]), which the destructor leaves, is freed.
 fn country_going(call: &mut Call) {
     let m = call.memory();
     let country = call.arg(0);
     let freed = (|| {
-        let bytes = teardown::take_ptr_field(&m, country, country::ENTRY_BYTES)?;
+        let bytes = teardown::take_ptr_field(&m, country, Country::ENTRY_BYTES)?;
         if bytes != 0 {
             let _letting_go = LettingGo::new("country's array of bytes");
             eu4_harmony_core_native::game_heap::delete(&m, bytes, 0)?;
@@ -85,7 +85,7 @@ fn company_going(call: &mut Call) {
     let company = call.arg(0);
     let deleted = (|| {
         let leader = m.ptr(company + MercenaryCompany::LEADER)?;
-        if leader == 0 || m.call(m.vslot(leader, leader::REAL)?, &[leader])? as u8 == 0 {
+        if leader == 0 || m.call(m.vslot(leader, Leader::REAL)?, &[leader])? as u8 == 0 {
             return Ok(());
         }
         m.write_in_process(company + MercenaryCompany::LEADER, &0usize.to_le_bytes())?;
@@ -110,7 +110,7 @@ fn company_going(call: &mut Call) {
 fn delete_rebel_factions(m: &Memory) {
     let deleted = (|| {
         for country in eu4_harmony_core_native::containers::countries(m)? {
-            let vector = country + country::REBEL_FACTIONS;
+            let vector = country + Country::REBEL_FACTIONS;
             let (begin, end) = (m.ptr(vector)?, m.ptr(vector + 8)?);
             if begin == end {
                 continue;
@@ -197,8 +197,8 @@ pub(super) fn points() -> Vec<Point> {
         // answers that it is one, the game's null leader that it is not.
         Point::method(classes::REBEL_FACTION, 0, FACTION_DELETE, "rebel faction deleting destructor"),
         Point::method(classes::LEADER, 0, LEADER_DELETE, "leader deleting destructor"),
-        Point::method(classes::LEADER, leader::REAL, functions::YES, "a leader is one"),
-        Point::method(classes::NULL_LEADER, leader::REAL, functions::NO, "the null leader is none"),
+        Point::method(classes::LEADER, Leader::REAL, functions::YES, "a leader is one"),
+        Point::method(classes::NULL_LEADER, Leader::REAL, functions::NO, "the null leader is none"),
         // A mercenary company's destructor, which leaves its leader: it only
         // takes the company's ID off and frees it.
         Point::observe(

@@ -28,11 +28,9 @@
 //! hits and verifies both `(last_lost_date, last_core_date)` outputs match
 //! bit-for-bit.
 use crate::campaign_cache::{read_hist_tree_sig, read_hist_vec_sig, tag_idx, FastMap, HistTreeSig, HistVecSig, WorldEpoch};
-use eu4_harmony_core_native::objects::campaign::{
-    countries::LIST as COUNTRIES_LIST,
-    country::TAG as COUNTRY_TAG,
-    globals::{COUNTRY_MANAGER, WORLD},
-    province::{CORE_HISTORY as PROV_CORE_HIST_B, ID as PROVINCE_ID, OWNER_HISTORY as PROV_OWNER_HIST_B},
+use eu4_harmony_core_native::objects::{
+    campaign::globals::{COUNTRY_MANAGER, WORLD},
+    Country, CountryManager, Province,
 };
 use eu4_harmony_core_native::points::Point;
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
@@ -50,8 +48,8 @@ const HIST_SCAN_AFTER_END: usize = 0x303122;
 const MAX_CACHE_ENTRIES: usize = 65_536;
 
 /// Offsets of province history containers (`CProvince`).
-const PROV_OWNER_HIST_E: usize = PROV_OWNER_HIST_B + 8;
-const PROV_CORE_HIST_E: usize = PROV_CORE_HIST_B + 8;
+const PROV_OWNER_HIST_E: usize = Province::OWNER_HISTORY + 8;
+const PROV_CORE_HIST_E: usize = Province::CORE_HISTORY + 8;
 /// Embedded `CHistory` at `prov + 0x30`: list head `+0x20`, tail `+0x28`, count `+0x30`.
 const PROV_TREE: usize = 0x30;
 use crate::campaign_cache::HIST_NODE_CHILD_HEAD as TREE_NODE_CHILDREN_HEAD;
@@ -106,8 +104,8 @@ thread_local! {
 #[inline]
 unsafe fn read_prov_hist_sig(prov: usize) -> ProvHistSig {
     ProvHistSig {
-        owner_hist: unsafe { read_hist_vec_sig(prov + PROV_OWNER_HIST_B, prov + PROV_OWNER_HIST_E) },
-        core_hist: unsafe { read_hist_vec_sig(prov + PROV_CORE_HIST_B, prov + PROV_CORE_HIST_E) },
+        owner_hist: unsafe { read_hist_vec_sig(prov + Province::OWNER_HISTORY, prov + PROV_OWNER_HIST_E) },
+        core_hist: unsafe { read_hist_vec_sig(prov + Province::CORE_HISTORY, prov + PROV_CORE_HIST_E) },
         tree: unsafe { read_hist_tree_sig(prov + PROV_TREE_HEAD) },
     }
 }
@@ -127,8 +125,8 @@ unsafe fn lookup_core_history(country: usize, prov: usize, out_lost: *mut i32) -
         CACHE.with(|c| c.borrow_mut().pending = None);
         return 0;
     }
-    let cidx = tag_idx(unsafe { *((country + COUNTRY_TAG) as *const u64) });
-    let prov_id = unsafe { *((prov + PROVINCE_ID) as *const i32) };
+    let cidx = tag_idx(unsafe { *((country + Country::TAG) as *const u64) });
+    let prov_id = unsafe { *((prov + Province::ID) as *const i32) };
     let key = (cidx, prov_id);
     let sig = unsafe { read_prov_hist_sig(prov) };
     let world_gen = super::world_generation();
@@ -180,18 +178,18 @@ mid_hook! {
         // and returns `(1 << 32) | (last_core_date as u32)` (`0` on miss).
         let out_lost = ctx.frame_addr(-0x7c) as *mut i32;
         let res = unsafe { lookup_core_history(ctx.r12, ctx.r13, out_lost) };
-        ctx.r10 = unsafe { *((ctx.r12 + COUNTRY_TAG) as *const usize) };
+        ctx.r10 = unsafe { *((ctx.r12 + Country::TAG) as *const usize) };
         if res != 0 {
             ctx.set_ebx(res as u32);
             let m = eu4_harmony_core_native::hooked_memory();
             let mgr = unsafe { *(m.at(COUNTRY_MANAGER) as *const usize) };
             ctx.rax = mgr;
-            ctx.rdx = unsafe { *((mgr + COUNTRIES_LIST) as *const usize) };
+            ctx.rdx = unsafe { *((mgr + CountryManager::LIST) as *const usize) };
             Exit::AfterEnd
         } else {
             unsafe { *(ctx.frame_addr(0x1a0) as *mut u32) = 0x29c77f8 };
             ctx.rcx = unsafe { *((ctx.r13 + PROV_OWNER_HIST_E) as *const usize) };
-            ctx.rdx = unsafe { *((ctx.r13 + PROV_OWNER_HIST_B) as *const usize) };
+            ctx.rdx = unsafe { *((ctx.r13 + Province::OWNER_HISTORY) as *const usize) };
             Exit::Fallback
         }
     }
@@ -201,11 +199,11 @@ mid_hook! {
     HIST_SCAN_END_HOOK(ctx) -> Done = HIST_SCAN_AFTER_END => {
         let last_lost_date = unsafe { *(ctx.frame_addr(-0x7c) as *const i32) };
         unsafe { record_core_history(last_lost_date, ctx.ebx() as i32) };
-        ctx.r10 = unsafe { *((ctx.r12 + COUNTRY_TAG) as *const usize) };
+        ctx.r10 = unsafe { *((ctx.r12 + Country::TAG) as *const usize) };
         let m = eu4_harmony_core_native::hooked_memory();
         let mgr = unsafe { *(m.at(COUNTRY_MANAGER) as *const usize) };
         ctx.rax = mgr;
-        ctx.rdx = unsafe { *((mgr + COUNTRIES_LIST) as *const usize) };
+        ctx.rdx = unsafe { *((mgr + CountryManager::LIST) as *const usize) };
         Exit::Done
     }
 }
@@ -222,7 +220,7 @@ fn points() -> Vec<Point> {
             "core loss province owner history scan start",
             &HIST_SCAN_START_HOOK,
         )
-        .uses(&[PROV_OWNER_HIST_E, PROV_OWNER_HIST_B]),
+        .uses(&[PROV_OWNER_HIST_E, Province::OWNER_HISTORY]),
         Point::keep(HIST_SCAN_FALLBACK, "48 3b ca 74 62 4d 8b c2 49 c1 e8 20", "core loss owner history loop compare"),
         Point::keep(
             0x303090,
@@ -230,10 +228,11 @@ fn points() -> Vec<Point> {
             "core loss province history tree offset, last_lost_date stack slot, and ebx init",
         )
         .uses(&[PROV_TREE]),
-        Point::keep(0x3030aa, "49 8b 8d a8 00 00 00 49 8b 95 a0 00 00 00", "core loss core history vector bounds").uses(&[PROV_CORE_HIST_E, PROV_CORE_HIST_B]),
+        Point::keep(0x3030aa, "49 8b 8d a8 00 00 00 49 8b 95 a0 00 00 00", "core loss core history vector bounds")
+            .uses(&[PROV_CORE_HIST_E, Province::CORE_HISTORY]),
         Point::keep(0x9fa27b, "48 89 5c 24 68 49 8b 58 20", "province history tree child list head").uses(&[TREE_NODE_CHILDREN_HEAD]),
         Point::mid_hook(HIST_SCAN_END, "48 8b 05 b5 a7 03 02 48 8b 90 18 01 00 00", "core loss after history scans loads country manager", &HIST_SCAN_END_HOOK)
-            .uses(&[COUNTRY_MANAGER, COUNTRIES_LIST]),
+            .uses(&[COUNTRY_MANAGER, CountryManager::LIST]),
         Point::keep(HIST_SCAN_AFTER_END, "49 8b 85 68 04 00 00 48 c1 e8 20 48 0f bf c0", "core loss owner lookup after history scans"),
     ]
 }
@@ -259,12 +258,11 @@ mod tests {
 
     #[test]
     fn read_prov_hist_sig_detects_tail_entry_and_child_list_changes() {
-        use eu4_harmony_core_native::objects::campaign::province::{HISTORY_ENTRY_DATE as ENTRY_DATE_OFF, HISTORY_ENTRY_TAG as ENTRY_TAG_OFF};
         let mut entry = [0u64; 16];
         let entry_base = entry.as_mut_ptr() as usize;
         unsafe {
-            *((entry_base + ENTRY_DATE_OFF) as *mut i32) = 50_000_000;
-            *((entry_base + ENTRY_TAG_OFF) as *mut u64) = 0x0100_0005_4652_4100;
+            *((entry_base + Province::HISTORY_ENTRY_DATE) as *mut i32) = 50_000_000;
+            *((entry_base + Province::HISTORY_ENTRY_TAG) as *mut u64) = 0x0100_0005_4652_4100;
         }
         let owner_vec = [entry_base];
         let mut tail_node = [0u64; 8];
@@ -279,7 +277,7 @@ mod tests {
         let mut prov = [0u64; 32];
         let prov_base = prov.as_mut_ptr() as usize;
         unsafe {
-            *((prov_base + PROV_OWNER_HIST_B) as *mut usize) = owner_vec.as_ptr() as usize;
+            *((prov_base + Province::OWNER_HISTORY) as *mut usize) = owner_vec.as_ptr() as usize;
             *((prov_base + PROV_OWNER_HIST_E) as *mut usize) = owner_vec.as_ptr().add(1) as usize;
             *((prov_base + PROV_TREE_HEAD) as *mut usize) = tail_list_link.as_ptr() as usize;
             *((prov_base + PROV_TREE_HEAD + 8) as *mut usize) = tail_list_link.as_ptr() as usize;

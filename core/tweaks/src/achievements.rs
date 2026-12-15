@@ -17,7 +17,7 @@
 //! see a change.
 use eu4_harmony_core_base::{called_by_game, settings::Settings};
 use eu4_harmony_core_native::{
-    objects::campaign::{achievements, world},
+    objects::{Achievements, World},
     points::{Function, Point},
 };
 use std::{
@@ -69,7 +69,7 @@ pub fn follow(settings: &Settings) {
     let found = GAME_CHECKSUM.load(Ordering::Acquire);
     let Some(m) = eu4_harmony_core_native::memory().filter(|_| found != 0) else { return };
     let answer = taken_as_vanilla(found == VANILLA);
-    let at = KEPT_IN.load(Ordering::Acquire) + achievements::VANILLA_GAME_CHECKSUM;
+    let at = KEPT_IN.load(Ordering::Acquire) + Achievements::VANILLA_GAME_CHECKSUM;
     if let Err(e) = m.write(at, &[answer as u8]) {
         log!("achievements: the game checksum's answer was not changed: {e}");
     }
@@ -136,7 +136,7 @@ const SCRIPT_IRONMAN_COMPARE: usize = 0xcc6dca;
 
 mid_hook! {
     SCRIPT_IRONMAN_HOOK(ctx) -> Done = SCRIPT_IRONMAN_COMPARE => {
-        let actual = unsafe { *((ctx.rax + world::IRONMAN) as *const u8) };
+        let actual = unsafe { *((ctx.rax + World::IRONMAN) as *const u8) };
         ctx.rax = usize::from(ironman_for_script(actual, OUTSIDE_IRONMAN.load(Ordering::Relaxed)));
         Exit::Done
     }
@@ -198,7 +198,7 @@ pub fn points() -> Vec<Point> {
             &ORIGINAL_BUILD_TRACKED,
         ),
         Point::replace(DAILY, "48 89 5c 24 20 55 48 83 ec 20 80 79 03 00", "daily achievements", daily as Daily, &ORIGINAL_DAILY),
-        Point::mid_hook(SCRIPT_IRONMAN, "0f b6 80 d0 24 00 00", "achievement script ironman", &SCRIPT_IRONMAN_HOOK).uses(&[world::IRONMAN]),
+        Point::mid_hook(SCRIPT_IRONMAN, "0f b6 80 d0 24 00 00", "achievement script ironman", &SCRIPT_IRONMAN_HOOK).uses(&[World::IRONMAN]),
         Point::keep(0xcc6dcausize, "38 41 68 0f 94 c0 c3", "script ironman expected value and result"),
         // The check hands its third argument on as `0x96900`'s fourth, which
         // passes ironman or not when it is set.
@@ -213,10 +213,10 @@ pub fn points() -> Vec<Point> {
             &ORIGINAL_CHECKSUM_KNOWN,
         ),
         Point::keep(0x97786usize, "0f b6 fa", "game checksum answer"),
-        Point::keep(0x977aeusize, "40 88 7e 02", "game checksum answer kept").uses(&[achievements::VANILLA_GAME_CHECKSUM]),
-        Point::keep(0x977ccusize, "40 88 79 02", "game checksum answer kept without the platform").uses(&[achievements::VANILLA_GAME_CHECKSUM]),
+        Point::keep(0x977aeusize, "40 88 7e 02", "game checksum answer kept").uses(&[Achievements::VANILLA_GAME_CHECKSUM]),
+        Point::keep(0x977ccusize, "40 88 79 02", "game checksum answer kept without the platform").uses(&[Achievements::VANILLA_GAME_CHECKSUM]),
         // The save checksum's salt follows the same answer.
-        Point::keep(0x5ce788usize, "80 78 03 00 75 1b 80 78 02 00 74 06 80 78 01 00 75 0f", "save checksum salt").uses(&[achievements::VANILLA_GAME_CHECKSUM]),
+        Point::keep(0x5ce788usize, "80 78 03 00 75 1b 80 78 02 00 74 06 80 78 01 00 75 0f", "save checksum salt").uses(&[Achievements::VANILLA_GAME_CHECKSUM]),
         Point::mid_hook(CAN_BE_EARNED, "80 be 80 02 00 00 00 74 76", "setup achievements text", &CAN_BE_EARNED_HOOK).uses(&[PANEL_IRONMAN]),
         Point::keep(CAN_BE_EARNED_IRONMAN, "84 c0 74 72", "setup achievements can be earned"),
         Point::keep(CAN_BE_EARNED_NOT_IRONMAN, "45 33 c9 45 33 c0", "setup achievements cannot be earned"),

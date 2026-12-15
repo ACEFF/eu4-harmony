@@ -7,8 +7,9 @@ use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{
-    campaign::{classes, country as fields, country_diplomacy, modifiers as modifiers_fields, technology},
-    Dynasty, IdeaGroup as NativeIdeaGroup, Loan as NativeLoan, Person as NativePerson, RebelFaction, SubjectRelation, War as NativeWar,
+    campaign::classes,
+    CountryDiplomacy, CountryModifiers, Dynasty, IdeaGroup as NativeIdeaGroup, Loan as NativeLoan, Person as NativePerson, RebelFaction, SubjectRelation,
+    Technology as NativeTechnology, War as NativeWar,
 };
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_core_native::game_text;
@@ -74,14 +75,14 @@ pub fn points() -> Vec<Point> {
     let mut points = vec![
         // The technology view's cost of a kind picks its category by these.
         Point::keep(0x37f39ausize, "8b 0d 58 0c fc 01 eb 16 8b 40 04 e9 43 ff ff ff 8b 0d 4c 0c fc 01 eb 06 8b 0d 48 0c fc 01", "technology kinds' categories")
-            .uses(&[technology::ADM, technology::DIP, technology::MIL]),
+            .uses(&[NativeTechnology::ADM, NativeTechnology::DIP, NativeTechnology::MIL]),
         // A country's diplomatic technology level, checked against the levels' count.
         Point::keep(0x3c6143usize, "48 8b 87 40 24 00 00 4c 8b 80 28 01 00 00 48 8b 88 30 01 00 00 49 2b c8 48 c1 f9 02", "country technology levels").uses(&[
-            fields::TECHNOLOGY,
-            technology::LEVELS,
-            technology::LEVELS + 8,
+            NativeCountry::TECHNOLOGY,
+            NativeTechnology::LEVELS,
+            NativeTechnology::LEVELS + 8,
         ]),
-        Point::keep(0xcf470usize, "8b 41 08 c3", "idea group's ideas taken").uses(&[fields::IDEA_GROUP_COUNT]),
+        Point::keep(0xcf470usize, "8b 41 08 c3", "idea group's ideas taken").uses(&[NativeCountry::IDEA_GROUP_COUNT]),
         Point::keep(0x43f280usize, "8b 81 6c 05 00 00 c3", "idea group's token").uses(&[NativeIdeaGroup::TOKEN]),
         // Governing capacity used, as a share of its maximum.
         Point::keep(
@@ -90,7 +91,7 @@ pub fn points() -> Vec<Point> {
              4c 8d 40 08 45 33 c9 48 8d 54 24 30 48 8b cb e8 e4 8b 35 00",
             "governing capacity share",
         )
-        .uses(&[fields::USED_GOVERNING_CAPACITY, fields::MODIFIERS]),
+        .uses(&[NativeCountry::USED_GOVERNING_CAPACITY, NativeCountry::MODIFIERS]),
         Point::keep(MAX_GOVERNING_CAPACITY, "40 55 53 56 57 41 54 41 56 41 57 48 8d 6c 24 d9 48 81 ec b0 00 00 00", "maximum governing capacity"),
         // The government's kind of legitimacy, asked as strengthening the
         // government (0x3f78e0) asks it: a horde, meritocracy, a monarchy, a
@@ -102,33 +103,33 @@ pub fn points() -> Vec<Point> {
         Point::keep(REPUBLIC, "40 53 48 83 ec 20 48 8b d9 e8 62 03 00 00 84 c0 75 20 48 8b cb e8 26 00", "government is a republic"),
         Point::keep(HAS_DEVOTION, "40 53 48 83 ec 20 48 8b d9 e8 12 ff ff ff 84 c0 74 14 48 8b cb e8 16 00", "government has devotion"),
         Point::keep(HORDE_UNITY, "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 20 48 8b da 48 8b f1 48 8b b9", "horde unity"),
-        Point::keep(0x362a01usize, "8b 86 90 10 00 00", "horde unity's place").uses(&[fields::LEGITIMACY]),
+        Point::keep(0x362a01usize, "8b 86 90 10 00 00", "horde unity's place").uses(&[NativeCountry::LEGITIMACY]),
         Point::keep(MONARCH_LEGITIMACY, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 57 48 83 ec 20 48 8b da 48", "monarch's legitimacy"),
         Point::keep(0x3f7986usize, "e8 65 4e 3b 00", "strengthening the government asks for a horde first"),
-        Point::keep(0x3f7a1eusize, "81 bf 34 14 00 00 a0 86 01 00", "meritocracy whole").uses(&[fields::MERITOCRACY, WHOLE]),
-        Point::keep(0x3f7af4usize, "81 bf 94 10 00 00 a0 86 01 00", "republican tradition whole").uses(&[fields::REPUBLICAN_TRADITION, WHOLE]),
-        Point::keep(0x3f7b61usize, "81 bf 30 14 00 00 a0 86 01 00", "devotion whole").uses(&[fields::DEVOTION, WHOLE]),
+        Point::keep(0x3f7a1eusize, "81 bf 34 14 00 00 a0 86 01 00", "meritocracy whole").uses(&[NativeCountry::MERITOCRACY, WHOLE]),
+        Point::keep(0x3f7af4usize, "81 bf 94 10 00 00 a0 86 01 00", "republican tradition whole").uses(&[NativeCountry::REPUBLICAN_TRADITION, WHOLE]),
+        Point::keep(0x3f7b61usize, "81 bf 30 14 00 00 a0 86 01 00", "devotion whole").uses(&[NativeCountry::DEVOTION, WHOLE]),
         // The country's modifiers made again: what legitimacy adds, scaled
         // from its middle (a value less 500 tenths), and a republic's two.
         Point::keep(0x92e7afusize, "81 c3 0c fe ff ff", "legitimacy's effects from the middle"),
-        Point::keep(0x92e7bausize, "49 8b 3e 48 81 c7 08 2f 00 00", "legitimacy's effects").uses(&[modifiers_fields::LEGITIMACY_EFFECTS]),
+        Point::keep(0x92e7bausize, "49 8b 3e 48 81 c7 08 2f 00 00", "legitimacy's effects").uses(&[CountryModifiers::LEGITIMACY_EFFECTS]),
         Point::keep(0x92e999usize, "48 8b 1f 48 81 c3 c8 2f 00 00", "republican tradition's second effects")
-            .uses(&[modifiers_fields::LEGITIMACY_EFFECTS_SECOND]),
+            .uses(&[CountryModifiers::LEGITIMACY_EFFECTS_SECOND]),
         // The country's save writer.
-        Point::keep(0x2df4eeusize, "49 8d 97 40 0e 00 00", "country army tradition").uses(&[fields::ARMY_TRADITION]),
-        Point::keep(0x2df516usize, "49 8d 97 44 0e 00 00", "country navy tradition").uses(&[fields::NAVY_TRADITION]),
-        Point::keep(0x2df930usize, "49 8d 97 d0 0e 00 00", "country corruption").uses(&[fields::CORRUPTION]),
-        Point::keep(0x2dfb94usize, "49 8d 57 4c", "country absolutism").uses(&[fields::ABSOLUTISM]),
-        Point::keep(0x2dfbf8usize, "49 8d 4f 50", "country army professionalism").uses(&[fields::ARMY_PROFESSIONALISM]),
+        Point::keep(0x2df4eeusize, "49 8d 97 40 0e 00 00", "country army tradition").uses(&[NativeCountry::ARMY_TRADITION]),
+        Point::keep(0x2df516usize, "49 8d 97 44 0e 00 00", "country navy tradition").uses(&[NativeCountry::NAVY_TRADITION]),
+        Point::keep(0x2df930usize, "49 8d 97 d0 0e 00 00", "country corruption").uses(&[NativeCountry::CORRUPTION]),
+        Point::keep(0x2dfb94usize, "49 8d 57 4c", "country absolutism").uses(&[NativeCountry::ABSOLUTISM]),
+        Point::keep(0x2dfbf8usize, "49 8d 4f 50", "country army professionalism").uses(&[NativeCountry::ARMY_PROFESSIONALISM]),
         // The country's save writer.
-        Point::keep(0x2df1e1usize, "41 39 87 d4 0b 00 00", "country inflation").uses(&[fields::INFLATION]),
-        Point::keep(0x2dfb51usize, "49 8d 97 98 10 00 00", "country mercantilism").uses(&[fields::MERCANTILISM]),
-        Point::keep(0x2df601usize, "49 8b 87 e8 0d 00 00", "country loans").uses(&[fields::LOANS]),
-        Point::keep(0x2e0046usize, "49 8b 87 f0 01 00 00", "country named modifiers").uses(&[fields::NAMED_MODIFIERS]),
+        Point::keep(0x2df1e1usize, "41 39 87 d4 0b 00 00", "country inflation").uses(&[NativeCountry::INFLATION]),
+        Point::keep(0x2dfb51usize, "49 8d 97 98 10 00 00", "country mercantilism").uses(&[NativeCountry::MERCANTILISM]),
+        Point::keep(0x2df601usize, "49 8b 87 e8 0d 00 00", "country loans").uses(&[NativeCountry::LOANS]),
+        Point::keep(0x2e0046usize, "49 8b 87 f0 01 00 00", "country named modifiers").uses(&[NativeCountry::NAMED_MODIFIERS]),
         // It writes each of its persons only when it is not the null one.
-        Point::keep(0x2e0588usize, "49 8b 8f 80 12 00 00 48 8b 01 ff 50 58", "country ruler").uses(&[fields::RULER, NativePerson::PRESENT]),
-        Point::keep(0x2e05b5usize, "49 8b 8f 98 12 00 00 48 8b 01 ff 50 58", "country heir").uses(&[fields::HEIR, NativePerson::PRESENT]),
-        Point::keep(0x2e05e2usize, "49 8b 8f b0 12 00 00 48 8b 01 ff 50 58", "country consort").uses(&[fields::CONSORT, NativePerson::PRESENT]),
+        Point::keep(0x2e0588usize, "49 8b 8f 80 12 00 00 48 8b 01 ff 50 58", "country ruler").uses(&[NativeCountry::RULER, NativePerson::PRESENT]),
+        Point::keep(0x2e05b5usize, "49 8b 8f 98 12 00 00 48 8b 01 ff 50 58", "country heir").uses(&[NativeCountry::HEIR, NativePerson::PRESENT]),
+        Point::keep(0x2e05e2usize, "49 8b 8f b0 12 00 00 48 8b 01 ff 50 58", "country consort").uses(&[NativeCountry::CONSORT, NativePerson::PRESENT]),
         // The person's save writer.
         Point::keep(0xa4a7a3usize, "48 8d 56 28", "person's given name").uses(&[NativePerson::GIVEN_NAME]),
         Point::keep(0xa4a7efusize, "8b 7e 4c", "person's diplomatic skill").uses(&[NativePerson::DIP]),
@@ -154,18 +155,18 @@ pub fn points() -> Vec<Point> {
         Point::keep(0xa949dausize, "49 8b 5e 20 48 83 c3 18", "rebel faction type").uses(&[RebelFaction::TYPE, RebelFaction::TYPE_KEY]),
         Point::keep(0xa94a36usize, "41 8b 9e 48 01 00 00", "rebel faction progress").uses(&[RebelFaction::PROGRESS]),
         // The economy view's budget reads both tables.
-        Point::keep(0x11a9f76usize, "48 63 94 86 b4 0a 00 00", "budget income").uses(&[fields::INCOME]),
-        Point::keep(0x11ade66usize, "48 63 94 86 00 0b 00 00", "budget expenses").uses(&[fields::EXPENSES]),
+        Point::keep(0x11a9f76usize, "48 63 94 86 b4 0a 00 00", "budget income").uses(&[NativeCountry::INCOME]),
+        Point::keep(0x11ade66usize, "48 63 94 86 00 0b 00 00", "budget expenses").uses(&[NativeCountry::EXPENSES]),
         // The categories' names by index: their count, and the jump tables
         // that give each index its name, which keep their order.
-        Point::keep(0xaf28a0usize, "40 53 48 83 ec 20 48 8b d9 83 fa 12", "income category names").uses(&[fields::INCOME_CATEGORIES - 1]),
+        Point::keep(0xaf28a0usize, "40 53 48 83 ec 20 48 8b d9 83 fa 12", "income category names").uses(&[NativeCountry::INCOME_CATEGORIES - 1]),
         Point::keep(
             0xaf29a0usize,
             "c8 28 af 00 28 29 af 00 e0 28 af 00 ec 28 af 00 d4 28 af 00 f8 28 af 00 3a 29 af 00 31 29 af 00 43 29 af 00 04 29 af 00 \
              0d 29 af 00 16 29 af 00 1f 29 af 00 4c 29 af 00 55 29 af 00 5e 29 af 00 67 29 af 00 70 29 af 00 79 29 af 00",
             "income category names' order",
         ),
-        Point::keep(0xaf29f0usize, "40 53 48 83 ec 20 48 8b d9 83 fa 25", "expense category names").uses(&[fields::EXPENSE_CATEGORIES - 1]),
+        Point::keep(0xaf29f0usize, "40 53 48 83 ec 20 48 8b d9 83 fa 25", "expense category names").uses(&[NativeCountry::EXPENSE_CATEGORIES - 1]),
         Point::keep(
             0xaf2bc8usize,
             "d8 2a af 00 60 2a af 00 7d 2b af 00 2c 2b af 00 14 2b af 00 3e 2b af 00 18 2a af 00 54 2a af 00 24 2a af 00 30 2a af 00 \
@@ -182,7 +183,7 @@ pub fn points() -> Vec<Point> {
 /// The keys of the budget's categories, the localisation keys of their
 /// names, in the order the game names them (`0xaf28a0` and `0xaf29f0`).
 /// Expense 32, named `NONE`, is no category.
-const INCOME_KEYS: [&str; fields::INCOME_CATEGORIES] = [
+const INCOME_KEYS: [&str; NativeCountry::INCOME_CATEGORIES] = [
     "INCOMETAX",
     "INCOMEPROD",
     "INCOMETRADE",
@@ -203,7 +204,7 @@ const INCOME_KEYS: [&str; fields::INCOME_CATEGORIES] = [
     "INC_BLOCKADES",
     "INC_LOOTING",
 ];
-const EXPENSE_KEYS: [&str; fields::EXPENSE_CATEGORIES] = [
+const EXPENSE_KEYS: [&str; NativeCountry::EXPENSE_CATEGORIES] = [
     "EXPENSECOURTMAINTENANCE",
     "EXPENSEINTEREST",
     "EXPENSE_STATE_MAINTENANCE",
@@ -256,10 +257,10 @@ pub fn get(session: WorldSession, args::Get { country: asked }: args::Get) -> GR
     let letters = |tag: Tag| CountryTag(tag.letters());
     let mut relations = Vec::new();
     let mut add = |kind: RelationKind, country: Tag, subject_type: Option<String>| relations.push(Relation { kind, country: letters(country), subject_type });
-    for ally in checked(m, &ctx, list_tags(m, c.addr() + fields::ALLIES)?)? {
+    for ally in checked(m, &ctx, list_tags(m, c.addr() + NativeCountry::ALLIES)?)? {
         add(RelationKind::Ally, ally, None);
     }
-    for subject in checked(m, &ctx, vector_tags(m, c.addr() + fields::SUBJECTS)?)? {
+    for subject in checked(m, &ctx, vector_tags(m, c.addr() + NativeCountry::SUBJECTS)?)? {
         match subject_of(m, country(m, &ctx, subject)?)? {
             Some((overlord, key)) if overlord == tag => add(RelationKind::Subject, subject, Some(key)),
             _ => return Err(format!("{:#x} is no subject of {:#x}", subject.0, tag.0).into()),
@@ -330,7 +331,7 @@ pub fn modifiers(session: WorldSession, args::Modifiers { country: asked, keys }
 
 /// Army professionalism in percent, from the game's fixed point.
 fn professionalism(raw: i64) -> f64 {
-    raw as f64 * 100.0 / fields::ARMY_PROFESSIONALISM_ONE as f64
+    raw as f64 * 100.0 / NativeCountry::ARMY_PROFESSIONALISM_ONE as f64
 }
 
 /// The country's kind of legitimacy, as strengthening the government asks
@@ -382,10 +383,10 @@ fn legitimacy_of(m: &Memory, c: NativeCountry, effects: bool) -> GResult<Option<
 /// unity or devotion at its middle, which adds none.
 fn legitimacy_effects(m: &Memory, c: NativeCountry, kind: LegitimacyKind, value: i32) -> GResult<Vec<ModifierValue>> {
     let sets = match kind {
-        LegitimacyKind::RepublicanTradition => vec![modifiers_fields::LEGITIMACY_EFFECTS, modifiers_fields::LEGITIMACY_EFFECTS_SECOND],
-        LegitimacyKind::Meritocracy => vec![modifiers_fields::LEGITIMACY_EFFECTS],
+        LegitimacyKind::RepublicanTradition => vec![CountryModifiers::LEGITIMACY_EFFECTS, CountryModifiers::LEGITIMACY_EFFECTS_SECOND],
+        LegitimacyKind::Meritocracy => vec![CountryModifiers::LEGITIMACY_EFFECTS],
         _ if i64::from(value) * 10 / 1000 == 500 => Vec::new(),
-        _ => vec![modifiers_fields::LEGITIMACY_EFFECTS],
+        _ => vec![CountryModifiers::LEGITIMACY_EFFECTS],
     };
     let own = modifiers::of_country(m, c.addr())?;
     let mut out: Vec<ModifierValue> = Vec::new();
@@ -438,7 +439,7 @@ fn technology_of(m: &Memory, c: NativeCountry) -> GResult<Technology> {
             .and_then(|i| levels.get(i).copied())
             .ok_or_else(|| format!("technology category {index} of {}", levels.len()).into())
     };
-    Ok(Technology { adm: level(technology::ADM)?, dip: level(technology::DIP)?, mil: level(technology::MIL)? })
+    Ok(Technology { adm: level(NativeTechnology::ADM)?, dip: level(NativeTechnology::DIP)?, mil: level(NativeTechnology::MIL)? })
 }
 
 /// The idea groups the country has taken, each named by its token's name.
@@ -541,8 +542,8 @@ pub(crate) fn rebel_kind(m: &Memory, faction: usize) -> GResult<String> {
 
 /// The country's rebel factions' objects.
 fn factions(m: &Memory, c: usize) -> GResult<Vec<usize>> {
-    let begin = m.ptr(c + fields::REBEL_FACTIONS)?;
-    let count = containers::span(begin, m.ptr(c + fields::REBEL_FACTIONS + 8)?, 8, MOST)?;
+    let begin = m.ptr(c + NativeCountry::REBEL_FACTIONS)?;
+    let count = containers::span(begin, m.ptr(c + NativeCountry::REBEL_FACTIONS + 8)?, 8, MOST)?;
     (0..count)
         .map(|i| {
             let faction = m.ptr(begin + i * 8)?;
@@ -604,19 +605,19 @@ fn subject_of(m: &Memory, country: NativeCountry) -> GResult<Option<(Tag, String
     if overlord.index() < 0 {
         return Err(format!("{:#x} is no overlord's tag", overlord.0).into());
     }
-    let record = country.relations(m)? + overlord.index() as usize * fields::RELATION_SIZE;
+    let record = country.relations(m)? + overlord.index() as usize * NativeCountry::RELATION_SIZE;
     let diplomacy = m.ptr(record)?;
-    let other = Tag(m.u64(record + fields::RELATION_OTHER)?).index() as i32;
-    let items = m.ptr(diplomacy + country_diplomacy::SUBJECTS)?;
-    let count = m.i32(diplomacy + country_diplomacy::SUBJECT_COUNT)?;
+    let other = Tag(m.u64(record + NativeCountry::RELATION_OTHER)?).index() as i32;
+    let items = m.ptr(diplomacy + CountryDiplomacy::SUBJECTS)?;
+    let count = m.i32(diplomacy + CountryDiplomacy::SUBJECT_COUNT)?;
     if !(0..=MOST as i32).contains(&count) {
         return Err("subject relation array bound".to_string().into());
     }
-    for item in (0..count as usize).map(|i| items + i * country_diplomacy::SUBJECT_SIZE) {
+    for item in (0..count as usize).map(|i| items + i * CountryDiplomacy::SUBJECT_SIZE) {
         if m.i32(item)? != other {
             continue;
         }
-        let Some(relation) = SubjectRelation::from_addr(m.ptr(item + country_diplomacy::SUBJECT_RELATION)?) else {
+        let Some(relation) = SubjectRelation::from_addr(m.ptr(item + CountryDiplomacy::SUBJECT_RELATION)?) else {
             break;
         };
         if !relation.is_class(m, classes::SUBJECT_RELATION)? {
@@ -655,7 +656,7 @@ fn list_tags(m: &Memory, at: usize) -> GResult<Vec<Tag>> {
 }
 
 fn rival_tags(m: &Memory, country: NativeCountry) -> GResult<Vec<Tag>> {
-    chain(m, country.rivals(m)?, fields::RIVAL_TAG, fields::RIVAL_NEXT)
+    chain(m, country.rivals(m)?, NativeCountry::RIVAL_TAG, NativeCountry::RIVAL_NEXT)
 }
 
 /// The tags in a chain of nodes from `first`, each with a tag at `tag` and
@@ -791,8 +792,8 @@ mod tests {
         let consort = answering(NativePerson::PRESENT, no, 8);
         let marked_ruler = person("努尔哈赤", marked_dynasty, [6, 5, 6], 40);
         let stray_heir = person("\u{bf}季犛", han_dynasty, [1, 2, 2], 20);
-        let country = Object::new(fields::CONSORT + 8).points_to(fields::RULER, ruler).points_to(fields::HEIR, heir).points_to(fields::CONSORT, consort);
-        let marked_country = Object::new(fields::HEIR + 8).points_to(fields::RULER, marked_ruler).points_to(fields::HEIR, stray_heir);
+        let country = Object::new(NativeCountry::CONSORT + 8).points_to(NativeCountry::RULER, ruler).points_to(NativeCountry::HEIR, heir).points_to(NativeCountry::CONSORT, consort);
+        let marked_country = Object::new(NativeCountry::HEIR + 8).points_to(NativeCountry::RULER, marked_ruler).points_to(NativeCountry::HEIR, stray_heir);
         let c = NativeCountry::from_addr(country.at()).unwrap();
         let mc = NativeCountry::from_addr(marked_country.at()).unwrap();
         assert_eq!(person_of(m, c.ruler(m).unwrap()).unwrap(), Some(Person { name: "Louis XI".into(), dynasty: Some("de Valois".into()), adm: 4, dip: 5, mil: 2, age: 30 }));
@@ -851,10 +852,10 @@ mod tests {
         let relation = Object::new(SubjectRelation::TYPE + 8).u64(0, m.at(classes::SUBJECT_RELATION) as u64).points_to(SubjectRelation::TYPE, kind);
         let items = Object::new(32).u64(0, 5).u64(16, overlord.index() as u64).u64(24, relation.at() as u64);
         let diplomacy =
-            Object::new(country_diplomacy::SUBJECT_COUNT + 8).points_to(country_diplomacy::SUBJECTS, items).i32(country_diplomacy::SUBJECT_COUNT, 2);
-        let record = overlord.index() as usize * fields::RELATION_SIZE;
-        let records = Object::new(fields::RELATION_SIZE * 3).points_to(record, diplomacy).u64(record + fields::RELATION_OTHER, overlord.0);
-        let country = |overlord: u64| Object::new(fields::OVERLORD + 8).u64(fields::OVERLORD, overlord).u64(fields::RELATIONS, records.at() as u64);
+            Object::new(CountryDiplomacy::SUBJECT_COUNT + 8).points_to(CountryDiplomacy::SUBJECTS, items).i32(CountryDiplomacy::SUBJECT_COUNT, 2);
+        let record = overlord.index() as usize * NativeCountry::RELATION_SIZE;
+        let records = Object::new(NativeCountry::RELATION_SIZE * 3).points_to(record, diplomacy).u64(record + NativeCountry::RELATION_OTHER, overlord.0);
+        let country = |overlord: u64| Object::new(NativeCountry::OVERLORD + 8).u64(NativeCountry::OVERLORD, overlord).u64(NativeCountry::RELATIONS, records.at() as u64);
         let subject = country(overlord.0);
         let independent = country(0);
         assert_eq!(subject_of(&m, NativeCountry::from_addr(subject.at()).unwrap()).unwrap(), Some((overlord, "march".to_string())));

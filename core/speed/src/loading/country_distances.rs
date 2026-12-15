@@ -31,11 +31,12 @@
 //! game's original rebuild table slot by slot.
 use crate::pool::Work;
 use eu4_harmony_core_base::called_by_game;
-use eu4_harmony_core_native::objects::campaign::{
-    countries,
-    functions::{IS_SEPARATED, SUBJECT_TYPE},
-    globals::{COUNTRY_MANAGER, MAP, WORLD},
-    province,
+use eu4_harmony_core_native::objects::{
+    campaign::{
+        functions::{IS_SEPARATED, SUBJECT_TYPE},
+        globals::{COUNTRY_MANAGER, MAP, WORLD},
+    },
+    CountryManager, Province,
 };
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
@@ -57,7 +58,7 @@ const DAILY_BEFORE_LOOP_TARGET: usize = 0xdb2370;
 const DAILY_BATCH_THRESHOLD: usize = 16;
 
 const STATIC_PROV_STRIDE: usize = 0x230;
-const RUNTIME_PROV_STRIDE: usize = province::SIZE;
+const RUNTIME_PROV_STRIDE: usize = Province::SIZE;
 const DEFAULT_DISTANCE: u16 = 64000;
 
 type Rebuild = unsafe extern "C" fn(usize, u8);
@@ -392,7 +393,7 @@ unsafe fn compute_distances(country: usize, record_only: bool, scratch: &mut Scr
         return false;
     }
 
-    let Some((countries_by_tag, countries_by_tag_len)) = countries::list_and_count(country_db) else {
+    let Some((countries_by_tag, countries_by_tag_len)) = CountryManager::from_addr(country_db).and_then(|cm| unsafe { cm.list_and_count_raw() }) else {
         static REPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         eu4_harmony_core_base::broken_invariant(&REPORTED, "country-distances: unexpected country table; falling back to game");
         return false;
@@ -946,7 +947,7 @@ unsafe fn run_batch_rebuild(world: usize, active_order: &[usize], run_pre_rebuil
         return None;
     }
 
-    let (countries_by_tag, countries_by_tag_len) = countries::list_and_count(country_db)?;
+    let (countries_by_tag, countries_by_tag_len) = CountryManager::from_addr(country_db)?.list_and_count_raw()?;
     let country_by_idx = |idx: i16| -> Option<usize> {
         if idx < 0 {
             return None;

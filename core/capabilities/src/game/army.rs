@@ -8,8 +8,8 @@ use super::{country, geography, Ctx, GResult, Tag, View, MAX_UNITS};
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{
-    campaign::{classes, country as country_fields, functions, globals, list, province, regiment, route_options, tag, task, unit},
-    UnitType,
+    campaign::{classes, functions, globals, list, tag},
+    Country, Province, Regiment as NativeRegiment, RouteOptions, Unit, UnitType,
 };
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::checks::armies as checks;
@@ -101,7 +101,7 @@ impl From<UnitKind> for eu4_harmony_remote::recruiting::UnitKind {
 }
 
 impl UnitKind {
-    pub const ALL: [UnitKind; country_fields::UNIT_KINDS] =
+    pub const ALL: [UnitKind; Country::UNIT_KINDS] =
         [Self::Infantry, Self::Cavalry, Self::Artillery, Self::HeavyShip, Self::LightShip, Self::Galley, Self::Transport];
 
     /// Its index among a country's unit types.
@@ -133,7 +133,7 @@ const LOAD: usize = 0x90ada0;
 // MORALE is declared in `native::objects::army_rva`.
 const MAX_MORALE: GameFunction<4> = GameFunction::at(0xd4cd10);
 /// What an army's regiments and a fleet's ships cost a month, their
-/// classes' [`unit::MAINTENANCE`] methods: (unit, out).
+/// classes' [`Unit::MAINTENANCE`] methods: (unit, out).
 const ARMY_MAINTENANCE: GameFunction<2> = GameFunction::at(0x1a8740);
 const FLEET_MAINTENANCE: GameFunction<2> = GameFunction::at(0x90f7e0);
 
@@ -142,33 +142,33 @@ pub fn points() -> Vec<Point> {
         Point::keep(CAN_ENTER, "48 89 5c 24 08 48 89 6c 24 10 56 57 41 56 48 83", "army access query"),
         Point::keep(MILITARY_TAG, "48 89 5c 24 08 57 48 83 ec 20 48 8b da 48 8b f9", "army military tag"),
         Point::keep(CAN_ATTACK, "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 20 80", "attack permission query"),
-        Point::keep(REGISTER_UNIT, "48 8d 54 24 48 48 8d 4f 10 e8 8a 40 79 00", "unit registered by its ID").uses(&[unit::ID_HOLDER]),
+        Point::keep(REGISTER_UNIT, "48 8d 54 24 48 48 8d 4f 10 e8 8a 40 79 00", "unit registered by its ID").uses(&[Unit::ID_HOLDER]),
         Point::keep(NO_KIND, "33 c0 c3", "no task kind"),
         Point::keep(
             LOAD,
             "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 20 48 8b 02 48 8b d9 48 8b ca 48 8b fa ff 50 68 4c 8b 05 b3 50 a3 01 48 89 98 18 02 00 00 49 83 b8 c8 74 00 00 00 75 0e c6 80 12 02 00 00 00 c6 80 0d 02 00 00 00 48 8b b3 20 02 00 00 b9 20 00 00 00 e8 df 84 12 01 48 89 38 48 89 70 08 48 c7 40 10 00 00 00 00 c6 40 18 00 8b 93 28 02 00 00",
             "army put aboard a fleet",
         )
-        .uses(&[unit::FLEET, unit::ABOARD + list::TAIL, unit::ABOARD + list::COUNT, list::PREVIOUS, list::NEXT, list::REMOVED]),
+        .uses(&[Unit::FLEET, Unit::ABOARD + list::TAIL, Unit::ABOARD + list::COUNT, list::PREVIOUS, list::NEXT, list::REMOVED]),
         Point::keep(MAX_MORALE, "48 89 5c 24 10 4c 89 4c 24 20 55 56 57 41 54 41 55 41 56 41 57 48 8d 6c 24 e0", "unit max morale"),
         Point::keep(ARMY_MAINTENANCE, "48 89 5c 24 10 48 89 74 24 18 57 48 83 ec 20 c7 02 00 00 00 00 48 8b f2 48 8b 59 30", "army maintenance")
-            .uses(&[unit::REGIMENTS]),
+            .uses(&[Unit::REGIMENTS]),
         Point::keep(FLEET_MAINTENANCE, "40 53 55 56 57 41 54 41 56 48 83 ec 38 c7 02 00 00 00 00", "fleet maintenance"),
-        Point::method(classes::ARMY, unit::MAINTENANCE, ARMY_MAINTENANCE.rva(), "army maintenance method"),
-        Point::method(classes::FLEET, unit::MAINTENANCE, FLEET_MAINTENANCE.rva(), "fleet maintenance method"),
+        Point::method(classes::ARMY, Unit::MAINTENANCE, ARMY_MAINTENANCE.rva(), "army maintenance method"),
+        Point::method(classes::FLEET, Unit::MAINTENANCE, FLEET_MAINTENANCE.rva(), "fleet maintenance method"),
         // The regiment's writer: its ID, name, type, morale and strength.
-        Point::keep(0xadc905usize, "4c 8d 41 10", "regiment id").uses(&[regiment::ID]),
-        Point::keep(0xadc926usize, "48 8d 56 68", "regiment name").uses(&[regiment::NAME]),
-        Point::keep(0xadc98fusize, "48 8b 5e 20", "regiment type").uses(&[regiment::TYPE]),
-        Point::keep(0xadc9bfusize, "8b 5e 2c", "regiment morale").uses(&[regiment::MORALE]),
-        Point::keep(0xadca87usize, "8b 5e 28 81 fb e8 03 00 00", "regiment strength").uses(&[regiment::STRENGTH]),
+        Point::keep(0xadc905usize, "4c 8d 41 10", "regiment id").uses(&[NativeRegiment::ID]),
+        Point::keep(0xadc926usize, "48 8d 56 68", "regiment name").uses(&[NativeRegiment::NAME]),
+        Point::keep(0xadc98fusize, "48 8b 5e 20", "regiment type").uses(&[NativeRegiment::TYPE]),
+        Point::keep(0xadc9bfusize, "8b 5e 2c", "regiment morale").uses(&[NativeRegiment::MORALE]),
+        Point::keep(0xadca87usize, "8b 5e 28 81 fb e8 03 00 00", "regiment strength").uses(&[NativeRegiment::STRENGTH]),
         // Consolidating fills a regiment up to its type's full strength.
-        Point::keep(0xd6925busize, "49 8b 57 20 8b 7a 58", "regiment full strength").uses(&[regiment::TYPE, UnitType::MAX_STRENGTH]),
-        Point::method(classes::ARMY, unit::CAN_ENTER, CAN_ENTER.rva(), "army access method"),
-        Point::method(classes::ARMY, unit::MILITARY_TAG, MILITARY_TAG.rva(), "army military tag method"),
-        Point::method(classes::IDLE_TASK, task::IDLE_METHODS[0], IDLE_ANSWERS[0], "idle task method"),
-        Point::method(classes::IDLE_TASK, task::IDLE_METHODS[1], IDLE_ANSWERS[1], "idle task method"),
-        Point::method(classes::IDLE_TASK, task::IDLE_METHODS[2], IDLE_ANSWERS[2], "idle task method"),
+        Point::keep(0xd6925busize, "49 8b 57 20 8b 7a 58", "regiment full strength").uses(&[NativeRegiment::TYPE, UnitType::MAX_STRENGTH]),
+        Point::method(classes::ARMY, Unit::CAN_ENTER, CAN_ENTER.rva(), "army access method"),
+        Point::method(classes::ARMY, Unit::MILITARY_TAG, MILITARY_TAG.rva(), "army military tag method"),
+        Point::method(classes::IDLE_TASK, Unit::IDLE_TASK_METHODS[0], IDLE_ANSWERS[0], "idle task method"),
+        Point::method(classes::IDLE_TASK, Unit::IDLE_TASK_METHODS[1], IDLE_ANSWERS[1], "idle task method"),
+        Point::method(classes::IDLE_TASK, Unit::IDLE_TASK_METHODS[2], IDLE_ANSWERS[2], "idle task method"),
     ]
 }
 
@@ -198,7 +198,7 @@ pub fn is_army(m: &Memory, unit: usize) -> GResult<bool> {
 
 /// The object at `unit`, which may be none, is a land army of `player`'s.
 pub fn is_own_army(m: &Memory, player: Tag, unit: usize) -> GResult<bool> {
-    Ok(unit != 0 && is_army(m, unit)? && m.u64(unit + unit::OWNER)? == player.0)
+    Ok(unit != 0 && is_army(m, unit)? && m.u64(unit + Unit::OWNER)? == player.0)
 }
 
 /// The army or fleet the game has under `id`, found by the game's own
@@ -209,8 +209,8 @@ pub fn by_id(m: &Memory, id: u64) -> GResult<Option<usize>> {
     if holder == 0 {
         return Ok(None);
     }
-    let unit = holder - unit::ID_HOLDER;
-    if kind(m, unit)? == Kind::Other || m.u64(unit + unit::ID)? != id {
+    let unit = holder - Unit::ID_HOLDER;
+    if kind(m, unit)? == Kind::Other || m.u64(unit + Unit::ID)? != id {
         return Ok(None);
     }
     Ok(Some(unit))
@@ -219,7 +219,7 @@ pub fn by_id(m: &Memory, id: u64) -> GResult<Option<usize>> {
 /// One of the player's armies or fleets, by its ID.
 pub fn own(m: &Memory, ctx: &Ctx, id: u64) -> GResult<usize> {
     match by_id(m, id)? {
-        Some(unit) if m.u64(unit + unit::OWNER)? == ctx.player.0 => Ok(unit),
+        Some(unit) if m.u64(unit + Unit::OWNER)? == ctx.player.0 => Ok(unit),
         _ => Err(checks::not_own(id).into()),
     }
 }
@@ -239,7 +239,7 @@ pub fn seen(m: &Memory, ctx: &Ctx, id: u64) -> GResult<usize> {
     let Some(unit) = by_id(m, id)? else {
         return Err(checks::not_seen(id).into());
     };
-    let at = m.ptr(unit + unit::LOCATION)?;
+    let at = m.ptr(unit + Unit::LOCATION)?;
     if at == 0 || !in_province(m, ctx, at, View::Player)?.iter().any(|(a, _)| a.id == id) {
         return Err(checks::not_seen(id).into());
     }
@@ -253,8 +253,8 @@ pub fn roster(m: &Memory, ctx: &Ctx) -> GResult<Vec<(u64, usize, bool)>> {
     let mut out = Vec::new();
     for node in containers::chain(m, head, list::NEXT, MAX_UNITS)? {
         let unit = m.ptr(node + list::ITEM)?;
-        let id = m.u64(unit + unit::ID)?;
-        if id == 0 || !ids.insert(id) || m.u64(unit + unit::OWNER)? != ctx.player.0 {
+        let id = m.u64(unit + Unit::ID)?;
+        if id == 0 || !ids.insert(id) || m.u64(unit + Unit::OWNER)? != ctx.player.0 {
             return Err("own unit identity or owner".to_string().into());
         }
         let land = match kind(m, unit)? {
@@ -277,19 +277,19 @@ pub fn in_province(m: &Memory, ctx: &Ctx, province: usize, view: View) -> GResul
         return Ok(Vec::new());
     }
     let specials = super::special_countries(m)?;
-    let head = m.ptr(province + province::UNITS)?;
+    let head = m.ptr(province + Province::UNITS)?;
     let mut out = Vec::new();
     for node in containers::chain(m, head, list::NEXT, MAX_UNITS)? {
         let item = m.ptr(node + list::ITEM)?;
         match kind(m, item)? {
             Kind::Fleet => continue,
-            Kind::Army if m.ptr(item + unit::LOCATION)? == province => {}
+            Kind::Army if m.ptr(item + Unit::LOCATION)? == province => {}
             _ => return Err("unexpected unit in province list".to_string().into()),
         }
-        country(m, ctx, Tag(m.u64(item + unit::OWNER)?))?;
+        country(m, ctx, Tag(m.u64(item + Unit::OWNER)?))?;
         out.push((record(m, &specials, item)?, item));
     }
-    if m.ptr(province + province::UNITS)? != head || hidden(m, province)? {
+    if m.ptr(province + Province::UNITS)? != head || hidden(m, province)? {
         return Err("province units changed while reading".to_string().into());
     }
     Ok(out)
@@ -299,8 +299,8 @@ pub fn in_province(m: &Memory, ctx: &Ctx, province: usize, view: View) -> GResul
 /// order; its route is the caller's to read.
 pub fn record(m: &Memory, specials: &[i32; 3], unit: usize) -> GResult<Army> {
     let land = is_army(m, unit)?;
-    let id = m.u64(unit + unit::ID)?;
-    let owner = Tag(m.u64(unit + unit::OWNER)?);
+    let id = m.u64(unit + Unit::ID)?;
+    let owner = Tag(m.u64(unit + Unit::OWNER)?);
     // Of a fleet: where it is and its ships; what stops it moving is its
     // move command's to check.
     if !land {
@@ -310,29 +310,29 @@ pub fn record(m: &Memory, specials: &[i32; 3], unit: usize) -> GResult<Army> {
             owner,
             regiments: regiments(m, unit)?,
             province: location(m, unit)?,
-            in_battle: m.ptr(unit + unit::BATTLE)? != 0,
+            in_battle: m.ptr(unit + Unit::BATTLE)? != 0,
             carrying,
             ..Default::default()
         });
     }
     let present = |at: usize| -> GResult<bool> { Ok(m.ptr(unit + at)? != 0) };
-    let vector = unit::CONTEXT_VECTOR;
+    let vector = Unit::CONTEXT_VECTOR;
     Ok(Army {
         id,
         owner,
         land,
-        in_battle: present(unit::BATTLE)?,
-        sieging: present(unit::SIEGE)?,
-        retreating: m.u8(unit + unit::RETREATING[0])? != 0 || m.u8(unit + unit::RETREATING[1])? != 0,
-        exiled: owner.kind() != tag::REBELS && !specials.contains(&(owner.index() as i32)) && m.u8(unit + unit::EXILED)? != 0,
-        movement_locked: m.u8(unit + unit::MOVEMENT_LOCKED)? != 0,
-        attached: present(unit::ATTACHED_TO)?,
-        busy: present(unit::CONTEXTS[0])? || present(unit::CONTEXTS[1])? || m.ptr(unit + vector)? != m.ptr(unit + vector + 8)? || busy_mission(m, unit)?,
+        in_battle: present(Unit::BATTLE)?,
+        sieging: present(Unit::SIEGE)?,
+        retreating: m.u8(unit + Unit::RETREATING)? != 0 || m.u8(unit + Unit::RETREATING + 1)? != 0,
+        exiled: owner.kind() != tag::REBELS && !specials.contains(&(owner.index() as i32)) && m.u8(unit + Unit::EXILED)? != 0,
+        movement_locked: m.u8(unit + Unit::MOVEMENT_LOCKED)? != 0,
+        attached: present(Unit::ATTACHED_TO)?,
+        busy: present(Unit::CONTEXTS)? || present(Unit::CONTEXTS + 8)? || m.ptr(unit + vector)? != m.ptr(unit + vector + 8)? || busy_mission(m, unit)?,
         regiments: regiments(m, unit)?,
         province: location(m, unit)?,
-        aboard: match m.ptr(unit + unit::FLEET)? {
+        aboard: match m.ptr(unit + Unit::FLEET)? {
             0 => None,
-            fleet => Some(m.u64(fleet + unit::ID)?),
+            fleet => Some(m.u64(fleet + Unit::ID)?),
         },
         ..Default::default()
     })
@@ -340,16 +340,16 @@ pub fn record(m: &Memory, specials: &[i32; 3], unit: usize) -> GResult<Army> {
 
 /// Province ID of a unit's location; 0 for none.
 pub fn location(m: &Memory, unit: usize) -> GResult<u32> {
-    let p = m.ptr(unit + unit::LOCATION)?;
+    let p = m.ptr(unit + Unit::LOCATION)?;
     if p == 0 {
         return Ok(0);
     }
-    Ok(m.u32(p + province::ID)?)
+    Ok(m.u32(p + Province::ID)?)
 }
 
 /// An army's regiments, or a fleet's ships.
 pub fn regiments(m: &Memory, unit: usize) -> GResult<u32> {
-    Ok(containers::span(m.ptr(unit + unit::REGIMENTS)?, m.ptr(unit + unit::REGIMENTS + 8)?, 8, MAX_UNITS)? as u32)
+    Ok(containers::span(m.ptr(unit + Unit::REGIMENTS)?, m.ptr(unit + Unit::REGIMENTS + 8)?, 8, MAX_UNITS)? as u32)
 }
 
 /// A regiment of an army, or a ship of a fleet, as the game keeps it.
@@ -367,22 +367,22 @@ pub struct Regiment {
 
 /// An army's regiments, or a fleet's ships, in their order.
 pub fn regiments_of(m: &Memory, unit: usize) -> GResult<Vec<Regiment>> {
-    let begin = m.ptr(unit + unit::REGIMENTS)?;
-    let count = containers::span(begin, m.ptr(unit + unit::REGIMENTS + 8)?, 8, MAX_UNITS)?;
+    let begin = m.ptr(unit + Unit::REGIMENTS)?;
+    let count = containers::span(begin, m.ptr(unit + Unit::REGIMENTS + 8)?, 8, MAX_UNITS)?;
     let mut out = Vec::with_capacity(count);
     for i in 0..count {
         let r = m.ptr(begin + i * 8)?;
-        let unit_type = UnitType::from_addr(m.ptr(r + regiment::TYPE)?).ok_or_else(|| "a regiment has no unit type".to_string())?;
+        let unit_type = UnitType::from_addr(m.ptr(r + NativeRegiment::TYPE)?).ok_or_else(|| "a regiment has no unit type".to_string())?;
         let kind = unit_type.kind(m)?;
         let kind = *UnitKind::ALL.get(kind as usize).ok_or_else(|| format!("a regiment of kind {kind}"))?;
         out.push(Regiment {
-            number: m.u32(r + regiment::NUMBER)?,
-            name: eu4_harmony_core_native::game_string::shown(m, r + regiment::NAME)?,
+            number: m.u32(r + NativeRegiment::NUMBER)?,
+            name: eu4_harmony_core_native::game_string::shown(m, r + NativeRegiment::NAME)?,
             kind,
             unit_type: unit_type.name().key(m)?,
-            strength: m.i32(r + regiment::STRENGTH)?,
+            strength: m.i32(r + NativeRegiment::STRENGTH)?,
             max_strength: unit_type.max_strength(m)?,
-            morale: m.i32(r + regiment::MORALE)?,
+            morale: m.i32(r + NativeRegiment::MORALE)?,
         });
     }
     Ok(out)
@@ -416,13 +416,13 @@ pub fn maintenance(m: &Memory, unit: usize) -> GResult<i32> {
 
 /// The armies aboard a fleet.
 pub fn aboard(m: &Memory, fleet: usize) -> GResult<Vec<usize>> {
-    let count = m.i32(fleet + unit::ABOARD + list::COUNT)?;
+    let count = m.i32(fleet + Unit::ABOARD + list::COUNT)?;
     if !(0..=MAX_UNITS as i32).contains(&count) {
         return Err("invalid count of armies aboard".to_string().into());
     }
-    let aboard = containers::items(m, fleet + unit::ABOARD, count as usize)?;
+    let aboard = containers::items(m, fleet + Unit::ABOARD, count as usize)?;
     for &army in &aboard {
-        if !is_army(m, army)? || m.ptr(army + unit::FLEET)? != fleet {
+        if !is_army(m, army)? || m.ptr(army + Unit::FLEET)? != fleet {
             return Err("unexpected unit aboard a fleet".to_string().into());
         }
     }
@@ -432,7 +432,7 @@ pub fn aboard(m: &Memory, fleet: usize) -> GResult<Vec<usize>> {
 /// Native task attached to the army: false for none or the idle default
 /// task.
 fn busy_mission(m: &Memory, army: usize) -> GResult<bool> {
-    let mission = m.ptr(army + unit::TASK)?;
+    let mission = m.ptr(army + Unit::TASK)?;
     if mission == 0 {
         return Ok(false);
     }
@@ -440,7 +440,7 @@ fn busy_mission(m: &Memory, army: usize) -> GResult<bool> {
         return Ok(true);
     }
     let vt = m.ptr(mission)?;
-    for (slot, rva) in task::IDLE_METHODS.into_iter().zip(IDLE_ANSWERS) {
+    for (slot, rva) in Unit::IDLE_TASK_METHODS.into_iter().zip(IDLE_ANSWERS) {
         if m.ptr(vt + slot)? != m.at(rva) {
             return Ok(true);
         }
@@ -451,7 +451,7 @@ fn busy_mission(m: &Memory, army: usize) -> GResult<bool> {
 /// A land army whose methods the framework calls are the game's own.
 fn check_army_vtable(m: &Memory, army: usize) -> GResult<()> {
     let vt = m.ptr(army)?;
-    if vt != m.at(classes::ARMY) || m.ptr(vt + unit::CAN_ENTER)? != m.at(CAN_ENTER) || m.ptr(vt + unit::MILITARY_TAG)? != m.at(MILITARY_TAG) {
+    if vt != m.at(classes::ARMY) || m.ptr(vt + Unit::CAN_ENTER)? != m.at(CAN_ENTER) || m.ptr(vt + Unit::MILITARY_TAG)? != m.at(MILITARY_TAG) {
         return Err(checks::not_land().into());
     }
     Ok(())
@@ -477,7 +477,7 @@ pub(super) fn military_tag(m: &Memory, ctx: &Ctx, army: usize) -> GResult<Tag> {
 /// it (military access and terrain; forts are not considered).
 pub fn can_enter(m: &Memory, army: usize, province: usize) -> GResult<bool> {
     check_army_vtable(m, army)?;
-    Ok(CAN_ENTER.call(m, [army, province, 0, 0, 0, route_options::NO_TAG as usize, 0, 0, 0])? as u8 != 0)
+    Ok(CAN_ENTER.call(m, [army, province, 0, 0, 0, RouteOptions::NO_TAG as usize, 0, 0, 0])? as u8 != 0)
 }
 
 /// Whether the land army may attack the army at `target`, as the game
@@ -496,7 +496,6 @@ mod tests {
         buffers::{self, Image, Object, Provinces},
         Caller, Fail, Session, Status,
     };
-    use eu4_harmony_core_native::objects::campaign::country;
 
     /// The Ottomans' army 11 of two regiments and fleet 12 of one ship in
     /// province 1, the army aboard the fleet; Byzantium's army 21 in
@@ -518,33 +517,33 @@ mod tests {
         let provinces = Provinces::new(&image, 3);
         provinces.owner(1, tur()).owner(2, byz());
         if fog {
-            provinces.u8(2, province::FOGGED, province::FOGGED_BIT).u8(2, province::HIDDEN, province::HIDDEN_BIT);
+            provinces.u8(2, Province::FOGGED, Province::FOGGED_BIT).u8(2, Province::HIDDEN, Province::HIDDEN_BIT);
         }
         let regiment = Object::new(8);
         let unit = |id: u64, owner: Tag, land: bool, province: u32, regiments: usize| {
             let at = if province == 0 { 0 } else { provinces.province(province) as u64 };
-            buffers::unit(m, id, owner, land, 0x240).u64(unit::LOCATION, at).vector(unit::REGIMENTS, &vec![regiment.at() as u64; regiments])
+            buffers::unit(m, id, owner, land, 0x240).u64(Unit::LOCATION, at).vector(Unit::REGIMENTS, &vec![regiment.at() as u64; regiments])
         };
         let (fleet, stray) = (unit(12, tur(), false, 1, 1), unit(31, byz(), true, 0, 1));
-        let army = unit(11, tur(), true, 1, 2).u64(unit::FLEET, fleet.at() as u64);
+        let army = unit(11, tur(), true, 1, 2).u64(Unit::FLEET, fleet.at() as u64);
         let theirs = unit(21, byz(), true, 2, 1);
         let node = |unit: &Object, next: Option<&Object>| {
             Object::new(list::NODE_SIZE).u64(list::ITEM, unit.at() as u64).u64(list::NEXT, next.map_or(0, |n| n.at() as u64))
         };
         let on_board = node(&army, None);
-        let fleet = fleet.u64(unit::ABOARD + list::HEAD, on_board.at() as u64).i32(unit::ABOARD + list::COUNT, 1);
+        let fleet = fleet.u64(Unit::ABOARD + list::HEAD, on_board.at() as u64).i32(Unit::ABOARD + list::COUNT, 1);
         // Province 1's units, and the player's, are the army and then the
         // fleet; province 2's is Byzantium's army.
         let fleet_in_one = node(&fleet, None);
         let army_in_one = node(&army, Some(&fleet_in_one));
-        provinces.u64(1, province::UNITS, army_in_one.at() as u64);
+        provinces.u64(1, Province::UNITS, army_in_one.at() as u64);
         let in_two = node(&theirs, None);
-        provinces.u64(2, province::UNITS, in_two.at() as u64);
+        provinces.u64(2, Province::UNITS, in_two.at() as u64);
         let own_fleet = node(&fleet, None);
         let own_army = node(&army, Some(&own_fleet));
         buffers::units(&image, &[&army, &fleet, &theirs, &stray]);
-        let player = Object::country(tur(), country::UNITS + 8).u64(country::UNITS, own_army.at() as u64);
-        let other = Object::country(byz(), country::UNITS + 8);
+        let player = Object::country(tur(), Country::UNITS + 8).u64(Country::UNITS, own_army.at() as u64);
+        let other = Object::country(byz(), Country::UNITS + 8);
         let countries = Object::countries(&[&player, &other]);
         let session = buffers::session(m, provinces.world(), tur(), player.at(), countries.at(), Caller::Remote(As::Player));
         let objects = vec![regiment, army, fleet, theirs, stray, on_board, fleet_in_one, army_in_one, in_two, own_fleet, own_army, player, other, countries];
@@ -623,12 +622,12 @@ mod tests {
         let image = Image::new();
         let m = image.memory();
         let fleet = buffers::unit(m, 12, tur(), false, 0x240);
-        let aboard_fleet = |id: u64| buffers::unit(m, id, tur(), true, 0x240).u64(unit::FLEET, fleet.at() as u64);
+        let aboard_fleet = |id: u64| buffers::unit(m, id, tur(), true, 0x240).u64(Unit::FLEET, fleet.at() as u64);
         let (army, gone) = (aboard_fleet(11), aboard_fleet(13));
         let at = army.at();
-        let fleet = fleet.list(unit::ABOARD, vec![(gone, true), (army, false)]);
+        let fleet = fleet.list(Unit::ABOARD, vec![(gone, true), (army, false)]);
         assert_eq!(aboard(m, fleet.at()).unwrap(), [at]);
-        let fleet = fleet.i32(unit::ABOARD + list::COUNT, 1);
+        let fleet = fleet.i32(Unit::ABOARD + list::COUNT, 1);
         assert!(aboard(m, fleet.at()).is_err(), "two nodes where the count says one");
     }
 }

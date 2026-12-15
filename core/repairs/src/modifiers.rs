@@ -6,7 +6,10 @@ use super::LettingGo;
 use eu4_harmony_core_native::{
     hooks::Call,
     memory::Memory,
-    objects::campaign::{classes, functions::MODIFIERS_DESTRUCTOR, modifiers},
+    objects::{
+        campaign::{classes, functions::MODIFIERS_DESTRUCTOR},
+        CountryModifiers, ModifierSet,
+    },
     points::Point,
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -58,7 +61,7 @@ impl Tracker {
     fn on_going(&self, m: &Memory, modifiers: usize) {
         let waiting = self.waiting.take_or_default(modifiers);
         if !waiting.is_empty() {
-            modifiers::clear_waiting(modifiers);
+            CountryModifiers::clear_waiting(modifiers);
         }
         self.waiting_count.fetch_sub(waiting.len(), Ordering::Relaxed);
         self.waited.fetch_add(waiting.len(), Ordering::Relaxed);
@@ -107,10 +110,10 @@ impl Tracker {
                 check_listed(m, modifiers, &lost);
             }
             self.waiting_count.fetch_add(lost.len(), Ordering::Relaxed);
-            modifiers::mark_waiting(modifiers);
+            CountryModifiers::mark_waiting(modifiers);
             self.waiting.extend(modifiers, lost);
         }
-        let moved = m.ptr(other + modifiers::COPIES).and_then(|begin| m.write_in_process(other + modifiers::COPIES + 8, &begin.to_le_bytes()));
+        let moved = m.ptr(other + CountryModifiers::COPIES).and_then(|begin| m.write_in_process(other + CountryModifiers::COPIES + 8, &begin.to_le_bytes()));
         if let Err(e) = moved {
             log!("repair: the sets of modifiers copied were not moved: {e}");
         }
@@ -127,7 +130,7 @@ fn since_reset() -> String {
 
 /// The sets a country's modifiers copied, which nothing else points to.
 fn modifier_copies(m: &Memory, modifiers: usize) -> eu4_harmony_core_base::Result<Vec<usize>> {
-    let (begin, end) = (m.ptr(modifiers + modifiers::COPIES)?, m.ptr(modifiers + modifiers::COPIES + 8)?);
+    let (begin, end) = (m.ptr(modifiers + CountryModifiers::COPIES)?, m.ptr(modifiers + CountryModifiers::COPIES + 8)?);
     let mut sets = Vec::new();
     if end > begin {
         for at in (begin..end).step_by(8) {
@@ -172,7 +175,7 @@ fn modifiers_copied(call: &mut Call) {
 /// heap census is enabled, of what the repair takes the game to do.
 fn check_listed(m: &Memory, modifiers: usize, lost: &[usize]) {
     let listed = (|| {
-        let added = modifiers + modifiers::OWN + eu4_harmony_core_native::objects::campaign::modifier_set::ADDED;
+        let added = modifiers + CountryModifiers::OWN + ModifierSet::ADDED;
         let (begin, end) = (m.ptr(added)?, m.ptr(added + 8)?);
         let mut sets = Vec::new();
         if end > begin {
@@ -244,20 +247,21 @@ mod tests {
         let new_set = Object::new(0x40).u64(0, m.at(classes::MODIFIER_SET) as u64);
         let wrong_class = Object::new(0x40).u64(0, 0xdead_beef);
 
-        let dst = Object::new(modifiers::COPIES + 0x20).vector(modifiers::COPIES, &[lost_set.at() as u64, shared_set.at() as u64]);
-        let src = Object::new(modifiers::COPIES + 0x20).vector(modifiers::COPIES, &[shared_set.at() as u64, new_set.at() as u64, wrong_class.at() as u64]);
+        let dst = Object::new(CountryModifiers::COPIES + 0x20).vector(CountryModifiers::COPIES, &[lost_set.at() as u64, shared_set.at() as u64]);
+        let src = Object::new(CountryModifiers::COPIES + 0x20)
+            .vector(CountryModifiers::COPIES, &[shared_set.at() as u64, new_set.at() as u64, wrong_class.at() as u64]);
 
         let tracker = Tracker::new();
         tracker.on_copying(m, dst.at(), src.at());
         // Simulate native copy assigning src's COPIES into dst.
-        let src_begin = m.ptr(src.at() + modifiers::COPIES).unwrap();
-        let src_end = m.ptr(src.at() + modifiers::COPIES + 8).unwrap();
-        dst.set(modifiers::COPIES, &src_begin.to_le_bytes());
-        dst.set(modifiers::COPIES + 8, &src_end.to_le_bytes());
+        let src_begin = m.ptr(src.at() + CountryModifiers::COPIES).unwrap();
+        let src_end = m.ptr(src.at() + CountryModifiers::COPIES + 8).unwrap();
+        dst.set(CountryModifiers::COPIES, &src_begin.to_le_bytes());
+        dst.set(CountryModifiers::COPIES + 8, &src_end.to_le_bytes());
         tracker.on_copied(m, dst.at(), src.at());
 
         // Ownership moved out of `src`: its COPIES vector is now empty, while `lost_set` waits for `dst`.
-        assert_eq!(m.ptr(src.at() + modifiers::COPIES + 8).unwrap(), src_begin);
+        assert_eq!(m.ptr(src.at() + CountryModifiers::COPIES + 8).unwrap(), src_begin);
         assert_eq!(tracker.waiting_count.load(Ordering::Relaxed), 1);
 
         // Destroying `src` deletes nothing because its sets were moved to `dst`.

@@ -13,7 +13,6 @@
 use super::{fail, GResult, NativeWorld, Status, Tag, View, World};
 use eu4_harmony_core_native::{
     memory::Memory,
-    objects::campaign::world,
     points::{GameFunction, Point},
 };
 
@@ -159,7 +158,7 @@ fn observing(world: &World) -> GResult<()> {
 pub fn points() -> Vec<Point> {
     vec![
         Point::keep(SET_IN_VIEW, "40 53 48 83 ec 20 48 89 91 68 1e 00 00 48 8b d9 48 8b 89 00 1e 00 00", "set the country in view")
-            .uses(&[world::IN_VIEW, world::MAP_MANAGER]),
+            .uses(&[NativeWorld::IN_VIEW, NativeWorld::MAP_MANAGER]),
         Point::keep(LEAVE_VIEW_CALL, "ba 2d 2d 2d 00 49 8b c8 e8 dd c9 f4 ff", "the menubar taking the view out").uses(&[NO_COUNTRY as usize]),
     ]
 }
@@ -172,7 +171,7 @@ pub fn read(m: &Memory, world: NativeWorld) -> GResult<Player> {
 /// The player, from the world's two tags: the player's own and the country
 /// in view.
 pub fn of(own: Tag, in_view: Tag) -> GResult<Player> {
-    if own.kind() == world::OBSERVE {
+    if own.kind() == NativeWorld::OBSERVE {
         return Ok(Player::Observes { own, in_view: Some(in_view).filter(|tag| tag.normal()) });
     }
     if !own.normal() {
@@ -203,7 +202,7 @@ mod tests {
 
     #[test]
     fn a_country_in_view_is_acted_as_while_the_observer_stays_the_player() {
-        let (observer, fra) = (tag_of(b"O00", 900, world::OBSERVE, true), tag_of(b"FRA", 42, 0, true));
+        let (observer, fra) = (tag_of(b"O00", 900, NativeWorld::OBSERVE, true), tag_of(b"FRA", 42, 0, true));
         let player = of(observer, fra).unwrap();
         assert_eq!(player, Player::Observes { own: observer, in_view: Some(fra) });
         assert_eq!((player.own(), player.acting(), player.observing(), player.seen_as()), (observer, Some(fra), true, fra));
@@ -211,7 +210,7 @@ mod tests {
 
     #[test]
     fn with_no_country_in_view_none_is_acted_as() {
-        let observer = tag_of(b"O00", 900, world::OBSERVE, true);
+        let observer = tag_of(b"O00", 900, NativeWorld::OBSERVE, true);
         // The game takes the view out by writing "---", whose last byte is
         // clear, as it is when nothing was put in view.
         for none in [Tag(0), tag_of(b"---", 0, 0, false), tag_of(b"FRA", 42, 0, false)] {
@@ -229,7 +228,7 @@ mod tests {
 
     #[test]
     fn the_full_view_sees_all_and_the_player_s_view_the_country_acted_as_or_the_map() {
-        let (observer, fra, eng) = (tag_of(b"O00", 900, world::OBSERVE, true), tag_of(b"FRA", 42, 0, true), tag_of(b"ENG", 7, 0, true));
+        let (observer, fra, eng) = (tag_of(b"O00", 900, NativeWorld::OBSERVE, true), tag_of(b"FRA", 42, 0, true), tag_of(b"ENG", 7, 0, true));
         let (plays, in_view, none) =
             (Player::Plays(fra), Player::Observes { own: observer, in_view: Some(fra) }, Player::Observes { own: observer, in_view: None });
         for player in [plays, in_view, none] {

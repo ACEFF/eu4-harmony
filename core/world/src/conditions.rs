@@ -70,7 +70,7 @@ impl<'m> Scope<'m> {
     /// it is, as the game evaluates a parliament bribe for a seat: bound as
     /// `let (_from, scope)`, so that the first outlives the second.
     pub fn with_province_from(m: &'m Memory, country: Tag, province: u32) -> GResult<(Box<Self>, Box<Self>)> {
-        let mut from = Self::new(m, Tag(eu4_harmony_core_native::objects::campaign::route_options::NO_TAG), province)?;
+        let mut from = Self::new(m, Tag(eu4_harmony_core_native::objects::RouteOptions::NO_TAG), province)?;
         let mut scope = Self::new(m, country, 0)?;
         scope.bytes[FROM / 8] = from.address() as u64;
         Ok((from, scope))

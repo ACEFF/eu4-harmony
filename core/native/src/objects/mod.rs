@@ -29,16 +29,16 @@ pub mod world;
 pub use crate::layout::{InlineArray, NativeMap, NativeString, PtrCArray, PtrList, PtrTree, PtrVec, SizedNativeObject, StructVec, ValList, ValVec};
 pub use country::{
     AgeAbility, AiKing, Battle, BattleSide, ChurchAspect, Country, CountryCachedData, CountryDiplomacy, CountryModifiers, Dynasty, EstateEntry, GuruTeaching,
-    IdeaGroup, IdeaGroupEntry, Loan, MercenaryCompany, ModifierType, NamedModifier, OpinionModifier, Person, RebelFaction, Regiment, Religion,
-    ReligiousReformEntry, SubjectRelation, SubjectType, TechGroup, Technology, Unit, UnitType, War,
+    IdeaGroup, IdeaGroupEntry, Leader, Loan, MercenaryCompany, ModifierType, NamedModifier, OpinionModifier, Person, RebelFaction, Regiment, Religion,
+    ReligionDatabase, ReligiousReformEntry, RouteOptions, SubjectRelation, SubjectType, TechGroup, Technology, Unit, UnitType, War,
 };
 pub use province::{
     Adjacency, Building, BuildingSlot, Construction, GreatProject, GreatProjectDef, HistoryEntry, Institution, Map, ModifierSet, Province, ProvinceGeometry,
     Terrain,
 };
 pub use world::{
-    CountryManager, CountryTable, Event, EventOption, EventWindow, GreatProjects, InGameIdler, MapModesPanel, MessageWindow, Outliner, PauseState,
-    PendingEvent, ReligionStates, UnitView, World,
+    Achievements, CountryManager, CountryTable, Event, EventOption, EventWindow, GreatProjects, InGameIdler, LoadRequest, MapModesPanel, MessageWindow,
+    Outliner, PauseState, PendingEvent, ReligionStates, UnitView, World,
 };
 
 /// The game's doubly linked lists: a header with the first and the last
@@ -237,7 +237,7 @@ pub fn points() -> Vec<Point> {
     all.extend(console::points());
     all.extend([
         Point::keep(army_rva::FIND_ID, "44 8b 09 41 81 f9 68 12 00 00 76 5c 4c 8b 05 15", "object lookup by ID"),
-        Point::keep(army_rva::MORALE, "48 89 5c 24 18 55 56 57 48 83 ec 20 48 8b 41 38 33 db 48 2b 41 30", "unit morale").uses(&[campaign::unit::REGIMENTS]),
+        Point::keep(army_rva::MORALE, "48 89 5c 24 18 55 56 57 48 83 ec 20 48 8b 41 38 33 db 48 2b 41 30", "unit morale").uses(&[Unit::REGIMENTS]),
         Point::keep(saves_rva::WRITE_TOKEN, "40 55 53 56 57 41 54 41 56 41 57 48 8d 6c 24 d9", "save writer writes a token"),
         Point::keep(saves_rva::WRITE_CLOSE, "40 53 48 81 ec 30 02 00 00 ff 49 08 48 8b d9", "save writer closes a block")
             .uses(&[saves_rva::WRITER_DEPTH])

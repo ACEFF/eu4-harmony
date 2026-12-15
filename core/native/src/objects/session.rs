@@ -36,13 +36,13 @@ pub mod fields {
 pub const RUNS_QUEUE: u32 = 0xc014;
 pub const RUNNING: u32 = 6;
 
-use super::campaign::{classes::MAP_MANAGER, map_manager};
+use super::{campaign::classes::MAP_MANAGER, InGameIdler};
 use crate::points::{GameFunction, Point};
 
 pub fn points() -> Vec<Point> {
     vec![
         Point::keep(0x14c841cusize, "48 8d 05 dd 44 8c 00 48 89 01", "session class").uses(&[CLASS]),
-        Point::method(MAP_MANAGER, map_manager::SESSION, OF_MAP_MANAGER.rva(), "map manager session"),
+        Point::method(MAP_MANAGER, InGameIdler::SESSION, OF_MAP_MANAGER.rva(), "map manager session"),
         Point::keep(OF_MAP_MANAGER, "48 8b 81 30 03 00 00 48 8b 80 70 03 00 00 c3", "map manager session"),
     ]
 }

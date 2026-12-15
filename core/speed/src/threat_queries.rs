@@ -39,20 +39,11 @@ use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::objects::{
     army_rva::{CAN_ENTER, FIND_ID, MORALE as UNIT_MORALE_FN},
     campaign::{
-        countries,
-        country::{
-            HOSTILE as COUNTRY_ENEMIES_PTR, HOSTILE_COUNT as COUNTRY_ENEMIES_COUNT, MODIFIERS as COUNTRY_CACHED_DATA, RELATIONS as COUNTRY_RELATIONS,
-            RELATION_SIZE as COUNTRY_RELATION_STRIDE, TAG as COUNTRY_TAG,
-        },
         functions::{ARMY_STRENGTH, COUNTRY_MODIFIERS, IS_PRIMITIVE as COUNTRY_PRIMITIVE_FN},
-        geometry::{TERRAIN as GEOM_FLAGS, TERRAIN_TYPE as GEOM_TERRAIN_TYPE},
         globals::{COUNTRY_MANAGER, SPECIAL_COUNTRIES, WORLD, ZERO_STRENGTH_CONST},
-        leader::REAL as LEADER_REAL_SLOT,
         list::COUNT as LIST_COUNT,
-        province::{GEOMETRY as PROVINCE_GEOM, ID as PROVINCE_ID, SIZE as PROVINCE_SIZE, UNITS as PROVINCE_UNITS},
-        unit::{ATTACHED_TO, LOCATION, MILITARY_TAG as UNIT_OWNER_TAG_SLOT, OWNER, PATH},
-        world::{DATE as WORLD_DATE, PROVINCES as WORLD_PROVINCES},
     },
+    Country, CountryManager, Leader, Province, ProvinceGeometry, Unit, World,
 };
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
@@ -95,7 +86,7 @@ const POTENTIAL_ALLY_FN: usize = 0x197540;
 
 const UNIT_IS_FLEET_SLOT: usize = 0x88;
 const UNIT_LEADER: usize = 0xd8;
-const UNIT_PATH_COUNT: usize = PATH + LIST_COUNT;
+const UNIT_PATH_COUNT: usize = Unit::PATH + LIST_COUNT;
 const LEADER_FIRE_PIPS: usize = 0x4c;
 const LEADER_SHOCK_PIPS: usize = 0x50;
 const AI_STAGE_LIST_DATA: usize = 0x08;
@@ -103,9 +94,9 @@ const AI_STAGE_LIST_COUNT: usize = 0x14;
 const AI_COUNTRY_TAG: usize = 0x20;
 const AI_EMA_TIME: usize = 0x88;
 const TERRAIN_INLAND_SEA: usize = 0x109;
-const WORLD_PROVINCES_END: usize = WORLD_PROVINCES + 8;
+const WORLD_PROVINCES_END: usize = World::PROVINCES + 8;
 
-const COUNTRY_TAG_INDEX: usize = COUNTRY_TAG + 4;
+const COUNTRY_TAG_INDEX: usize = Country::TAG + 4;
 const COUNTRY_RELATION_FRIENDLY: usize = 0x1c;
 
 const BUCKET_STRIDE: usize = 0x18;
@@ -443,12 +434,12 @@ impl ThreatSnapshot {
         if self.provinces_base == 0 || province < self.provinces_base {
             return None;
         }
-        let id = unsafe { *((province + PROVINCE_ID) as *const i32) };
+        let id = unsafe { *((province + Province::ID) as *const i32) };
         if id < 0 {
             return None;
         }
         let idx = id as usize;
-        if idx < self.prov_unit_flags.len() && self.provinces_base + idx * PROVINCE_SIZE == province {
+        if idx < self.prov_unit_flags.len() && self.provinces_base + idx * Province::SIZE == province {
             Some(idx)
         } else {
             None
@@ -562,7 +553,7 @@ unsafe fn unit_owner_tag(unit: usize) -> Option<u64> {
         return None;
     }
     let mut tag = 0u64;
-    let get_tag: unsafe extern "C" fn(usize, *mut u64) -> *mut u64 = unsafe { std::mem::transmute(*((vtable + UNIT_OWNER_TAG_SLOT) as *const usize)) };
+    let get_tag: unsafe extern "C" fn(usize, *mut u64) -> *mut u64 = unsafe { std::mem::transmute(*((vtable + Unit::MILITARY_TAG) as *const usize)) };
     unsafe { get_tag(unit, &mut tag) };
     Some(tag)
 }
@@ -584,9 +575,9 @@ unsafe fn unit_is_fleet(unit: usize) -> Option<bool> {
 unsafe fn compute_unit_strength_and_pips(m: &eu4_harmony_core_native::memory::Memory, unit: usize) -> Option<(i64, i32)> {
     let is_fleet = unsafe { unit_is_fleet(unit) }?;
     if !is_fleet {
-        let attached = unsafe { *((unit + ATTACHED_TO) as *const usize) };
-        let loc = unsafe { *((unit + LOCATION) as *const usize) };
-        if attached != 0 && unsafe { *((attached + LOCATION) as *const usize) } == loc {
+        let attached = unsafe { *((unit + Unit::ATTACHED_TO) as *const usize) };
+        let loc = unsafe { *((unit + Unit::LOCATION) as *const usize) };
+        if attached != 0 && unsafe { *((attached + Unit::LOCATION) as *const usize) } == loc {
             Some((unsafe { *(m.at(ZERO_STRENGTH_CONST) as *const i64) }, 0))
         } else {
             let mut out = 0i64;
@@ -597,22 +588,22 @@ unsafe fn compute_unit_strength_and_pips(m: &eu4_harmony_core_native::memory::Me
             Some((out, pips))
         }
     } else {
-        let loc = unsafe { *((unit + LOCATION) as *const usize) };
+        let loc = unsafe { *((unit + Unit::LOCATION) as *const usize) };
         if loc == 0 {
             return None;
         }
-        let geom = unsafe { *((loc + PROVINCE_GEOM) as *const usize) };
+        let geom = unsafe { *((loc + Province::GEOMETRY) as *const usize) };
         if geom == 0 {
             return None;
         }
-        let terrain_type = unsafe { *((geom + GEOM_TERRAIN_TYPE) as *const usize) };
+        let terrain_type = unsafe { *((geom + ProvinceGeometry::TERRAIN_TYPE) as *const usize) };
         if terrain_type == 0 {
             return None;
         }
         let flag: u8 = if unsafe { *((terrain_type + TERRAIN_INLAND_SEA) as *const u8) } != 0 {
             2
         } else {
-            let b = unsafe { *((geom + GEOM_FLAGS) as *const u8) };
+            let b = unsafe { *((geom + ProvinceGeometry::TERRAIN) as *const u8) };
             if (b as i8) < 0 {
                 1
             } else if (b & 8) != 0 {
@@ -621,12 +612,12 @@ unsafe fn compute_unit_strength_and_pips(m: &eu4_harmony_core_native::memory::Me
                 0
             }
         };
-        let owner_idx = ((unsafe { *((unit + OWNER) as *const u64) }) >> 32) as i16;
+        let owner_idx = ((unsafe { *((unit + Unit::OWNER) as *const u64) }) >> 32) as i16;
         if owner_idx < 0 {
             return None;
         }
         let country_mgr = unsafe { *(m.at(COUNTRY_MANAGER) as *const usize) };
-        let (countries, country_count) = unsafe { countries::list_and_count(country_mgr) }?;
+        let (countries, country_count) = unsafe { CountryManager::from_addr(country_mgr)?.list_and_count_raw() }?;
         if (owner_idx as usize) >= country_count {
             return None;
         }
@@ -636,7 +627,7 @@ unsafe fn compute_unit_strength_and_pips(m: &eu4_harmony_core_native::memory::Me
         }
         type CountryMods = unsafe extern "C" fn(usize) -> usize;
         let get_mods: CountryMods = unsafe { std::mem::transmute(m.at(COUNTRY_MODIFIERS.rva())) };
-        let mods = unsafe { get_mods(owner_country + COUNTRY_CACHED_DATA) };
+        let mods = unsafe { get_mods(owner_country + Country::MODIFIERS) };
         let mut out = 0i64;
         let mut dummy = 0i32;
         type FleetStr = unsafe extern "C" fn(usize, *mut i64, usize, u8, u8, u8, *mut i32, u8, i32, usize) -> *mut i64;
@@ -647,7 +638,7 @@ unsafe fn compute_unit_strength_and_pips(m: &eu4_harmony_core_native::memory::Me
         if leader != 0 {
             let l_vtable = unsafe { *(leader as *const usize) };
             if l_vtable != 0 {
-                let is_real: unsafe extern "C" fn(usize) -> u8 = unsafe { std::mem::transmute(*((l_vtable + LEADER_REAL_SLOT) as *const usize)) };
+                let is_real: unsafe extern "C" fn(usize) -> u8 = unsafe { std::mem::transmute(*((l_vtable + Leader::REAL) as *const usize)) };
                 if unsafe { is_real(leader) } != 0 {
                     pips = unsafe { *((leader + LEADER_SHOCK_PIPS) as *const i32) + *((leader + LEADER_FIRE_PIPS) as *const i32) };
                 }
@@ -698,8 +689,8 @@ unsafe fn build_province_unit_flags(provinces_base: usize, province_count: usize
         return;
     }
     for idx in 0..province_count {
-        let prov = provinces_base + idx * PROVINCE_SIZE;
-        let mut node = unsafe { *((prov + PROVINCE_UNITS) as *const usize) };
+        let prov = provinces_base + idx * Province::SIZE;
+        let mut node = unsafe { *((prov + Province::UNITS) as *const usize) };
         while node != 0 {
             let unit = unsafe { *(node as *const usize) };
             node = unsafe { *((node + 0x10) as *const usize) };
@@ -709,7 +700,7 @@ unsafe fn build_province_unit_flags(provinces_base: usize, province_count: usize
             flags[idx] |= PROV_HAS_STANDING_LAND;
             let path_count = unsafe { *((unit + UNIT_PATH_COUNT) as *const i32) };
             if path_count > 0 {
-                let head = unsafe { *((unit + PATH) as *const usize) };
+                let head = unsafe { *((unit + Unit::PATH) as *const usize) };
                 if head != 0 {
                     let next_id = unsafe { *(head as *const i32) };
                     if next_id >= 0 && (next_id as usize) < province_count {
@@ -731,7 +722,7 @@ unsafe fn build_snapshot(m: &eu4_harmony_core_native::memory::Memory) -> Option<
         log_once!("threat-queries: COUNTRY_MANAGER is null during AI stage; falling back to game");
         return None;
     }
-    let Some((countries, country_count)) = (unsafe { countries::list_and_count(country_mgr) }) else {
+    let Some((countries, country_count)) = CountryManager::from_addr(country_mgr).and_then(|cm| unsafe { cm.list_and_count_raw() }) else {
         static REPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         eu4_harmony_core_base::broken_invariant(&REPORTED, "threat-queries: unexpected country table; falling back to game");
         return None;
@@ -774,7 +765,7 @@ unsafe fn build_snapshot(m: &eu4_harmony_core_native::memory::Memory) -> Option<
         if found != 0 {
             let unit_ptr = found - 0x10;
             if let Some(tag) = unsafe { unit_owner_tag(unit_ptr) } {
-                let raw_owner = ((unsafe { *((unit_ptr + OWNER) as *const u64) }) >> 32) as i16 as i32;
+                let raw_owner = ((unsafe { *((unit_ptr + Unit::OWNER) as *const u64) }) >> 32) as i16 as i32;
                 let factor_idx = u8::from(is_special(raw_owner));
                 let owner_idx = (tag >> 32) as i16;
                 let owner_b6 = (tag >> 48) as u8;
@@ -811,9 +802,9 @@ unsafe fn build_snapshot(m: &eu4_harmony_core_native::memory::Memory) -> Option<
 
     let world = unsafe { *(m.at(WORLD) as *const usize) };
     let (provinces_base, world_province_count) = if world != 0 {
-        let base = unsafe { *((world + WORLD_PROVINCES) as *const usize) };
+        let base = unsafe { *((world + World::PROVINCES) as *const usize) };
         let end = unsafe { *((world + WORLD_PROVINCES_END) as *const usize) };
-        let count = if base != 0 { end.saturating_sub(base) / PROVINCE_SIZE } else { 0 };
+        let count = if base != 0 { end.saturating_sub(base) / Province::SIZE } else { 0 };
         (base, count)
     } else {
         (0, 0)
@@ -888,7 +879,7 @@ unsafe fn prioritize_search_day_tasks(m: &eu4_harmony_core_native::memory::Memor
     type DatePartFn = unsafe extern "C" fn(usize) -> i32;
     let date_year: DatePartFn = unsafe { std::mem::transmute(m.at(DATE_YEAR_FN)) };
     let date_doy: DatePartFn = unsafe { std::mem::transmute(m.at(DATE_DAY_OF_YEAR_FN)) };
-    let date_ptr = world + WORLD_DATE;
+    let date_ptr = world + World::DATE;
     let today_mod3 = (unsafe { date_year(date_ptr) * 365 + date_doy(date_ptr) }).rem_euclid(3);
 
     let slice = unsafe { std::slice::from_raw_parts_mut(data, count as usize) };
@@ -906,7 +897,7 @@ unsafe fn prioritize_search_day_tasks(m: &eu4_harmony_core_native::memory::Memor
             } else {
                 0
             };
-            let at_war = country != 0 && unsafe { *((country + COUNTRY_ENEMIES_COUNT) as *const i32) } > 0;
+            let at_war = country != 0 && unsafe { *((country + Country::HOSTILE_COUNT) as *const i32) } > 0;
             (schedule_priority(ema, is_search_day, at_war), ai)
         })
         .collect();
@@ -1013,12 +1004,12 @@ unsafe fn eval_threat_ratio(
     if q_country == 0 {
         return None;
     }
-    let q_country_tag_idx = (unsafe { *((q_country + COUNTRY_TAG) as *const u64) } >> 32) as i16;
+    let q_country_tag_idx = (unsafe { *((q_country + Country::TAG) as *const u64) } >> 32) as i16;
     let q_country_24 = unsafe { *((q_country + COUNTRY_TAG_INDEX) as *const i16) };
     let q_is_special = snap.is_special(q_country_24 as i32);
-    let relations_ptr = unsafe { *((q_country + COUNTRY_RELATIONS) as *const usize) };
-    let enemies_count = unsafe { *((q_country + COUNTRY_ENEMIES_COUNT) as *const i32) };
-    let enemies_ptr = if enemies_count > 0 { unsafe { *((q_country + COUNTRY_ENEMIES_PTR) as *const usize) } } else { 0 };
+    let relations_ptr = unsafe { *((q_country + Country::RELATIONS) as *const usize) };
+    let enemies_count = unsafe { *((q_country + Country::HOSTILE_COUNT) as *const i32) };
+    let enemies_ptr = if enemies_count > 0 { unsafe { *((q_country + Country::HOSTILE) as *const usize) } } else { 0 };
 
     let cache_key = (bucket_key, max_days, u8::from(include_neutral_quarter));
 
@@ -1092,7 +1083,7 @@ unsafe fn eval_threat_ratio(
                     if u.owner_idx < 0 || (u.owner_idx as usize) >= snap.country_count || relations_ptr == 0 {
                         return None;
                     }
-                    unsafe { *((relations_ptr + COUNTRY_RELATION_FRIENDLY + (u.owner_idx as usize) * COUNTRY_RELATION_STRIDE) as *const i16) != 0 }
+                    unsafe { *((relations_ptr + COUNTRY_RELATION_FRIENDLY + (u.owner_idx as usize) * Country::RELATION_SIZE) as *const i16) != 0 }
                 };
                 if is_friendly {
                     friendly_sum += contrib;
@@ -1142,11 +1133,11 @@ unsafe fn eval_threat_sum(
     if q_country == 0 {
         return None;
     }
-    let q_country_tag_idx = (unsafe { *((q_country + COUNTRY_TAG) as *const u64) } >> 32) as i16;
+    let q_country_tag_idx = (unsafe { *((q_country + Country::TAG) as *const u64) } >> 32) as i16;
     let q_country_24 = unsafe { *((q_country + COUNTRY_TAG_INDEX) as *const i16) };
     let q_is_special = snap.is_special(q_country_24 as i32);
-    let enemies_count = unsafe { *((q_country + COUNTRY_ENEMIES_COUNT) as *const i32) };
-    let enemies_ptr = if enemies_count > 0 { unsafe { *((q_country + COUNTRY_ENEMIES_PTR) as *const usize) } } else { 0 };
+    let enemies_count = unsafe { *((q_country + Country::HOSTILE_COUNT) as *const i32) };
+    let enemies_ptr = if enemies_count > 0 { unsafe { *((q_country + Country::HOSTILE) as *const usize) } } else { 0 };
 
     WORKER_CACHE.with(|cell| {
         let mut cache = cell.borrow_mut();
@@ -1409,7 +1400,7 @@ unsafe extern "C" fn army_access_hook(army: usize, province: usize, p3: u8, p4: 
             // Cache only live armies anchored in the stage snapshot; transient
             // stack/heap units can reuse raw addresses within the same stage.
             if snap.unit_by_ptr.get(army).is_some() {
-                let prov_id = unsafe { *((province + PROVINCE_ID) as *const i32) };
+                let prov_id = unsafe { *((province + Province::ID) as *const i32) };
                 let flags = u8::from(p3 != 0) | (u8::from(p4 != 0) << 1) | (u8::from(p5 != 0) << 2) | (u8::from(p8 != 0) << 3);
                 let norm_p6 = if (p6 >> 56) == 0 { 0 } else { p6 };
                 let key = (army, prov_id, flags, norm_p6);
@@ -1490,14 +1481,14 @@ fn should_skip_prov_units_scan(province: usize, army: usize) -> bool {
                 let mut skip = (snap.prov_unit_flags[idx] & PROV_HAS_STANDING_LAND) == 0;
                 if !skip {
                     // Fast check for the common case where the only standing unit is `army` itself.
-                    let head = unsafe { *((province + PROVINCE_UNITS) as *const usize) };
+                    let head = unsafe { *((province + Province::UNITS) as *const usize) };
                     if head != 0 && unsafe { *(head as *const usize) } == army && unsafe { *((head + 0x10) as *const usize) } == 0 {
                         skip = true;
                     }
                 }
                 if skip {
                     if speed::checked(&SPEED_UP) {
-                        let mut node = unsafe { *((province + PROVINCE_UNITS) as *const usize) };
+                        let mut node = unsafe { *((province + Province::UNITS) as *const usize) };
                         let mut has_other_land = false;
                         while node != 0 {
                             let u = unsafe { *(node as *const usize) };
@@ -1767,11 +1758,11 @@ mod tests {
             count: i32,
         }
         let mgr = FakeManager { _pad: [0; 0x118], data: 0x0000_7ff0_1234_0000, capacity: 1024, count: 950 };
-        let got = unsafe { countries::list_and_count(&mgr as *const FakeManager as usize) };
+        let got = CountryManager::from_addr(&mgr as *const FakeManager as usize).and_then(|cm| unsafe { cm.list_and_count_raw() });
         assert_eq!(got, Some((0x0000_7ff0_1234_0000, 950)));
 
         let empty = FakeManager { _pad: [0; 0x118], data: 0x0000_0100_0000_0000, capacity: 16, count: 0 };
-        assert_eq!(unsafe { countries::list_and_count(&empty as *const FakeManager as usize) }, None);
-        assert_eq!(unsafe { countries::list_and_count(0) }, None);
+        assert_eq!(CountryManager::from_addr(&empty as *const FakeManager as usize).and_then(|cm| unsafe { cm.list_and_count_raw() }), None);
+        assert_eq!(CountryManager::from_addr(0).and_then(|cm| unsafe { cm.list_and_count_raw() }), None);
     }
 }

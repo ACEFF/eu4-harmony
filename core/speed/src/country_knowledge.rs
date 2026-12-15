@@ -34,23 +34,11 @@
 use crate::campaign_cache::{province_has_core as province_has_core_of, subject_relation_type, tag_idx, tag_valid, FastMap};
 use eu4_harmony_core_native::objects::{
     campaign::{
-        countries,
-        country::{
-            CAPITAL as COUNTRY_CAPITAL, OVERLORD as COUNTRY_OVERLORD, OWNED as COUNTRY_OWNED_DATA, OWNED_COUNT as COUNTRY_OWNED_COUNT,
-            PRIMARY_CULTURE as COUNTRY_PRIMARY_CULTURE, STATE_RELIGION as COUNTRY_RELIGION, TAG as COUNTRY_TAG,
-        },
         functions::{IS_SEPARATED as PROVINCE_OVERSEAS_FN, PAPACY_CURIA, SUBJECT_TYPE as SUBJECT_TYPE_FN},
-        geometry::ADJACENT as GEOM_ADJ_BEGIN,
         globals::{COUNTRY_MANAGER, WORLD},
-        province::{
-            CLAIMS as PROVINCE_CLAIMS_HEAD, COLONIAL_REGION as PROVINCE_COLONIAL_REGION, CORES as PROVINCE_CORES_BEGIN, CULTURE as PROVINCE_CULTURE,
-            GEOMETRY as PROVINCE_GEOM, OWNER as PROVINCE_OWNER, SIZE as PROVINCE_SIZE,
-        },
-        religion::PAPACY as RELIGION_PAPACY,
         tag,
-        world::{COUNTRIES as WORLD_COUNTRIES, COUNTRIES_COUNT as WORLD_COUNTRIES_COUNT, PROVINCES as WORLD_PROVINCES},
     },
-    Adjacency,
+    Adjacency, Country, CountryManager, Province, ProvinceGeometry, Religion, World,
 };
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
@@ -73,13 +61,13 @@ const OVERLORD_TAG_FN: usize = 0x3d7c00;
 const PROVINCE_BORDERS_TAG_FN: usize = 0xa1d330;
 
 const CULTURE_GROUP: usize = 0x88;
-const COUNTRY_IS_SUBJECT: usize = COUNTRY_OVERLORD + 7;
+const COUNTRY_IS_SUBJECT: usize = Country::OVERLORD + 7;
 const SUBJECT_TYPE_EXTENDS_BORDER: usize = 0x121;
 const SUBJECT_TYPE_COLONIAL_CORES: usize = 0x143;
-const WORLD_PROVINCES_END: usize = WORLD_PROVINCES + 8;
+const WORLD_PROVINCES_END: usize = World::PROVINCES + 8;
 
-const GEOM_ADJ_END: usize = GEOM_ADJ_BEGIN + 8;
-const PROVINCE_CORES_END: usize = PROVINCE_CORES_BEGIN + 8;
+const GEOM_ADJ_END: usize = ProvinceGeometry::ADJACENT + 8;
+const PROVINCE_CORES_END: usize = Province::CORES + 8;
 const PROVINCE_CONTINENT: usize = 0x560;
 const PROVINCE_LANDMASS: usize = 0x340;
 const CURIA_TORDESILLAS_ARRAY: usize = 0x78;
@@ -139,7 +127,7 @@ unsafe fn subject_extends_border(subject: usize) -> bool {
     if unsafe { *((subject + COUNTRY_IS_SUBJECT) as *const u8) } == 0 {
         return false;
     }
-    let overlord_idx = tag_idx(unsafe { *((subject + COUNTRY_OVERLORD) as *const u64) });
+    let overlord_idx = tag_idx(unsafe { *((subject + Country::OVERLORD) as *const u64) });
     if overlord_idx < 0 {
         return false;
     }
@@ -148,7 +136,7 @@ unsafe fn subject_extends_border(subject: usize) -> bool {
 
 #[inline]
 unsafe fn province_has_claim_of(prov: usize, country_idx: i16) -> bool {
-    let mut node = unsafe { *((prov + PROVINCE_CLAIMS_HEAD) as *const usize) };
+    let mut node = unsafe { *((prov + Province::CLAIMS) as *const usize) };
     while node != 0 {
         if tag_idx(unsafe { *(node as *const u64) }) == country_idx {
             return true;
@@ -160,13 +148,13 @@ unsafe fn province_has_claim_of(prov: usize, country_idx: i16) -> bool {
 
 unsafe fn init_header(m: &eu4_harmony_core_native::memory::Memory, ctx: &mut RefreshContext, country_a: usize, world: usize) {
     ctx.active_country = country_a;
-    ctx.a_tag = unsafe { *((country_a + COUNTRY_TAG) as *const u64) };
+    ctx.a_tag = unsafe { *((country_a + Country::TAG) as *const u64) };
     ctx.a_idx = tag_idx(ctx.a_tag);
-    let primary_culture = unsafe { *((country_a + COUNTRY_PRIMARY_CULTURE) as *const usize) };
+    let primary_culture = unsafe { *((country_a + Country::PRIMARY_CULTURE) as *const usize) };
     ctx.a_culture_group = if primary_culture != 0 { unsafe { *((primary_culture + CULTURE_GROUP) as *const usize) } } else { 0 };
-    ctx.a_capital = unsafe { *((country_a + COUNTRY_CAPITAL) as *const usize) };
-    let religion = unsafe { *((country_a + COUNTRY_RELIGION) as *const usize) };
-    ctx.papacy = if religion != 0 { unsafe { *((religion + RELIGION_PAPACY) as *const usize) } } else { 0 };
+    ctx.a_capital = unsafe { *((country_a + Country::CAPITAL) as *const usize) };
+    let religion = unsafe { *((country_a + Country::STATE_RELIGION) as *const usize) };
+    ctx.papacy = if religion != 0 { unsafe { *((religion + Religion::PAPACY) as *const usize) } } else { 0 };
     ctx.curia_tordesillas = if ctx.papacy != 0 {
         type CuriaFn = unsafe extern "C" fn(usize) -> usize;
         let get_curia: CuriaFn = unsafe { std::mem::transmute(m.at(PAPACY_CURIA.rva())) };
@@ -179,10 +167,10 @@ unsafe fn init_header(m: &eu4_harmony_core_native::memory::Memory, ctx: &mut Ref
     } else {
         0
     };
-    let provinces_base = unsafe { *((world + WORLD_PROVINCES) as *const usize) };
+    let provinces_base = unsafe { *((world + World::PROVINCES) as *const usize) };
     let provinces_end = unsafe { *((world + WORLD_PROVINCES_END) as *const usize) };
     ctx.provinces_base = provinces_base;
-    ctx.province_count = if provinces_base != 0 { provinces_end.saturating_sub(provinces_base) / PROVINCE_SIZE } else { 0 };
+    ctx.province_count = if provinces_base != 0 { provinces_end.saturating_sub(provinces_base) / Province::SIZE } else { 0 };
 }
 
 #[inline]
@@ -204,8 +192,8 @@ unsafe fn rebuild_batch_cores(batch: &mut WorldBatchIndex, world: usize, provinc
     for v in &mut batch.core_owners {
         v.clear();
     }
-    let active_ptr = unsafe { *((world + WORLD_COUNTRIES) as *const *const usize) };
-    let active_count = unsafe { *((world + WORLD_COUNTRIES_COUNT) as *const i32) };
+    let active_ptr = unsafe { *((world + World::COUNTRIES) as *const *const usize) };
+    let active_count = unsafe { *((world + World::COUNTRIES_COUNT) as *const i32) };
     if active_ptr.is_null() || active_count <= 0 {
         return;
     }
@@ -214,12 +202,12 @@ unsafe fn rebuild_batch_cores(batch: &mut WorldBatchIndex, world: usize, provinc
         if b == 0 {
             continue;
         }
-        let owned_ptr = unsafe { *((b + COUNTRY_OWNED_DATA) as *const *const i32) };
-        let owned_count = unsafe { *((b + COUNTRY_OWNED_COUNT) as *const i32) };
+        let owned_ptr = unsafe { *((b + Country::OWNED) as *const *const i32) };
+        let owned_count = unsafe { *((b + Country::OWNED_COUNT) as *const i32) };
         if owned_ptr.is_null() || owned_count <= 0 {
             continue;
         }
-        let b_idx = tag_idx(unsafe { *((b + COUNTRY_TAG) as *const u64) });
+        let b_idx = tag_idx(unsafe { *((b + Country::TAG) as *const u64) });
         if b_idx < 0 {
             continue;
         }
@@ -228,8 +216,8 @@ unsafe fn rebuild_batch_cores(batch: &mut WorldBatchIndex, world: usize, provinc
             if pid < 0 || (pid as usize) >= province_count {
                 continue;
             }
-            let prov = provinces_base + (pid as usize) * PROVINCE_SIZE;
-            let mut cur = unsafe { *((prov + PROVINCE_CORES_BEGIN) as *const *const u64) };
+            let prov = provinces_base + (pid as usize) * Province::SIZE;
+            let mut cur = unsafe { *((prov + Province::CORES) as *const *const u64) };
             let end = unsafe { *((prov + PROVINCE_CORES_END) as *const *const u64) };
             while cur != end {
                 let c_idx = tag_idx(unsafe { *cur });
@@ -260,26 +248,26 @@ unsafe fn build_batch_index(
     batch.tordesillas_provs.clear();
 
     let country_mgr = unsafe { *(m.at(COUNTRY_MANAGER) as *const usize) };
-    let max_countries = unsafe { countries::list_and_count(country_mgr) }.map(|(_, n)| n).unwrap_or(0);
+    let max_countries = CountryManager::from_addr(country_mgr).and_then(|cm| unsafe { cm.list_and_count_raw() }).map(|(_, n)| n).unwrap_or(0);
     batch.max_countries = max_countries;
     batch.country_by_idx.resize(max_countries, 0);
     batch.border_subjects_by_overlord.resize_with(max_countries, Vec::new);
     batch.core_owners.resize_with(max_countries, Vec::new);
     batch.claim_owners.resize_with(max_countries, Vec::new);
 
-    if let Some((countries_data, countries_count)) = unsafe { countries::list_and_count(country_mgr) } {
+    if let Some((countries_data, countries_count)) = CountryManager::from_addr(country_mgr).and_then(|cm| unsafe { cm.list_and_count_raw() }) {
         let countries_data = countries_data as *const usize;
         for i in 0..countries_count {
             let c = unsafe { *countries_data.add(i) };
             if c == 0 {
                 continue;
             }
-            let c_idx = tag_idx(unsafe { *((c + COUNTRY_TAG) as *const u64) });
+            let c_idx = tag_idx(unsafe { *((c + Country::TAG) as *const u64) });
             if c_idx >= 0 && (c_idx as usize) < max_countries {
                 batch.country_by_idx[c_idx as usize] = c;
             }
             if unsafe { *((c + COUNTRY_IS_SUBJECT) as *const u8) } != 0 {
-                let ov_idx = tag_idx(unsafe { *((c + COUNTRY_OVERLORD) as *const u64) });
+                let ov_idx = tag_idx(unsafe { *((c + Country::OVERLORD) as *const u64) });
                 if ov_idx >= 0 && (ov_idx as usize) < max_countries && unsafe { subject_extends_border(c) } {
                     batch.border_subjects_by_overlord[ov_idx as usize].push(c);
                 }
@@ -287,20 +275,20 @@ unsafe fn build_batch_index(
         }
     }
 
-    let active_ptr = unsafe { *((world + WORLD_COUNTRIES) as *const *const usize) };
-    let active_count = unsafe { *((world + WORLD_COUNTRIES_COUNT) as *const i32) };
+    let active_ptr = unsafe { *((world + World::COUNTRIES) as *const *const usize) };
+    let active_count = unsafe { *((world + World::COUNTRIES_COUNT) as *const i32) };
     if !active_ptr.is_null() && active_count > 0 {
         for ci in 0..(active_count as usize) {
             let b = unsafe { *active_ptr.add(ci) };
             if b == 0 {
                 continue;
             }
-            let owned_ptr = unsafe { *((b + COUNTRY_OWNED_DATA) as *const *const i32) };
-            let owned_count = unsafe { *((b + COUNTRY_OWNED_COUNT) as *const i32) };
+            let owned_ptr = unsafe { *((b + Country::OWNED) as *const *const i32) };
+            let owned_count = unsafe { *((b + Country::OWNED_COUNT) as *const i32) };
             if owned_ptr.is_null() || owned_count <= 0 {
                 continue;
             }
-            let b_idx = tag_idx(unsafe { *((b + COUNTRY_TAG) as *const u64) });
+            let b_idx = tag_idx(unsafe { *((b + Country::TAG) as *const u64) });
             if b_idx < 0 || (b_idx as usize) >= max_countries {
                 continue;
             }
@@ -311,9 +299,9 @@ unsafe fn build_batch_index(
                 if pid < 0 || (pid as usize) >= province_count {
                     continue;
                 }
-                let prov = provinces_base + (pid as usize) * PROVINCE_SIZE;
+                let prov = provinces_base + (pid as usize) * Province::SIZE;
 
-                let cult = unsafe { *((prov + PROVINCE_CULTURE) as *const usize) };
+                let cult = unsafe { *((prov + Province::CULTURE) as *const usize) };
                 if cult != 0 {
                     let cg = unsafe { *((cult + CULTURE_GROUP) as *const usize) };
                     let list = batch.cg_owners.entry(cg).or_default();
@@ -322,7 +310,7 @@ unsafe fn build_batch_index(
                     }
                 }
 
-                let mut cur = unsafe { *((prov + PROVINCE_CORES_BEGIN) as *const *const u64) };
+                let mut cur = unsafe { *((prov + Province::CORES) as *const *const u64) };
                 let end = unsafe { *((prov + PROVINCE_CORES_END) as *const *const u64) };
                 while cur != end {
                     let c_idx = tag_idx(unsafe { *cur });
@@ -335,7 +323,7 @@ unsafe fn build_batch_index(
                     cur = unsafe { cur.add(1) };
                 }
 
-                let mut node = unsafe { *((prov + PROVINCE_CLAIMS_HEAD) as *const usize) };
+                let mut node = unsafe { *((prov + Province::CLAIMS) as *const usize) };
                 while node != 0 {
                     let c_idx = tag_idx(unsafe { *(node as *const u64) });
                     if c_idx >= 0 && (c_idx as usize) < max_countries {
@@ -347,7 +335,7 @@ unsafe fn build_batch_index(
                     node = unsafe { *((node + 0x10) as *const usize) };
                 }
 
-                let col = unsafe { *((prov + PROVINCE_COLONIAL_REGION) as *const usize) };
+                let col = unsafe { *((prov + Province::COLONIAL_REGION) as *const usize) };
                 if col != 0 {
                     let inner = unsafe { *((col + 0x10) as *const usize) };
                     if inner != 0 {
@@ -366,7 +354,7 @@ unsafe fn build_batch_index(
 }
 
 unsafe fn is_colonial_core_subject(m: &eu4_harmony_core_native::memory::Memory, country: usize) -> bool {
-    if unsafe { *((country + COUNTRY_IS_SUBJECT) as *const u8) } == 0 || unsafe { *((country + COUNTRY_OWNED_COUNT) as *const i32) } <= 0 {
+    if unsafe { *((country + COUNTRY_IS_SUBJECT) as *const u8) } == 0 || unsafe { *((country + Country::OWNED_COUNT) as *const i32) } <= 0 {
         return false;
     }
     type SubjectTypeFn = unsafe extern "C" fn(usize) -> usize;
@@ -385,7 +373,7 @@ unsafe fn prepare_context(m: &eu4_harmony_core_native::memory::Memory, st: &mut 
         }
     }
     // Tag index 0 (`REB` / `---`) is shared by every uncolonized, wasteland,
-    // and sea province, which are not listed in `COUNTRY_OWNED_DATA`. Handled
+    // and sea province, which are not listed in `Country::OWNED`. Handled
     // by `eval_reb_flags` with hoisted overlord & fast continent/landmass checks.
     if ctx.a_idx == 0 {
         return;
@@ -415,7 +403,7 @@ unsafe fn prepare_context(m: &eu4_harmony_core_native::memory::Memory, st: &mut 
         }
     } else {
         let country_mgr = unsafe { *(m.at(COUNTRY_MANAGER) as *const usize) };
-        if let Some((countries_data, countries_count)) = unsafe { countries::list_and_count(country_mgr) } {
+        if let Some((countries_data, countries_count)) = CountryManager::from_addr(country_mgr).and_then(|cm| unsafe { cm.list_and_count_raw() }) {
             let countries_data = countries_data as *const usize;
             for i in 0..countries_count {
                 let c = unsafe { *countries_data.add(i) };
@@ -423,7 +411,7 @@ unsafe fn prepare_context(m: &eu4_harmony_core_native::memory::Memory, st: &mut 
                     continue;
                 }
                 if unsafe { *((c + COUNTRY_IS_SUBJECT) as *const u8) } != 0
-                    && tag_idx(unsafe { *((c + COUNTRY_OVERLORD) as *const u64) }) == ctx.a_idx
+                    && tag_idx(unsafe { *((c + Country::OVERLORD) as *const u64) }) == ctx.a_idx
                     && unsafe { subject_extends_border(c) }
                 {
                     sources.push(c);
@@ -433,8 +421,8 @@ unsafe fn prepare_context(m: &eu4_harmony_core_native::memory::Memory, st: &mut 
     }
 
     for src in sources {
-        let owned_ptr = unsafe { *((src + COUNTRY_OWNED_DATA) as *const *const i32) };
-        let owned_count = unsafe { *((src + COUNTRY_OWNED_COUNT) as *const i32) };
+        let owned_ptr = unsafe { *((src + Country::OWNED) as *const *const i32) };
+        let owned_count = unsafe { *((src + Country::OWNED_COUNT) as *const i32) };
         if owned_ptr.is_null() || owned_count <= 0 {
             continue;
         }
@@ -443,12 +431,12 @@ unsafe fn prepare_context(m: &eu4_harmony_core_native::memory::Memory, st: &mut 
             if q_id < 0 || (q_id as usize) >= ctx.province_count {
                 continue;
             }
-            let q = ctx.provinces_base + (q_id as usize) * PROVINCE_SIZE;
-            let geom = unsafe { *((q + PROVINCE_GEOM) as *const usize) };
+            let q = ctx.provinces_base + (q_id as usize) * Province::SIZE;
+            let geom = unsafe { *((q + Province::GEOMETRY) as *const usize) };
             if geom == 0 {
                 continue;
             }
-            let adj_begin = unsafe { *((geom + GEOM_ADJ_BEGIN) as *const usize) };
+            let adj_begin = unsafe { *((geom + ProvinceGeometry::ADJACENT) as *const usize) };
             let adj_end = unsafe { *((geom + GEOM_ADJ_END) as *const usize) };
             let mut cur = adj_begin;
             while cur + Adjacency::SIZE <= adj_end {
@@ -456,8 +444,8 @@ unsafe fn prepare_context(m: &eu4_harmony_core_native::memory::Memory, st: &mut 
                 if adj_type != 3 {
                     let nbr_id = unsafe { *(cur as *const i32) };
                     if nbr_id >= 0 && (nbr_id as usize) < ctx.province_count {
-                        let p = ctx.provinces_base + (nbr_id as usize) * PROVINCE_SIZE;
-                        let owner_tag = unsafe { *((p + PROVINCE_OWNER) as *const u64) };
+                        let p = ctx.provinces_base + (nbr_id as usize) * Province::SIZE;
+                        let owner_tag = unsafe { *((p + Province::OWNER) as *const u64) };
                         // Skip uncolonized/wasteland/sea provinces (`tag::VALID == 0`), whose
                         // `tag_idx == 0` would otherwise pollute `border_candidates[0]` and
                         // falsely trigger `has_border` when `country_b` is `REB` (`b_idx == 0`).
@@ -527,9 +515,9 @@ unsafe fn prepare_context(m: &eu4_harmony_core_native::memory::Memory, st: &mut 
             if unsafe { overlord_matches(m, country_b, ctx.a_idx) } {
                 continue;
             }
-            let b_tag = unsafe { *((country_b + COUNTRY_TAG) as *const u64) };
+            let b_tag = unsafe { *((country_b + Country::TAG) as *const u64) };
             let b_kind = (b_tag >> tag::KIND) as u8;
-            let b_capital = unsafe { *((country_b + COUNTRY_CAPITAL) as *const usize) };
+            let b_capital = unsafe { *((country_b + Country::CAPITAL) as *const usize) };
             for &prov in cands {
                 if (b_kind == 1 || unsafe { fast_province_overseas(m, prov, b_capital) })
                     && unsafe { fast_province_overseas(m, prov, ctx.a_capital) }
@@ -557,9 +545,9 @@ unsafe fn prepare_context(m: &eu4_harmony_core_native::memory::Memory, st: &mut 
                     if country_b == 0 || unsafe { overlord_matches(m, country_b, ctx.a_idx) } {
                         continue;
                     }
-                    let b_tag = unsafe { *((country_b + COUNTRY_TAG) as *const u64) };
+                    let b_tag = unsafe { *((country_b + Country::TAG) as *const u64) };
                     let b_kind = (b_tag >> tag::KIND) as u8;
-                    let b_capital = unsafe { *((country_b + COUNTRY_CAPITAL) as *const usize) };
+                    let b_capital = unsafe { *((country_b + Country::CAPITAL) as *const usize) };
                     if (b_kind == 1 || unsafe { fast_province_overseas(m, prov, b_capital) }) && unsafe { fast_province_overseas(m, prov, ctx.a_capital) } {
                         mark(&mut ctx.flags_by_b, &mut ctx.dirty_b, b_idx, FLAG_HAS_BORDER as u8);
                     }
@@ -601,7 +589,7 @@ unsafe fn province_is_tordesillas_of(ctx: &RefreshContext, prov: usize) -> bool 
     if ctx.curia_tordesillas == 0 {
         return false;
     }
-    let col = unsafe { *((prov + PROVINCE_COLONIAL_REGION) as *const usize) };
+    let col = unsafe { *((prov + Province::COLONIAL_REGION) as *const usize) };
     if col == 0 {
         return false;
     }
@@ -617,14 +605,14 @@ unsafe fn province_is_tordesillas_of(ctx: &RefreshContext, prov: usize) -> bool 
 /// Reference implementation matching the game's original `0x941dc7..0x941fd7`
 /// loop bit for bit, used in `checked` mode and as a re-entrancy fallback.
 unsafe fn eval_native_flags(m: &eu4_harmony_core_native::memory::Memory, ctx: &RefreshContext, country_b: usize) -> u32 {
-    let owned_ptr = unsafe { *((country_b + COUNTRY_OWNED_DATA) as *const *const i32) };
-    let owned_count = unsafe { *((country_b + COUNTRY_OWNED_COUNT) as *const i32) };
+    let owned_ptr = unsafe { *((country_b + Country::OWNED) as *const *const i32) };
+    let owned_count = unsafe { *((country_b + Country::OWNED_COUNT) as *const i32) };
     if owned_ptr.is_null() || owned_count <= 0 {
         return 0;
     }
-    let b_tag = unsafe { *((country_b + COUNTRY_TAG) as *const u64) };
+    let b_tag = unsafe { *((country_b + Country::TAG) as *const u64) };
     let b_kind = (b_tag >> tag::KIND) as u8;
-    let b_capital = unsafe { *((country_b + COUNTRY_CAPITAL) as *const usize) };
+    let b_capital = unsafe { *((country_b + Country::CAPITAL) as *const usize) };
 
     let mut same_cg = false;
     let mut has_core = false;
@@ -636,9 +624,9 @@ unsafe fn eval_native_flags(m: &eu4_harmony_core_native::memory::Memory, ctx: &R
         if pid < 0 || (pid as usize) >= ctx.province_count {
             continue;
         }
-        let prov = ctx.provinces_base + (pid as usize) * PROVINCE_SIZE;
+        let prov = ctx.provinces_base + (pid as usize) * Province::SIZE;
         if !same_cg {
-            let cult = unsafe { *((prov + PROVINCE_CULTURE) as *const usize) };
+            let cult = unsafe { *((prov + Province::CULTURE) as *const usize) };
             if cult != 0 && unsafe { *((cult + CULTURE_GROUP) as *const usize) } == ctx.a_culture_group {
                 same_cg = true;
             }
@@ -674,14 +662,14 @@ fn pack_flags(same_cg: bool, has_core: bool, has_border: bool, has_claim: bool) 
 /// overlord check out of the province loop and pruning same-continent /
 /// same-landmass provinces before calling `0x9fabe0` or `0xa1d330`.
 unsafe fn eval_reb_flags(m: &eu4_harmony_core_native::memory::Memory, ctx: &RefreshContext, country_b: usize) -> u32 {
-    let owned_ptr = unsafe { *((country_b + COUNTRY_OWNED_DATA) as *const *const i32) };
-    let owned_count = unsafe { *((country_b + COUNTRY_OWNED_COUNT) as *const i32) };
+    let owned_ptr = unsafe { *((country_b + Country::OWNED) as *const *const i32) };
+    let owned_count = unsafe { *((country_b + Country::OWNED_COUNT) as *const i32) };
     if owned_ptr.is_null() || owned_count <= 0 {
         return 0;
     }
-    let b_tag = unsafe { *((country_b + COUNTRY_TAG) as *const u64) };
+    let b_tag = unsafe { *((country_b + Country::TAG) as *const u64) };
     let b_kind = (b_tag >> tag::KIND) as u8;
-    let b_capital = unsafe { *((country_b + COUNTRY_CAPITAL) as *const usize) };
+    let b_capital = unsafe { *((country_b + Country::CAPITAL) as *const usize) };
     let b_is_a_subject = unsafe { overlord_matches(m, country_b, ctx.a_idx) };
 
     let mut same_cg = false;
@@ -694,9 +682,9 @@ unsafe fn eval_reb_flags(m: &eu4_harmony_core_native::memory::Memory, ctx: &Refr
         if pid < 0 || (pid as usize) >= ctx.province_count {
             continue;
         }
-        let prov = ctx.provinces_base + (pid as usize) * PROVINCE_SIZE;
+        let prov = ctx.provinces_base + (pid as usize) * Province::SIZE;
         if !same_cg {
-            let cult = unsafe { *((prov + PROVINCE_CULTURE) as *const usize) };
+            let cult = unsafe { *((prov + Province::CULTURE) as *const usize) };
             if cult != 0 && unsafe { *((cult + CULTURE_GROUP) as *const usize) } == ctx.a_culture_group {
                 same_cg = true;
             }
@@ -727,18 +715,18 @@ unsafe fn eval_fast_flags(m: &eu4_harmony_core_native::memory::Memory, ctx: &Ref
     if ctx.a_idx == 0 {
         return unsafe { eval_reb_flags(m, ctx, country_b) };
     }
-    let owned_ptr = unsafe { *((country_b + COUNTRY_OWNED_DATA) as *const *const i32) };
-    let owned_count = unsafe { *((country_b + COUNTRY_OWNED_COUNT) as *const i32) };
+    let owned_ptr = unsafe { *((country_b + Country::OWNED) as *const *const i32) };
+    let owned_count = unsafe { *((country_b + Country::OWNED_COUNT) as *const i32) };
     if owned_ptr.is_null() || owned_count <= 0 {
         return 0;
     }
-    let b_tag = unsafe { *((country_b + COUNTRY_TAG) as *const u64) };
+    let b_tag = unsafe { *((country_b + Country::TAG) as *const u64) };
     let b_idx = tag_idx(b_tag);
     if ctx.batch_table_ready && b_idx >= 0 && (b_idx as usize) < ctx.flags_by_b.len() {
         return ctx.flags_by_b[b_idx as usize] as u32;
     }
     let b_kind = (b_tag >> tag::KIND) as u8;
-    let b_capital = unsafe { *((country_b + COUNTRY_CAPITAL) as *const usize) };
+    let b_capital = unsafe { *((country_b + Country::CAPITAL) as *const usize) };
 
     // 1. `has_border` via border candidates first (avoids calling `0x3d7c00`,
     //    `0x9fabe0`, and `0xa1d330` on non-bordering countries altogether).
@@ -775,9 +763,9 @@ unsafe fn eval_fast_flags(m: &eu4_harmony_core_native::memory::Memory, ctx: &Ref
         if pid < 0 || (pid as usize) >= ctx.province_count {
             continue;
         }
-        let prov = ctx.provinces_base + (pid as usize) * PROVINCE_SIZE;
+        let prov = ctx.provinces_base + (pid as usize) * Province::SIZE;
         if !same_cg {
-            let cult = unsafe { *((prov + PROVINCE_CULTURE) as *const usize) };
+            let cult = unsafe { *((prov + Province::CULTURE) as *const usize) };
             if cult != 0 && unsafe { *((cult + CULTURE_GROUP) as *const usize) } == ctx.a_culture_group {
                 same_cg = true;
             }
@@ -865,7 +853,7 @@ unsafe fn relation_flags_for_stub(country_a: usize, country_b: usize) -> u32 {
         if speed::checked(&SPEED_UP) {
             let game = unsafe { eval_native_flags(&m, &st.ctx, country_b) };
             speed::compared(&SPEED_UP, ours == game, || {
-                let b_idx = tag_idx(unsafe { *((country_b + COUNTRY_TAG) as *const u64) });
+                let b_idx = tag_idx(unsafe { *((country_b + Country::TAG) as *const u64) });
                 format!("country knowledge flags A={} B={b_idx}: fast={ours:#x}, game={game:#x}", st.ctx.a_idx)
             });
         }
@@ -896,7 +884,7 @@ mid_hook! {
 
 mid_hook! {
     OUTER_LOOP_ENTRY_HOOK(ctx) -> Done = OUTER_LOOP_ENTRY_DONE => {
-        let count = unsafe { *((ctx.rax + WORLD_COUNTRIES_COUNT) as *const i32) } as isize;
+        let count = unsafe { *((ctx.rax + World::COUNTRIES_COUNT) as *const i32) } as isize;
         ctx.rax = count as usize;
         let end = ctx.rsi.wrapping_add_signed(count.wrapping_mul(8));
         ctx.r14 = end;
@@ -925,24 +913,23 @@ pub const SPEED_UP: SpeedUp = SpeedUp::new("country-knowledge", "frames", points
 fn points() -> Vec<Point> {
     vec![
         Point::mid_hook(OUTER_LOOP_ENTRY, "48 63 80 14 1d 00 00 4c 8d 34 c6 4c 89 75 80", "country knowledge outer country loop entry", &OUTER_LOOP_ENTRY_HOOK)
-            .uses(&[WORLD_COUNTRIES_COUNT]),
+            .uses(&[World::COUNTRIES_COUNT]),
         Point::keep(OUTER_LOOP_ENTRY_DONE, "49 3b f6 0f 84 3a 0c 00 00", "country knowledge outer country loop check"),
         Point::mid_hook(LOOP_START, "45 32 ff 32 c9 45 32 c0 44 88 85 40 02 00 00", "country knowledge per-country province flag loop", &RELATION_FLAGS_HOOK),
         Point::keep(LOOP_DONE, "41 f6 df 1a d2 80 e2 10 41 0f b6 45 45 24 ef 0a d0", "country knowledge flag bitmask store"),
         Point::keep(OVERLORD_TAG_FN, "40 53 48 83 ec 20 4c 8b 89 f0 18 00 00 45 0f b6 d0", "country overlord tag helper"),
         Point::keep(PROVINCE_BORDERS_TAG_FN, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 48 89 7c", "province borders country or subject"),
         Point::keep(0xa1d455, "80 b8 21 01 00 00 00 74 10 49 8b 82 f0 18 00 00", "subject type extends border flag")
-            .uses(&[SUBJECT_TYPE_EXTENDS_BORDER, COUNTRY_OVERLORD]),
+            .uses(&[SUBJECT_TYPE_EXTENDS_BORDER, Country::OVERLORD]),
         Point::keep(0x941dde, "4d 8b a4 24 38 13 00 00 4c 8b 54 24 40 49 63 82 44 13 00 00", "country knowledge owned province list")
-            .uses(&[COUNTRY_OWNED_DATA, COUNTRY_OWNED_COUNT]),
+            .uses(&[Country::OWNED, Country::OWNED_COUNT]),
         Point::keep(0x941e2c, "48 8b 87 28 12 00 00 48 8b 88 88 00 00 00 48 8b 86 40 04 00 00", "country knowledge culture group check").uses(&[
-            COUNTRY_PRIMARY_CULTURE,
+            Country::PRIMARY_CULTURE,
             CULTURE_GROUP,
-            PROVINCE_CULTURE,
+            Province::CULTURE,
         ]),
-        Point::keep(0x941e5a, "48 8b 86 98 04 00 00 48 8b 96 90 04 00 00", "country knowledge province core scan")
-            .uses(&[PROVINCE_CORES_BEGIN, PROVINCE_CORES_END]),
-        Point::keep(0x941ea8, "48 8b 86 c0 04 00 00 48 85 c0", "country knowledge province claim scan").uses(&[PROVINCE_CLAIMS_HEAD]),
+        Point::keep(0x941e5a, "48 8b 86 98 04 00 00 48 8b 96 90 04 00 00", "country knowledge province core scan").uses(&[Province::CORES, PROVINCE_CORES_END]),
+        Point::keep(0x941ea8, "48 8b 86 c0 04 00 00 48 85 c0", "country knowledge province claim scan").uses(&[Province::CLAIMS]),
         Point::keep(0x941f66, "49 8b 4e 10 8b 51 10 48 8b 40 78", "country knowledge curia tordesillas array").uses(&[CURIA_TORDESILLAS_ARRAY]),
         Point::mid_hook(
             SETUP_BATCH_ENTER,

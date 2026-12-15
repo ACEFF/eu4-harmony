@@ -6,7 +6,7 @@ use super::content::{self, checks};
 use super::provinces::INSTITUTIONS;
 use super::{action, thousandths, Country, GResult, NativeWorld, Session, Tag};
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{campaign::country, Institution, PtrVec};
+use eu4_harmony_core_native::objects::{Institution, PtrVec};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::choices::{Amount, Choice, Resource};
 use eu4_harmony_remote::institutions::{args, InstitutionOption};
@@ -30,7 +30,7 @@ pub fn points() -> Vec<Point> {
         Point::keep(COST, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 57", "institution embrace cost"),
         Point::keep(SHARE, "4c 89 4c 24 20 4c 89 44 24 18 48 89 54 24 10 48 89 4c 24 08", "institution share of development"),
         // The country's save writer writes the embraced institutions.
-        Point::keep(0x2dc992usize, "4d 8d 87 68 0c 00 00 ba 47 34 00 00", "embraced institutions").uses(&[country::EMBRACED]),
+        Point::keep(0x2dc992usize, "4d 8d 87 68 0c 00 00 ba 47 34 00 00", "embraced institutions").uses(&[Country::EMBRACED]),
     ]
 }
 

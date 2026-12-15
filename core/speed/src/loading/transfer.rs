@@ -16,7 +16,7 @@
 //! load is the same call with the same bytes. Any other game keeps the
 //! game's way.
 use eu4_harmony_core_base::called_by_game;
-use eu4_harmony_core_native::objects::campaign::{globals::WORLD, world::MULTIPLAYER};
+use eu4_harmony_core_native::objects::{campaign::globals::WORLD, World};
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::SpeedUp;
 
@@ -43,7 +43,7 @@ fn points() -> Vec<Point> {
         Point::keep(0x11337afusize, "45 84 e4 41 0f 94 c1 4c 8d 45 c8 49 8b 8d 48 2d 00 00 e8 0a 73 c4 ff", "setup adds the chosen save to the transfer"),
         // Entering the setup: the world, and whether it is single player.
         Point::keep(0x110e12eusize, "48 8b 1d 43 1d 23 01 48 8b 4e 08 48 8b 01 83 bb 7c 74 00 00 00", "setup's single player check")
-            .uses(&[WORLD, MULTIPLAYER]),
+            .uses(&[WORLD, World::MULTIPLAYER]),
     ]
 }
 
@@ -57,7 +57,7 @@ extern "C" fn add(manager: usize, name: usize, data: usize, compress: u8) -> u32
 fn single_player() -> bool {
     let m = eu4_harmony_core_native::hooked_memory();
     match m.ptr(m.at(WORLD)) {
-        Ok(world) if world != 0 => m.i32(world + MULTIPLAYER).is_ok_and(|kind| kind == 0),
+        Ok(world) if world != 0 => m.i32(world + World::MULTIPLAYER).is_ok_and(|kind| kind == 0),
         _ => false,
     }
 }

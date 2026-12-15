@@ -420,7 +420,7 @@ pub(super) fn points() -> Vec<Point> {
 mod tests {
     use super::*;
     use eu4_harmony_core_native::containers::{ARRAY_COUNT, ARRAY_DATA};
-    use eu4_harmony_core_native::objects::campaign::{countries, globals};
+    use eu4_harmony_core_native::objects::{campaign::globals, CountryManager};
     use eu4_harmony_core_native::test_image::{Image, Object};
     use std::cell::RefCell;
 
@@ -468,8 +468,9 @@ mod tests {
         // One country holding `country_person` as its heir.
         let country_obj = Object::new(0x1300).u64(COUNTRY_PERSONS[1], country_person.at() as u64);
         let country_ptrs = Object::new(8).u64(0, country_obj.at() as u64);
-        let country_mgr =
-            Object::new(countries::ARRAY + 0x20).u64(countries::ARRAY + ARRAY_DATA, country_ptrs.at() as u64).u32(countries::ARRAY + ARRAY_COUNT, 1);
+        let country_mgr = Object::new(CountryManager::ARRAY + 0x20)
+            .u64(CountryManager::ARRAY + ARRAY_DATA, country_ptrs.at() as u64)
+            .u32(CountryManager::ARRAY + ARRAY_COUNT, 1);
         image.u64(globals::COUNTRY_MANAGER, country_mgr.at() as u64);
 
         // Monarch record references 1 null person and 3 live candidates.

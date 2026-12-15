@@ -15,7 +15,10 @@
 //! cells untouched, and `0x2d2520` is read-only across threads.
 use crate::pool::Work;
 use eu4_harmony_core_base::called_by_game;
-use eu4_harmony_core_native::objects::campaign::{functions::PROVINCE_SEA_DIST, globals::WORLD, province};
+use eu4_harmony_core_native::objects::{
+    campaign::{functions::PROVINCE_SEA_DIST, globals::WORLD},
+    Province,
+};
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -26,7 +29,7 @@ const REBUILD_NAVAL_SUPPLY: usize = 0x350b80;
 const NAVAL_SUPPLY_RANGE: usize = 0x350a20;
 const RESIZE_I16_VEC: usize = 0x42da40;
 
-const RUNTIME_PROV_STRIDE: usize = province::SIZE;
+const RUNTIME_PROV_STRIDE: usize = Province::SIZE;
 const INFINITE_DISTANCE: i32 = 0x5f5dd18;
 const PARALLEL_PORT_THRESHOLD: usize = 2;
 const CHUNK_SIZE: usize = 128;

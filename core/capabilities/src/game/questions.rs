@@ -7,10 +7,7 @@ use super::{map_manager, Ctx, GResult, Session};
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{
-    campaign::{self, classes, route_options::NO_TAG},
-    Event, EventOption, EventWindow, PendingEvent,
-};
+use eu4_harmony_core_native::objects::{campaign::classes, Event, EventOption, EventWindow, InGameIdler, PendingEvent, RouteOptions};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_core_native::game_text;
 use eu4_harmony_remote::{
@@ -24,7 +21,7 @@ const CHOOSE: GameFunction<2> = GameFunction::at(0x10bc2d0);
 /// `(result, scope, key, tag)`: the text of a localisation key, with the
 /// scope's names filled in, as the event window shows it. Returns a
 /// `std::string` in `result`; takes `key`, a `std::string`, by value and
-/// destroys it; `tag` is [`NO_TAG`] wherever the game calls it.
+/// destroys it; `tag` is [`RouteOptions::NO_TAG`] wherever the game calls it.
 const LOCALIZE: GameFunction<4> = GameFunction::at(0x10bc860);
 /// `(event, result, scope)`: the localisation key of the event's description
 /// in the scope, a `std::string` in `result`.
@@ -32,7 +29,7 @@ const DESCRIPTION_KEY: GameFunction<3> = GameFunction::at(0x6edfb0);
 /// `(option, scope)`: whether the player may choose the option, u8.
 const OPTION_OPEN: GameFunction<2> = GameFunction::at(0x6f6b30);
 /// The map manager's method that shows one of the game's events to the
-/// player ([`campaign::map_manager::SHOW_EVENT`]): the window it makes is
+/// player ([`InGameIdler::SHOW_EVENT`]): the window it makes is
 /// added to the popups, where questions are read from.
 use eu4_harmony_core_native::objects::campaign::functions::SHOW_EVENT;
 
@@ -107,7 +104,7 @@ fn open(m: &Memory, ctx: &Ctx) -> GResult<Vec<Window>> {
     let manager = map_manager(m, ctx)?;
     let pending = pending(m, ctx)?;
     let mut out = Vec::new();
-    for address in containers::items(m, manager + campaign::map_manager::POPUPS, MOST)? {
+    for address in containers::items(m, manager + InGameIdler::POPUPS, MOST)? {
         let Some(window) = EventWindow::from_addr(address) else {
             continue;
         };
@@ -179,7 +176,7 @@ pub(super) fn localize(m: &Memory, scope: usize, key: &[u8]) -> GResult<String> 
     if !key.is_empty() {
         game_string::append_checked(m, argument.as_mut_ptr() as usize, key)?;
     }
-    let (_, text) = game_string::written(m, |slot| LOCALIZE.call(m, [slot, scope, argument.as_mut_ptr() as usize, NO_TAG as usize]))?;
+    let (_, text) = game_string::written(m, |slot| LOCALIZE.call(m, [slot, scope, argument.as_mut_ptr() as usize, RouteOptions::NO_TAG as usize]))?;
     Ok(game_text::plain(&text))
 }
 
@@ -188,13 +185,13 @@ pub(super) fn localize(m: &Memory, scope: usize, key: &[u8]) -> GResult<String> 
 /// read are in `objects::campaign`.
 pub fn points() -> Vec<Point> {
     vec![
-        Point::method(classes::MAP_MANAGER, campaign::map_manager::SHOW_EVENT, SHOW_EVENT, "map manager shows one of the game's events"),
+        Point::method(classes::MAP_MANAGER, InGameIdler::SHOW_EVENT, SHOW_EVENT, "map manager shows one of the game's events"),
         // It makes the event window (0x10b9a50) and adds it to its own
         // popups (0x6ecae0, this in rcx).
         Point::keep(0x828c43usize, "4c 8b ce 4c 8b c5 48 8b d3 48 8b c8 e8 fc 0d 89 00 90 48 8b d0 48 8b cb e8 80 3e ec ff", "event window shown"),
         Point::keep(CHOOSE, "48 89 5c 24 08 48 89 74 24 10 55 57 41 56 48 8d 6c 24 c0", "event option chosen"),
         Point::keep(LOCALIZE, "48 8b c4 4c 89 48 20 4c 89 40 18 48 89 50 10 48 89 48 08 55 53 56 57 41 54 41 55 41 56 41 57", "event text"),
-        Point::keep(0x487b4dusize, "41 b9 2d 2d 2d 00 4c 8b c0 48 8b d3 48 8d 4c 24 20 e8 fd 4c c3 00", "event text call").uses(&[NO_TAG as usize]),
+        Point::keep(0x487b4dusize, "41 b9 2d 2d 2d 00 4c 8b c0 48 8b d3 48 8d 4c 24 20 e8 fd 4c c3 00", "event text call").uses(&[RouteOptions::NO_TAG as usize]),
         // The event window's description and options.
         Point::keep(DESCRIPTION_KEY, "48 89 5c 24 10 48 89 6c 24 18 48 89 74 24 20 57 41 54 41", "event description key"),
         Point::keep(0x10bac67usize, "4d 8b c4 48 8d 55 f0 49 8b 4f 48 e8 39 33 63 ff", "event description").uses(&[EventWindow::EVENT]),
@@ -217,7 +214,7 @@ mod tests {
         buffers::{self, Image, Object},
         Caller, Fail, Status, Tag,
     };
-    use eu4_harmony_core_native::objects::campaign::world;
+    use eu4_harmony_core_native::objects::World;
     use std::cell::RefCell;
 
     /// An option the game does not let the player choose, and an event
@@ -269,9 +266,9 @@ mod tests {
         };
         let windows = [window(3, false), window(4, false), window(5, true)];
         let at = [windows[0].at(), windows[1].at(), windows[2].at()];
-        let manager = Object::new(campaign::map_manager::POPUPS + 0x18)
+        let manager = Object::new(InGameIdler::POPUPS + 0x18)
             .u64(0, m.at(classes::MAP_MANAGER) as u64)
-            .list(campaign::map_manager::POPUPS, windows.into_iter().map(|w| (w, false)).collect());
+            .list(InGameIdler::POPUPS, windows.into_iter().map(|w| (w, false)).collect());
         let records = Object::new(2 * PendingEvent::SIZE);
         for (i, id) in [3u32, 5].into_iter().enumerate() {
             let at = i * PendingEvent::SIZE;
@@ -279,10 +276,10 @@ mod tests {
             records.set(at + PendingEvent::ID, &id.to_le_bytes());
             records.set(at + PendingEvent::DEADLINE, &100i32.to_le_bytes());
         }
-        let world = Object::new(world::PENDING_EVENT_COUNT + 4)
-            .points_to(world::MAP_MANAGER, manager)
-            .u64(world::PENDING_EVENTS, records.at() as u64)
-            .i32(world::PENDING_EVENT_COUNT, 2);
+        let world = Object::new(World::PENDING_EVENT_COUNT + 4)
+            .points_to(World::MAP_MANAGER, manager)
+            .u64(World::PENDING_EVENTS, records.at() as u64)
+            .i32(World::PENDING_EVENT_COUNT, 2);
         let fra = Tag(u64::from_le_bytes(*b"FRA\0\0\0\0\0"));
         let country = Object::country(fra, 0);
         let countries = Object::countries(&[&country]);

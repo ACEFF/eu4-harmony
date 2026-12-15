@@ -8,10 +8,7 @@ use super::super::{action, conditions, content, Country, Ctx, GResult, Session, 
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{
-        campaign::{country, functions::PAPACY_CURIA as CURIA, religion::PAPACY as RELIGION_PAPACY},
-        map,
-    };
+use eu4_harmony_core_native::objects::{campaign::functions::PAPACY_CURIA as CURIA, map, Religion};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::choices::{Amount, Choice, Resource};
 use eu4_harmony_remote::religion::{args, ReligionOption};
@@ -70,7 +67,7 @@ const BULL_COST_FACTOR: usize = 0x233e598;
 pub fn points() -> Vec<Point> {
     vec![
         // The council command's check: the religion's papacy, then its curia.
-        Point::keep(0xc2d7eusize, "48 8b 89 78 05 00 00", "religion's papacy").uses(&[RELIGION_PAPACY]),
+        Point::keep(0xc2d7eusize, "48 8b 89 78 05 00 00", "religion's papacy").uses(&[Religion::PAPACY]),
         Point::keep(CURIA, "40 53 48 83 ec 20 48 8b 59 60 48 8b cb 48 8b 03 ff 50 40 84 c0 74", "papacy's curia"),
         // The papal action command's execute: the action by its place, the
         // papal influence it takes, the treasury it adds to; its check, the
@@ -79,7 +76,7 @@ pub fn points() -> Vec<Point> {
         // The AI walks them: their data and count.
         Point::keep(0xacddfusize, "48 8b 4f 18 48 89 4c 24 20 48 63 47 24", "papacy's actions' count")
             .uses(&[PAPACY_ACTIONS + containers::ARRAY_DATA, PAPACY_ACTIONS + containers::ARRAY_COUNT]),
-        Point::keep(0xaab3e3usize, "41 8b 97 50 0f 00 00", "papal influence").uses(&[country::PAPAL_INFLUENCE]),
+        Point::keep(0xaab3e3usize, "41 8b 97 50 0f 00 00", "papal influence").uses(&[Country::PAPAL_INFLUENCE]),
         Point::keep(0xaab470usize, "01 b8 00 01 00 00", "curia treasury").uses(&[CURIA_TREASURY]),
         Point::keep(0xaaba3ausize, "80 78 20 00", "curia active").uses(&[CURIA_ACTIVE]),
         // The view's tooltip: the action's key; its button: the action's

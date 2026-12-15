@@ -26,13 +26,13 @@ use crate::campaign_cache::FastMap;
 use crate::pool::{Work, WorkerPool};
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::hooks;
-use eu4_harmony_core_native::objects::campaign::{
-    classes::ARMY as ARMY_VTABLE,
-    country,
-    functions::{COUNTRY_ARMY_STRENGTH, STATIC_LOGGER_INIT},
-    modifiers::OWN as MODIFIERS_OWN,
-    regiment, tag, unit,
-    world::{COUNTRIES as WORLD_COUNTRIES_DATA, COUNTRIES_COUNT as WORLD_COUNTRIES_COUNT},
+use eu4_harmony_core_native::objects::{
+    campaign::{
+        classes::ARMY as ARMY_VTABLE,
+        functions::{COUNTRY_ARMY_STRENGTH, STATIC_LOGGER_INIT},
+        tag,
+    },
+    Country, CountryModifiers, Regiment, Unit, World,
 };
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
@@ -48,11 +48,11 @@ const COUNTRY_LOOP_DONE: usize = 0x75b242;
 
 const WORLD_AI_ACTIVE: usize = 0x7484;
 
-const COUNTRY_TAG_KIND: usize = country::TAG + 6;
+const COUNTRY_TAG_KIND: usize = Country::TAG + 6;
 const COUNTRY_HIRED_MERCS: usize = 0x17a0;
 const COUNTRY_HIRED_MERCS_COUNT: usize = 0x17ac;
 const COUNTRY_MAX_MORALE: usize = 0x9878;
-const MODIFIERS_STATE: usize = country::MODIFIERS + 8;
+const MODIFIERS_STATE: usize = Country::MODIFIERS + 8;
 const MODIFIER_STATE_CALCULATING: i32 = 1;
 
 const TECH_FIRE_SHOCK_BEGIN: usize = 0x38;
@@ -136,7 +136,7 @@ unsafe fn fingerprint_country(country: usize, army_vtable: usize) -> Option<u64>
     h = mix(h, max_morale as u32 as u64);
 
     // Technology fire/shock values (+0x38..+0x5c including tactics at +0x58).
-    let tech = unsafe { *((country + country::TECHNOLOGY) as *const usize) };
+    let tech = unsafe { *((country + Country::TECHNOLOGY) as *const usize) };
     h = mix(h, tech as u64);
     if tech != 0 {
         let base = (tech + TECH_FIRE_SHOCK_BEGIN) as *const u32;
@@ -146,12 +146,12 @@ unsafe fn fingerprint_country(country: usize, army_vtable: usize) -> Option<u64>
     }
 
     // Country modifier set at `country + 0x28c8 + 8` (`country + 0x28d0`).
-    let mod_set = country + MODIFIERS_STATE + MODIFIERS_OWN;
+    let mod_set = country + MODIFIERS_STATE + CountryModifiers::OWN;
     h = unsafe { ModifierSetView::from_native(mod_set).fingerprint_into(h, mix) };
 
     // Special-unit modifiers array at `country + 0x210` / `+0x21c` (`0xaedf20`).
-    let special_count = unsafe { *((country + country::SPECIAL_MODS_COUNT) as *const i32) }.max(0) as usize;
-    let special_ptr = unsafe { *((country + country::SPECIAL_MODS) as *const *const usize) };
+    let special_count = unsafe { *((country + Country::SPECIAL_MODS_COUNT) as *const i32) }.max(0) as usize;
+    let special_ptr = unsafe { *((country + Country::SPECIAL_MODS) as *const *const usize) };
     h = mix(h, special_count as u64);
     if !special_ptr.is_null() && special_count > 0 {
         for i in 0..special_count {
@@ -182,7 +182,7 @@ unsafe fn fingerprint_country(country: usize, army_vtable: usize) -> Option<u64>
     }
 
     // Units linked list (`country + 0xd18`).
-    let mut node = unsafe { *((country + country::UNITS) as *const usize) };
+    let mut node = unsafe { *((country + Country::UNITS) as *const usize) };
     let mut unit_count = 0u64;
     while node != 0 {
         let u = unsafe { *(node as *const usize) };
@@ -205,7 +205,7 @@ unsafe fn fingerprint_country(country: usize, army_vtable: usize) -> Option<u64>
         }
         unit_count += 1;
         h = mix(h, u as u64);
-        h = mix(h, unsafe { *((u + unit::OWNER) as *const u64) });
+        h = mix(h, unsafe { *((u + Unit::OWNER) as *const u64) });
         let leader = unsafe { *((u + UNIT_LEADER) as *const usize) };
         h = mix(h, leader as u64);
         if leader != 0 {
@@ -219,7 +219,7 @@ unsafe fn fingerprint_country(country: usize, army_vtable: usize) -> Option<u64>
             }
         }
         h = mix(h, unsafe { *((u + UNIT_MERC_COMPANY) as *const usize) } as u64);
-        h = mix(h, unsafe { *((u + unit::LOCATION) as *const usize) } as u64);
+        h = mix(h, unsafe { *((u + Unit::LOCATION) as *const usize) } as u64);
         let rebel = unsafe { *((u + UNIT_REBEL_FACTION) as *const usize) };
         h = mix(h, rebel as u64);
 
@@ -228,8 +228,8 @@ unsafe fn fingerprint_country(country: usize, army_vtable: usize) -> Option<u64>
             h = mix(h, unsafe { *((u + UNIT_MERC_TAG) as *const u64) });
         }
 
-        let reg_begin = unsafe { *((u + unit::REGIMENTS) as *const usize) };
-        let reg_end = unsafe { *((u + unit::REGIMENTS + 8) as *const usize) };
+        let reg_begin = unsafe { *((u + Unit::REGIMENTS) as *const usize) };
+        let reg_end = unsafe { *((u + Unit::REGIMENTS + 8) as *const usize) };
         let reg_count = reg_end.saturating_sub(reg_begin) / 8;
         h = mix(h, reg_count as u64);
         let regs = reg_begin as *const usize;
@@ -238,9 +238,9 @@ unsafe fn fingerprint_country(country: usize, army_vtable: usize) -> Option<u64>
             if r == 0 {
                 continue;
             }
-            let unit_type = unsafe { *((r + regiment::TYPE) as *const usize) };
-            let strength = unsafe { *((r + regiment::STRENGTH) as *const i32) } as u32 as u64;
-            let morale = unsafe { *((r + regiment::MORALE) as *const i32) } as u32 as u64;
+            let unit_type = unsafe { *((r + Regiment::TYPE) as *const usize) };
+            let strength = unsafe { *((r + Regiment::STRENGTH) as *const i32) } as u32 as u64;
+            let morale = unsafe { *((r + Regiment::MORALE) as *const i32) } as u32 as u64;
             let drill = unsafe { *((r + REGIMENT_DRILL) as *const i32) } as u32 as u64;
             let special_cat = unsafe { *((r + REGIMENT_SPECIAL_CAT) as *const i32) } as u32 as u64;
             h = mix(h, unit_type as u64);
@@ -289,7 +289,7 @@ impl Work for Batch {
                     continue;
                 };
                 let mut sum = 0i64;
-                unsafe { orig(country + country::MODIFIERS, &mut sum, 0) };
+                unsafe { orig(country + Country::MODIFIERS, &mut sum, 0) };
                 unsafe {
                     *self.results[i].get() = Some(CachedStrength { fingerprint: fp, value: sum });
                 }
@@ -314,11 +314,11 @@ fn precompute_daily_strengths(world_ptr: usize) {
     if ai_active == 0 {
         return;
     }
-    let count = unsafe { *((world_ptr + WORLD_COUNTRIES_COUNT) as *const i32) };
+    let count = unsafe { *((world_ptr + World::COUNTRIES_COUNT) as *const i32) };
     if count <= 0 {
         return;
     }
-    let data = unsafe { *((world_ptr + WORLD_COUNTRIES_DATA) as *const *const usize) };
+    let data = unsafe { *((world_ptr + World::COUNTRIES) as *const *const usize) };
     if data.is_null() {
         return;
     }
@@ -336,7 +336,7 @@ fn precompute_daily_strengths(world_ptr: usize) {
             continue;
         }
         // Countries without any units finish `0x93c790` immediately.
-        if unsafe { *((c + country::UNITS) as *const usize) } == 0 {
+        if unsafe { *((c + Country::UNITS) as *const usize) } == 0 {
             continue;
         }
         countries.push(c);
@@ -413,7 +413,7 @@ mid_hook! {
     /// daily countries loop in `0x75b0d0`: precomputes daily army strengths in
     /// parallel across active countries before entering the loop body.
     COUNTRY_LOOP_HOOK(ctx) -> Body = COUNTRY_LOOP_BODY, Done = COUNTRY_LOOP_DONE => {
-        if unsafe { *((ctx.rdi + WORLD_COUNTRIES_COUNT) as *const i32) } <= 0 {
+        if unsafe { *((ctx.rdi + World::COUNTRIES_COUNT) as *const i32) } <= 0 {
             Exit::Done
         } else {
             precompute_daily_strengths(ctx.rdi);
@@ -429,8 +429,8 @@ pub const SPEED_UP: SpeedUp = SpeedUp::new("daily-strength", "frames", points, t
 fn points() -> Vec<Point> {
     vec![
         Point::observe(COUNTRIES_PHASE, "40 53 55 56 57 48 83 ec 68 0f 29 74 24 50 48 8b", "countries daily phase", 1, None, Some(on_countries_phase_after)),
-        Point::mid_hook(COUNTRY_LOOP_ENTRY, "83 bf 14 1d 00 00 00 7e 46", "countries daily loop entry", &COUNTRY_LOOP_HOOK).uses(&[WORLD_COUNTRIES_COUNT]),
-        Point::keep(COUNTRY_LOOP_BODY, "48 8b f3 90 48 8b 8f 08 1d 00 00", "countries daily loop body").uses(&[WORLD_COUNTRIES_DATA]),
+        Point::mid_hook(COUNTRY_LOOP_ENTRY, "83 bf 14 1d 00 00 00 7e 46", "countries daily loop entry", &COUNTRY_LOOP_HOOK).uses(&[World::COUNTRIES_COUNT]),
+        Point::keep(COUNTRY_LOOP_BODY, "48 8b f3 90 48 8b 8f 08 1d 00 00", "countries daily loop body").uses(&[World::COUNTRIES]),
         Point::keep(COUNTRY_LOOP_DONE, "48 8b 1d 0f 0c cd 01 80 7b 68 00", "countries daily loop end"),
         Point::replace(
             COUNTRY_ARMY_STRENGTH,
@@ -440,7 +440,7 @@ fn points() -> Vec<Point> {
             &ORIGINAL_ARMY_STRENGTH,
         ),
         Point::keep(0x2ee4cc, "44 38 a0 84 74 00 00 74 5f", "country daily update checks AI active flag").uses(&[WORLD_AI_ACTIVE]),
-        Point::keep(0x93c7b5, "48 8b 9b 18 0d 00 00", "country army strength walks units").uses(&[country::UNITS]),
+        Point::keep(0x93c7b5, "48 8b 9b 18 0d 00 00", "country army strength walks units").uses(&[Country::UNITS]),
         Point::keep(0x93c8ac, "49 8b 86 20 02 00 00 48 8b 8d a0 17 00 00 48 63 95 ac 17 00 00", "country army strength reads hired mercenary list").uses(&[
             UNIT_MERC_TAG,
             COUNTRY_HIRED_MERCS,
@@ -449,7 +449,7 @@ fn points() -> Vec<Point> {
         Point::keep(0xae0f24, "49 63 90 78 98 00 00", "regiment strength reads country max morale").uses(&[COUNTRY_MAX_MORALE]),
         Point::keep(0xae106e, "48 63 4f 30", "regiment strength reads drill").uses(&[REGIMENT_DRILL]),
         Point::keep(0xae1148, "48 63 47 64", "regiment strength reads special unit category").uses(&[REGIMENT_SPECIAL_CAT]),
-        Point::keep(0x3c74c5, "48 8b 81 40 24 00 00 44 8b 40 58", "military tactics reads country technology").uses(&[country::TECHNOLOGY, TECH_TACTICS]),
+        Point::keep(0x3c74c5, "48 8b 81 40 24 00 00 44 8b 40 58", "military tactics reads country technology").uses(&[Country::TECHNOLOGY, TECH_TACTICS]),
         Point::keep(0xd46852, "48 8b 91 88 01 00 00", "army strength reads rebel faction").uses(&[UNIT_REBEL_FACTION]),
         Point::keep(0xd46bf1, "49 8b 8f d8 00 00 00", "army strength reads unit leader").uses(&[UNIT_LEADER]),
     ]
@@ -458,7 +458,7 @@ fn points() -> Vec<Point> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use eu4_harmony_core_native::objects::campaign::modifier_set::{COUNT, PAIRS};
+    use eu4_harmony_core_native::objects::ModifierSet;
 
     #[test]
     fn fingerprint_detects_country_and_regiment_mutations() {
@@ -484,33 +484,33 @@ mod tests {
 
         unsafe {
             *(army_ptr as *mut usize) = army_vtable;
-            *((army_ptr + unit::REGIMENTS) as *mut usize) = reg_vec.as_ptr() as usize;
-            *((army_ptr + unit::REGIMENTS + 8) as *mut usize) = reg_vec.as_ptr().add(1) as usize;
-            *((reg_ptr + regiment::STRENGTH) as *mut i32) = 1000;
+            *((army_ptr + Unit::REGIMENTS) as *mut usize) = reg_vec.as_ptr() as usize;
+            *((army_ptr + Unit::REGIMENTS + 8) as *mut usize) = reg_vec.as_ptr().add(1) as usize;
+            *((reg_ptr + Regiment::STRENGTH) as *mut i32) = 1000;
             *((reg_ptr + REGIMENT_DRILL) as *mut i32) = 500;
 
-            *((country_ptr + country::TECHNOLOGY) as *mut usize) = tech_buf.as_ptr() as usize;
+            *((country_ptr + Country::TECHNOLOGY) as *mut usize) = tech_buf.as_ptr() as usize;
             *((country_ptr + COUNTRY_MAX_MORALE) as *mut i32) = 4000;
-            *((country_ptr + country::UNITS) as *mut usize) = unit_node.as_ptr() as usize;
-            let mod_set = country_ptr + MODIFIERS_STATE + MODIFIERS_OWN;
-            *((mod_set + COUNT) as *mut i32) = mod_pairs.len() as i32;
-            *((mod_set + PAIRS) as *mut usize) = mod_pairs.as_ptr() as usize;
+            *((country_ptr + Country::UNITS) as *mut usize) = unit_node.as_ptr() as usize;
+            let mod_set = country_ptr + MODIFIERS_STATE + CountryModifiers::OWN;
+            *((mod_set + ModifierSet::COUNT) as *mut i32) = mod_pairs.len() as i32;
+            *((mod_set + ModifierSet::PAIRS) as *mut usize) = mod_pairs.as_ptr() as usize;
         }
 
         let base = unsafe { fingerprint_country(country_ptr, army_vtable) }.unwrap();
         assert_eq!(unsafe { fingerprint_country(country_ptr, army_vtable) }, Some(base));
 
         // Mutating regiment strength invalidates the fingerprint.
-        unsafe { *((reg_ptr + regiment::STRENGTH) as *mut i32) = 950 };
+        unsafe { *((reg_ptr + Regiment::STRENGTH) as *mut i32) = 950 };
         let after_strength = unsafe { fingerprint_country(country_ptr, army_vtable) }.unwrap();
         assert_ne!(after_strength, base);
 
         // Mutating a modifier invalidates the fingerprint across every mod-4 lane and tail.
         let mut mod_pairs_tail = [0x0001_0000_0000_0001u64; 11];
         unsafe {
-            let mod_set = country_ptr + MODIFIERS_STATE + MODIFIERS_OWN;
-            *((mod_set + COUNT) as *mut i32) = mod_pairs_tail.len() as i32;
-            *((mod_set + PAIRS) as *mut usize) = mod_pairs_tail.as_ptr() as usize;
+            let mod_set = country_ptr + MODIFIERS_STATE + CountryModifiers::OWN;
+            *((mod_set + ModifierSet::COUNT) as *mut i32) = mod_pairs_tail.len() as i32;
+            *((mod_set + ModifierSet::PAIRS) as *mut usize) = mod_pairs_tail.as_ptr() as usize;
         }
         let base_tail = unsafe { fingerprint_country(country_ptr, army_vtable) }.unwrap();
         for lane in [0usize, 1, 2, 3, 7, 10] {
@@ -520,9 +520,9 @@ mod tests {
             mod_pairs_tail[lane] ^= 1;
         }
         unsafe {
-            let mod_set = country_ptr + MODIFIERS_STATE + MODIFIERS_OWN;
-            *((mod_set + COUNT) as *mut i32) = mod_pairs.len() as i32;
-            *((mod_set + PAIRS) as *mut usize) = mod_pairs.as_ptr() as usize;
+            let mod_set = country_ptr + MODIFIERS_STATE + CountryModifiers::OWN;
+            *((mod_set + ModifierSet::COUNT) as *mut i32) = mod_pairs.len() as i32;
+            *((mod_set + ModifierSet::PAIRS) as *mut usize) = mod_pairs.as_ptr() as usize;
         }
         unsafe { *mod_pairs.as_mut_ptr().add(3) ^= 0x10 };
         let after_mod = unsafe { fingerprint_country(country_ptr, army_vtable) }.unwrap();

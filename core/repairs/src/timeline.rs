@@ -53,8 +53,8 @@ use eu4_harmony_core_native::{
     memory::Memory,
     objects::{
         application,
-        campaign::{country, globals, map_manager, province, tag, world},
-        text,
+        campaign::{globals, tag},
+        text, Country, InGameIdler, Province, World,
     },
     points::{Function, GameFunction, Point},
 };
@@ -114,15 +114,15 @@ const STATE_OWNERS_BEGIN: usize = 0x8;
 const STATE_OWNERS_END: usize = 0x10;
 const STATE_SIZE: usize = 0x80;
 
-const WORLD_PROVINCE_LIST: usize = world::PROVINCE_SLOTS_BEGIN;
-const WORLD_PROVINCE_LIST_END: usize = world::PROVINCE_SLOTS_END;
-const WORLD_COUNTRIES_BEGIN: usize = world::ALL_COUNTRIES_BEGIN;
-const WORLD_COUNTRIES_END: usize = world::ALL_COUNTRIES_END;
+const WORLD_PROVINCE_LIST: usize = World::PROVINCE_SLOTS_BEGIN;
+const WORLD_PROVINCE_LIST_END: usize = World::PROVINCE_SLOTS_END;
+const WORLD_COUNTRIES_BEGIN: usize = World::ALL_COUNTRIES_BEGIN;
+const WORLD_COUNTRIES_END: usize = World::ALL_COUNTRIES_END;
 const WORLD_START_DATE: usize = 0x1df4;
 
 const PROVINCE_TRIBAL_OWNER: usize = 0x488;
 const PROVINCE_HISTORY_HEAD: usize = 0x50;
-const COUNTRY_HISTORY_HEAD: usize = country::HISTORY_HEAD;
+const COUNTRY_HISTORY_HEAD: usize = Country::HISTORY_HEAD;
 
 const NODE_NEXT: usize = 0x10;
 const ITEM_DATE: usize = 0x10;
@@ -145,10 +145,10 @@ const TOKEN_COUNTRY_MAPCOLOR: u32 = 0x3424;
 const TOKEN_COUNTRY_ADJECTIVE: u32 = 0x3425;
 
 const TIMELINE_MAP_MODE: u32 = 0x25;
-const IDLER_MAP_MODE: usize = map_manager::MODE;
+const IDLER_MAP_MODE: usize = InGameIdler::MODE;
 const IDLER_COLORS_DUE: usize = 0x34;
 const IDLER_COLORS_AT: usize = 0x38;
-const IDLER_APPLICATION: usize = map_manager::APPLICATION;
+const IDLER_APPLICATION: usize = InGameIdler::APPLICATION;
 const APPLICATION_MAP: usize = application::MAP;
 const MAP_NAMES_DUE: usize = text::map::NAMES_DUE;
 const NAME_REFRESH_INTERVAL_SECS: f32 = 0.25;
@@ -234,7 +234,7 @@ pub(super) fn points() -> Vec<Point> {
             "48 8b 0d 0a aa b2 01 8b 89 d0 1d 00 00 39 08 7c 1f",
             "timeline end-date name refresh comparison",
         )
-        .uses(&[globals::WORLD, world::DATE]),
+        .uses(&[globals::WORLD, World::DATE]),
         // Bug 5: border classification in timeline mode.
         Point::mid_hook(
             BORDER_OWNERS,
@@ -242,7 +242,7 @@ pub(super) fn points() -> Vec<Point> {
             "province border reads live owner and tribal owner",
             &BORDER_OWNERS_HOOK,
         )
-        .uses(&[province::OWNER, PROVINCE_TRIBAL_OWNER]),
+        .uses(&[Province::OWNER, PROVINCE_TRIBAL_OWNER]),
         Point::keep(BORDER_OWNERS_RESUME_AT, "41 38 bb 84 74 00 00", "after province border owners load"),
         Point::mid_hook(
             STATE_BORDER_OWNERS,
@@ -250,7 +250,7 @@ pub(super) fn points() -> Vec<Point> {
             "state border check reads live province owners",
             &STATE_BORDER_OWNERS_HOOK,
         )
-        .uses(&[province::OWNER]),
+        .uses(&[Province::OWNER]),
         Point::keep(STATE_BORDER_VALID_AT, "45 84 f6 75 09 40 84 ed 75 04 b0 01 eb 02", "state border check when both owned"),
         Point::keep(STATE_BORDER_INVALID_AT, "32 c0 84 c0 b9 06 00 00 00 41 be 01 00 00 00", "state border check fallback"),
         Point::keep(
@@ -269,7 +269,7 @@ pub(super) fn points() -> Vec<Point> {
         )
         .uses(&[DATA_EVENTS_END, DATA_EVENTS_CAP, DATA_SNAPSHOTS]),
         Point::keep(0x13c2a11usize, "49 8b 80 a8 1c 00 00 48 8b 74 01 50", "world province history list")
-            .uses(&[world::PROVINCES, PROVINCE_HISTORY_HEAD]),
+            .uses(&[World::PROVINCES, PROVINCE_HISTORY_HEAD]),
         Point::keep(0x13c2fd7usize, "8b 98 f4 1d 00 00", "world start date field").uses(&[WORLD_START_DATE]),
         Point::keep(0x13c21d5usize, "48 8b 42 10 48 2b 42 08 48 c1 f8 03", "CTimelineState owners vector")
             .uses(&[STATE_OWNERS_BEGIN, STATE_OWNERS_END]),
@@ -451,7 +451,7 @@ fn timeline_should_refresh_names(m: &Memory, applied: bool) -> Result<bool> {
     if world == 0 {
         return Ok(false);
     }
-    let world_date = m.i32(world + world::DATE)?;
+    let world_date = m.i32(world + World::DATE)?;
     let start_date = m.i32(world + WORLD_START_DATE)?;
     let has_name_event = if applied {
         let prev = LAST_TIMELINE_DATE.swap(timeline_date, Ordering::Relaxed);
@@ -486,8 +486,8 @@ mid_hook! {
             }
         }
         unsafe {
-            let owner1 = *((ctx.rbx + province::OWNER) as *const usize);
-            let owner2 = *((ctx.r13 + province::OWNER) as *const usize);
+            let owner1 = *((ctx.rbx + Province::OWNER) as *const usize);
+            let owner2 = *((ctx.r13 + Province::OWNER) as *const usize);
             ctx.r9 = owner1;
             ctx.r10 = owner2;
             ctx.rcx = owner1;
@@ -507,12 +507,12 @@ mid_hook! {
                 return if both_owned { Exit::Valid } else { Exit::Invalid };
             }
         }
-        let o1 = unsafe { *((ctx.rdi + province::OWNER) as *const u64) } >> tag::VALID;
+        let o1 = unsafe { *((ctx.rdi + Province::OWNER) as *const u64) } >> tag::VALID;
         ctx.rax = o1 as usize;
         if (o1 as u8) == 0 {
             return Exit::Invalid;
         }
-        let o2 = unsafe { *((ctx.r13 + province::OWNER) as *const u64) } >> tag::VALID;
+        let o2 = unsafe { *((ctx.r13 + Province::OWNER) as *const u64) } >> tag::VALID;
         ctx.rax = o2 as usize;
         if (o2 as u8) == 0 {
             return Exit::Invalid;
@@ -574,7 +574,7 @@ fn read_timeline_pair(m: &Memory, prov1: usize, prov2: usize) -> Result<Option<(
     if world == 0 {
         return Ok(None);
     }
-    let provinces = m.ptr(world + world::PROVINCES)?;
+    let provinces = m.ptr(world + World::PROVINCES)?;
     let Some(idx1) = province_index(provinces, count, prov1) else {
         return Ok(None);
     };
@@ -588,10 +588,10 @@ fn read_timeline_pair(m: &Memory, prov1: usize, prov2: usize) -> Result<Option<(
 
 fn province_index(provinces_base: usize, count: usize, prov: usize) -> Option<usize> {
     let offset = prov.checked_sub(provinces_base)?;
-    if !offset.is_multiple_of(province::SIZE) {
+    if !offset.is_multiple_of(Province::SIZE) {
         return None;
     }
-    let index = offset / province::SIZE;
+    let index = offset / Province::SIZE;
     (index < count).then_some(index)
 }
 
@@ -811,10 +811,10 @@ fn collect_province_history(m: &Memory, world: usize) -> Result<Vec<RawProvinceO
     let list_begin = m.ptr(world + WORLD_PROVINCE_LIST)?;
     let list_end = m.ptr(world + WORLD_PROVINCE_LIST_END)?;
     let count = list_end.saturating_sub(list_begin) / 8;
-    let provinces = m.ptr(world + world::PROVINCES)?;
+    let provinces = m.ptr(world + World::PROVINCES)?;
     let mut out = Vec::new();
     for prov_idx in 0..count {
-        let prov = provinces + prov_idx * province::SIZE;
+        let prov = provinces + prov_idx * Province::SIZE;
         let mut node = m.ptr(prov + PROVINCE_HISTORY_HEAD)?;
         while node != 0 {
             let item = m.ptr(node)?;
@@ -849,7 +849,7 @@ fn collect_country_history(m: &Memory, world: usize) -> Result<Vec<RawCountry>> 
     let mut out = Vec::with_capacity(count);
     for i in 0..count {
         let country = m.ptr(begin + i * 8)?;
-        let final_tag = m.u64(country + country::TAG)?;
+        let final_tag = m.u64(country + Country::TAG)?;
         let mut items = Vec::new();
         let mut node = m.ptr(country + COUNTRY_HISTORY_HEAD)?;
         while node != 0 {

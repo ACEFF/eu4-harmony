@@ -68,7 +68,8 @@ const COUNTRIES_END: usize = 0x7517b4;
 /// `+PROVINCE_ID` (0 for none) and writes itself with its method `+8`.
 const PROVINCE_FIRST: usize = eu4_harmony_core_native::objects::World::PROVINCE_SLOTS_BEGIN;
 const PROVINCE_LAST: usize = eu4_harmony_core_native::objects::World::PROVINCE_SLOTS_END;
-use eu4_harmony_core_native::objects::campaign::{province::SIZE as PROVINCE_SIZE, world::PROVINCES as PROVINCE_ARRAY};
+const PROVINCE_SIZE: usize = eu4_harmony_core_native::objects::Province::SIZE;
+const PROVINCE_ARRAY: usize = eu4_harmony_core_native::objects::World::PROVINCES;
 const PROVINCE_ID: usize = eu4_harmony_core_native::objects::Province::ID;
 const WRITE_ITSELF: usize = 0x8;
 /// The world's countries: as many as its method `+0x40` says, pointers at

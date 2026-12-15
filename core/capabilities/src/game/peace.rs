@@ -17,9 +17,9 @@ use super::{
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{
-        campaign::province,
-        diplomacy::{action, region, scripted, term, treaty},
-    };
+    diplomacy::{action, region, scripted, term, treaty},
+    Province,
+};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_core_native::game_text;
 use eu4_harmony_remote::{
@@ -313,7 +313,7 @@ fn read_term(m: &Memory, at: usize) -> GResult<Read> {
         if p == 0 {
             None
         } else {
-            Some(m.i32(p + province::ID)? as u32)
+            Some(m.i32(p + Province::ID)? as u32)
         }
     } else {
         None
@@ -519,7 +519,7 @@ mod tests {
             commands::record,
             Caller, Fail, Status,
         };
-        use eu4_harmony_core_native::objects::campaign::{country as country_fields, globals};
+        use eu4_harmony_core_native::objects::{campaign::globals, Country};
 
         /// Turkey and Byzantium at peace. Runs `action` over Turkey's
         /// session.
@@ -528,8 +528,8 @@ mod tests {
             for (n, rva) in globals::SPECIAL_COUNTRIES.into_iter().enumerate() {
                 image.i32(rva, 1000 + n as i32);
             }
-            let turkey = Object::country(tur(), country_fields::HOSTILE_COUNT + 4);
-            let byzantium = Object::country(byz(), country_fields::HOSTILE_COUNT + 4);
+            let turkey = Object::country(tur(), Country::HOSTILE_COUNT + 4);
+            let byzantium = Object::country(byz(), Country::HOSTILE_COUNT + 4);
             let countries = Object::countries(&[&turkey, &byzantium]);
             let manager = image.country_manager(&countries);
             let result = action(buffers::session(image.memory(), 0, tur(), turkey.at(), countries.at(), Caller::Remote(As::Player)));

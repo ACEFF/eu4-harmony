@@ -21,7 +21,7 @@ use eu4_harmony_core_native::objects::{
         functions::{SCOPE_COPY, SCOPE_DESTROY, SHOW_EVENT},
         globals::WORLD,
     },
-    World,
+    InGameIdler, World,
 };
 use eu4_harmony_core_native::points::{Function, Point};
 use std::collections::HashMap;
@@ -177,7 +177,7 @@ pub(super) fn points() -> Vec<Point> {
             "post-save dialog hide and camera unlock body",
         )
         .uses(&[
-            eu4_harmony_core_native::objects::campaign::map_manager::MENU,
+            InGameIdler::MENU,
             SAVE_DIALOG_GUI,
             SAVE_DIALOG_HIDE,
             super::IDLER_CAMERA,
@@ -1092,7 +1092,7 @@ pub(super) fn done(m: &Memory) {
             Deferred::SavePostUi { interface: of } if of == interface => {
                 if let Ok(is_in_game_fn) = m.vslot(of, IDLER_IS_IN_GAME_SLOT) {
                     if m.call(is_in_game_fn, &[of]).is_ok_and(|r| (r as u8) != 0) {
-                        if let Some(dialog) = m.ptr(of + eu4_harmony_core_native::objects::campaign::map_manager::MENU).ok().filter(|&p| p != 0) {
+                        if let Some(dialog) = m.ptr(of + InGameIdler::MENU).ok().filter(|&p| p != 0) {
                             let elem = dialog + SAVE_DIALOG_GUI;
                             if let Ok(hide_fn) = m.vslot(elem, SAVE_DIALOG_HIDE) {
                                 let _ = m.call(hide_fn, &[elem]);

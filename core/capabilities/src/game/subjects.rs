@@ -12,7 +12,7 @@ use super::commands::{write, Block};
 use super::{action, commands, countries, country, fail, modifiers, with_state, Country, Ctx, GResult, Session, Status, Tag};
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::campaign::{country as country_fields, functions, tag};
+use eu4_harmony_core_native::objects::campaign::{functions, tag};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_core_native::game_text;
 use eu4_harmony_remote::{
@@ -115,7 +115,7 @@ const CHECK: GameFunction<2> = GameFunction::at(0xaf3e70);
 const TYPE_ALLOWS: GameFunction<2> = GameFunction::at(0xb22910);
 /// A country's overlord's valid byte, the tag's last; the subject's
 /// interactions going on, a bit set of u32 words.
-const OVERLORD_VALID: usize = country_fields::OVERLORD + tag::VALID / 8;
+const OVERLORD_VALID: usize = Country::OVERLORD + tag::VALID / 8;
 const ONGOING_BITS: usize = 0x78;
 /// The subjects view's button that gives a colonial subject its
 /// independence, offered with the interactions under this key.
@@ -356,7 +356,7 @@ pub fn points() -> Vec<Point> {
         Point::method(SET_TRIBUTE_VTABLE, 0x40, SET_TRIBUTE_CHECK_RVA, "set_tribute_type command check slot"),
         Point::keep(SET_TRIBUTE_CHECK_RVA, "40 53 48 83 ec 40 80 79 57 00 48 8b d9 0f 84 90 00 00 00", "set_tribute_type command check"),
         Point::keep(0x2bf081usize, "83 b9 44 13 00 00 00 75 06 80 79 26 07 75 63", "set_tribute_type subject exists")
-            .uses(&[country_fields::OWNED_COUNT, tag::REBELS as usize]),
+            .uses(&[Country::OWNED_COUNT, tag::REBELS as usize]),
         Point::keep(0x2bee10usize, "b8 c0 35 00 00 c3", "set_tribute_type command token").uses(&[SET_TRIBUTE_COMMAND_TOKEN as usize]),
         Point::keep(
             0x2bf0a6usize,
@@ -827,9 +827,9 @@ mod tests {
                 .i32(SUPPORT_LOYALISTS_LIBERTY, -20_000)
                 .i32(SEND_OFFICERS_LIBERTY, -10_000)
                 .i32(DIVERT_TRADE_LIBERTY, 30_000);
-            let size = (OVERLORD_VALID + 1).max(country_fields::MODIFIERS + 16);
+            let size = (OVERLORD_VALID + 1).max(Country::MODIFIERS + 16);
             let (turkey, wallachia) = (Object::country(tur(), size), Object::country(wal(), size));
-            let serbia = Object::country(ser(), size).u64(country_fields::OVERLORD, tur().0);
+            let serbia = Object::country(ser(), size).u64(Country::OVERLORD, tur().0);
             let countries = Object::countries(&[&turkey, &serbia, &wallachia]);
             let manager = image.country_manager(&countries);
             let result = action(buffers::session(m, 0, tur(), turkey.at(), countries.at(), Caller::Remote(As::Player)));
@@ -1009,7 +1009,7 @@ mod tests {
                 .function(TRIBUTE_BLOCKED.rva(), stub_tribute_blocked as *const ())
                 .function(TRIBUTE_TYPE_NAME.rva(), stub_tribute_name as *const ());
             let m = image.memory();
-            let size = (COUNTRY_TRIBUTE_TYPE + 16).max(OVERLORD_VALID + 1).max(country_fields::OWNED_COUNT + 4);
+            let size = (COUNTRY_TRIBUTE_TYPE + 16).max(OVERLORD_VALID + 1).max(Country::OWNED_COUNT + 4);
             let mut cooldown_buf = Vec::with_capacity(cfg.cooldowns.len() * 8);
             for &(token, expiry) in cfg.cooldowns {
                 cooldown_buf.extend_from_slice(&token.to_le_bytes());
@@ -1017,8 +1017,8 @@ mod tests {
             }
             let (turkey, wallachia) = (Object::country(tur(), size), Object::country(wal(), size));
             let mut serbia = Object::country(ser(), size)
-                .u64(country_fields::OVERLORD, tur().0)
-                .i32(country_fields::OWNED_COUNT, cfg.owned_count)
+                .u64(Country::OVERLORD, tur().0)
+                .i32(Country::OWNED_COUNT, cfg.owned_count)
                 .u8(COUNTRY_TRIBUTE_TYPE, cfg.current);
             if !cooldown_buf.is_empty() {
                 let ptr = cooldown_buf.as_ptr() as usize;

@@ -67,8 +67,7 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x210aa8usize, "48 8b b6 d8 05 00 00", "continue information").uses(&[CONTINUE]),
         // The map manager's frame building the names on the map again,
         // through its application's map.
-        Point::keep(0x8152aausize, "49 8b 8d 30 03 00 00 48 8b 89 60 03 00 00 e8 b3 9f 89 00", "map manager's map")
-            .uses(&[crate::objects::campaign::map_manager::APPLICATION, MAP]),
+        Point::keep(0x8152aausize, "49 8b 8d 30 03 00 00 48 8b 89 60 03 00 00 e8 b3 9f 89 00", "map manager's map").uses(&[idler::APPLICATION, MAP]),
         // Global CEU4Application pointer.
         Point::keep(0x81590dusize, "48 8b 0d 3c 66 c1 01", "the application, in the in-game frame").uses(&[globals::APP]),
         // Shared MSVC std::vector allocator and u32 vector destructor.

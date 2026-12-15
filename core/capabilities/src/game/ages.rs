@@ -6,7 +6,6 @@ use super::content::{self, checks};
 use super::{action, thousandths, Country, Ctx, GResult, NativeWorld, Session, Tag};
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::campaign::{country, world};
 use eu4_harmony_core_native::objects::gui::functions::ADD_MONTHS;
 use eu4_harmony_core_native::objects::{AgeAbility, PtrVec};
 use eu4_harmony_core_native::points::{GameFunction, Point};
@@ -38,10 +37,10 @@ pub fn points() -> Vec<Point> {
         Point::keep(AGES, "48 89 5c 24 10 57 48 83 ec 20 48 8b 05 5f de 39 02", "ages database"),
         Point::keep(CAN_TAKE, "48 89 5c 24 08 48 89 74 24 10 55 57", "age ability check"),
         // The check: the abilities taken, then the splendor against the cost.
-        Point::keep(0x3f8da7usize, "49 8b 4e 38 49 8b 46 30", "age abilities taken").uses(&[country::AGE_ABILITIES]),
-        Point::keep(0x3f8fe5usize, "8b 05 f9 54 f4 01 41 39 46 48", "age ability cost").uses(&[ABILITY_COST, country::SPLENDOR]),
+        Point::keep(0x3f8da7usize, "49 8b 4e 38 49 8b 46 30", "age abilities taken").uses(&[Country::AGE_ABILITIES]),
+        Point::keep(0x3f8fe5usize, "8b 05 f9 54 f4 01 41 39 46 48", "age ability cost").uses(&[ABILITY_COST, Country::SPLENDOR]),
         // The world's save writer writes the age's key.
-        Point::keep(0x750a43usize, "49 8b 9e 20 24 00 00 48 83 c3 10", "the age").uses(&[world::AGE, AgeAbility::AGE_KEY]),
+        Point::keep(0x750a43usize, "49 8b 9e 20 24 00 00 48 83 c3 10", "the age").uses(&[NativeWorld::AGE, AgeAbility::AGE_KEY]),
         // The age's reader makes each ability: its index and its age.
         Point::keep(0x8c65ausize, "89 4f 10 4c 89 6f 18", "age ability index and age").uses(&[AgeAbility::INDEX, AgeAbility::AGE]),
         // The country's save writer writes each ability taken by its key.
@@ -51,9 +50,9 @@ pub fn points() -> Vec<Point> {
         Point::keep(MAY_ENACT_GOLDEN_ERA, "48 89 5c 24 10 55 56 57 41 56 41 57 48 8d ac 24 70 ff ff ff 48 81 ec 90 01 00 00", "may enact golden era"),
         // The tooltip: when the golden era started, the years it lasts and
         // the months it is lengthened by.
-        Point::keep(0x3f9f2busize, "8b 89 88 27 00 00 81 f9 f8 77 9c 02", "golden era start").uses(&[country::GOLDEN_ERA_START]),
+        Point::keep(0x3f9f2busize, "8b 89 88 27 00 00 81 f9 f8 77 9c 02", "golden era start").uses(&[Country::GOLDEN_ERA_START]),
         Point::keep(0x3f9f3dusize, "69 05 89 43 f4 01 38 22 00 00", "golden era years").uses(&[GOLDEN_ERA_YEARS]),
-        Point::keep(0x3f9f4fusize, "8b 96 8c 27 00 00", "golden era months").uses(&[country::GOLDEN_ERA_MONTHS]),
+        Point::keep(0x3f9f4fusize, "8b 96 8c 27 00 00", "golden era months").uses(&[Country::GOLDEN_ERA_MONTHS]),
     ]
 }
 

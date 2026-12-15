@@ -7,14 +7,7 @@ use super::LettingGo;
 use eu4_harmony_core_native::{
     hooks::Call,
     memory::Memory,
-    objects::{
-        campaign::{
-            classes,
-            map_manager::{LET_MAP_MODES_GO, LET_OUTLINER_GO, TAKE_WINDOW_OFF},
-        },
-        gui::window as gui_window,
-        list, MapModesPanel, Outliner, UnitView,
-    },
+    objects::{campaign::classes, gui::window as gui_window, list, InGameIdler, MapModesPanel, Outliner, UnitView},
     points::Point,
 };
 
@@ -47,7 +40,7 @@ fn kill_remembered_map_modes_window(m: &Memory, panel: usize) -> eu4_harmony_cor
 }
 
 fn detach_unit_view_selection_bar(m: &Memory, view: usize) -> eu4_harmony_core_base::Result<bool> {
-    teardown::detach_and_kill_field(m, "unit view's selection bar", view, UnitView::SELECTION_BAR, UnitView::MAP_MANAGER, TAKE_WINDOW_OFF)
+    teardown::detach_and_kill_field(m, "unit view's selection bar", view, UnitView::SELECTION_BAR, UnitView::MAP_MANAGER, InGameIdler::TAKE_WINDOW_OFF)
 }
 
 fn delete_outliner_entries(m: &Memory, outliner: usize) -> eu4_harmony_core_base::Result<usize> {
@@ -117,9 +110,16 @@ pub(super) const REPAIR: super::Repair = super::Repair { points, ..super::Repair
 
 pub(super) fn points() -> Vec<Point> {
     vec![
-        Point::observe(LET_OUTLINER_GO, "48 89 5c 24 08 57 48 83 ec 20 48 8b d9 48 8b 89 b0 04 00 00", "let the outliner go", 1, Some(outliner_going), None),
         Point::observe(
-            LET_MAP_MODES_GO,
+            InGameIdler::LET_OUTLINER_GO,
+            "48 89 5c 24 08 57 48 83 ec 20 48 8b d9 48 8b 89 b0 04 00 00",
+            "let the outliner go",
+            1,
+            Some(outliner_going),
+            None,
+        ),
+        Point::observe(
+            InGameIdler::LET_MAP_MODES_GO,
             "40 53 48 83 ec 20 48 8b d9 48 8b 49 08 48 83 c1 30",
             "let the map modes' panel go",
             1,
@@ -201,7 +201,7 @@ mod tests {
         let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         LOG.lock().unwrap_or_else(|e| e.into_inner()).clear();
         let image = Image::new();
-        image.function(TAKE_WINDOW_OFF.rva(), take_off as *const ());
+        image.function(InGameIdler::TAKE_WINDOW_OFF.rva(), take_off as *const ());
         let m = image.memory();
 
         let win_vt = Object::new(gui_window::KILL + 8).u64(gui_window::KILL, kill_win as *const () as usize as u64);

@@ -11,7 +11,7 @@ use super::{action, commands::Commands, conditions, GResult, Tag};
 use eu4_harmony_core_native::{
     game_string, game_text,
     memory::Memory,
-    objects::campaign::country,
+    objects::Country,
     points::{GameFunction, Point},
 };
 use eu4_harmony_remote::choices::PowerKind;
@@ -78,7 +78,7 @@ pub fn points() -> Vec<Point> {
         // The check of the spend_power command compares the cost with the
         // country's points of the spending's kind.
         Point::keep(0x94f28cusize, "4c 63 46 14 48 8b 15 39 e6 9e 01 48 8b 8a 18 01 00 00 49 8b 3c 0e 42 39 84 87 60 02 00 00", "power spending's points")
-            .uses(&[SKILL, country::POWER]),
+            .uses(&[SKILL, Country::POWER]),
         // The economy view builds a spending as the framework does: its
         // class, the mark, the ID of none.
         Point::keep(
@@ -176,7 +176,7 @@ pub fn cost(m: &Memory, player: Tag, kind: i32, skill: PowerKind, data: i32) -> 
 
 /// The monarch points of `skill` the country at `country` has.
 pub fn points_of(m: &Memory, country: usize, skill: PowerKind) -> GResult<i32> {
-    Ok(m.i32(country + country::POWER + 4 * skill as usize)?)
+    Ok(m.i32(country + Country::POWER + 4 * skill as usize)?)
 }
 
 /// The spend_power command in its written form, as the game's buttons make

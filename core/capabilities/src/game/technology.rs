@@ -9,10 +9,7 @@ use super::{
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{
-        campaign::{country, technology as levels},
-        gui::functions::ADD_MONTHS,
-    };
+use eu4_harmony_core_native::objects::{gui::functions::ADD_MONTHS, Technology};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::technology::args;
 use eu4_harmony_remote::{
@@ -45,7 +42,7 @@ pub fn points() -> Vec<Point> {
             "49 8b 87 40 24 00 00 49 89 86 50 01 00 00 4d 8b 86 40 01 00 00 45 8b 48 50 48 8b 80 28 01 00 00 42 8b 0c 88 49 8b 40 68 49 2b 40 60",
             "technology view's level",
         )
-        .uses(&[country::TECHNOLOGY, INDEX, levels::LEVELS, CATEGORY_LEVELS_END, CATEGORY_LEVELS]),
+        .uses(&[Country::TECHNOLOGY, INDEX, Technology::LEVELS, CATEGORY_LEVELS_END, CATEGORY_LEVELS]),
         Point::keep(0x9bdb3usize, "48 8b 1d 96 00 39 02 48 8b 43 20 48 2b 43 18", "technology categories").uses(&[CATEGORIES, CATEGORY_LIST]),
         Point::keep(MONTHS_UNTIL, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 20 57 48 83 ec 20 8b 1a 48 8b", "months until points"),
     ]
@@ -217,8 +214,8 @@ mod tests {
         let database = Object::new(CATEGORY_LIST + 0x10).vector(CATEGORY_LIST, &[adm.at() as u64, dip.at() as u64]);
         image.u64(CATEGORIES, database.at() as u64);
         // The levels, two i32 a word: 2 and 2, each category's last.
-        let technology = Object::new(levels::LEVELS + 0x10).vector(levels::LEVELS, &[2 | 2 << 32]);
-        let country = Object::country(fra, country::TECHNOLOGY + 8).points_to(country::TECHNOLOGY, technology);
+        let technology = Object::new(Technology::LEVELS + 0x10).vector(Technology::LEVELS, &[2 | 2 << 32]);
+        let country = Object::country(fra, Country::TECHNOLOGY + 8).points_to(Country::TECHNOLOGY, technology);
         let countries = Object::countries(&[&country]);
         let result = action(buffers::session(image.memory(), 0, fra, country.at(), countries.at(), Caller::Remote(As::Player)));
         drop((adm, dip, database, country, countries, image));

@@ -3,14 +3,20 @@
 //! `CCountryDiplomacy`).
 use crate::{
     layout::{InlineArray, NativeMap, NativeString, PtrCArray, PtrList, PtrVec, StructVec, ValList, ValVec},
+    memory::Memory,
     objects::{
-        campaign::Tag,
+        campaign::{globals, Tag},
         province::{ModifierSet, Province},
         world::World,
     },
     points::Point,
 };
+use eu4_harmony_core_base::Result;
 use eu4_harmony_core_macros::native_object;
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Mutex,
+};
 
 const UNIT_KINDS: usize = 7;
 const INCOME_CATEGORIES: usize = 19;
@@ -23,6 +29,28 @@ native_object! {
         index: i32 @ 0x70,
         /// Papacy object pointer (`0` for religions without one).
         papacy: usize @ 0x578,
+    }
+}
+
+native_object! {
+    /// The global religions database (`globals::RELIGIONS`).
+    pub struct ReligionDatabase {
+        /// Current Empire religion (`CReligion*`).
+        hre: Option<Religion> @ 0x60,
+        /// Current Empire heretic religion (`CReligion*`).
+        hre_heretic: Option<Religion> @ 0x68,
+        /// Initial Empire religion from game definitions (`CReligion*`).
+        original_hre: Option<Religion> @ 0x70,
+        /// Initial Empire heretic religion from game definitions (`CReligion*`).
+        original_hre_heretic: Option<Religion> @ 0x78,
+    }
+}
+
+impl ReligionDatabase {
+    /// Reads the live global religions database pointer from [`globals::RELIGIONS`].
+    #[inline]
+    pub fn current(m: &Memory) -> Result<Option<Self>> {
+        Ok(Self::from_addr(m.ptr(m.at(globals::RELIGIONS))?))
     }
 }
 
@@ -44,6 +72,15 @@ native_object! {
         /// Technology levels vector (`std::vector<i32>`, indexed by category).
         sub levels: ValVec<i32> @ 0x128,
     }
+}
+
+impl Technology {
+    /// Global RVA of the administrative technology category index (`i32`).
+    pub const ADM: usize = 0x2340000;
+    /// Global RVA of the diplomatic technology category index (`i32`).
+    pub const DIP: usize = 0x233fffc;
+    /// Global RVA of the military technology category index (`i32`).
+    pub const MIL: usize = 0x233fff8;
 }
 
 native_object! {
@@ -95,10 +132,42 @@ native_object! {
 }
 
 native_object! {
+    /// A military leader: general, admiral, conquistador, or explorer (`CLeader`).
+    pub struct Leader {
+        /// ID type (`u32`, always [`Self::TYPE`]).
+        id: u32 @ 0x10,
+        /// ID number (`u32`).
+        number: u32 @ 0x14,
+        /// Leader display name (`std::string`).
+        sub name: NativeString @ 0x20,
+        /// Leader kind (`i32`: `0` general, `1` admiral, `2` conquistador, `3` explorer).
+        kind: i32 @ 0x40,
+        /// Siege skill (`i32`).
+        siege: i32 @ 0x44,
+        /// Maneuver skill (`i32`).
+        maneuver: i32 @ 0x48,
+        /// Fire skill (`i32`).
+        fire: i32 @ 0x4c,
+        /// Shock skill (`i32`).
+        shock: i32 @ 0x50,
+        /// Unit currently led by this leader (`CUnit*`).
+        unit: Option<Unit> @ 0x58,
+    }
+}
+
+impl Leader {
+    /// Vtable offset of the method answering whether this is a real leader (the
+    /// game's null leader answers false).
+    pub const REAL: usize = 0x50;
+    /// ID type value stored at [`Self::ID`] for every leader.
+    pub const TYPE: u32 = 49;
+}
+
+native_object! {
     /// A mercenary company.
     pub struct MercenaryCompany {
-        /// Owned leader pointer (`campaign::leader`, null leader, or null).
-        leader: usize @ 0x48,
+        /// Owned leader pointer (`CLeader*`, null leader, or null).
+        leader: Option<Leader> @ 0x48,
     }
 }
 
@@ -158,7 +227,7 @@ native_object! {
 }
 
 native_object! {
-    /// One side in an active battle (`campaign::side`).
+    /// One side in an active battle.
     pub struct BattleSide {
         /// Participating units (`list` of `CUnit*`).
         sub units: PtrList<Unit> @ 0xe8,
@@ -168,13 +237,30 @@ native_object! {
 }
 
 native_object! {
-    /// An active battle (`CBattle`, `campaign::battle`).
+    /// An active battle (`CBattle`).
     pub struct Battle {
         /// The two participating sides (`[Option<BattleSide>; 2]`, winner first once settled).
         sub sides: InlineArray<Option<BattleSide>, 2> @ 0x20,
         /// Nonzero once the battle result is settled.
         settled: bool @ 0x44,
     }
+}
+
+native_object! {
+    /// Stack-built options passed to `functions::ROUTE_QUERY` (`0x48` bytes).
+    pub struct RouteOptions (size = 0x48) {
+        /// Single-hop query flags (`u8`).
+        one_hop: u8 @ 0x08,
+        /// Maximum step limit (`i32`, `-1` for unlimited).
+        limit: i32 @ 0x0c,
+        /// Country tag whose access rules apply (`Tag`).
+        tag: Tag @ 0x14,
+    }
+}
+
+impl RouteOptions {
+    /// Raw tag bits naming no country (`---`).
+    pub const NO_TAG: u64 = 0x2d2d2d;
 }
 
 native_object! {
@@ -243,7 +329,7 @@ native_object! {
 }
 
 native_object! {
-    /// A regiment of an army or a ship of a fleet (`campaign::regiment`).
+    /// A regiment of an army or a ship of a fleet.
     pub struct Regiment {
         /// Regiment ID type (`u32`).
         id: u32 @ 0x10,
@@ -261,7 +347,7 @@ native_object! {
 }
 
 native_object! {
-    /// An army or fleet (`CUnit`, `campaign::unit`).
+    /// An army or fleet (`CUnit`).
     pub struct Unit {
         /// Embedded ID holder registered in the game's ID lookup table.
         addr id_holder @ 0x10,
@@ -283,6 +369,8 @@ native_object! {
         siege: usize @ 0xc8,
         /// Owning country tag (`Tag`).
         owner: Tag @ 0xd0,
+        /// Assigned military leader (`CLeader*`, or null leader / null).
+        leader: Option<Leader> @ 0xd8,
         /// Province the unit is currently in (`CProvince*`).
         location: Option<Province> @ 0xe8,
         /// Planned movement path (`list` of province IDs `i32`).
@@ -309,6 +397,14 @@ native_object! {
 impl Unit {
     /// On a fleet, the same offset as [`Self::FLEET`] holds the `list` of armies aboard.
     pub const ABOARD: usize = Self::FLEET;
+    /// Vtable offset of the maintenance cost method `(unit, out)` on `ARMY` and `FLEET`.
+    pub const MAINTENANCE: usize = 0xb8;
+    /// Vtable offset of `CArmy::CanEnter` on `ARMY`.
+    pub const CAN_ENTER: usize = 0x120;
+    /// Vtable offset of `CArmy::GetMilitaryTag` on `ARMY`.
+    pub const MILITARY_TAG: usize = 0x138;
+    /// Task vtable offsets that idle tasks share with `classes::IDLE_TASK`.
+    pub const IDLE_TASK_METHODS: [usize; 3] = [0x50, 0x78, 0x80];
 
     /// Typed view of the `list` of armies aboard a fleet (`+0x218`).
     #[inline(always)]
@@ -460,6 +556,45 @@ native_object! {
     }
 }
 
+static WAITING_MODIFIERS_COUNT: AtomicUsize = AtomicUsize::new(0);
+static WAITING_MODIFIERS_OWNERS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+
+impl CountryModifiers {
+    /// Records that the modifier-leak repair holds deferred sets waiting for
+    /// `mods`'s destructor (`0x93ae10`) to run.
+    pub fn mark_waiting(mods: usize) {
+        let mut owners = WAITING_MODIFIERS_OWNERS.lock().unwrap_or_else(|e| e.into_inner());
+        if !owners.contains(&mods) {
+            owners.push(mods);
+            WAITING_MODIFIERS_COUNT.fetch_add(1, Ordering::Release);
+        }
+    }
+
+    /// Clears `mods` once its destructor has drained any deferred sets.
+    pub fn clear_waiting(mods: usize) {
+        if WAITING_MODIFIERS_COUNT.load(Ordering::Acquire) == 0 {
+            return;
+        }
+        let mut owners = WAITING_MODIFIERS_OWNERS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(pos) = owners.iter().position(|&m| m == mods) {
+            owners.swap_remove(pos);
+            WAITING_MODIFIERS_COUNT.fetch_sub(1, Ordering::Release);
+        }
+    }
+
+    /// Returns whether the modifier-leak repair currently holds deferred sets
+    /// waiting for `mods`'s destructor. Uses a single atomic check when no
+    /// modifiers anywhere are waiting.
+    #[inline]
+    pub fn has_waiting(mods: usize) -> bool {
+        if WAITING_MODIFIERS_COUNT.load(Ordering::Acquire) == 0 {
+            return false;
+        }
+        let owners = WAITING_MODIFIERS_OWNERS.lock().unwrap_or_else(|e| e.into_inner());
+        owners.contains(&mods)
+    }
+}
+
 native_object! {
     /// Embedded country cached-modifier wrapper (`CCountryCachedData`, at [`Country::MODIFIERS`]).
     pub struct CountryCachedData {
@@ -585,6 +720,8 @@ native_object! {
         sub idea_groups: StructVec<IdeaGroupEntry> @ 0x1438,
         /// Passed religious reforms (`std::vector` of `ReligiousReformEntry`).
         sub religious_reforms: StructVec<ReligiousReformEntry> @ 0x1450,
+        /// Active military leaders (`list` of `CLeader*`).
+        sub leaders: PtrList<Leader> @ 0x1468,
         /// Capital province (`CProvince*`).
         capital: Option<Province> @ 0x14b0,
         /// Embedded diplomacy sub-object (`CCountryDiplomacy`).

@@ -10,7 +10,7 @@ use super::{
 };
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::campaign::province as province_fields;
+use eu4_harmony_core_native::objects::Province as NativeProvince;
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::missionaries::args;
 use eu4_harmony_remote::{
@@ -34,8 +34,6 @@ const CONSTRUCTION: GameFunction<1> = GameFunction::at(0xa1a360);
 const SENDER: usize = 0x80;
 /// The country's multiplier of the upkeep, thousandths.
 const UPKEEP_FACTOR: usize = 0xedc;
-/// The province's conversion progress, thousandths of a percent.
-use eu4_harmony_core_native::objects::campaign::province::MISSIONARY_PROGRESS as PROGRESS;
 /// How many of the country's missionaries the game sends by itself.
 const AUTOMATIC: usize = 0x14a0;
 
@@ -52,7 +50,7 @@ pub fn points() -> Vec<Point> {
         Point::keep(0xaab0c5usize, "48 8b 88 80 00 00 00", "missionary's country").uses(&[SENDER]),
         // The send missionary tooltip's upkeep a month.
         Point::keep(0x1206e80usize, "48 63 8e dc 0e 00 00", "missionary upkeep factor").uses(&[UPKEEP_FACTOR]),
-        Point::keep(0x13797e3usize, "49 8b 45 20 48 63 88 94 08 00 00", "missionary progress").uses(&[PROGRESS]),
+        Point::keep(0x13797e3usize, "49 8b 45 20 48 63 88 94 08 00 00", "missionary progress").uses(&[NativeProvince::MISSIONARY_PROGRESS]),
         // The automatic missionaries command's execute.
         Point::keep(0x2bf79busize, "41 8b 91 a0 14 00 00", "automatic missionaries").uses(&[AUTOMATIC]),
     ]
@@ -68,7 +66,7 @@ fn province(m: &Memory, ctx: &Ctx, id: u32) -> GResult<Province> {
         return Err(eu4_harmony_remote::checks::provinces::not_found(0).into());
     }
     let address = with_state(|s| s.geography.province_address(m, ctx, id))?;
-    Ok(Province { address, owner: Tag(m.u64(address + province_fields::OWNER)?) })
+    Ok(Province { address, owner: Tag(m.u64(address + NativeProvince::OWNER)?) })
 }
 
 /// What the province view offers the player in province `id`; in the
@@ -78,7 +76,7 @@ fn province(m: &Memory, ctx: &Ctx, id: u32) -> GResult<Province> {
 pub fn options(session: Session, args::Options { province: ProvinceId(id) }: args::Options) -> GResult<MissionaryOptions> {
     let Session { m, ctx, .. } = session;
     let address = session.readable_province(id)?;
-    let p = Province { address, owner: Tag(m.u64(address + province_fields::OWNER)?) };
+    let p = Province { address, owner: Tag(m.u64(address + NativeProvince::OWNER)?) };
     let (working, progress, send, recall) = read(m, &ctx, &p)?;
     let owner = Some(p.owner).filter(|t| t.valid());
     let progress = progress.filter(|_| working || session.sees_inside(owner));
@@ -90,7 +88,7 @@ pub fn options(session: Session, args::Options { province: ProvinceId(id) }: arg
 fn read(m: &Memory, ctx: &Ctx, p: &Province) -> GResult<(bool, Option<f64>, Choice, Choice)> {
     let construction = CONSTRUCTION.call(m, [p.address])?;
     let working = construction != 0 && m.u64(construction + SENDER)? == ctx.player.0;
-    let progress = (construction != 0).then(|| m.i32(p.address + PROGRESS).map(|v| v as f64 / 1000.0)).transpose()?;
+    let progress = (construction != 0).then(|| m.i32(p.address + NativeProvince::MISSIONARY_PROGRESS).map(|v| v as f64 / 1000.0)).transpose()?;
     let (_, text) = game_string::written(m, |out| WHY_NOT.call(m, [ctx.country.addr(), out, p.address]))?;
     let reasons = envoys::lines(&text);
     let may = MAY_SEND.call(m, [ctx.country.addr(), p.address])? as u8 != 0;
@@ -225,7 +223,7 @@ mod tests {
         let (fra, eng) = (Tag(u64::from_le_bytes(*b"FRA\0\0\0\0\0")), Tag(u64::from_le_bytes(*b"ENG\0\0\0\0\0")));
         let provinces = Provinces::new(&image, 4);
         for id in 1..4 {
-            provinces.u64(id, province_fields::OWNER, eng.0);
+            provinces.u64(id, NativeProvince::OWNER, eng.0);
         }
         let missionary = Object::new(SENDER + 8).u64(SENDER, fra.0);
         provinces.u64(2, BUILDING, missionary.at() as u64).u8(3, BARRED, 1);
@@ -280,7 +278,7 @@ mod tests {
     fn options_refuses_undiscovered_provinces_in_player_view() {
         let france = france(0);
         let discovered = Object::new(16);
-        france._provinces.u8(1, province_fields::FOGGED, province_fields::UNDISCOVERED_BIT).u64(1, province_fields::DISCOVERED_BY, discovered.at() as u64);
+        france._provinces.u8(1, NativeProvince::FOGGED, NativeProvince::UNDISCOVERED_BIT).u64(1, NativeProvince::DISCOVERED_BY, discovered.at() as u64);
 
         assert!(options(france.session, args::Options { province: ProvinceId(1) }).is_ok());
         let err = options(france.session.with_view(crate::game::View::Player), args::Options { province: ProvinceId(1) }).unwrap_err();

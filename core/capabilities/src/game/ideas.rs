@@ -7,7 +7,7 @@ use super::{action, conditions, content, power, Country, GResult, Session, Tag};
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{campaign::country, IdeaGroup};
+use eu4_harmony_core_native::objects::IdeaGroup;
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::ideas::args;
 use eu4_harmony_remote::{
@@ -60,10 +60,10 @@ pub fn points() -> Vec<Point> {
             "48 8b 81 38 14 00 00 48 8b 91 40 14 00 00 48 2b d0 48 c1 fa 04 85 d2 7e 0e 48 8b 00 80 b8 68 05 00 00 00",
             "idea group slot free",
         )
-        .uses(&[country::IDEA_GROUPS, country::IDEA_GROUPS + 8, IdeaGroup::FREE]),
+        .uses(&[Country::IDEA_GROUPS, Country::IDEA_GROUPS + 8, IdeaGroup::FREE]),
         // The take command's check: not free, allowed, not taken, a slot.
         Point::keep(0x2a7e79usize, "48 8b 49 58 80 b9 68 05 00 00 00 75 55 48 8b 01 48 8b 53 50 ff 50 10", "take idea group check"),
-        Point::keep(0x2a7eb6usize, "48 63 90 b4 05 00 00 48 8b 81 a0 10 00 00", "idea group taken flag").uses(&[group::INDEX, country::ENTRY_BYTES]),
+        Point::keep(0x2a7eb6usize, "48 63 90 b4 05 00 00 48 8b 81 a0 10 00 00", "idea group taken flag").uses(&[group::INDEX, Country::ENTRY_BYTES]),
         // Whether the country has an idea: the group's ideas by the count
         // bought.
         Point::keep(0x332723usize, "48 8b 14 24 4c 8b 4a 30", "ideas of a group").uses(&[group::IDEAS]),
@@ -313,9 +313,9 @@ mod tests {
         let (defensive, trade) = (group("defensive_ideas"), group("trade_ideas"));
         let database = Object::new(GROUPS + 0x10).vector(GROUPS, &[defensive.at() as u64, trade.at() as u64]);
         image.u64(DATABASE, database.at() as u64);
-        let entry = Object::new(country::IDEA_GROUP_SIZE).u64(0, defensive.at() as u64).i32(country::IDEA_GROUP_COUNT, bought);
-        let end = (entry.at() + country::IDEA_GROUP_SIZE) as u64;
-        let country = Object::country(fra(), country::IDEA_GROUPS + 0x10).points_to(country::IDEA_GROUPS, entry).u64(country::IDEA_GROUPS + 8, end);
+        let entry = Object::new(Country::IDEA_GROUP_SIZE).u64(0, defensive.at() as u64).i32(Country::IDEA_GROUP_COUNT, bought);
+        let end = (entry.at() + Country::IDEA_GROUP_SIZE) as u64;
+        let country = Object::country(fra(), Country::IDEA_GROUPS + 0x10).points_to(Country::IDEA_GROUPS, entry).u64(Country::IDEA_GROUPS + 8, end);
         let countries = Object::countries(&[&country]);
         let result = action(buffers::session(image.memory(), 0, fra(), country.at(), countries.at(), Caller::Remote(As::Player)));
         drop((defensive, trade, database, country, countries, image));

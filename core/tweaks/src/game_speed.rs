@@ -24,7 +24,7 @@
 //! configured pace (`<= 10` days/s stays smooth / `20 ms`; `> 10` days/s or
 //! unlimited switches to instant unit jumps / `50 ms`).
 use eu4_harmony_core_base::settings::GameSpeed;
-use eu4_harmony_core_native::objects::campaign::world;
+use eu4_harmony_core_native::objects::World;
 use eu4_harmony_core_native::points::Point;
 use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 
@@ -157,7 +157,7 @@ fn advance_accumulator(world_ptr: usize) {
         return;
     }
     let m = eu4_harmony_core_native::hooked_memory();
-    let speed = match m.i32(world_ptr + world::SPEED) {
+    let speed = match m.i32(world_ptr + World::SPEED) {
         Ok(v) => v,
         Err(e) => {
             log_once!("game-speed: cannot read world speed: {e}");
@@ -188,7 +188,7 @@ fn clamped_speed_index(raw: i32) -> usize {
 
 mid_hook! {
     STEP_THRESHOLD_HOOK(ctx) -> Done = STEP_COMPARE => {
-        let idx = clamped_speed_index(unsafe { *((ctx.rcx + world::SPEED) as *const i32) });
+        let idx = clamped_speed_index(unsafe { *((ctx.rcx + World::SPEED) as *const i32) });
         ctx.rax = idx;
         ctx.set_xmm_f32(0, f32::from_bits(DAY_INTERVAL_BITS[idx].load(Ordering::Relaxed)));
         Exit::Done
@@ -214,7 +214,7 @@ mid_hook! {
 
 mid_hook! {
     UNIT_SMOOTH_GRACE_HOOK(ctx) -> Keep = UNIT_SMOOTH_GRACE_KEEP, Skip = UNIT_SMOOTH_GRACE_SKIP => {
-        let idx = clamped_speed_index(unsafe { *((ctx.rax + world::SPEED) as *const i32) });
+        let idx = clamped_speed_index(unsafe { *((ctx.rax + World::SPEED) as *const i32) });
         if UNIT_SMOOTHING[idx].load(Ordering::Relaxed) != 0 {
             Exit::Keep
         } else {
@@ -225,7 +225,7 @@ mid_hook! {
 
 mid_hook! {
     UNIT_SMOOTH_FLOOR_HOOK(ctx) -> Done = UNIT_SMOOTH_FLOOR_NEXT => {
-        let idx = clamped_speed_index(unsafe { *((ctx.r9 + world::SPEED) as *const i32) });
+        let idx = clamped_speed_index(unsafe { *((ctx.r9 + World::SPEED) as *const i32) });
         if UNIT_SMOOTHING[idx].load(Ordering::Relaxed) != 0 {
             ctx.xmm[1] = [0; 16];
         } else {
@@ -238,16 +238,16 @@ mid_hook! {
 pub fn points() -> Vec<Point> {
     vec![
         Point::mid_hook(STEP_THRESHOLD, "48 63 81 08 1e 00 00 48 8d 0d 19 c3 4d 01 f3 0f 10 04 81", "game speed daily step threshold", &STEP_THRESHOLD_HOOK)
-            .uses(&[world::SPEED, VANILLA_STEP_TABLE]),
+            .uses(&[World::SPEED, VANILLA_STEP_TABLE]),
         Point::keep(STEP_COMPARE, "0f 2f c2 0f 87 fd 01 00 00", "game speed daily step compare"),
         Point::mid_hook(STEP_RESET, "89 b5 f8 1d 00 00", "game speed accumulator reset", &STEP_RESET_HOOK).uses(&[WORLD_ACCUM]),
         Point::keep(STEP_POST, "49 8b cc 49 8b 04 24", "game speed daily tick dispatch"),
-        Point::keep(0x769f4busize, "48 63 86 08 1e 00 00", "mid-day frame check reads game speed").uses(&[world::SPEED]),
+        Point::keep(0x769f4busize, "48 63 86 08 1e 00 00", "mid-day frame check reads game speed").uses(&[World::SPEED]),
         Point::mid_hook(MID_DAY_INTERVAL, "f3 41 0f 59 b4 85 18 3e c3 01", "mid-day frame interval by speed", &MID_DAY_INTERVAL_HOOK)
             .uses(&[VANILLA_MID_DAY_TABLE]),
         Point::keep(MID_DAY_NEXT, "48 8b 0d 36 f5 bd 01", "mid-day frame clock read"),
         Point::mid_hook(UNIT_SMOOTH_GRACE, "83 b8 08 1e 00 00 03 0f 8f b1 00 00 00", "unit movement grace period speed check", &UNIT_SMOOTH_GRACE_HOOK)
-            .uses(&[world::SPEED]),
+            .uses(&[World::SPEED]),
         Point::keep(UNIT_SMOOTH_GRACE_KEEP, "4c 39 b6 c0 00 00 00", "unit movement grace period kept"),
         Point::keep(UNIT_SMOOTH_GRACE_SKIP, "45 32 db 45 85 ff", "unit movement grace period skipped"),
         Point::mid_hook(
@@ -256,7 +256,7 @@ pub fn points() -> Vec<Point> {
             "unit movement progress floor speed check",
             &UNIT_SMOOTH_FLOOR_HOOK,
         )
-        .uses(&[world::SPEED]),
+        .uses(&[World::SPEED]),
         Point::keep(UNIT_SMOOTH_FLOOR_NEXT, "0f 2f c8 76 0a", "unit movement progress floor compare"),
     ]
 }

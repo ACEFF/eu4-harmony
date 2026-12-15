@@ -10,10 +10,7 @@ use super::{
 };
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{
-    campaign::{country, province as field},
-    Construction,
-};
+use eu4_harmony_core_native::objects::{Construction, Country, Province as NativeProvince};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::colonists::args;
 use eu4_harmony_remote::{
@@ -80,9 +77,9 @@ pub fn points() -> Vec<Point> {
         Point::keep(MAY_EXPEL, "48 89 5c 24 10 48 89 7c 24 18 55 48 8b ec 48 83 ec 60 48 8b fa 48", "may expel the minority"),
         // The colonize button's list goes through the player's provinces and
         // keeps those of another culture or religion.
-        Point::keep(0xe2e868usize, "49 8b 9c 24 38 13 00 00 48 89 5d 7f 49 63 84 24 44 13 00 00", "country provinces").uses(&[country::OWNED, country::OWNED_COUNT]),
-        Point::keep(0xe2e95dusize, "4d 8b ae 40 04 00 00 4d 3b ac 24 28 12 00 00", "minority culture").uses(&[field::CULTURE, country::PRIMARY_CULTURE]),
-        Point::keep(0xe2eab6usize, "4d 8b ae 48 04 00 00 4d 3b ac 24 30 0f 00 00", "minority religion").uses(&[field::RELIGION, country::STATE_RELIGION]),
+        Point::keep(0xe2e868usize, "49 8b 9c 24 38 13 00 00 48 89 5d 7f 49 63 84 24 44 13 00 00", "country provinces").uses(&[Country::OWNED, Country::OWNED_COUNT]),
+        Point::keep(0xe2e95dusize, "4d 8b ae 40 04 00 00 4d 3b ac 24 28 12 00 00", "minority culture").uses(&[NativeProvince::CULTURE, Country::PRIMARY_CULTURE]),
+        Point::keep(0xe2eab6usize, "4d 8b ae 48 04 00 00 4d 3b ac 24 30 0f 00 00", "minority religion").uses(&[NativeProvince::RELIGION, Country::STATE_RELIGION]),
     ]
 }
 
@@ -124,8 +121,8 @@ fn cost(m: &Memory, ctx: &Ctx, p: &Province) -> GResult<Vec<Amount>> {
 fn read(m: &Memory, ctx: &Ctx, p: &Province, id: u32) -> GResult<ColonistOptions> {
     let construction = Construction::from_addr(CONSTRUCTION.call(m, [p.address])?);
     let working = construction.map(|c| c.country(m)).transpose()? == Some(ctx.player);
-    let size = m.i32(p.address + field::COLONY_SIZE)?;
-    let colony = size > 0 && m.u8(p.address + field::HIDDEN)? & field::CITY_BIT == 0;
+    let size = m.i32(p.address + NativeProvince::COLONY_SIZE)?;
+    let colony = size > 0 && m.u8(p.address + NativeProvince::HIDDEN)? & NativeProvince::CITY_BIT == 0;
     let cost = cost(m, ctx, p)?;
     let send = if MAY_SEND.call(m, [ctx.country.addr(), p.address])? as u8 != 0 {
         Choice::can(cost.clone())
@@ -167,8 +164,8 @@ fn expulsions(m: &Memory, ctx: &Ctx, p: &Province, send: &Choice) -> GResult<Vec
     for i in 0..count as usize {
         let from = m.u32(ids + i * 4)?;
         let address = with_state(|s| s.geography.province_address(m, ctx, from))?;
-        let minority = m.ptr(address + field::CULTURE)? != ctx.country.primary_culture(m)?
-            || m.ptr(address + field::RELIGION)? != ctx.country.state_religion(m)?.map_or(0, |r| r.addr());
+        let minority = m.ptr(address + NativeProvince::CULTURE)? != ctx.country.primary_culture(m)?
+            || m.ptr(address + NativeProvince::RELIGION)? != ctx.country.state_religion(m)?.map_or(0, |r| r.addr());
         if !minority || LISTED.call(m, [address])? as u8 == 0 {
             continue;
         }
@@ -396,14 +393,14 @@ mod tests {
             .function(MAY_EXPEL.rva(), may_expel as *const ());
         let provinces = Provinces::new(&image, 4);
         let (turkish, sunni, greek) = (Object::new(8), Object::new(8), Object::new(8));
-        provinces.owner(2, tur()).u64(2, field::CULTURE, turkish.at() as u64).u64(2, field::RELIGION, sunni.at() as u64);
-        provinces.owner(3, tur()).u64(3, field::CULTURE, greek.at() as u64).u64(3, field::RELIGION, sunni.at() as u64);
+        provinces.owner(2, tur()).u64(2, NativeProvince::CULTURE, turkish.at() as u64).u64(2, NativeProvince::RELIGION, sunni.at() as u64);
+        provinces.owner(3, tur()).u64(3, NativeProvince::CULTURE, greek.at() as u64).u64(3, NativeProvince::RELIGION, sunni.at() as u64);
         let owned = Object::new(8).u32(0, 2).u32(4, 3);
-        let player = Object::country(tur(), country::OWNED_COUNT + 4)
-            .points_to(country::OWNED, owned)
-            .i32(country::OWNED_COUNT, 2)
-            .u64(country::PRIMARY_CULTURE, turkish.at() as u64)
-            .u64(country::STATE_RELIGION, sunni.at() as u64)
+        let player = Object::country(tur(), Country::OWNED_COUNT + 4)
+            .points_to(Country::OWNED, owned)
+            .i32(Country::OWNED_COUNT, 2)
+            .u64(Country::PRIMARY_CULTURE, turkish.at() as u64)
+            .u64(Country::STATE_RELIGION, sunni.at() as u64)
             .i32(UPKEEP_FACTOR, 1000);
         let countries = Object::countries(&[&player]);
         let session = buffers::session(image.memory(), provinces.world(), tur(), player.at(), countries.at(), Caller::Remote(As::Player));

@@ -10,10 +10,7 @@ use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::game_text;
 use eu4_harmony_core_native::hooks::Call;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{
-    campaign::{building as fields, province as field},
-    list, Construction,
-};
+use eu4_harmony_core_native::objects::{list, Building, Construction, Province};
 use eu4_harmony_core_native::physfs;
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::buildings::{
@@ -54,7 +51,7 @@ const RESOLVE_MANUFACTORY: GameFunction<2> = GameFunction::at(0x1eda10);
 const BENEFIT: GameFunction<7> = GameFunction::at(0x1ea740);
 /// Key standing for the province panel's generic goods manufactory slot.
 const GENERIC_MANUFACTORY: &str = "manufactory";
-/// Maximum subject tags read from `country::SUBJECTS`.
+/// Maximum subject tags read from `Country::SUBJECTS`.
 const MOST_SUBJECTS: usize = 4096;
 /// Whether a country may cancel the building being built: (province,
 /// building, tag, reasons).
@@ -119,9 +116,9 @@ fn finished(call: &mut Call) {
         };
         let province = m.ptr(construction + PROVINCE)?;
         let building = c.makes(m)?;
-        let owner = Tag(m.u64(province + field::OWNER)?);
-        let index = m.u32(building + fields::INDEX)?;
-        let province = m.u32(province + field::ID)?;
+        let owner = Tag(m.u64(province + Province::OWNER)?);
+        let index = m.u32(building + Building::INDEX)?;
+        let province = m.u32(province + Province::ID)?;
         Ok((index != 0 && owner.valid()).then_some(signals::Change::BuildingFinished { province, building: index, country: owner }))
     };
     match super::signal_costs::BUILDINGS.time(read) {
@@ -143,7 +140,7 @@ fn database(m: &Memory) -> GResult<Vec<usize>> {
 }
 
 fn key(m: &Memory, building: usize) -> GResult<String> {
-    Ok(game_string::key(m, building + fields::NAME)?)
+    Ok(game_string::key(m, building + Building::NAME)?)
 }
 
 /// The key of the building with index `index`.
@@ -159,7 +156,7 @@ pub fn key_of(index: u32) -> GResult<String> {
 fn named(m: &Memory, wanted: &str) -> GResult<(usize, u32)> {
     for (index, &building) in database(m)?.iter().enumerate().skip(1) {
         if key(m, building)? == wanted {
-            if m.u32(building + fields::INDEX)? as usize != index {
+            if m.u32(building + Building::INDEX)? as usize != index {
                 return Err(format!("building {wanted} is not at its index").into());
             }
             return Ok((building, index as u32));
@@ -170,18 +167,18 @@ fn named(m: &Memory, wanted: &str) -> GResult<(usize, u32)> {
 
 /// Whether the building stands in the province.
 fn stands(m: &Memory, province: usize, index: u32) -> GResult<bool> {
-    let first = m.ptr(province + field::BUILDINGS)?;
-    let count = containers::span(first, m.ptr(province + field::BUILDINGS + 8)?, field::BUILDING_SLOT, MOST_BUILDINGS)?;
+    let first = m.ptr(province + Province::BUILDINGS)?;
+    let count = containers::span(first, m.ptr(province + Province::BUILDINGS + 8)?, Province::BUILDING_SLOT, MOST_BUILDINGS)?;
     if index as usize >= count {
         return Ok(false);
     }
-    let slot = m.ptr(first + index as usize * field::BUILDING_SLOT)?;
-    Ok(slot != 0 && m.u32(slot + fields::INDEX)? == index)
+    let slot = m.ptr(first + index as usize * Province::BUILDING_SLOT)?;
+    Ok(slot != 0 && m.u32(slot + Building::INDEX)? == index)
 }
 
 /// The building being built in the province: the construction.
 fn construction(m: &Memory, province: usize) -> GResult<Option<Construction>> {
-    for node in containers::chain(m, m.ptr(province + field::CONSTRUCTIONS)?, list::NEXT, MOST_CONSTRUCTIONS)? {
+    for node in containers::chain(m, m.ptr(province + Province::CONSTRUCTIONS)?, list::NEXT, MOST_CONSTRUCTIONS)? {
         let Some(c) = Construction::from_addr(m.ptr(node)?) else {
             continue;
         };
@@ -234,7 +231,7 @@ fn benefit_per_cost(benefit: i32, cost: i32) -> i64 {
 pub fn catalog(Session { m, ctx, .. }: Session) -> GResult<Vec<BuildingDefinition>> {
     let sample_province = with_state(|s| s.geography.addresses(m, &ctx))?
         .into_iter()
-        .find(|&p| m.u64(p + field::OWNER).ok().map(Tag) == Some(ctx.player))
+        .find(|&p| m.u64(p + Province::OWNER).ok().map(Tag) == Some(ctx.player))
         .unwrap_or(0);
     let mut out = Vec::new();
     for &building in database(m)?.iter().skip(1) {
@@ -242,7 +239,7 @@ pub fn catalog(Session { m, ctx, .. }: Session) -> GResult<Vec<BuildingDefinitio
         let name = game_text::plain(&game_string::written(m, |s| BUILDING_NAME.call(m, [building, s, sample_province]))?.1).trim().to_string();
         let base_cost = m.i32(building + BASE_COST)?;
         let obsoletes_ptr = m.ptr(building + OBSOLETES)?;
-        let obsoletes = if obsoletes_ptr != 0 && m.u32(obsoletes_ptr + fields::INDEX)? != 0 {
+        let obsoletes = if obsoletes_ptr != 0 && m.u32(obsoletes_ptr + Building::INDEX)? != 0 {
             Some(key(m, obsoletes_ptr)?)
         } else {
             None
@@ -253,7 +250,7 @@ pub fn catalog(Session { m, ctx, .. }: Session) -> GResult<Vec<BuildingDefinitio
     Ok(out)
 }
 
-/// Tags of the player's direct subjects (`country::SUBJECTS`).
+/// Tags of the player's direct subjects (`Country::SUBJECTS`).
 fn subject_tags(m: &Memory, c: super::Country) -> GResult<Vec<Tag>> {
     Ok(c.subjects().read(m, MOST_SUBJECTS)?.into_iter().filter(|t| t.valid()).collect())
 }
@@ -279,7 +276,7 @@ pub fn candidates(Session { m, ctx, .. }: Session, args::Candidates { building: 
 
     let mut candidates = Vec::new();
     for province in with_state(|s| s.geography.addresses(m, &ctx))? {
-        let owner = Tag(m.u64(province + field::OWNER)?);
+        let owner = Tag(m.u64(province + Province::OWNER)?);
         if !owner.valid() || !owners.contains(&owner.0) {
             continue;
         }
@@ -289,7 +286,7 @@ pub fn candidates(Session { m, ctx, .. }: Session, args::Candidates { building: 
                 if db_ptr == 0 {
                     continue;
                 }
-                let trade_good = m.ptr(province + field::TRADE_GOOD)?;
+                let trade_good = m.ptr(province + Province::TRADE_GOOD)?;
                 if trade_good == 0 {
                     continue;
                 }
@@ -297,7 +294,7 @@ pub fn candidates(Session { m, ctx, .. }: Session, args::Candidates { building: 
                 if resolved == 0 {
                     continue;
                 }
-                let idx = m.u32(resolved + fields::INDEX)?;
+                let idx = m.u32(resolved + Building::INDEX)?;
                 if idx == 0 {
                     continue;
                 }
@@ -339,7 +336,7 @@ pub fn candidates(Session { m, ctx, .. }: Session, args::Candidates { building: 
         let bpc = benefit_per_cost(benefit, cost);
         let (tax, prod, mp) = geography::development_parts(m, province)?;
         let development = tax.saturating_add(prod).saturating_add(mp);
-        let id = m.u32(province + field::ID)?;
+        let id = m.u32(province + Province::ID)?;
 
         candidates.push(BuildingCandidate {
             province: ProvinceId(id),
@@ -373,7 +370,7 @@ pub fn options(session: Session, args::Options { province: asked }: args::Option
     let Session { m, ctx, .. } = session;
     let ProvinceId(id) = asked;
     let province = session.readable_province(id)?;
-    let owner = Some(Tag(m.u64(province + field::OWNER)?)).filter(|t| t.valid());
+    let owner = Some(Tag(m.u64(province + Province::OWNER)?)).filter(|t| t.valid());
     let owned = owner == Some(ctx.player);
     let seen = session.sees_inside(owner);
     let mut offers = Vec::new();
@@ -447,14 +444,14 @@ pub fn cancel(Session { m, ctx, commands, .. }: Session, args::Cancel { province
     if may as u8 == 0 {
         return Err(action::not_allowed("cancel it there", &super::administration::reasons(&text)));
     }
-    action::post(commands, &cancel_text(ctx.player, id, m.u32(building + fields::INDEX)?), "cancel it")
+    action::post(commands, &cancel_text(ctx.player, id, m.u32(building + Building::INDEX)?), "cancel it")
 }
 
 /// Destroys the building `key` in one of the player's provinces.
 pub fn destroy(Session { m, ctx, commands, .. }: Session, args::Destroy { province: ProvinceId(id), building: key }: args::Destroy) -> GResult<()> {
     let province = province_address(m, &ctx, id)?;
     let (_, index) = named(m, &key)?;
-    if Tag(m.u64(province + field::OWNER)?) != ctx.player {
+    if Tag(m.u64(province + Province::OWNER)?) != ctx.player {
         return Err(refuse::not_owned(id));
     }
     if !stands(m, province, index)? {
@@ -826,7 +823,7 @@ crate::catalogue::bind! {
 mod tests {
     use super::*;
     use crate::game::As;
-    use eu4_harmony_core_native::objects::campaign::country;
+    use eu4_harmony_core_native::objects::Country;
 
     const CAS: Tag = Tag(0x0100_0001_0053_4143);
 
@@ -846,7 +843,7 @@ mod tests {
 
     /// The build check: any building but a temple, as the game writes why.
     extern "C" fn can_build(_: usize, building: usize, _: usize, out: usize) -> usize {
-        if game_string::key(&Memory { base: 0 }, building + fields::NAME).unwrap() == "temple" {
+        if game_string::key(&Memory { base: 0 }, building + Building::NAME).unwrap() == "temple" {
             unsafe { write_reason(out, b"- needs a tech") };
             return 0;
         }
@@ -878,12 +875,12 @@ mod tests {
             .function(CAN_BUILD.rva(), can_build as *const ())
             .function(PRICE.rva(), price as *const ())
             .function(CAN_CANCEL.rva(), buffers::yes as *const ());
-        let building = |index: u32, key: &str| Object::new(fields::NAME + 0x20).u32(fields::INDEX, index).string(fields::NAME, key);
+        let building = |index: u32, key: &str| Object::new(Building::NAME + 0x20).u32(Building::INDEX, index).string(Building::NAME, key);
         let (none, marketplace, temple, workshop) = (building(0, ""), building(1, "marketplace"), building(2, "temple"), building(3, "workshop"));
         let database = Object::new(BY_INDEX + 16).vector(BY_INDEX, &[none.at() as u64, marketplace.at() as u64, temple.at() as u64, workshop.at() as u64]);
         image.u64(DATABASE, database.at() as u64);
-        let slots = Object::new(4 * field::BUILDING_SLOT).u64(field::BUILDING_SLOT, marketplace.at() as u64);
-        let (begin, end) = (slots.at() as u64, (slots.at() + 4 * field::BUILDING_SLOT) as u64);
+        let slots = Object::new(4 * Province::BUILDING_SLOT).u64(Province::BUILDING_SLOT, marketplace.at() as u64);
+        let (begin, end) = (slots.at() as u64, (slots.at() + 4 * Province::BUILDING_SLOT) as u64);
         let construction = Object::new(Construction::BUILDER + 8)
             .u32(Construction::KIND, BUILDING_CONSTRUCTION)
             .u64(Construction::MAKES, workshop.at() as u64)
@@ -892,10 +889,10 @@ mod tests {
             .u64(Construction::BUILDER, tur().0);
         let node = Object::new(list::NODE_SIZE).u64(list::ITEM, construction.at() as u64);
         let provinces = Provinces::new(&image, 4);
-        provinces.owner(1, tur()).u64(1, field::BUILDINGS, begin).u64(1, field::BUILDINGS + 8, end).u64(1, field::CONSTRUCTIONS, node.at() as u64);
-        provinces.owner(2, byz()).u64(2, field::BUILDINGS, begin).u64(2, field::BUILDINGS + 8, end);
+        provinces.owner(1, tur()).u64(1, Province::BUILDINGS, begin).u64(1, Province::BUILDINGS + 8, end).u64(1, Province::CONSTRUCTIONS, node.at() as u64);
+        provinces.owner(2, byz()).u64(2, Province::BUILDINGS, begin).u64(2, Province::BUILDINGS + 8, end);
         provinces.owner(3, tur());
-        let player = Object::country(tur(), country::TREASURY + 4).i32(country::TREASURY, treasury);
+        let player = Object::country(tur(), Country::TREASURY + 4).i32(Country::TREASURY, treasury);
         let countries = Object::countries(&[&player]);
         let session = buffers::session(image.memory(), provinces.world(), tur(), player.at(), countries.at(), Caller::Remote(As::Player));
         let objects = vec![none, marketplace, temple, workshop, database, slots, construction, node, player, countries];
@@ -976,7 +973,7 @@ mod tests {
         let player = ottomans(500_000);
         // Mark province 2 undiscovered for TUR (index 0 clear in discovery bitset).
         let discovered = Object::new(16);
-        player._provinces.u8(2, field::FOGGED, field::UNDISCOVERED_BIT).u64(2, field::DISCOVERED_BY, discovered.at() as u64);
+        player._provinces.u8(2, Province::FOGGED, Province::UNDISCOVERED_BIT).u64(2, Province::DISCOVERED_BY, discovered.at() as u64);
 
         // Full view still reads province 2.
         assert!(options(player.session, args::Options { province: ProvinceId(2) }).is_ok());
@@ -990,28 +987,28 @@ mod tests {
         // Once discovered, player's view reads province 2 but hides foreign construction.
         let index = tur().index() as u16 as usize;
         let discovered_tur = Object::new((index / 32 + 1) * 4).u32(index / 32 * 4, 1u32 << (index % 32));
-        player._provinces.u64(2, field::DISCOVERED_BY, discovered_tur.at() as u64);
+        player._provinces.u64(2, Province::DISCOVERED_BY, discovered_tur.at() as u64);
         assert!(options(player_view, args::Options { province: ProvinceId(2) }).unwrap().constructing.is_none());
         drop(discovered);
         drop(discovered_tur);
     }
 
     extern "C" fn stub_building_name(building: usize, out: usize, _province: usize) -> usize {
-        let key = game_string::key(&Memory { base: 0 }, building + fields::NAME).unwrap();
+        let key = game_string::key(&Memory { base: 0 }, building + Building::NAME).unwrap();
         let label = format!("Loc({key})");
         unsafe { write_reason(out, label.as_bytes()) };
         out
     }
 
     extern "C" fn stub_price(_country: usize, out: *mut i32, building: usize, province: usize) -> usize {
-        let id = unsafe { *(province as *const u32).byte_add(field::ID) };
+        let id = unsafe { *(province as *const u32).byte_add(Province::ID) };
         let base = unsafe { *(building as *const i32).byte_add(BASE_COST) };
         unsafe { *out = if id == 1 { base / 2 } else { base } };
         out as usize
     }
 
     extern "C" fn stub_benefit(_building: usize, province: usize, current: *mut i32, benefit: *mut i32, decimals: *mut i32, _: usize, _: usize) -> usize {
-        let id = unsafe { *(province as *const u32).byte_add(field::ID) };
+        let id = unsafe { *(province as *const u32).byte_add(Province::ID) };
         unsafe {
             *current = 0;
             *decimals = 2;
@@ -1037,15 +1034,15 @@ mod tests {
     #[test]
     fn catalog_and_candidates_rank_by_benefit_per_cost_support_subjects_and_resolve_manufactories() {
         extern "C" fn stub_base_tax(_: usize, out: usize, province: usize) -> usize {
-            unsafe { *(out as *mut i32) = *((province + field::BASE_TAX) as *const i32) };
+            unsafe { *(out as *mut i32) = *((province + Province::BASE_TAX) as *const i32) };
             out
         }
         extern "C" fn stub_base_prod(_: usize, out: usize, province: usize) -> usize {
-            unsafe { *(out as *mut i32) = *((province + field::BASE_PRODUCTION) as *const i32) };
+            unsafe { *(out as *mut i32) = *((province + Province::BASE_PRODUCTION) as *const i32) };
             out
         }
         extern "C" fn stub_base_mp(_: usize, out: usize, province: usize) -> usize {
-            unsafe { *(out as *mut i32) = *((province + field::BASE_MANPOWER) as *const i32) };
+            unsafe { *(out as *mut i32) = *((province + Province::BASE_MANPOWER) as *const i32) };
             out
         }
 
@@ -1063,9 +1060,9 @@ mod tests {
 
         let make_building = |index: u32, key: &str, cost: i32, obsoletes: u64, goods: i32, excluded: u8| {
             Object::new(NOT_GENERIC_MANUFACTORY + 8)
-                .u32(fields::INDEX, index)
+                .u32(Building::INDEX, index)
                 .u64(OBSOLETES, obsoletes)
-                .string(fields::NAME, key)
+                .string(Building::NAME, key)
                 .i32(BASE_COST, cost)
                 .i32(MANUFACTORY_GOODS_COUNT, goods)
                 .u8(NOT_GENERIC_MANUFACTORY, excluded)
@@ -1082,11 +1079,11 @@ mod tests {
         image.u64(DATABASE, database.at() as u64);
 
         let provinces = Provinces::new(&image, 4);
-        provinces.owner(1, tur()).i32(1, field::BASE_TAX, 5_000).u64(1, field::TRADE_GOOD, 0xdead);
-        provinces.owner(2, byz()).i32(2, field::BASE_TAX, 8_000).u64(2, field::TRADE_GOOD, 0xbeef);
-        provinces.owner(3, tur()).i32(3, field::BASE_TAX, 12_000).u64(3, field::TRADE_GOOD, 0xdead);
+        provinces.owner(1, tur()).i32(1, Province::BASE_TAX, 5_000).u64(1, Province::TRADE_GOOD, 0xdead);
+        provinces.owner(2, byz()).i32(2, Province::BASE_TAX, 8_000).u64(2, Province::TRADE_GOOD, 0xbeef);
+        provinces.owner(3, tur()).i32(3, Province::BASE_TAX, 12_000).u64(3, Province::TRADE_GOOD, 0xdead);
 
-        let player = Object::country(tur(), country::SUBJECTS + 24).i32(country::TREASURY, 75_000).vector(country::SUBJECTS, &[byz().0]);
+        let player = Object::country(tur(), Country::SUBJECTS + 24).i32(Country::TREASURY, 75_000).vector(Country::SUBJECTS, &[byz().0]);
         let countries = Object::countries(&[&player]);
         let session = buffers::session(image.memory(), provinces.world(), tur(), player.at(), countries.at(), Caller::Remote(As::Player));
 

@@ -26,9 +26,7 @@
 //! `0x93ae10` + `0x939ef0` pair, and lets `0x327dc0` continue through its own
 //! early-return checks.
 use super::modifier_set::ModifierSetView;
-use eu4_harmony_core_native::objects::campaign::{
-    country::MODIFIERS as COUNTRY_MODIFIERS, functions::MODIFIERS_DESTRUCTOR, modifier_set, modifiers as native_modifiers,
-};
+use eu4_harmony_core_native::objects::{campaign::functions::MODIFIERS_DESTRUCTOR, Country, CountryModifiers, ModifierSet};
 use eu4_harmony_core_native::points::Point;
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -49,9 +47,9 @@ const MODIFIERS_INIT: usize = 0x939ef0;
 /// Offset of `CCountryModifiers` inside `CCountryCachedData` (`country + 0x28c0`).
 const CACHED_DATA_MODS: usize = 8;
 /// Fields inside `CCountryModifiers` (`country + 0x28c8`).
-const MODS_STATE: usize = native_modifiers::STATE;
-const MODS_MAIN_BY_MODIFIER: usize = native_modifiers::OWN + modifier_set::BY_MODIFIER;
-const MODS_MAIN_ADDED: usize = native_modifiers::OWN + modifier_set::ADDED;
+const MODS_STATE: usize = CountryModifiers::STATE;
+const MODS_MAIN_BY_MODIFIER: usize = CountryModifiers::OWN + ModifierSet::BY_MODIFIER;
+const MODS_MAIN_ADDED: usize = CountryModifiers::OWN + ModifierSet::ADDED;
 const MODS_OWNER: usize = 0x6df0;
 
 static MODIFIERS_INIT_AT: AtomicUsize = AtomicUsize::new(0);
@@ -78,9 +76,9 @@ unsafe fn is_fresh_empty(mods: usize, owner: usize) -> bool {
     state == 0
         && cur_owner == owner
         && by_mod == 1
-        && unsafe { vec_is_empty(mods + native_modifiers::COPIES) }
+        && unsafe { vec_is_empty(mods + CountryModifiers::COPIES) }
         && unsafe { vec_is_empty(mods + MODS_MAIN_ADDED) }
-        && !native_modifiers::has_waiting(mods)
+        && !CountryModifiers::has_waiting(mods)
 }
 
 #[inline]
@@ -99,7 +97,7 @@ unsafe fn call_dtor_and_init(mods: usize, owner: usize) {
 /// Checks whether the main `CModifierSet` and legitimacy sub-sets in a freshly
 /// initialized `CCountryModifiers` contain only zero values / empty entries.
 unsafe fn main_modifier_values_all_zero(mods: usize) -> bool {
-    let view = unsafe { ModifierSetView::from_native(mods + native_modifiers::OWN) };
+    let view = unsafe { ModifierSetView::from_native(mods + CountryModifiers::OWN) };
     if !view.by_modifier() {
         return view.count() == 0;
     }
@@ -111,8 +109,8 @@ unsafe fn main_modifier_values_all_zero(mods: usize) -> bool {
             return false;
         }
     }
-    let leg1 = unsafe { ModifierSetView::from_native(mods + native_modifiers::LEGITIMACY_EFFECTS) };
-    let leg2 = unsafe { ModifierSetView::from_native(mods + native_modifiers::LEGITIMACY_EFFECTS_SECOND) };
+    let leg1 = unsafe { ModifierSetView::from_native(mods + CountryModifiers::LEGITIMACY_EFFECTS) };
+    let leg2 = unsafe { ModifierSetView::from_native(mods + CountryModifiers::LEGITIMACY_EFFECTS_SECOND) };
     leg1.count() == 0 && leg2.count() == 0
 }
 
@@ -120,7 +118,7 @@ unsafe fn main_modifier_values_all_zero(mods: usize) -> bool {
 /// `CCountryModifiers` is already fresh-empty, then returns to `0x327f9b` so
 /// the game's own early-return checks execute unmodified.
 unsafe fn on_calc_mod_reset(country: usize) {
-    let cached_data = country + COUNTRY_MODIFIERS;
+    let cached_data = country + Country::MODIFIERS;
     let mods = cached_data + CACHED_DATA_MODS;
     let owner = unsafe { *(cached_data as *const usize) };
     if unsafe { is_fresh_empty(mods, owner) } {
@@ -159,7 +157,7 @@ unsafe fn on_rebuild_reset(cached_data: usize) {
 mid_hook! {
     CALC_MOD_RESET_HOOK(ctx) -> Done = CALC_MOD_AFTER_RESET => {
         // `0x327f9b` and later instructions expect `r15 = rsi + 0x28c0`.
-        ctx.r15 = ctx.rsi + COUNTRY_MODIFIERS;
+        ctx.r15 = ctx.rsi + Country::MODIFIERS;
         unsafe { on_calc_mod_reset(ctx.rsi) };
         Exit::Done
     }
@@ -187,7 +185,7 @@ fn points() -> Vec<Point> {
             "country CalculateModifier destroys and re-initializes modifiers",
             &CALC_MOD_RESET_HOOK,
         )
-        .uses(&[COUNTRY_MODIFIERS, CACHED_DATA_MODS]),
+        .uses(&[Country::MODIFIERS, CACHED_DATA_MODS]),
         Point::keep(CALC_MOD_AFTER_RESET, "4c 8b 2d d6 7e 01 02 4d 85 ed 0f 84 f7 03 00 00", "country CalculateModifier after modifier reset"),
         Point::mid_hook(
             REBUILD_RESET_SITE,
@@ -221,9 +219,9 @@ mod tests {
             assert!(!is_fresh_empty(base, 0x5678));
 
             // Non-empty COPIES rejects.
-            *((base + native_modifiers::COPIES + 8) as *mut usize) = 8;
+            *((base + CountryModifiers::COPIES + 8) as *mut usize) = 8;
             assert!(!is_fresh_empty(base, 0x1234));
-            *((base + native_modifiers::COPIES + 8) as *mut usize) = 0;
+            *((base + CountryModifiers::COPIES + 8) as *mut usize) = 0;
 
             // Non-empty OWN.ADDED rejects.
             *((base + MODS_MAIN_ADDED + 8) as *mut usize) = 8;
@@ -236,9 +234,9 @@ mod tests {
             *((base + MODS_MAIN_BY_MODIFIER) as *mut u8) = 1;
 
             // Waiting sets in modifier-leak repair reject until cleared.
-            native_modifiers::mark_waiting(base);
+            CountryModifiers::mark_waiting(base);
             assert!(!is_fresh_empty(base, 0x1234));
-            native_modifiers::clear_waiting(base);
+            CountryModifiers::clear_waiting(base);
             assert!(is_fresh_empty(base, 0x1234));
 
             // Non-zero state rejects.

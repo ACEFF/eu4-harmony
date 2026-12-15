@@ -6,7 +6,7 @@ use super::{action, commands, content::checks, geography, power, thousandths, Co
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::campaign::province;
+use eu4_harmony_core_native::objects::Province;
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::cultures::args;
 use eu4_harmony_remote::{
@@ -20,7 +20,7 @@ const DATABASE: GameFunction<0> = GameFunction::at(0x27b4d0);
 const ALL: usize = 0x28;
 const ALL_END: usize = 0x30;
 /// A culture's fields: its key's token (as a province's culture has it,
-/// [`province::CULTURE_TOKEN`]), its name in the player language, a
+/// [`Province::CULTURE_TOKEN`]), its name in the player language, a
 /// `std::string`, and its index in the database, which a spending carries.
 mod culture {
     pub const NAME: usize = 0x68;
@@ -93,7 +93,7 @@ fn all(m: &Memory) -> GResult<Vec<usize>> {
 
 /// A culture's content key.
 fn key(m: &Memory, culture: usize) -> GResult<String> {
-    let token = m.u32(culture + province::CULTURE_TOKEN)?;
+    let token = m.u32(culture + Province::CULTURE_TOKEN)?;
     commands::type_name(m, token).ok_or_else(|| format!("culture token {token:#x} has no name").into())
 }
 

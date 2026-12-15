@@ -8,7 +8,7 @@ use super::{action, conditions, content, modifiers, thousandths, Country, GResul
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{campaign::country, map, EstateEntry};
+use eu4_harmony_core_native::objects::{map, EstateEntry};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::estates::args;
 use eu4_harmony_remote::{
@@ -16,7 +16,6 @@ use eu4_harmony_remote::{
     estates::{AgendaInProgress, Estate, EstateAgenda, EstateInteraction, Privilege},
 };
 
-use eu4_harmony_core_native::objects::campaign::country::ESTATES;
 /// A `std::map` node: its left, parent and right nodes, whether it is the
 /// head, and its value, here the privilege.
 /// The estates' database, a `std::vector` of pointers, its index what
@@ -64,7 +63,7 @@ const AGENDA_REQUIREMENTS: usize = 0x38;
 
 pub fn points() -> Vec<Point> {
     vec![
-        Point::keep(0x2ddc64usize, "49 8d 8f b0 21 00 00", "country estates").uses(&[ESTATES]),
+        Point::keep(0x2ddc64usize, "49 8d 8f b0 21 00 00", "country estates").uses(&[Country::ESTATES]),
         Point::keep(0x418880usize, "48 69 c2 a8 00 00 00", "estate entry size").uses(&[EstateEntry::SIZE]),
         Point::keep(0x71b85busize, "48 8b 59 10", "estate entry's estate").uses(&[EstateEntry::ESTATE]),
         Point::keep(0x71b891usize, "8b 5e 18", "estate loyalty").uses(&[EstateEntry::LOYALTY]),
@@ -81,7 +80,7 @@ pub fn points() -> Vec<Point> {
         Point::keep(CAN_GRANT, "48 89 5c 24 18 55 56 57 41 54 41 55 41 56 41 57", "privilege grant check"),
         Point::keep(CAN_REVOKE, "48 89 5c 24 10", "privilege revoke check"),
         Point::keep(0x71832cusize, "e8 ef 21 00 00", "estate influence"),
-        Point::keep(0x718308usize, "49 81 c5 c0 28 00 00 4c 89 ad 98 00 00 00 49 8b cd e8", "country modifiers").uses(&[country::MODIFIERS]),
+        Point::keep(0x718308usize, "49 81 c5 c0 28 00 00 4c 89 ad 98 00 00 00 49 8b cd e8", "country modifiers").uses(&[Country::MODIFIERS]),
         // The interaction command's check: the interaction by its index.
         Point::keep(0xc50acusize, "e8 7f 33 66 00 85 ff 78 3a 3b 78 6c 7d 35 48 69 d7 28 01 00 00 48 03 50 60", "crown land interactions"),
         Point::keep(INFLUENCE, "48 89 5c 24 18 57 48 83 ec 20 48 8b da 48 8b f9", "estate influence getter"),
@@ -354,7 +353,7 @@ mod tests {
         let held = Object::map(if granted { &privileges[..1] } else { &[] });
         let entry = Object::new(EstateEntry::SIZE).points_to(EstateEntry::ESTATE, nobles).points_to(EstateEntry::GRANTED, held);
         let begin = entry.at() as u64;
-        let country = Object::country(fra, ESTATES + 0x10).points_to(ESTATES, entry).u64(ESTATES + 8, begin + EstateEntry::SIZE as u64);
+        let country = Object::country(fra, Country::ESTATES + 0x10).points_to(Country::ESTATES, entry).u64(Country::ESTATES + 8, begin + EstateEntry::SIZE as u64);
         let countries = Object::countries(&[&country]);
         let session = buffers::session(image.memory(), 0, fra, country.at(), countries.at(), Caller::Remote(As::Player));
         France { _image: image, _objects: vec![country, countries, land, army], session }

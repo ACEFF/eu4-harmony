@@ -2,7 +2,7 @@
 //! lock, in vanilla too: a country's coalition, which the AI of the
 //! countries in it leaves in parallel. Leaving and joining a coalition take
 //! turns.
-use eu4_harmony_core_native::{hooks::Call, objects::campaign::country, points::Point};
+use eu4_harmony_core_native::{hooks::Call, objects::Country, points::Point};
 use std::sync::atomic::Ordering;
 
 /// `(country, …, other)`: a country's AI weighs leaving the coalition
@@ -71,7 +71,7 @@ pub(super) fn points() -> Vec<Point> {
             Some(coalition_changing),
             Some(coalition_changed),
         ),
-        Point::keep(0x3b0c33usize, "48 8b 8b 28 19 00 00", "coalition taken off by the AI").uses(&[country::COALITION]),
+        Point::keep(0x3b0c33usize, "48 8b 8b 28 19 00 00", "coalition taken off by the AI").uses(&[Country::COALITION]),
         Point::observe(
             COALITION_JOIN,
             "48 89 5c 24 20 55 56 57 41 54 41 55 41 56 41 57 48 83 ec 20 48 8b e9",
@@ -80,6 +80,6 @@ pub(super) fn points() -> Vec<Point> {
             Some(coalition_changing),
             Some(coalition_changed),
         ),
-        Point::keep(0x3e3c31usize, "49 8b 81 28 19 00 00", "coalition joined").uses(&[country::COALITION]),
+        Point::keep(0x3e3c31usize, "49 8b 81 28 19 00 00", "coalition joined").uses(&[Country::COALITION]),
     ]
 }

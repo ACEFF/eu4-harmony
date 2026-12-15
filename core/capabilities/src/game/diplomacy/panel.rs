@@ -12,9 +12,9 @@ use crate::game::{countries, fail, with_state, Ctx, GResult, Session, Status, Ta
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{
-        campaign::{country as country_fields, province as province_fields},
-        diplomacy::{action, action_list, breakdown, classes},
-    };
+    diplomacy::{action, action_list, breakdown, classes},
+    Country, Province,
+};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_core_native::game_text;
 use eu4_harmony_remote::{
@@ -465,8 +465,8 @@ fn fill(m: &Memory, ctx: &Ctx, at: usize, recipient: Tag, order: &PanelOrder) ->
     };
     let tag_at = |offset: usize, tag: Tag| -> GResult<()> { Ok(m.write(at + offset, &tag.0.to_le_bytes())?) };
     let province = |id: ProvinceId| -> GResult<(u32, usize)> { Ok((id.0, with_state(|s| s.geography.province_address(m, ctx, id.0))?)) };
-    let owner = |address: usize| -> GResult<Tag> { Ok(Tag(m.u64(address + province_fields::OWNER)?)) };
-    let controller = |address: usize| -> GResult<Tag> { Ok(Tag(m.u64(address + province_fields::CONTROLLER)?)) };
+    let owner = |address: usize| -> GResult<Tag> { Ok(Tag(m.u64(address + Province::OWNER)?)) };
+    let controller = |address: usize| -> GResult<Tag> { Ok(Tag(m.u64(address + Province::CONTROLLER)?)) };
     // The provinces these windows list are the other country's own.
     let recipients = |id: ProvinceId| -> GResult<(u32, usize)> {
         let (id, address) = province(id)?;
@@ -535,8 +535,8 @@ fn fill(m: &Memory, ctx: &Ctx, at: usize, recipient: Tag, order: &PanelOrder) ->
             if controller(address)? != recipient {
                 return Err(invalid(format!("province {id} is not controlled by {}, and the window lists only those it controls", letters(recipient))));
             }
-            let cores = m.ptr(address + province_fields::CORES)?;
-            let count = eu4_harmony_core_native::containers::span(cores, m.ptr(address + province_fields::CORES + 8)?, 8, MOST_CORES)?;
+            let cores = m.ptr(address + Province::CORES)?;
+            let count = eu4_harmony_core_native::containers::span(cores, m.ptr(address + Province::CORES + 8)?, 8, MOST_CORES)?;
             let mut held = false;
             for i in 0..count {
                 held |= Tag(m.u64(cores + i * 8)?) == ctx.player;
@@ -574,9 +574,9 @@ fn fill(m: &Memory, ctx: &Ctx, at: usize, recipient: Tag, order: &PanelOrder) ->
         PanelOrder::TradeFavorsForTrust { favors, trust } => {
             let (step, trust_step) = (m.i32(m.at(TRUST_STEP_FAVORS))? as i64, m.i32(m.at(TRUST_STEP_TRUST))? as i64);
             let other = crate::game::country(m, ctx, recipient)?;
-            let record = other.relations(m)? + ctx.player.index() as usize * country_fields::RELATION_SIZE;
-            let owed = m.i32(record + country_fields::RELATION_FAVORS)? as i64 / 1000;
-            let current_trust = m.u8(record + country_fields::RELATION_TRUST)? as i64;
+            let record = other.relations(m)? + ctx.player.index() as usize * Country::RELATION_SIZE;
+            let owed = m.i32(record + Country::RELATION_FAVORS)? as i64 / 1000;
+            let current_trust = m.u8(record + Country::RELATION_TRUST)? as i64;
             let bought = check_trust_favors(&letters(recipient), *favors, *trust, owed, current_trust, step, trust_step)?;
             i32_at(FIELDS, *favors as i64 * 1000)?;
             i32_at(FIELDS + 4, bought)
@@ -846,12 +846,12 @@ mod tests {
             let m = image.memory();
             image.function(PANEL_ACTIONS.rva(), list_maker as *const ()).function(game_string::DESTROY_AT.rva(), destroy_string as *const ());
             image.i32(TRUST_STEP_FAVORS, 10).i32(TRUST_STEP_TRUST, 5);
-            let player = Object::country(tur(), country_fields::TREASURY + 4).i32(country_fields::TREASURY, 500_000);
-            let record = tur().index() as usize * country_fields::RELATION_SIZE;
-            let relations = Object::new(record + country_fields::RELATION_SIZE)
-                .u8(record + country_fields::RELATION_TRUST, 50)
-                .i32(record + country_fields::RELATION_FAVORS, 50_000);
-            let other = Object::country(byz(), country_fields::RELATIONS + 8).points_to(country_fields::RELATIONS, relations);
+            let player = Object::country(tur(), Country::TREASURY + 4).i32(Country::TREASURY, 500_000);
+            let record = tur().index() as usize * Country::RELATION_SIZE;
+            let relations = Object::new(record + Country::RELATION_SIZE)
+                .u8(record + Country::RELATION_TRUST, 50)
+                .i32(record + Country::RELATION_FAVORS, 50_000);
+            let other = Object::country(byz(), Country::RELATIONS + 8).points_to(Country::RELATIONS, relations);
             let countries = Object::countries(&[&player, &other]);
             let manager = image.country_manager(&countries);
             let vtable = Object::new(action::NAME + 8)

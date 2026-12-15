@@ -43,7 +43,7 @@ use eu4_harmony_analysis as analysis;
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::hooks::Call;
 use eu4_harmony_core_native::memory::{Memory, PAGE};
-use eu4_harmony_core_native::objects::campaign;
+use eu4_harmony_core_native::objects::{campaign, World};
 use eu4_harmony_core_native::points::Point;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -1278,7 +1278,7 @@ fn begun(w: &Watched, m: &Memory) -> bool {
     }
     let date = m.ptr(m.at(campaign::globals::WORLD)).and_then(|world| match world {
         0 => Err("no world".into()),
-        world => m.i32(world + campaign::world::DATE),
+        world => m.i32(world + World::DATE),
     });
     let Ok(date) = date else { return false };
     match DATE_GATE.observe(date, w.after_days) {

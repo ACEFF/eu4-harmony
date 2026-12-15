@@ -11,7 +11,7 @@ use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::points::Point;
 use eu4_harmony_remote::parliament::args;
 use eu4_harmony_remote::ProvinceId;
-use eu4_harmony_core_native::objects::campaign::province;
+use eu4_harmony_core_native::objects::Province;
 use eu4_harmony_remote::{
     choices::Choice,
     parliament::{Issue, Parliament, Seat, Seats},
@@ -252,7 +252,7 @@ pub fn seats(Session { m, ctx, .. }: Session) -> GResult<Seats> {
         let backs = m.u8(seat + SEAT_BACKS)? != 0;
         let bribe = seat_bribe(m, seat)?;
         let key = if bribe == 0 { None } else { Some(game_string::key(m, bribe + BRIBE_KEY)?) };
-        let id = m.i32(m.ptr(seat + SEAT_PROVINCE)? + province::ID)? as u32;
+        let id = m.i32(m.ptr(seat + SEAT_PROVINCE)? + Province::ID)? as u32;
         seats.push(Seat {
             province: ProvinceId(id),
             backs,
@@ -283,7 +283,7 @@ pub fn bribe(Session { m, ctx, commands, .. }: Session, args::Bribe { province: 
     let debate = m.ptr(parliament + DEBATE)?;
     for seat in containers::array(m, parliament + SEATS, containers::MOST)? {
         let at = m.ptr(seat + SEAT_PROVINCE)?;
-        if m.i32(at + province::ID)? as u32 != id {
+        if m.i32(at + Province::ID)? as u32 != id {
             continue;
         }
         // The command's check asks the province's own seat.
@@ -438,8 +438,8 @@ mod tests {
         let bribes = Object::new(BRIBE).string(BRIBE_KEY, "mil_support").u64(BRIBE_SCRIPT, script.at() as u64);
         image.u64(BRIBES + containers::ARRAY_DATA, bribes.at() as u64).i32(BRIBES + containers::ARRAY_COUNT, 1);
         let (kent, essex) = (Object::new(SEAT_BACKS + 8), Object::new(SEAT_BACKS + 8));
-        let kent_at = Object::new(PROVINCE_SEAT + 8).i32(province::ID, 913).u64(PROVINCE_SEAT, kent.at() as u64);
-        let essex_at = Object::new(PROVINCE_SEAT + 8).i32(province::ID, 914).u64(PROVINCE_SEAT, essex.at() as u64);
+        let kent_at = Object::new(PROVINCE_SEAT + 8).i32(Province::ID, 913).u64(PROVINCE_SEAT, kent.at() as u64);
+        let essex_at = Object::new(PROVINCE_SEAT + 8).i32(Province::ID, 914).u64(PROVINCE_SEAT, essex.at() as u64);
         let kent = kent.u64(SEAT_PROVINCE, kent_at.at() as u64).u64(SEAT_BRIBE, bribes.at() as u64).u8(SEAT_BACKS, bribed as u8);
         let essex = essex.u64(SEAT_PROVINCE, essex_at.at() as u64).u8(SEAT_BACKS, 1);
         let seats = Object::new(16).u64(0, kent.at() as u64).u64(8, essex.at() as u64);

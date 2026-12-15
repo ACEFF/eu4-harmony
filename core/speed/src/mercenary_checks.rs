@@ -20,7 +20,7 @@
 //! country's available-mercenary count before letting the game's original
 //! `0x8fcc00` + duplicate-check path run, and verifies at `0x411ba7` that the
 //! available list count did not change.
-use eu4_harmony_core_native::objects::campaign::country::TAG as COUNTRY_TAG;
+use eu4_harmony_core_native::objects::Country;
 use eu4_harmony_core_native::points::Point;
 use eu4_harmony_core_native::speed_up::SpeedUp;
 
@@ -73,7 +73,7 @@ mid_hook! {
             return Exit::LoopNext;
         }
         ctx.r8 = 0;
-        ctx.rdx = unsafe { *((country + COUNTRY_TAG) as *const usize) };
+        ctx.rdx = unsafe { *((country + Country::TAG) as *const usize) };
         ctx.rcx = def;
         Exit::CallTrigger
     }
@@ -112,7 +112,7 @@ mod compare {
             ctx.r15 = def;
             unsafe { on_candidate_start(country, def) };
             ctx.r8 = 0;
-            ctx.rdx = unsafe { *((country + COUNTRY_TAG) as *const usize) };
+            ctx.rdx = unsafe { *((country + Country::TAG) as *const usize) };
             ctx.rcx = def;
             Exit::CallTrigger
         }
@@ -140,7 +140,7 @@ mod compare {
                 "mercenary availability loop prepares 0x8fcc00 call (checked)",
                 &COMPARE_CHECK_HOOK,
             )
-            .uses(&[COUNTRY_TAG]),
+            .uses(&[Country::TAG]),
         );
         points.push(Point::mid_hook(
             MERC_LOOP_NEXT,
@@ -168,7 +168,7 @@ fn points() -> Vec<Point> {
             "mercenary availability loop prepares 0x8fcc00 call",
             &MERC_CHECK_HOOK,
         )
-        .uses(&[COUNTRY_TAG]),
+        .uses(&[Country::TAG]),
         Point::keep(MERC_CALL_TRIGGER, "e8 19 b9 4e 00 84 c0 0f 84 b8 08 00 00", "mercenary availability trigger call"),
         Point::keep(MERC_LOOP_NEXT, "49 83 c5 08 4c 3b 6d 28 0f 85 1b f7 ff ff", "mercenary availability loop increment"),
         Point::keep(0x4112f3, "48 8b 81 f0 23 00 00 48 63 89 fc 23 00 00", "mercenary availability country list bounds")

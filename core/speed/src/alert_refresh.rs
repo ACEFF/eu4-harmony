@@ -48,8 +48,7 @@
 //! `0xe0cfb0`/`0xe0d180` are not separately hashed.
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::hooks::Call;
-use eu4_harmony_core_native::objects::campaign::{globals::WORLD, world};
-use eu4_harmony_core_native::objects::gui::mouse_input;
+use eu4_harmony_core_native::objects::{campaign::globals::WORLD, gui::mouse_input, World};
 use eu4_harmony_core_native::points::Point;
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
 use std::cell::RefCell;
@@ -259,12 +258,12 @@ fn decide_alert_pass(mgr: usize, country_tag: u64, country_ptr: usize) -> bool {
     // Frames inside a day see partially updated day state (date is
     // incremented at `0x7584f9` before daily/monthly work finishes). Never
     // cache across them.
-    if unsafe { *((world_ptr + world::DAILY_UPDATE) as *const u8) } != 0 {
+    if unsafe { *((world_ptr + World::DAILY_UPDATE) as *const u8) } != 0 {
         STATE.with(|s| s.borrow_mut().reset());
         return true;
     }
 
-    let date = unsafe { *((world_ptr + world::DATE) as *const i32) };
+    let date = unsafe { *((world_ptr + World::DATE) as *const i32) };
     let dirty_seq = speed::world_state_seq();
     let masks = unsafe { read_alert_masks(mgr) };
     let sig = AlertSig {

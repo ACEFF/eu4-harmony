@@ -4,7 +4,7 @@
 use super::commands::{write, Block};
 use super::{action, power, thousandths, Country, Fail, GResult, Session, Status};
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{campaign::country, list, Loan};
+use eu4_harmony_core_native::objects::{list, Loan};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::loans::args;
 use eu4_harmony_remote::{
@@ -30,7 +30,7 @@ pub fn points() -> Vec<Point> {
         // The pay_loan command walks the country's loans for the one it
         // names.
         Point::keep(0x5d77beusize, "48 8b 8b e8 0d 00 00 48 8b c1 48 85 c9 0f 84 0e 0d 00 00 4c 39 20 74 11 48 8b 50 10", "loans")
-            .uses(&[country::LOANS, list::NEXT]),
+            .uses(&[Country::LOANS, list::NEXT]),
         // The loan window's price: the fee, then the amount in thousandths.
         Point::keep(0xeb1d21usize, "48 8d 55 77 48 8b 4b 50 e8 82 97 9b ff 48 8b 4b 50 69 59 2c e8 03 00 00 03 18", "loan's price").uses(&[Loan::AMOUNT]),
         Point::keep(FEE, "48 89 5c 24 18 55 56 57 41 56 41 57 48 83 ec 20 48 8b 05 b1 49 ad 01 4c", "loan's fee"),
@@ -149,7 +149,7 @@ mod tests {
         let fra = Tag(u64::from_le_bytes(*b"FRA\0\0\0\0\0"));
         let loan = Object::new(Loan::DUE + 4).u32(ID_TYPE, 4713).u32(ID, 12).i32(Loan::AMOUNT, 200);
         let node = Object::new(list::REMOVED + 8).points_to(list::ITEM, loan);
-        let country = Object::country(fra, country::LOANS + 8).i32(country::TREASURY, 500_000).points_to(country::LOANS + list::HEAD, node);
+        let country = Object::country(fra, Country::LOANS + 8).i32(Country::TREASURY, 500_000).points_to(Country::LOANS + list::HEAD, node);
         let countries = Object::countries(&[&country]);
         let session = buffers::session(image.memory(), 0, fra, country.at(), countries.at(), Caller::Remote(As::Player));
         France { _image: image, _objects: vec![country, countries], session }

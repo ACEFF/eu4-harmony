@@ -29,8 +29,8 @@ use eu4_harmony_core_native::objects::{
     campaign::{
         functions::{MAKE_NAMES, REBUILD_PROVINCE_MODIFIERS},
         globals::WORLD,
-        world::MULTIPLAYER as WORLD_MULTIPLAYER,
     },
+    World,
 };
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::SpeedUp;
@@ -177,7 +177,7 @@ unsafe fn is_compatible_local_save_click(clicked_button: usize) -> bool {
         return false;
     }
     // Single-player only (`world+0x747c == 0`) with a save currently loaded (`world+0x7480 != 0`).
-    if ((world + WORLD_MULTIPLAYER) as *const i32).read() != 0 || ((world + 0x7480) as *const u8).read() == 0 {
+    if ((world + World::MULTIPLAYER) as *const i32).read() != 0 || ((world + 0x7480) as *const u8).read() == 0 {
         return false;
     }
     let entry = ((clicked_button + 0x10) as *const usize).read();

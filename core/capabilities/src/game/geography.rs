@@ -4,10 +4,7 @@
 use super::{country, fail, player::Eyes, special_countries, GResult, InWorld, NativeWorld, Status, Tag};
 use eu4_harmony_core_native::{
     memory::Memory,
-    objects::{
-        campaign::{countries as countries_fields, country as country_fields, geometry, globals, province},
-        Adjacency,
-    },
+    objects::{campaign::globals, Adjacency, Country, CountryManager, Province as NativeProvince, ProvinceGeometry},
     points::{GameFunction, Point},
 };
 pub(super) const STRAIT_BLOCKED: GameFunction<2> = GameFunction::at(0x96f650);
@@ -46,7 +43,7 @@ pub fn points() -> Vec<Point> {
              48 8b 8a 78 9a 00 00 48 85 c9 74 26 41 8b 40 20 39 82 b8 14 00 00 75 1a b8 d3 4d 62 10 f7 69 1c c1 fa 06 8b c2 \
              c1 e8 1f 03 d0 69 c2 e8 03 00 00 eb 02 33 c0 41 8b 90 e4 03 00 00 03 d0 41 89 11 49 8b c1 c3",
             "base tax getter",
-            &[province::OWNER, globals::COUNTRY_MANAGER, countries_fields::LIST, province::ID, province::BASE_TAX],
+            &[NativeProvince::OWNER, globals::COUNTRY_MANAGER, CountryManager::LIST, NativeProvince::ID, NativeProvince::BASE_TAX],
         ),
         getter(
             BASE_PRODUCTION,
@@ -54,7 +51,7 @@ pub fn points() -> Vec<Point> {
              48 8b 8a 78 9a 00 00 48 85 c9 74 26 41 8b 40 20 39 82 b8 14 00 00 75 1a b8 d3 4d 62 10 f7 69 20 c1 fa 06 8b c2 \
              c1 e8 1f 03 d0 69 c2 e8 03 00 00 eb 02 33 c0 41 8b 90 e8 03 00 00 03 d0 41 89 11 49 8b c1 c3",
             "base production getter",
-            &[province::OWNER, globals::COUNTRY_MANAGER, countries_fields::LIST, province::ID, province::BASE_PRODUCTION],
+            &[NativeProvince::OWNER, globals::COUNTRY_MANAGER, CountryManager::LIST, NativeProvince::ID, NativeProvince::BASE_PRODUCTION],
         ),
         getter(
             BASE_MANPOWER,
@@ -62,7 +59,7 @@ pub fn points() -> Vec<Point> {
              48 8b 8a 78 9a 00 00 48 85 c9 74 26 41 8b 40 20 39 82 b8 14 00 00 75 1a b8 d3 4d 62 10 f7 69 24 c1 fa 06 8b c2 \
              c1 e8 1f 03 d0 69 c2 e8 03 00 00 eb 02 33 c0 41 8b 90 e0 03 00 00 03 d0 41 89 11 49 8b c1 c3",
             "base manpower getter",
-            &[province::OWNER, globals::COUNTRY_MANAGER, countries_fields::LIST, province::ID, province::BASE_MANPOWER],
+            &[NativeProvince::OWNER, globals::COUNTRY_MANAGER, CountryManager::LIST, NativeProvince::ID, NativeProvince::BASE_MANPOWER],
         ),
     ]
 }
@@ -157,29 +154,29 @@ fn by_land(kind: i32) -> bool {
 }
 
 fn read_node(m: &Memory, provinces: ProvinceArray, id: usize) -> GResult<Node> {
-    let address = provinces.first + id * province::SIZE;
-    if m.u32(address + province::ID)? != id as u32 {
+    let address = provinces.first + id * NativeProvince::SIZE;
+    if m.u32(address + NativeProvince::ID)? != id as u32 {
         return Err("province ID does not match its index".to_string().into());
     }
-    let geometry = m.ptr(address + province::GEOMETRY)?;
+    let geometry = m.ptr(address + NativeProvince::GEOMETRY)?;
     if geometry == 0 {
         return Err("province without geometry".to_string().into());
     }
-    if m.u32(geometry + geometry::ID)? != id as u32 {
+    if m.u32(geometry + ProvinceGeometry::ID)? != id as u32 {
         return Err("geometry ID mismatch".to_string().into());
     }
-    let adjacent = m.ptr(geometry + geometry::ADJACENT)?;
-    let adjacent_end = m.ptr(geometry + geometry::ADJACENT + 8)?;
+    let adjacent = m.ptr(geometry + ProvinceGeometry::ADJACENT)?;
+    let adjacent_end = m.ptr(geometry + ProvinceGeometry::ADJACENT + 8)?;
     let bytes = adjacent_end.checked_sub(adjacent).ok_or_else(|| "reversed adjacency".to_string())?;
     let edges = if bytes == 0 { Vec::new() } else { decode_edges(&m.bytes(adjacent, bytes)?, id, provinces.count, adjacent)? };
-    let terrain = m.u8(geometry + geometry::TERRAIN)?;
+    let terrain = m.u8(geometry + ProvinceGeometry::TERRAIN)?;
     Ok(Node {
         id: id as u32,
         address,
         geometry,
-        land: terrain & geometry::LAND != 0,
-        lake: terrain & geometry::LAKE != 0,
-        impassable: m.u8(geometry + geometry::CLIMATE)? & geometry::IMPASSABLE != 0,
+        land: terrain & ProvinceGeometry::LAND != 0,
+        lake: terrain & ProvinceGeometry::LAKE != 0,
+        impassable: m.u8(geometry + ProvinceGeometry::CLIMATE)? & ProvinceGeometry::IMPASSABLE != 0,
         adjacent,
         adjacent_end,
         edges,
@@ -188,25 +185,25 @@ fn read_node(m: &Memory, provinces: ProvinceArray, id: usize) -> GResult<Node> {
 
 /// Re-reads a cached node's identity, terrain flags and adjacency vector header
 /// so a changed map is never served from the cache. EU4 populates
-/// `geometry::ADJACENT` once at map load (`0x87fa10`) and does not mutate
+/// `ProvinceGeometry::ADJACENT` once at map load (`0x87fa10`) and does not mutate
 /// individual edge records in place, so `[adjacent, adjacent_end)` contents are
 /// not re-decoded on every lookup.
 fn validate_node(m: &Memory, n: &Node) -> GResult<()> {
-    if m.u32(n.address + province::ID)? != n.id {
+    if m.u32(n.address + NativeProvince::ID)? != n.id {
         return Err("cached map data changed".to_string().into());
     }
-    let geometry = m.ptr(n.address + province::GEOMETRY)?;
-    if geometry != n.geometry || m.u32(geometry + geometry::ID)? != n.id {
+    let geometry = m.ptr(n.address + NativeProvince::GEOMETRY)?;
+    if geometry != n.geometry || m.u32(geometry + ProvinceGeometry::ID)? != n.id {
         return Err("cached map data changed".to_string().into());
     }
-    let adjacent = m.ptr(geometry + geometry::ADJACENT)?;
-    let adjacent_end = m.ptr(geometry + geometry::ADJACENT + 8)?;
-    let terrain = m.u8(geometry + geometry::TERRAIN)?;
-    let impassable = m.u8(geometry + geometry::CLIMATE)? & geometry::IMPASSABLE != 0;
+    let adjacent = m.ptr(geometry + ProvinceGeometry::ADJACENT)?;
+    let adjacent_end = m.ptr(geometry + ProvinceGeometry::ADJACENT + 8)?;
+    let terrain = m.u8(geometry + ProvinceGeometry::TERRAIN)?;
+    let impassable = m.u8(geometry + ProvinceGeometry::CLIMATE)? & ProvinceGeometry::IMPASSABLE != 0;
     if adjacent != n.adjacent
         || adjacent_end != n.adjacent_end
-        || (terrain & geometry::LAND != 0) != n.land
-        || (terrain & geometry::LAKE != 0) != n.lake
+        || (terrain & ProvinceGeometry::LAND != 0) != n.land
+        || (terrain & ProvinceGeometry::LAKE != 0) != n.lake
         || impassable != n.impassable
     {
         return Err("cached map data changed".to_string().into());
@@ -263,7 +260,7 @@ impl Geography {
     pub fn owners(&mut self, m: &Memory, ctx: &impl InWorld) -> GResult<Vec<Option<Tag>>> {
         self.nodes(m, ctx)?
             .iter()
-            .map(|n| if n.id == 0 { Ok(None) } else { Ok(Some(Tag(m.u64(n.address + province::OWNER)?)).filter(|t| t.valid())) })
+            .map(|n| if n.id == 0 { Ok(None) } else { Ok(Some(Tag(m.u64(n.address + NativeProvince::OWNER)?)).filter(|t| t.valid())) })
             .collect()
     }
 
@@ -327,8 +324,8 @@ fn province_now(m: &Memory, n: &Node, visibility_current: bool) -> GResult<Provi
         lake: n.lake,
         impassable: n.impassable,
         visible: visibility_current && !hidden(m, n.address)?,
-        owner: tag_at(province::OWNER)?,
-        controller: tag_at(province::CONTROLLER)?,
+        owner: tag_at(NativeProvince::OWNER)?,
+        controller: tag_at(NativeProvince::CONTROLLER)?,
     })
 }
 
@@ -336,18 +333,18 @@ fn province_now(m: &Memory, n: &Node, visibility_current: bool) -> GResult<Provi
 /// discoveries they go by has not discovered it.
 pub fn undiscovered(m: &Memory, eyes: Eyes, province: usize) -> GResult<bool> {
     let Some(country) = eyes.discovering() else { return Ok(false) };
-    if m.u8(province + province::FOGGED)? & province::UNDISCOVERED_BIT == 0 {
+    if m.u8(province + NativeProvince::FOGGED)? & NativeProvince::UNDISCOVERED_BIT == 0 {
         return Ok(false);
     }
     let index = country.index() as u16 as usize;
-    let word = m.u32(m.ptr(province + province::DISCOVERED_BY)? + index / 32 * 4)?;
+    let word = m.u32(m.ptr(province + NativeProvince::DISCOVERED_BY)? + index / 32 * 4)?;
     Ok(word >> (index % 32) & 1 == 0)
 }
 
 /// Fog of war hides this province.
 pub fn hidden(m: &Memory, province: usize) -> GResult<bool> {
-    let fogged = m.u8(province + province::FOGGED)? & province::FOGGED_BIT != 0;
-    Ok(fogged && m.u8(province + province::HIDDEN)? & province::HIDDEN_BIT != 0)
+    let fogged = m.u8(province + NativeProvince::FOGGED)? & NativeProvince::FOGGED_BIT != 0;
+    Ok(fogged && m.u8(province + NativeProvince::HIDDEN)? & NativeProvince::HIDDEN_BIT != 0)
 }
 
 pub(crate) use eu4_harmony_core_world::countries;
@@ -382,7 +379,7 @@ pub fn at_war(m: &Memory, ctx: &impl InWorld, a: Tag, b: Tag) -> GResult<bool> {
     }
     let entries = c.hostile(m)?;
     for i in 0..count as usize {
-        let index = m.i32(entries + i * country_fields::HOSTILE_SIZE)?;
+        let index = m.i32(entries + i * Country::HOSTILE_SIZE)?;
         if !(0..=32767).contains(&index) {
             return Err("invalid hostility entry".to_string().into());
         }
@@ -401,14 +398,13 @@ mod tests {
         buffers::{self, Image, Object, Provinces},
         As, Caller,
     };
-    use eu4_harmony_core_native::objects::campaign::country as country_fields;
 
     #[test]
     fn cached_node_header_change_invalidates_geography_cache() {
         let image = Image::new();
         let m = image.memory();
         let provinces = Provinces::new(&image, 3);
-        let player = Object::country(tur(), country_fields::UNITS + 8);
+        let player = Object::country(tur(), Country::UNITS + 8);
         let countries = Object::countries(&[&player]);
         let session = buffers::session(m, provinces.world(), tur(), player.at(), countries.at(), Caller::Remote(As::Player));
         let mut geo = Geography::default();
@@ -417,8 +413,8 @@ mod tests {
         assert!(geo.entry.as_ref().unwrap().1[1].land);
 
         // 1. Mutate cached terrain flag and confirm lookup rejects stale cache, clears it, and rebuilds with updated terrain.
-        let geom = m.ptr(provinces.province(1) + province::GEOMETRY).unwrap();
-        m.write(geom + geometry::TERRAIN, &[0]).unwrap();
+        let geom = m.ptr(provinces.province(1) + NativeProvince::GEOMETRY).unwrap();
+        m.write(geom + ProvinceGeometry::TERRAIN, &[0]).unwrap();
         let err = geo.province_address(m, &session.ctx, 1).unwrap_err();
         assert_eq!(err.message, "cached map data changed");
         assert!(geo.entry.is_none());
@@ -427,15 +423,15 @@ mod tests {
         assert!(!geo.entry.as_ref().unwrap().1[1].land);
 
         // 2. Mutate adjacency vector header (`adjacent_end`) and confirm cache invalidates.
-        m.write(geom + geometry::ADJACENT + 8, &8u64.to_le_bytes()).unwrap();
+        m.write(geom + ProvinceGeometry::ADJACENT + 8, &8u64.to_le_bytes()).unwrap();
         let err = geo.province_address(m, &session.ctx, 1).unwrap_err();
         assert_eq!(err.message, "cached map data changed");
         assert!(geo.entry.is_none());
-        m.write(geom + geometry::ADJACENT + 8, &0u64.to_le_bytes()).unwrap();
+        m.write(geom + ProvinceGeometry::ADJACENT + 8, &0u64.to_le_bytes()).unwrap();
 
-        // 3. Populate cache again, then null out province::GEOMETRY and confirm short-circuit without fault.
+        // 3. Populate cache again, then null out NativeProvince::GEOMETRY and confirm short-circuit without fault.
         assert_eq!(geo.province_address(m, &session.ctx, 1).unwrap(), provinces.province(1));
-        m.write(provinces.province(1) + province::GEOMETRY, &0u64.to_le_bytes()).unwrap();
+        m.write(provinces.province(1) + NativeProvince::GEOMETRY, &0u64.to_le_bytes()).unwrap();
         let err = geo.province_address(m, &session.ctx, 1).unwrap_err();
         assert_eq!(err.message, "cached map data changed");
         assert!(geo.entry.is_none());

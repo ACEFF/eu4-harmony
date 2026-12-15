@@ -236,7 +236,7 @@ mod tests {
     use super::*;
     use crate::fake_game::buffers::tur;
     use crate::game::{buffers::Image, buffers::Object, buffers::Provinces, commands::Commands, player::Player, Caller, Fail, Status, View};
-    use eu4_harmony_core_native::objects::campaign::{classes, world};
+    use eu4_harmony_core_native::objects::{campaign::classes, Province, World as NativeWorld};
 
     /// Where a camera looks, `(x, height, z)`, written as the game keeps it.
     fn put(camera: usize, at: usize, [x, y, z]: [f32; 3]) {
@@ -248,7 +248,7 @@ mod tests {
     /// The map manager turning the camera's goal to a province: its
     /// position the province's number across, 0 up.
     extern "C" fn look_at_province(manager: usize, province: usize) -> usize {
-        let id = unsafe { *((province + eu4_harmony_core_native::objects::campaign::province::ID) as *const u32) };
+        let id = unsafe { *((province + Province::ID) as *const u32) };
         put(unsafe { *((manager + layout::IN_MAP_MANAGER) as *const usize) }, fields::GOAL_LOOK_AT, [id as f32, 0.0, 0.0]);
         0
     }
@@ -305,7 +305,7 @@ mod tests {
         put(camera.at(), fields::GOAL_LOOK_AT, [2.0, 0.0, 1.0]);
         put(camera.at(), fields::GOAL_POSITION, [2.0, 500.0, 1.0]);
         let manager = Object::new(layout::IN_MAP_MANAGER + 8).u64(0, m.at(classes::MAP_MANAGER) as u64).u64(layout::IN_MAP_MANAGER, camera.at() as u64);
-        provinces.world_object().set(world::MAP_MANAGER, &(manager.at() as u64).to_le_bytes());
+        provinces.world_object().set(NativeWorld::MAP_MANAGER, &(manager.at() as u64).to_le_bytes());
         let world = World {
             world: super::super::NativeWorld::from_addr(provinces.world()).unwrap(),
             date: 0,

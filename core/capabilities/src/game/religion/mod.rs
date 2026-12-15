@@ -8,8 +8,7 @@ mod piety;
 
 use super::commands::{write, Block};
 use super::{action, conditions, content, power, Country, GResult, Session, Tag};
-use eu4_harmony_core_native::objects::campaign::country;
-use eu4_harmony_core_native::objects::{ChurchAspect, GuruTeaching, Religion};
+use eu4_harmony_core_native::objects::{ChurchAspect, GuruTeaching, Province, Religion};
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
@@ -58,7 +57,7 @@ const MAY_CHANGE_CULT: GameFunction<2> = GameFunction::at(0x3d7850);
 /// `std::vector`s of pointers to aspects (`common/church_aspects`).
 const RELIGION_ASPECTS: usize = 0x730;
 const RELIGION_BLESSINGS: usize = 0x760;
-/// A country's church, at [`country::CHURCH`]: its church power, i32
+/// A country's church, at [`Country::CHURCH`]: its church power, i32
 /// thousandths, and its slots, a `std::vector` of pointers to the aspects
 /// chosen, the game's no-aspect ([`NO_ASPECT`]) in a free one.
 const CHURCH_POWER: usize = 0x10;
@@ -111,7 +110,7 @@ const FERVOR_CLASS: usize = 0x1cae138;
 const FERVOR_KEY: usize = 0x10;
 const FERVOR_COST: usize = 0x5c;
 const FERVOR_POTENTIAL: usize = 0x210;
-/// A country's fervor ([`country::FERVOR`]): the effects active, a
+/// A country's fervor ([`Country::FERVOR`]): the effects active, a
 /// `std::vector` of pointers, and its fervor, i32 thousandths.
 const FERVOR_ACTIVE: usize = 0x10;
 const FERVOR_VALUE: usize = 0x28;
@@ -246,26 +245,26 @@ pub fn points() -> Vec<Point> {
         Point::keep(MAY_CHANGE_CULT, "40 53 48 83 ec 40 48 8b da 48 8b 81 80 12 00 00 48 85 c0 74 55 48 83 78 78 00", "may change cult"),
         // The deity command's execute, and the cult check: the country's
         // deity and cult.
-        Point::keep(0x3d6c12usize, "48 8b 89 a0 0f 00 00", "country's personal deity").uses(&[country::PERSONAL_DEITY]),
-        Point::keep(0x3d78bausize, "48 8b 99 a8 0f 00 00", "country's cult").uses(&[country::CULT]),
+        Point::keep(0x3d6c12usize, "48 8b 89 a0 0f 00 00", "country's personal deity").uses(&[Country::PERSONAL_DEITY]),
+        Point::keep(0x3d78bausize, "48 8b 99 a8 0f 00 00", "country's cult").uses(&[Country::CULT]),
         // The church's aspects (`0x7f8270`) and the blessing check: the
         // religion's lists.
         Point::keep(0x7f82a5usize, "48 05 30 07 00 00", "religion's church aspects").uses(&[RELIGION_ASPECTS]),
         Point::keep(0x37adebusize, "48 8b 90 68 07 00 00 48 8b 88 60 07 00 00", "religion's blessings").uses(&[RELIGION_BLESSINGS]),
         // The church aspect command's execute: the country's church; the
         // add check: the aspect's cost against the church power, the slots.
-        Point::keep(0xaae7c7usize, "48 8b b8 68 0f 00 00", "country's church").uses(&[country::CHURCH]),
+        Point::keep(0xaae7c7usize, "48 8b b8 68 0f 00 00", "country's church").uses(&[Country::CHURCH]),
         Point::keep(0x7f8fe2usize, "8b 87 58 03 00 00 39 43 10", "aspect cost, church power").uses(&[ChurchAspect::COST, CHURCH_POWER]),
         Point::keep(0x7f8bf2usize, "48 8b 4b 28 48 8b 43 20", "church slots").uses(&[CHURCH_SLOTS]),
         Point::keep(0x7f8ed4usize, "4c 8b 05 05 fd c5 01", "no aspect").uses(&[NO_ASPECT]),
         // The blessing check: the country's blessings.
-        Point::keep(0x37aef6usize, "48 8b bb 78 0f 00 00 48 2b bb 70 0f 00 00", "country's blessings").uses(&[country::BLESSINGS]),
+        Point::keep(0x37aef6usize, "48 8b bb 78 0f 00 00 48 2b bb 70 0f 00 00", "country's blessings").uses(&[Country::BLESSINGS]),
         Point::keep(MAY_ADD_ASPECT, "48 89 5c 24 08 48 89 74 24 18 48 89 7c 24 20 55 41 54 41 55", "may add aspect"),
         Point::keep(MAY_CHANGE_ASPECTS, "48 89 5c 24 10 48 89 74 24 18 57 48 81 ec c0 00 00 00 48 8b", "may change aspects"),
         Point::keep(MAY_BLESS, "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 40 48 8b 02 48 8b", "may take blessing"),
         // The reform command's check walks the country's reform groups and
         // their flags, then asks whom it would learn from.
-        Point::keep(0x2af50dusize, "4c 8b 8e 50 14 00 00 48 8b be 58 14 00 00", "country's religious reforms").uses(&[country::RELIGIOUS_REFORMS]),
+        Point::keep(0x2af50dusize, "4c 8b 8e 50 14 00 00 48 8b be 58 14 00 00", "country's religious reforms").uses(&[Country::RELIGIOUS_REFORMS]),
         Point::keep(0x2af581usize, "80 7c 24 3f 00 74 1a", "reform sponsor's valid byte"),
         // Adding an idea that is a reform finds its group's entry and the
         // reform among the group's reforms.
@@ -286,7 +285,7 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x735146usize, "48 8d 05 eb 8f 57 01", "fervor effect class").uses(&[FERVOR_CLASS]),
         Point::keep(0x735030usize, "8b 41 5c c3", "fervor effect cost").uses(&[FERVOR_COST]),
         Point::keep(0x735237usize, "49 8d bf 10 02 00 00", "fervor effect potential").uses(&[FERVOR_POTENTIAL]),
-        Point::keep(0xaadc6busize, "48 8b 89 60 0f 00 00", "country's fervor").uses(&[country::FERVOR]),
+        Point::keep(0xaadc6busize, "48 8b 89 60 0f 00 00", "country's fervor").uses(&[Country::FERVOR]),
         Point::keep(0x736f7busize, "48 8b 51 10", "fervor effects active").uses(&[FERVOR_ACTIVE]),
         Point::keep(0x736fb2usize, "01 4e 28", "fervor value").uses(&[FERVOR_VALUE]),
         Point::keep(HAS_FERVOR, "48 83 ec 28 80 b9 11 01 00 00 00 74 4a", "religion has fervor"),
@@ -300,16 +299,16 @@ pub fn points() -> Vec<Point> {
         Point::keep(0xab0c74usize, "49 8b 90 d8 00 00 00 48 39 90 d8 00 00 00", "religion's group").uses(&[RELIGION_GROUP]),
         Point::keep(0xe40641usize, "8b 46 70", "religion's number").uses(&[RELIGION_INDEX]),
         Point::keep(0xab0d04usize, "48 83 b8 40 10 00 00 00 75 0a 48 83 b8 48 10 00 00 00", "harmonizing now")
-            .uses(&[country::HARMONIZING, country::HARMONIZING_GROUP]),
+            .uses(&[Country::HARMONIZING, Country::HARMONIZING_GROUP]),
         // Icons: the religion's list, as the icon command's check reads it;
         // the icon's name, the icon commissioned, the authority and its cost,
         // as the check's lines read them.
         Point::keep(HAS_ICONS, "40 57 48 83 ec 20 80 3d bb 12 8c 01 00 48 8b f9", "religion has icons"),
         Point::keep(0xab17f5usize, "4c 8b 88 b8 07 00 00 48 8b 90 c0 07 00 00", "religion's icons").uses(&[RELIGION_ICONS]),
         Point::keep(0xa7aa40usize, "48 8d 8f 58 01 00 00", "icon key").uses(&[ICON_KEY]),
-        Point::keep(0x404fa3usize, "4d 3b b7 90 0f 00 00", "icon commissioned").uses(&[country::ICON]),
+        Point::keep(0x404fa3usize, "4d 3b b7 90 0f 00 00", "icon commissioned").uses(&[Country::ICON]),
         Point::keep(0x405015usize, "8b 05 0d 8c f3 01 41 39 87 88 0f 00 00", "icon cost and patriarch authority")
-            .uses(&[ICON_COST, country::PATRIARCH_AUTHORITY]),
+            .uses(&[ICON_COST, Country::PATRIARCH_AUTHORITY]),
         Point::keep(MAY_COMMISSION_ICON, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 18 55 41 54 41 55 41 56 41 57 48 8d ac 24 c0 fd ff ff", "may commission icon"),
         Point::keep(MAY_CONSECRATE, "48 89 5c 24 10 48 89 4c 24 08 55 56 57 41 54 41 55 41 56 41 57 48 8d ac 24 60 fe ff ff", "may consecrate metropolitan"),
         // The patriarch command's check finds the province's state.
@@ -327,7 +326,7 @@ pub fn points() -> Vec<Point> {
         Point::keep(0xab1ed1usize, "48 8b 81 70 01 00 00", "school's group").uses(&[SCHOOL_GROUP]),
         Point::keep(0xdaaf06usize, "48 8d 8e 80 01 00 00", "school's potential").uses(&[SCHOOL_POTENTIAL]),
         Point::keep(0xdaaf20usize, "48 8d 8e f8 01 00 00", "school's can invite").uses(&[SCHOOL_CAN]),
-        Point::keep(0xdaad2busize, "49 39 88 b8 28 00 00", "country's school").uses(&[country::SCHOOL]),
+        Point::keep(0xdaad2busize, "49 39 88 b8 28 00 00", "country's school").uses(&[Country::SCHOOL]),
         Point::keep(MAY_INVITE, "48 89 5c 24 20 44 88 44 24 18 55 56 57 41 54 41 55 41 56 41 57 48 8d ac 24 40 ff ff ff", "may invite scholar"),
         Point::keep(0xab188fusize, "48 83 c3 18", "school block's group key").uses(&[GROUP_KEY]),
         Point::keep(0xab1915usize, "41 81 f8 88 29 00 00", "school block's group token"),
@@ -350,7 +349,7 @@ pub fn points() -> Vec<Point> {
         // convert command's keys, as its writer writes them.
         Point::keep(0xfeb879usize, "41 b0 01 48 8d 95 a0 01 00 00 48 8b 0c c8 e8 14 27 38 ff", "secondary religions' list"),
         Point::keep(SECONDARY_CANDIDATES, "48 89 5c 24 10 55 56 57 41 54 41 55 41 56 41 57 48 83 ec 50 45 0f b6 e8", "secondary religion candidates"),
-        Point::keep(0x36dfe0usize, "49 8b 8e 38 0f 00 00", "country's secondary religion").uses(&[country::SECONDARY_RELIGION]),
+        Point::keep(0x36dfe0usize, "49 8b 8e 38 0f 00 00", "country's secondary religion").uses(&[Country::SECONDARY_RELIGION]),
         Point::keep(0xaad702usize, "ba 3e 28 00 00", "convert command's religion"),
         Point::keep(0xaad725usize, "ba 7f 32 00 00", "convert command's secondary flag"),
         // The gurus' teachings: the religion's gurus, a guru's teachings and
@@ -363,9 +362,9 @@ pub fn points() -> Vec<Point> {
         Point::keep(0xa7ffa9usize, "48 8b bf b0 01 00 00", "guru's teachings").uses(&[GURU_TEACHINGS + containers::ARRAY_DATA]),
         Point::keep(0xa7ffb6usize, "48 8d 8d 58 01 00 00", "teaching key").uses(&[GuruTeaching::KEY]),
         Point::keep(0xc3d4cusize, "48 63 80 78 01 00 00", "teaching's power").uses(&[GuruTeaching::POWER]),
-        Point::keep(0xc3d5busize, "8b 9c 87 60 02 00 00", "country's points for a teaching").uses(&[country::POWER]),
+        Point::keep(0xc3d5busize, "8b 9c 87 60 02 00 00", "country's points for a teaching").uses(&[Country::POWER]),
         Point::keep(TEACHING_COST, "40 53 48 83 ec 20 48 8b d9 48 8d 8a c0 28 00 00", "teaching's cost"),
-        Point::keep(0xc3db8usize, "48 8d 8f a8 9a 00 00", "country's teachings").uses(&[country::TEACHINGS]),
+        Point::keep(0xc3db8usize, "48 8d 8f a8 9a 00 00", "country's teachings").uses(&[Country::TEACHINGS]),
     ];
     points.extend(curia::points());
     points.extend(faith::points());
@@ -675,8 +674,8 @@ fn school_choice(m: &Memory, player: Tag, country: Country, school: usize) -> GR
     }
     let mut followers = Vec::new();
     for other in containers::countries(m)? {
-        if other != country.addr() && m.ptr(other + country::SCHOOL)? == school && m.i32(other + country::OWNED_COUNT)? > 0 {
-            followers.push(Tag(m.u64(other + country::TAG)?));
+        if other != country.addr() && m.ptr(other + Country::SCHOOL)? == school && m.i32(other + Country::OWNED_COUNT)? > 0 {
+            followers.push(Tag(m.u64(other + Country::TAG)?));
         }
     }
     let Some(&first) = followers.first() else {
@@ -766,10 +765,10 @@ pub fn establish_holy_order(Session { m, ctx, commands, .. }: Session, args::Est
         return Err(content::checks::not_found("holy order", &key));
     };
     let province = super::with_state(|s| s.geography.province_address(m, &ctx, id))?;
-    if m.u64(province + eu4_harmony_core_native::objects::campaign::province::OWNER)? != ctx.player.0 {
+    if m.u64(province + Province::OWNER)? != ctx.player.0 {
         return Err(content::checks::not_now(format!("province {id} is not the player's")));
     }
-    let state = m.ptr(province + eu4_harmony_core_native::objects::campaign::province::STATE)?;
+    let state = m.ptr(province + Province::STATE)?;
     if state == 0 {
         return Err(content::checks::not_now(format!("province {id} is in no state")));
     }
@@ -805,7 +804,7 @@ fn states(m: &Memory, ctx: &super::Ctx) -> GResult<Vec<(u32, usize)>> {
     for i in 0..count.clamp(0, containers::MOST as i32) as usize {
         let id = m.u32(ids + i * 4)?;
         let province = super::with_state(|s| s.geography.province_address(m, ctx, id))?;
-        let state = m.ptr(province + eu4_harmony_core_native::objects::campaign::province::STATE)?;
+        let state = m.ptr(province + Province::STATE)?;
         if state != 0 && out.iter().all(|&(_, s)| s != state) {
             out.push((id, state));
         }
@@ -822,7 +821,7 @@ fn consecrate_choice(m: &Memory, state: usize) -> GResult<Choice> {
 
 /// A religion's key, the name of its token.
 fn religion_key(m: &Memory, religion: usize) -> GResult<String> {
-    let token = m.u32(religion + eu4_harmony_core_native::objects::campaign::province::RELIGION_TOKEN)?;
+    let token = m.u32(religion + Province::RELIGION_TOKEN)?;
     Ok(super::commands::type_name(m, token).ok_or_else(|| format!("no token {token:#x}"))?)
 }
 
@@ -1203,10 +1202,10 @@ pub fn consecrate_metropolitan(Session { m, ctx, commands, .. }: Session, args::
         return Err(checks::not_of_religion("metropolitans"));
     }
     let province = super::with_state(|s| s.geography.province_address(m, &ctx, id))?;
-    if m.u64(province + eu4_harmony_core_native::objects::campaign::province::OWNER)? != ctx.player.0 {
+    if m.u64(province + Province::OWNER)? != ctx.player.0 {
         return Err(content::checks::not_now(format!("province {id} is not the player's")));
     }
-    let state = m.ptr(province + eu4_harmony_core_native::objects::campaign::province::STATE)?;
+    let state = m.ptr(province + Province::STATE)?;
     if state == 0 {
         return Err(content::checks::not_now(format!("province {id} is in no state")));
     }
@@ -1318,7 +1317,7 @@ mod tests {
     fn a_religion_without_them_offers_none() {
         let image = Image::new();
         let fra = tag(b"FRA");
-        let country = Object::country(fra, country::TEACHINGS + 0x20);
+        let country = Object::country(fra, Country::TEACHINGS + 0x20);
         let countries = Object::countries(&[&country]);
         let session = || buffers::session(image.memory(), 0, fra, country.at(), countries.at(), Caller::Remote(As::Player));
         assert!(options(session()).unwrap().is_empty());

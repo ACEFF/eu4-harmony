@@ -140,7 +140,7 @@ mod tests {
         power::{COST, NO_ID},
         Caller, Fail, Session, Status, Tag,
     };
-    use eu4_harmony_core_native::objects::campaign::province;
+    use eu4_harmony_core_native::objects::Province;
 
     /// The game's cost of a spending: 50 points.
     extern "C" fn fifty() -> usize {
@@ -173,7 +173,7 @@ mod tests {
         let provinces = Provinces::new(&image, 4);
         let (sieges, fra) = (Object::new(8), Tag(u64::from_le_bytes(*b"FRA\0\0\0\0\0")));
         provinces.u64(2, SIEGE, sieges.at() as u64).u64(3, SIEGE, sieges.at() as u64);
-        provinces.u8(3, province::FOGGED, province::FOGGED_BIT).u8(3, province::HIDDEN, province::HIDDEN_BIT);
+        provinces.u8(3, Province::FOGGED, Province::FOGGED_BIT).u8(3, Province::HIDDEN, Province::HIDDEN_BIT);
         let france = Object::country(fra, 0);
         let countries = Object::countries(&[&france]);
         let session = buffers::session(image.memory(), provinces.world(), fra, france.at(), countries.at(), Caller::Remote(As::Player));
@@ -226,7 +226,7 @@ mod tests {
         assert_eq!(options(player_view, args::Options { province: ProvinceId(2) }).unwrap_err().status, Status::NotReady);
         // Undiscovered province is refused as terra incognita before visibility proof.
         let discovered = Object::new(16);
-        s._provinces.u8(2, province::FOGGED, province::UNDISCOVERED_BIT).u64(2, province::DISCOVERED_BY, discovered.at() as u64);
+        s._provinces.u8(2, Province::FOGGED, Province::UNDISCOVERED_BIT).u64(2, Province::DISCOVERED_BY, discovered.at() as u64);
         let err = options(player_view, args::Options { province: ProvinceId(2) }).unwrap_err();
         assert_eq!(err.status, Status::NotFound);
         assert!(err.message.contains("discovered"), "{}", err.message);

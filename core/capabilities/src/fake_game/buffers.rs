@@ -7,10 +7,7 @@
 use crate::game::Session;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{
-    campaign::{countries as country_list, country, globals},
-    list, map,
-};
+use eu4_harmony_core_native::objects::{campaign::globals, list, map, Country, CountryManager, Province};
 use eu4_harmony_core_world::{commands::Commands, Caller, Ctx, Tag, View};
 use windows_sys::Win32::System::{
     Diagnostics::Debug::FlushInstructionCache,
@@ -37,14 +34,14 @@ impl Object {
 
     /// A country of the game's with `tag`, `size` bytes or as far as its tag.
     pub fn country(tag: Tag, size: usize) -> Self {
-        Self::new(size.max(country::TAG + 8)).u64(country::TAG, tag.0)
+        Self::new(size.max(Country::TAG + 8)).u64(Country::TAG, tag.0)
     }
 
     /// The game's list of countries ([`Ctx::countries`]), with room for
     /// every index a tag has: each of `countries` at its tag's index, read
     /// from the tag it holds, and none at the others.
     pub fn countries(countries: &[&Object]) -> Self {
-        let tags: Vec<Tag> = countries.iter().map(|c| Tag(c.read_u64(country::TAG))).collect();
+        let tags: Vec<Tag> = countries.iter().map(|c| Tag(c.read_u64(Country::TAG))).collect();
         let mut list = Self::new((i16::MAX as usize + 1) * 8);
         for (tag, object) in tags.iter().zip(countries) {
             list = list.u64(tag.index() as usize * 8, object.at() as u64);
@@ -216,7 +213,7 @@ impl Image {
     /// the country of a tag is found among them
     /// (`crate::game::countries::named`); kept with what it returns.
     pub fn country_manager(&self, countries: &Object) -> Object {
-        let manager = Object::new(country_list::COUNT + 4).u64(country_list::LIST, countries.at() as u64).i32(country_list::COUNT, i16::MAX as i32);
+        let manager = Object::new(CountryManager::COUNT + 4).u64(CountryManager::LIST, countries.at() as u64).i32(CountryManager::COUNT, i16::MAX as i32);
         self.u64(globals::COUNTRY_MANAGER, manager.at() as u64);
         manager
     }
@@ -312,24 +309,24 @@ pub struct Provinces {
 
 impl Provinces {
     pub fn new(image: &Image, count: usize) -> Self {
-        use eu4_harmony_core_native::objects::campaign::{geometry, globals, map, province, world};
+        use eu4_harmony_core_native::objects::{Map, ProvinceGeometry, World};
         // A second world on the thread that holds one would wait for itself.
         assert!(!HOLDING.with(|h| h.replace(true)), "a test has one world of provinces at a time");
         let held = GEOGRAPHY.lock().unwrap_or_else(|e| e.into_inner());
         crate::game::clear_geography();
-        let array = Object::new(count * province::SIZE);
+        let array = Object::new(count * Province::SIZE);
         let mut kept = Vec::new();
         for id in 0..count {
-            let shape = Object::new(geometry::CLIMATE + 8).u32(geometry::ID, id as u32).u8(geometry::TERRAIN, geometry::LAND);
-            array.set(id * province::SIZE + province::ID, &(id as u32).to_le_bytes());
-            array.set(id * province::SIZE + province::GEOMETRY, &(shape.at() as u64).to_le_bytes());
+            let shape = Object::new(ProvinceGeometry::CLIMATE + 8).u32(ProvinceGeometry::ID, id as u32).u8(ProvinceGeometry::TERRAIN, ProvinceGeometry::LAND);
+            array.set(id * Province::SIZE + Province::ID, &(id as u32).to_le_bytes());
+            array.set(id * Province::SIZE + Province::GEOMETRY, &(shape.at() as u64).to_le_bytes());
             kept.push(shape);
         }
         let first = array.at() as u64;
-        let end = first + (count * province::SIZE) as u64;
-        let the_map = Object::new(map::PROVINCES + 0x10).u64(map::PROVINCES, first).u64(map::PROVINCES + 8, end);
+        let end = first + (count * Province::SIZE) as u64;
+        let the_map = Object::new(Map::PROVINCES + 0x10).u64(Map::PROVINCES, first).u64(Map::PROVINCES + 8, end);
         image.u64(globals::MAP, the_map.at() as u64);
-        let world = Object::new(WORLD.max(world::PROVINCES.max(world::MAP_MANAGER) + 8)).u64(world::PROVINCES, first);
+        let world = Object::new(WORLD.max(World::PROVINCES.max(World::MAP_MANAGER) + 8)).u64(World::PROVINCES, first);
         Self { array, world, map: the_map, _kept: kept, _held: held }
     }
 
@@ -362,17 +359,17 @@ impl Provinces {
 
     /// The province `id` owned by `owner`.
     pub fn owner(&self, id: u32, owner: Tag) -> &Self {
-        self.u64(id, eu4_harmony_core_native::objects::campaign::province::OWNER, owner.0)
+        self.u64(id, Province::OWNER, owner.0)
     }
 
     /// Where province `id` is.
     pub fn at(&self, id: u32) -> usize {
-        self.array.at() + id as usize * eu4_harmony_core_native::objects::campaign::province::SIZE
+        self.array.at() + id as usize * Province::SIZE
     }
 
     /// Writes `bytes` at `offset` of province `id`.
     pub fn set(&self, id: u32, offset: usize, bytes: &[u8]) -> &Self {
-        self.array.set(id as usize * eu4_harmony_core_native::objects::campaign::province::SIZE + offset, bytes);
+        self.array.set(id as usize * Province::SIZE + offset, bytes);
         self
     }
 
@@ -426,9 +423,9 @@ pub fn envoy(away: bool, size: usize) -> Object {
 /// An army (`land`) or a fleet of `owner`'s with the ID `id`, as
 /// [`units`] lets the game find it, `size` bytes or as far as its owner.
 pub fn unit(m: &Memory, id: u64, owner: Tag, land: bool, size: usize) -> Object {
-    use eu4_harmony_core_native::objects::campaign::{classes, unit};
+    use eu4_harmony_core_native::objects::{campaign::classes, Unit};
     let class = if land { classes::ARMY } else { classes::FLEET };
-    Object::new(size.max(unit::OWNER + 8)).u64(0, m.at(class) as u64).u64(unit::ID, id).u64(unit::OWNER, owner.0)
+    Object::new(size.max(Unit::OWNER + 8)).u64(0, m.at(class) as u64).u64(Unit::ID, id).u64(Unit::OWNER, owner.0)
 }
 
 thread_local! {
@@ -439,9 +436,9 @@ thread_local! {
 /// The game's lookup of an object by its ID: a unit of [`units`], by where
 /// it holds its ID.
 extern "C" fn find_id(key: *const u64) -> usize {
-    use eu4_harmony_core_native::objects::campaign::unit;
+    use eu4_harmony_core_native::objects::Unit;
     let id = unsafe { *key };
-    UNITS.with(|u| u.borrow().iter().find(|&&at| unsafe { *((at + unit::ID) as *const u64) } == id).map_or(0, |at| at + unit::ID_HOLDER))
+    UNITS.with(|u| u.borrow().iter().find(|&&at| unsafe { *((at + Unit::ID) as *const u64) } == id).map_or(0, |at| at + Unit::ID_HOLDER))
 }
 
 /// Has the game find `units` by their IDs, and no others.

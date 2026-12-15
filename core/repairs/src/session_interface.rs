@@ -11,8 +11,8 @@ use eu4_harmony_core_native::{
     hooks::Call,
     memory::Memory,
     objects::{
-        campaign::{classes, globals::WORLD, map_manager as manager_fields, world},
-        list, MessageWindow,
+        campaign::{classes, globals::WORLD},
+        list, InGameIdler, MessageWindow, World,
     },
     points::{GameFunction, Point},
 };
@@ -144,11 +144,11 @@ fn message_window_going(call: &mut Call) {
         if world == 0 {
             return Ok(());
         }
-        let manager = m.ptr(world + world::MAP_MANAGER)?;
+        let manager = m.ptr(world + World::MAP_MANAGER)?;
         if manager == 0 || m.ptr(manager)? != m.at(classes::MAP_MANAGER) {
             return Ok(());
         }
-        let popups = containers::items(&m, manager + manager_fields::POPUPS, containers::MOST)?;
+        let popups = containers::items(&m, manager + InGameIdler::POPUPS, containers::MOST)?;
         let _ = release_message_window_popup(&m, window, manager, &popups, true)?;
         Ok(())
     })();
@@ -174,8 +174,8 @@ impl SessionInterface {
     /// frame draws, so protecting an open land-combat 3D preview is
     /// unnecessary here.
     fn before_reset(m: &Memory, manager: usize) -> eu4_harmony_core_base::Result<Self> {
-        let popups = containers::items(m, manager + manager_fields::POPUPS, containers::MOST)?;
-        let mut node = m.ptr(manager + manager_fields::MESSAGE_WINDOWS + list::HEAD)?;
+        let popups = containers::items(m, manager + InGameIdler::POPUPS, containers::MOST)?;
+        let mut node = m.ptr(manager + InGameIdler::MESSAGE_WINDOWS + list::HEAD)?;
         while node != 0 {
             let window = m.ptr(node + list::ITEM)?;
             if window != 0 && m.u8(node + list::REMOVED)? == 0 {
@@ -189,7 +189,7 @@ impl SessionInterface {
     /// After that reset: the interface is let go as the map manager goes
     /// ([`let_session_interface_go`]), but for the popups the reset let go.
     fn let_go_with_map_manager(self, m: &Memory) -> eu4_harmony_core_base::Result<()> {
-        for field in manager_fields::SESSION_WINDOWS {
+        for field in InGameIdler::SESSION_WINDOWS {
             if self.popups.contains(&m.ptr(self.manager + field)?) {
                 log!("repair: the reset let the popup at {field:#x} go");
                 m.write_in_process(self.manager + field, &0usize.to_le_bytes())?;
@@ -257,24 +257,24 @@ fn let_session_interface_go(m: &Memory, manager: usize) -> eu4_harmony_core_base
         }
         Ok(object)
     };
-    let icons = take(manager_fields::MESSAGE_ICON_HOLDER)?;
+    let icons = take(InGameIdler::MESSAGE_ICON_HOLDER)?;
     if icons != 0 {
         let_message_icons_go(m, icons)?;
     }
-    for field in manager_fields::SESSION_WINDOWS.iter().rev() {
+    for field in InGameIdler::SESSION_WINDOWS.iter().rev() {
         let window = take(*field)?;
         if window != 0 {
             m.call(m.vslot(window, 0)?, &[window, 1])?;
         }
     }
-    for (field, let_go) in manager_fields::SESSION_OBJECTS.iter().rev() {
+    for (field, let_go) in InGameIdler::SESSION_OBJECTS.iter().rev() {
         let object = take(*field)?;
         if object != 0 {
             let_go.call(m, [object])?;
         }
     }
     // Its minimap, which its destructor leaves too.
-    let minimap = take(manager_fields::MINIMAP)?;
+    let minimap = take(InGameIdler::MINIMAP)?;
     if minimap != 0 {
         m.call(m.vslot(minimap, 0)?, &[minimap, 1])?;
     }
@@ -286,7 +286,7 @@ fn let_session_interface_go(m: &Memory, manager: usize) -> eu4_harmony_core_base
 fn let_message_icons_go(m: &Memory, holder: usize) -> eu4_harmony_core_base::Result<()> {
     EMPTY_MESSAGE_ICONS.call(m, [holder])?;
     MESSAGE_ICON_HOLDER_DESTRUCTOR.call(m, [holder])?;
-    eu4_harmony_core_native::game_heap::delete(m, holder, manager_fields::MESSAGE_ICON_HOLDER_SIZE)
+    eu4_harmony_core_native::game_heap::delete(m, holder, InGameIdler::MESSAGE_ICON_HOLDER_SIZE)
 }
 
 /// The map manager's interface is built again, at an in-game load: the
@@ -297,7 +297,7 @@ fn interface_building(call: &mut Call) {
     let manager = call.arg(0);
     let m = call.memory();
     let let_go = (|| {
-        let holder = teardown::take_ptr_field(&m, manager, manager_fields::MESSAGE_ICON_HOLDER)?;
+        let holder = teardown::take_ptr_field(&m, manager, InGameIdler::MESSAGE_ICON_HOLDER)?;
         if holder == 0 {
             return Ok(());
         }
@@ -346,7 +346,7 @@ pub(super) fn points() -> Vec<Point> {
         ),
         // The idler switch destroys the holder, then frees it.
         Point::keep(0x81ec3eusize, "48 8b bb 00 14 00 00 48 85 ff 74 15 48 8b cf e8 2e 65 5d 00", "map manager's message icon holder destroyed")
-            .uses(&[manager_fields::MESSAGE_ICON_HOLDER]),
+            .uses(&[InGameIdler::MESSAGE_ICON_HOLDER]),
         Point::observe(
             INTERFACE_BUILD,
             "48 89 5c 24 08 55 56 57 41 54 41 55 41 56 41 57 48 8d ac 24 c0 fa ff ff",
@@ -357,7 +357,7 @@ pub(super) fn points() -> Vec<Point> {
         ),
         // The build empties the holder there is, if any (MESSAGE_ICON_HOLDER).
         Point::keep(0x81d536usize, "49 8b 8e 00 14 00 00 48 85 c9 74 05", "map manager interface build's message icon holder")
-            .uses(&[manager_fields::MESSAGE_ICON_HOLDER]),
+            .uses(&[InGameIdler::MESSAGE_ICON_HOLDER]),
     ]
 }
 

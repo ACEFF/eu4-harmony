@@ -5,10 +5,7 @@ use super::commands::{write, Block};
 use super::{army, commands::Commands, fail, geography, paused, Caller, Ctx, GResult, Session, Status, MAX_UNITS};
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{
-    campaign::{geometry, globals, province, route_options, unit},
-    list,
-};
+use eu4_harmony_core_native::objects::{campaign::globals, list, Province, ProvinceGeometry, RouteOptions, Unit};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::checks::armies as checks;
 use std::collections::{BTreeMap, BTreeSet};
@@ -153,18 +150,18 @@ fn preflight(m: &Memory, ctx: &Ctx, army: usize, caller: Caller) -> GResult<Orde
     if kind == army::Kind::Army {
         checks::orderable(&army::record(m, &super::special_countries(m)?, army)?.condition())?;
     }
-    let origin_ptr = m.ptr(army + unit::LOCATION)?;
-    let origin = m.u32(origin_ptr + province::ID)?;
+    let origin_ptr = m.ptr(army + Unit::LOCATION)?;
+    let origin = m.u32(origin_ptr + Province::ID)?;
     if origin == 0 {
         return Err("army has no location".to_string().into());
     }
-    let begin = m.ptr(army + unit::REGIMENTS)?;
-    let end = m.ptr(army + unit::REGIMENTS + 8)?;
+    let begin = m.ptr(army + Unit::REGIMENTS)?;
+    let end = m.ptr(army + Unit::REGIMENTS + 8)?;
     containers::span(begin, end, 8, MAX_UNITS)?;
     Ok(OrderState {
         origin,
-        path: read_path(m, army + unit::PATH)?,
-        identity: vec![ctx.world.addr(), army, m.u64(army + unit::ID)? as usize, ctx.player.0 as usize, ctx.date as usize, origin_ptr, begin, end],
+        path: read_path(m, army + Unit::PATH)?,
+        identity: vec![ctx.world.addr(), army, m.u64(army + Unit::ID)? as usize, ctx.player.0 as usize, ctx.date as usize, origin_ptr, begin, end],
     })
 }
 
@@ -221,7 +218,7 @@ impl Orders {
     }
 
     pub fn route_source(&self, m: &Memory, army: usize, id: u64, caller: Caller) -> GResult<RouteSource> {
-        let path = read_path(m, army + unit::PATH)?;
+        let path = read_path(m, army + Unit::PATH)?;
         if path.ids.is_empty() {
             return Ok(RouteSource::None);
         }
@@ -286,15 +283,15 @@ impl Orders {
             return fail(Status::Unavailable, why);
         }
         let before = preflight(m, ctx, army, caller)?;
-        let origin = m.ptr(army + unit::LOCATION)?;
+        let origin = m.ptr(army + Unit::LOCATION)?;
         let goal_address = geography.province_address(m, ctx, goal)?;
         let mut policy = m.at(globals::ROUTE_POLICY);
         // Options as the native "replace route" branch builds them.
-        let mut options = [0u64; route_options::SIZE / 8];
+        let mut options = [0u64; RouteOptions::SIZE / 8];
         let options_ptr = options.as_mut_ptr() as usize;
-        m.write(options_ptr + route_options::ONE_HOP, &[1])?;
-        m.write(options_ptr + route_options::LIMIT, &(-1i32).to_le_bytes())?;
-        m.write(options_ptr + route_options::TAG, &route_options::NO_TAG.to_le_bytes())?;
+        m.write(options_ptr + RouteOptions::ONE_HOP, &[1])?;
+        m.write(options_ptr + RouteOptions::LIMIT, &(-1i32).to_le_bytes())?;
+        m.write(options_ptr + RouteOptions::TAG, &RouteOptions::NO_TAG.to_le_bytes())?;
         let mut header = [0u64; list::SIZE / 8];
         let h = header.as_mut_ptr() as usize;
         let queried = ROUTE_QUERY.call(m, [&mut policy as *mut usize as usize, army, origin, goal_address, h, options_ptr, 0, 0]);
@@ -322,7 +319,7 @@ impl Orders {
         })();
         // Free the temporary list, after making sure it shares no node with the army's route.
         let cleaned = (|| -> GResult<()> {
-            let current = read_path(m, army + unit::PATH)?;
+            let current = read_path(m, army + Unit::PATH)?;
             let protected: BTreeSet<_> = before.path.nodes.iter().chain(current.nodes.iter()).copied().collect();
             let temp = read_path(m, h)?;
             if temp.nodes.iter().any(|n| protected.contains(n)) {
@@ -364,8 +361,8 @@ impl Orders {
             let sea = geography.province_address(m, ctx, goal)?;
             return Err(boarding_refused(m, ctx, army, sea, goal)?.unwrap_or_else(|| checks::no_route(goal)).into());
         }
-        order(session.commands, &move_text(m.u64(army + unit::ID)?, before.origin, goal))?;
-        let after = read_path(m, army + unit::PATH)?;
+        order(session.commands, &move_text(m.u64(army + Unit::ID)?, before.origin, goal))?;
+        let after = read_path(m, army + Unit::PATH)?;
         if after.ids.last() != Some(&goal) {
             return Err("the game's move command left the army without a route to its goal".to_string().into());
         }
@@ -379,9 +376,9 @@ impl Orders {
         let (m, caller) = (session.m, session.caller);
         let before = preflight(m, &session.ctx, army, caller)?;
         if !before.path.ids.is_empty() {
-            order(session.commands, &stop_text(m.u64(army + unit::ID)?))?;
+            order(session.commands, &stop_text(m.u64(army + Unit::ID)?))?;
         }
-        if !read_path(m, army + unit::PATH)?.ids.is_empty() {
+        if !read_path(m, army + Unit::PATH)?.ids.is_empty() {
             return Err("army still has a route after stop".to_string().into());
         }
         Ok(self.settle(caller, id, before.origin, Path::default()))
@@ -401,13 +398,13 @@ const SHIP_ROOM: GameFunction<1> = GameFunction::at(0xae1a40);
 /// whole army, which a step onto the sea needs. None when a fleet there may
 /// take it, or `sea` is land, or the unit a fleet.
 fn boarding_refused(m: &Memory, ctx: &Ctx, army: usize, sea: usize, goal: u32) -> GResult<Option<eu4_harmony_remote::Error>> {
-    if !army::is_army(m, army)? || m.u8(m.ptr(sea + province::GEOMETRY)? + geometry::TERRAIN)? & geometry::LAND != 0 {
+    if !army::is_army(m, army)? || m.u8(m.ptr(sea + Province::GEOMETRY)? + ProvinceGeometry::TERRAIN)? & ProvinceGeometry::LAND != 0 {
         return Ok(None);
     }
     let mut fleets = Vec::new();
-    for node in containers::chain(m, m.ptr(sea + province::UNITS)?, list::NEXT, MAX_UNITS)? {
+    for node in containers::chain(m, m.ptr(sea + Province::UNITS)?, list::NEXT, MAX_UNITS)? {
         let unit = m.ptr(node + list::ITEM)?;
-        if army::kind(m, unit)? == army::Kind::Fleet && m.u64(unit + unit::OWNER)? == ctx.player.0 {
+        if army::kind(m, unit)? == army::Kind::Fleet && m.u64(unit + Unit::OWNER)? == ctx.player.0 {
             fleets.push(unit);
         }
     }
@@ -416,7 +413,7 @@ fn boarding_refused(m: &Memory, ctx: &Ctx, army: usize, sea: usize, goal: u32) -
         if MAY_CARRY.call(m, [fleet, army, -1i32 as u32 as usize])? as u8 != 0 {
             return Ok(None);
         }
-        let (begin, end) = (m.ptr(fleet + unit::REGIMENTS)?, m.ptr(fleet + unit::REGIMENTS + 8)?);
+        let (begin, end) = (m.ptr(fleet + Unit::REGIMENTS)?, m.ptr(fleet + Unit::REGIMENTS + 8)?);
         let mut room = 0i64;
         for i in 0..containers::span(begin, end, 8, MAX_UNITS)? {
             room += SHIP_ROOM.call(m, [m.ptr(begin + i * 8)?])? as i32 as i64;
@@ -452,7 +449,7 @@ pub fn transport(session: &Session, army: usize, id: u64, goal: u32) -> GResult<
         for i in 0..count {
             let fleet = m.ptr(begin + i * 8)?;
             if fleet != 0 && army::kind(m, fleet)? == army::Kind::Fleet {
-                ids.push(m.u64(fleet + unit::ID)?);
+                ids.push(m.u64(fleet + Unit::ID)?);
             }
         }
         Ok(ids)

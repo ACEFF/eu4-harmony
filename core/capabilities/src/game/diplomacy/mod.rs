@@ -1491,7 +1491,7 @@ mod tests {
             commands::record,
             Fail,
         };
-        use eu4_harmony_core_native::objects::campaign::{country as country_fields, globals as campaign};
+        use eu4_harmony_core_native::objects::{campaign::globals as campaign, Country};
         use std::cell::RefCell;
 
         thread_local! {
@@ -1517,11 +1517,11 @@ mod tests {
             for (n, rva) in campaign::SPECIAL_COUNTRIES.into_iter().enumerate() {
                 image.i32(rva, 1000 + n as i32);
             }
-            let hostile = Object::new(country_fields::HOSTILE_SIZE).i32(0, byz().index().into());
+            let hostile = Object::new(Country::HOSTILE_SIZE).i32(0, byz().index().into());
             let count = if at_war { 1 } else { 0 };
             let turkey =
-                Object::country(tur(), country_fields::HOSTILE_COUNT + 4).points_to(country_fields::HOSTILE, hostile).i32(country_fields::HOSTILE_COUNT, count);
-            let byzantium = Object::country(byz(), country_fields::HOSTILE_COUNT + 4);
+                Object::country(tur(), Country::HOSTILE_COUNT + 4).points_to(Country::HOSTILE, hostile).i32(Country::HOSTILE_COUNT, count);
+            let byzantium = Object::country(byz(), Country::HOSTILE_COUNT + 4);
             let countries = Object::countries(&[&turkey, &byzantium]);
             let manager = image.country_manager(&countries);
             let result = action(buffers::session(image.memory(), 0, tur(), turkey.at(), countries.at(), Caller::Remote(As::Player)));

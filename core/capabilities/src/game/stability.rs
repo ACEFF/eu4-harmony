@@ -11,7 +11,7 @@ use super::{
 };
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::campaign::country::STABILITY;
+use eu4_harmony_core_native::objects::Country;
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::{
     choices::{Amount, Choice, PowerKind, Resource},
@@ -44,7 +44,7 @@ pub fn points() -> Vec<Point> {
             "48 8b 05 18 e2 9e 01 48 8b 88 18 01 00 00 4a 8b 04 31 81 b8 d8 0b 00 00 b8 0b 00 00 0f 8c 30 03 00 00 32 c0",
             "stability at its most",
         )
-        .uses(&[STABILITY, MOST as usize]),
+        .uses(&[Country::STABILITY, MOST as usize]),
         Point::keep(MAY_REDUCE_WAR_EXHAUSTION, "48 89 5c 24 10 48 89 74 24 18 55 57 41 56 48 8d ac 24 40 ff ff ff 48 81 ec c0 01 00 00", "may reduce war exhaustion"),
         // The spend_power check's case for the kind asks it, and the view's
         // button builds its spending from this constant: the kind,
@@ -211,7 +211,6 @@ mod tests {
         power::{COST, FUNCTIONS, NO_ID},
         Caller, Fail, Status,
     };
-    use eu4_harmony_core_native::objects::campaign::country;
 
     /// What a spending costs: 50 points.
     extern "C" fn fifty() -> usize {
@@ -230,7 +229,7 @@ mod tests {
     /// The war exhaustion check: no war exhaustion while stability is 0,
     /// as this test arranges it.
     extern "C" fn may_reduce_war_exhaustion(country: usize, text: usize) -> usize {
-        let stability = unsafe { *((country + STABILITY) as *const i32) };
+        let stability = unsafe { *((country + Country::STABILITY) as *const i32) };
         if stability != 0 {
             return 1;
         }
@@ -240,7 +239,7 @@ mod tests {
 
     /// The native policy check: stability at −3 refuses it, as the game's.
     extern "C" fn may_set_native_policy(country: usize, text: usize) -> usize {
-        let stability = unsafe { *((country + STABILITY) as *const i32) };
+        let stability = unsafe { *((country + Country::STABILITY) as *const i32) };
         if stability != -3000 {
             return 1;
         }
@@ -257,8 +256,8 @@ mod tests {
             .u64(FUNCTIONS, 0)
             .function(MAY_REDUCE_WAR_EXHAUSTION.rva(), may_reduce_war_exhaustion as *const ())
             .function(MAY_SET_NATIVE_POLICY.rva(), may_set_native_policy as *const ());
-        let size = (country::REBEL_FACTIONS + 16).max(NATIVE_POLICY + 4);
-        let player = Object::country(tur(), size).i32(STABILITY, stability).i32(country::POWER, adm).i32(NATIVE_POLICY, 1);
+        let size = (Country::REBEL_FACTIONS + 16).max(NATIVE_POLICY + 4);
+        let player = Object::country(tur(), size).i32(Country::STABILITY, stability).i32(Country::POWER, adm).i32(NATIVE_POLICY, 1);
         let countries = Object::countries(&[&player]);
         let session = buffers::session(image.memory(), 0, tur(), player.at(), countries.at(), Caller::Remote(As::Player));
         Ottomans { _image: image, _objects: vec![player, countries], session }

@@ -8,10 +8,7 @@ use super::content::{self, checks};
 use super::{action, commands, thousandths, with_state, Ctx, Fail, GResult, Session, Status, Tag};
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{
-    campaign::{country, province, world},
-    Construction, GreatProject, GreatProjectDef,
-};
+use eu4_harmony_core_native::objects::{Construction, Country, GreatProject, GreatProjectDef, GreatProjects, Province, World};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::Date;
 use eu4_harmony_remote::choices::{Amount, Choice, Resource};
@@ -55,7 +52,7 @@ const MOVE_COST: GameFunction<4> = GameFunction::at(0x7d2550);
 const CAN_BOOST_MANPOWER: GameFunction<2> = GameFunction::at(0x25faf0);
 const CAN_BOOST_MONEY: GameFunction<2> = GameFunction::at(0x25fbf0);
 /// What a boost costs: defines, the manpower in men (i32, as the country
-/// keeps it at [`country::MANPOWER`]) and the money in thousandths of a
+/// keeps it at [`Country::MANPOWER`]) and the money in thousandths of a
 /// ducat (i32).
 const BOOST_MANPOWER: usize = 0x233da2c;
 const BOOST_MONEY: usize = 0x233da30;
@@ -72,7 +69,7 @@ pub fn points() -> Vec<Point> {
         // The projects in a country: the manager's array, each project's
         // province.
         Point::keep(0x92d949usize, "48 8b 90 b0 25 00 00 48 8b 5a 58 48 63 42 64", "great projects")
-            .uses(&[world::GREAT_PROJECTS, world::GREAT_PROJECTS_DATA, world::GREAT_PROJECTS_COUNT]),
+            .uses(&[World::GREAT_PROJECTS, GreatProjects::DATA, GreatProjects::COUNT]),
         Point::keep(0x92d974usize, "48 63 83 e0 05 00 00", "great project province").uses(&[GreatProject::PROVINCE]),
         Point::keep(0x7d30fbusize, "48 63 48 14 48 69 c1 e8 05 00 00 49 03 42 58", "great project size").uses(&[GreatProject::SIZE]),
         // The upgrade check: the tier, the definition and its kind.
@@ -87,7 +84,7 @@ pub fn points() -> Vec<Point> {
         Point::keep(CAN_BUILD, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 18 55 41 54 41 55 41 56 41 57", "great project build check"),
         Point::keep(0x7d4858usize, "80 be 34 1d 00 00 00 75 4a 8b 86 30 1d 00 00", "great project site")
             .uses(&[GreatProjectDef::MOVABLE, GreatProjectDef::SITE]),
-        Point::keep(0x7d4c32usize, "e8 49 2f 00 00 8b 5c 24 30 41 3b 9f b0 0b 00 00", "great project build cost").uses(&[country::TREASURY]),
+        Point::keep(0x7d4c32usize, "e8 49 2f 00 00 8b 5c 24 30 41 3b 9f b0 0b 00 00", "great project build cost").uses(&[Country::TREASURY]),
         Point::keep(BUILD_COST, "48 89 5c 24 10 48 89 6c 24 18 56 57 41 56 48 81", "great project build cost function"),
         // The build command's check asks it with the definition, the
         // country and the province.
@@ -104,13 +101,13 @@ pub fn points() -> Vec<Point> {
         Point::keep(CAN_BOOST_MANPOWER, "40 53 48 83 ec 40 48 8b 81 88 00 00 00 48 8b", "great project manpower boost check")
             .uses(&[Construction::BUILDER]),
         Point::keep(0x25fb1dusize, "44 8b 80 b8 0d 00 00 44 39 05 01 df 0d 02", "great project manpower boost define")
-            .uses(&[country::MANPOWER, BOOST_MANPOWER]),
+            .uses(&[Country::MANPOWER, BOOST_MANPOWER]),
         Point::keep(CAN_BOOST_MONEY, "40 53 48 83 ec 40 48 8b 81 88 00 00 00 48 8b", "great project money boost check")
             .uses(&[Construction::BUILDER]),
         Point::keep(0x25fc19usize, "8b 05 11 de 0d 02 4f 8b 0c c8 41 39 81 b0 0b 00 00", "great project money boost define")
-            .uses(&[BOOST_MONEY, country::TREASURY]),
+            .uses(&[BOOST_MONEY, Country::TREASURY]),
         Point::keep(0x272c93usize, "48 8b 90 88 00 00 00", "cancel_great_project builder").uses(&[Construction::BUILDER]),
-        Point::keep(0x272ce3usize, "48 8b 9c 19 d8 04 00 00", "great project constructions").uses(&[province::CONSTRUCTIONS]),
+        Point::keep(0x272ce3usize, "48 8b 9c 19 d8 04 00 00", "great project constructions").uses(&[Province::CONSTRUCTIONS]),
         // The window's cancel button names the construction's project by
         // what it makes.
         Point::keep(0x1398a8dusize, "4c 8b 82 80 00 00 00", "great project construction's project").uses(&[Construction::MAKES]),
@@ -151,7 +148,7 @@ fn mine(m: &Memory, ctx: &Ctx) -> GResult<Vec<Mine>> {
             continue;
         }
         let place = with_state(|s| s.geography.province_address(m, ctx, id as u32))?;
-        if Tag(m.u64(place + province::OWNER)?).index() != ctx.player.index() {
+        if Tag(m.u64(place + Province::OWNER)?).index() != ctx.player.index() {
             continue;
         }
         out.push(Mine { project, definition, key, province: id as u32 });

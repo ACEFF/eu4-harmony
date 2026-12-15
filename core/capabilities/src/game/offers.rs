@@ -7,13 +7,13 @@ use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{
-        campaign,
-        diplomacy::action,
-        gui::{
-            classes as gui_classes, dialog, diplomacy_dialog as diplomacy, element, functions as gui_functions, message_icon as icon, message_icon_holder,
-            text_box, window as gui_window,
-        },
-    };
+    diplomacy::action,
+    gui::{
+        classes as gui_classes, dialog, diplomacy_dialog as diplomacy, element, functions as gui_functions, message_icon as icon, message_icon_holder,
+        text_box, window as gui_window,
+    },
+    InGameIdler,
+};
 use eu4_harmony_remote::{
     offers::{args, Offer},
     CountryTag, Date,
@@ -100,7 +100,7 @@ fn listed(m: &Memory, ctx: &Ctx) -> GResult<Vec<Held>> {
 fn held(m: &Memory, ctx: &Ctx) -> GResult<Vec<Held>> {
     let manager = map_manager(m, ctx)?;
     let mut dialogs = Vec::new();
-    let holder = m.ptr(manager + campaign::map_manager::MESSAGE_ICON_HOLDER)?;
+    let holder = m.ptr(manager + InGameIdler::MESSAGE_ICON_HOLDER)?;
     if holder != 0 {
         for icon in containers::items(m, holder + message_icon_holder::ICONS, containers::MOST)? {
             let dialog = m.ptr(icon + icon::DIALOG)?;
@@ -109,7 +109,7 @@ fn held(m: &Memory, ctx: &Ctx) -> GResult<Vec<Held>> {
             }
         }
     }
-    dialogs.extend(containers::items(m, manager + campaign::map_manager::OPEN_DIALOGS, containers::MOST)?.into_iter().map(|dialog| (dialog, None)));
+    dialogs.extend(containers::items(m, manager + InGameIdler::OPEN_DIALOGS, containers::MOST)?.into_iter().map(|dialog| (dialog, None)));
     let mut out: Vec<Held> = Vec::new();
     for (dialog, icon) in dialogs {
         if m.u8(dialog + dialog::DONE)? != 0 || !is_about_action(m, dialog)? {
@@ -215,7 +215,7 @@ mod tests {
         buffers::{self, Image, Object},
         Caller, Fail,
     };
-    use eu4_harmony_core_native::objects::gui::message_icon_holder;
+    use eu4_harmony_core_native::objects::{campaign::classes, gui::message_icon_holder, World};
     use std::cell::RefCell;
 
     /// A dialog the game's own check no longer lets be answered, in a byte
@@ -277,11 +277,11 @@ mod tests {
         let icon = Object::new(icon::DONE + 8).points_to(icon::DIALOG, held);
         let icon_at = icon.at();
         let holder = Object::new(message_icon_holder::ICONS + 0x18).list(message_icon_holder::ICONS, vec![(icon, false)]);
-        let manager = Object::new(campaign::map_manager::MESSAGE_ICON_HOLDER + 8)
-            .u64(0, m.at(campaign::classes::MAP_MANAGER) as u64)
-            .points_to(campaign::map_manager::MESSAGE_ICON_HOLDER, holder)
-            .list(campaign::map_manager::OPEN_DIALOGS, vec![(open, false), (stale, false), (elsewhere, false)]);
-        let world = Object::new(campaign::world::MAP_MANAGER + 8).points_to(campaign::world::MAP_MANAGER, manager);
+        let manager = Object::new(InGameIdler::MESSAGE_ICON_HOLDER + 8)
+            .u64(0, m.at(classes::MAP_MANAGER) as u64)
+            .points_to(InGameIdler::MESSAGE_ICON_HOLDER, holder)
+            .list(InGameIdler::OPEN_DIALOGS, vec![(open, false), (stale, false), (elsewhere, false)]);
+        let world = Object::new(World::MAP_MANAGER + 8).points_to(World::MAP_MANAGER, manager);
         let country = Object::country(byz(), 0);
         let countries = Object::countries(&[&country]);
         let session = buffers::session(m, world.at(), byz(), country.at(), countries.at(), Caller::Remote(As::Player));

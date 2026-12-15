@@ -1,14 +1,15 @@
 //! Strongly typed handles for the campaign world (`CWorld`) and country
 //! manager (`CCountryManager`) singletons.
 use crate::{
-    layout::{self, NativeString, PtrCArray, PtrList, PtrVec, ValVec},
+    layout::{self, NativeString, PtrCArray, PtrList, PtrVec, StructVec, ValVec},
     memory::Memory,
     objects::{
+        application,
         campaign::{globals, Tag},
         country::Country,
         province::Province,
     },
-    points::Point,
+    points::{GameFunction, Point},
 };
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_macros::native_object;
@@ -74,7 +75,7 @@ native_object! {
 }
 
 native_object! {
-    /// The map manager's pause state (`campaign::pause`).
+    /// The map manager's pause state (`InGameIdler::PAUSE`).
     pub struct PauseState {
         /// Nonzero when the player (or remote control/extension) paused the game.
         mut player_paused: bool @ 0x48,
@@ -145,6 +146,78 @@ native_object! {
         menu: usize @ 0x12f0,
         /// Diplomatic message icon holder (`gui::message_icon_holder`).
         message_icon_holder: usize @ 0x1400,
+    }
+}
+
+impl InGameIdler {
+    /// The application, as every idler keeps it.
+    pub const APPLICATION: usize = application::idler::APPLICATION;
+    /// Vtable offset of the refresh method.
+    pub const REFRESH: usize = 0xc8;
+    /// Vtable offset of the method returning the session (`objects::session`).
+    pub const SESSION: usize = 0x80;
+    /// Vtable offset of `CInGameIdler::ShowEvent`.
+    pub const SHOW_EVENT: usize = 0x108;
+    /// Vtable offset of a popup window's `Update` method answering whether it stays.
+    pub const POPUP_UPDATE: usize = 0x18;
+    /// Session-scoped interface windows allocated by rebuild (`0x81af10`) and
+    /// never freed by `CInGameIdler`'s destructor.
+    pub const SESSION_WINDOWS: [usize; 19] =
+        [0x12e0, 0x558, 0x1450, 0x11b8, 0x11b0, 0x1b80, 0x5ba0, 0x1280, 0x1288, 0x1290, 0x1270, 0x1278, 0x12c0, 0x12a8, 0x12b0, 0x1228, 0x1230, 0x1408, 0x1458];
+    /// Releases the outliner: `(outliner)`.
+    pub const LET_OUTLINER_GO: GameFunction<1> = GameFunction::at(0x81dc30);
+    /// Releases the map modes panel: `(panel)`.
+    pub const LET_MAP_MODES_GO: GameFunction<1> = GameFunction::at(0x81de20);
+    /// `(map_manager, window)`: removes a window from [`Self::WINDOWS`].
+    pub const TAKE_WINDOW_OFF: GameFunction<2> = GameFunction::at(0x6ecc80);
+    /// Session-scoped objects released via dedicated teardown functions.
+    pub const SESSION_OBJECTS: [(usize, GameFunction<1>); 2] = [(0x1418, Self::LET_OUTLINER_GO), (0x2448, Self::LET_MAP_MODES_GO)];
+    /// Byte size of [`Self::MESSAGE_ICON_HOLDER`].
+    pub const MESSAGE_ICON_HOLDER_SIZE: usize = 0x7000;
+}
+
+native_object! {
+    /// The campaign's achievements manager (`globals::ACHIEVEMENTS`).
+    pub struct Achievements {
+        /// Nonzero when the startup game checksum matches vanilla (`u8`).
+        vanilla_game_checksum: bool @ 0x02,
+        /// Achievements still earnable in this campaign (`std::vector<i16>`).
+        sub when_possible: ValVec<i16> @ 0x38,
+        /// Completed achievements (`std::vector<i16>`).
+        sub completed: ValVec<i16> @ 0x50,
+        /// Expected player tag for achievement eligibility (`Tag`).
+        player_tag: Tag @ 0x80,
+        /// Achievements saved while ineligible (`std::vector<i16>`).
+        sub when_not: ValVec<i16> @ 0x88,
+    }
+}
+
+impl Achievements {
+    /// Offsets of all three achievement ID vectors on [`Achievements`].
+    pub const LISTS: [usize; 3] = [Self::WHEN_POSSIBLE, Self::WHEN_NOT, Self::COMPLETED];
+    /// Empty country tag (`"---\0\0\0\0\0"`) written into [`Self::PLAYER_TAG`] at reset.
+    pub const EMPTY_PLAYER_TAG: u64 = u64::from_le_bytes(*b"---\0\0\0\0\0");
+
+    /// Reads the live global achievements manager pointer from [`globals::ACHIEVEMENTS`].
+    #[inline]
+    pub fn current(m: &Memory) -> Result<Option<Self>> {
+        Ok(Self::from_addr(m.ptr(m.at(globals::ACHIEVEMENTS))?))
+    }
+}
+
+native_object! {
+    /// Stack-built in-game load request (`0x50` bytes).
+    pub struct LoadRequest (size = 0x50) {
+        /// Save name without `.eu4` (`std::string`).
+        sub name: NativeString @ 0x00,
+        /// Subfolders below `save games` (`std::vector<std::string>`).
+        sub folders: StructVec<NativeString> @ 0x20,
+        /// Active map manager (`CInGameIdler*`).
+        map_manager: Option<InGameIdler> @ 0x38,
+        /// Nonzero when loading from Steam Cloud.
+        cloud: bool @ 0x40,
+        /// Context pointer returned by `0x8bf160` (may be null).
+        context: usize @ 0x48,
     }
 }
 

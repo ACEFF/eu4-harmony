@@ -38,6 +38,7 @@ use eu4_harmony_core_native::{
     objects::{
         campaign,
         gui::{classes, element, functions, list_box, manager, scene, window},
+        World,
     },
     points::{GameFunction, Point},
 };
@@ -244,7 +245,7 @@ fn idler(m: &Memory) -> Result<usize> {
     if world == 0 {
         return Err("no world".into());
     }
-    let idler = m.ptr(world + campaign::world::MAP_MANAGER)?;
+    let idler = m.ptr(world + World::MAP_MANAGER)?;
     if idler == 0 || m.ptr(idler)? != m.at(campaign::classes::MAP_MANAGER) {
         return Err("no map manager".into());
     }

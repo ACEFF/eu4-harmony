@@ -11,10 +11,7 @@ use super::commands::{write, Block};
 use super::{action, army, power, with_state, Ctx, GResult, Session, Tag};
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{
-    campaign::{country, unit},
-    RebelFaction,
-};
+use eu4_harmony_core_native::objects::{Country, RebelFaction, Unit};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::choices::{Amount, Choice, PowerKind, Resource};
 
@@ -29,7 +26,7 @@ pub(super) const MAY_MOVE_TRADE_PORT: GameFunction<4> = GameFunction::at(0x378c2
 /// before it.
 pub(super) const MAY_SIBERIAN_FRONTIER: GameFunction<4> = GameFunction::at(0x404970);
 /// `(tribe, province, text or null)`: whether a native country's tribe
-/// ([`country::NATIVE`]) may make the province its tribal land.
+/// ([`Country::NATIVE`]) may make the province its tribal land.
 const MAY_ADD_TRIBAL_LAND: GameFunction<3> = GameFunction::at(0x9163f0);
 /// `(province, tag, text or null)`: whether the country may raze the
 /// province, the raze command's check.
@@ -93,7 +90,7 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x1484325usize, "c7 40 68 0c 00 00 00 c7 40 6c 02 00 00 00 89 58 70 89 78 74", "attack natives' spending"),
         Point::keep(0x1483575usize, "c7 40 68 0d 00 00 00 c7 40 6c 02 00 00 00 89 58 70 89 78 74", "scorch earth's spending"),
         // The spend_power check asks a native country's tribe.
-        Point::keep(0x94f52dusize, "48 8b 8f 78 9a 00 00", "native tribe").uses(&[country::NATIVE]),
+        Point::keep(0x94f52dusize, "48 8b 8f 78 9a 00 00", "native tribe").uses(&[Country::NATIVE]),
         // The rebel faction's writer writes its ID.
         Point::keep(0xa94999usize, "4c 8d 41 10", "rebel faction ID").uses(&[RebelFaction::ID]),
         // The raze command: its writer writes the country's index and the
@@ -296,7 +293,7 @@ fn halves(id: u64) -> (i32, i32) {
 
 /// Whether the player's army `unit`, of ID `id`, can do `which` where it is.
 pub fn by_army(m: &Memory, ctx: &Ctx, unit: usize, which: ByArmy) -> GResult<Choice> {
-    let (data, second) = halves(m.u64(unit + unit::ID)?);
+    let (data, second) = halves(m.u64(unit + Unit::ID)?);
     let points = power::Spending::new(m, which.kind(), PowerKind::Mil, data)?.with_second(second).cost(m, ctx.player)?;
     let cost = vec![Amount::new(Resource::Mil, f64::from(points))];
     answered(m, cost, |t| which.check().call(m, [ctx.country.addr(), unit, t]))

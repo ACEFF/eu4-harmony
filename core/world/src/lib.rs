@@ -20,8 +20,8 @@ use eu4_harmony_core_native::{
     containers,
     memory::Memory,
     objects::{
-        campaign::{self, globals, map, map_manager, pause, province},
-        CountryManager,
+        campaign::{self, globals},
+        CountryManager, InGameIdler, Map, PauseState,
     },
     points::{GameFunction, Point},
 };
@@ -225,8 +225,8 @@ pub fn special_countries(m: &Memory) -> GResult<[i32; 3]> {
 /// The map manager's pause state, checked by its owner.
 pub fn pause_state_of(m: &Memory, ctx: &impl InWorld) -> GResult<usize> {
     let manager = map_manager(m, ctx)?;
-    let state = m.ptr(manager + map_manager::PAUSE)?;
-    if m.ptr(state + pause::MANAGER)? != manager {
+    let state = m.ptr(manager + InGameIdler::PAUSE)?;
+    if m.ptr(state + PauseState::MANAGER)? != manager {
         return Err("unexpected pause owner".to_string().into());
     }
     Ok(state)
@@ -256,14 +256,14 @@ pub fn toggle_pause(m: &Memory, state: usize) -> GResult<()> {
 /// player resumes), and the player's pause holds the game.
 pub fn pause_game(m: &Memory, ctx: &impl InWorld) -> GResult<()> {
     let state = pause_state_of(m, ctx)?;
-    if m.u8(state + pause::PLAYER_PAUSED)? != 0 {
+    if m.u8(state + PauseState::PLAYER_PAUSED)? != 0 {
         return Ok(());
     }
     if paused(m, ctx)? {
         toggle_pause(m, state)?;
     }
     toggle_pause(m, state)?;
-    if m.u8(state + pause::PLAYER_PAUSED)? == 0 || !paused(m, ctx)? {
+    if m.u8(state + PauseState::PLAYER_PAUSED)? == 0 || !paused(m, ctx)? {
         return fail(Status::Rejected, "the game does not pause");
     }
     Ok(())
@@ -332,9 +332,9 @@ impl ProvinceArray {
 /// First province and count, cross-checked between the map and `world`.
 pub fn province_array(m: &Memory, world: NativeWorld) -> GResult<ProvinceArray> {
     let the_map = m.ptr(m.at(globals::MAP))?;
-    let first = m.ptr(the_map + map::PROVINCES)?;
-    let end = m.ptr(the_map + map::PROVINCES + 8)?;
-    let count = containers::span(first, end, province::SIZE, MAX_PROVINCES)?;
+    let first = m.ptr(the_map + Map::PROVINCES)?;
+    let end = m.ptr(the_map + Map::PROVINCES + 8)?;
+    let count = containers::span(first, end, Province::SIZE, MAX_PROVINCES)?;
     if count == 0 || world.provinces(m)? != first {
         return Err("world and map province arrays differ".to_string().into());
     }
@@ -376,7 +376,7 @@ pub const MAX_UNITS: usize = 100_000;
 pub fn points() -> Vec<Point> {
     let mut points = vec![
         Point::keep(IS_PAUSED, "40 53 48 83 ec 20 80 79 48 00 48 8b d9 74 0e", "pause query"),
-        Point::keep(TOGGLE_PAUSE, "40 53 48 83 ec 20 80 79 48 00 48 8b d9 75 5c", "pause toggle").uses(&[pause::PLAYER_PAUSED]),
+        Point::keep(TOGGLE_PAUSE, "40 53 48 83 ec 20 80 79 48 00 48 8b d9 75 5c", "pause toggle").uses(&[PauseState::PLAYER_PAUSED]),
     ];
     points.extend(commands::points());
     points.extend(player::points());

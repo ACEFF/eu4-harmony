@@ -27,13 +27,7 @@
 //! computed list.
 use crate::campaign_cache::{tag_idx, verify_or_cache_identity_relations, WorldEpoch};
 use eu4_harmony_core_base::called_by_game;
-use eu4_harmony_core_native::objects::campaign::{
-    country::{
-        DIPLOMACY as COUNTRY_DIPLOMACY, RELATIONS as COUNTRY_RELATIONS, RELATION_OTHER as COUNTRY_RELATION_OTHER, RELATION_SIZE as COUNTRY_RELATION_SIZE,
-        TAG as COUNTRY_TAG,
-    },
-    globals::WORLD,
-};
+use eu4_harmony_core_native::objects::{campaign::globals::WORLD, Country};
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
 
@@ -193,10 +187,10 @@ unsafe extern "C" fn update_trade_nodes_hook(country: usize) {
         return unsafe { ORIGINAL_UPDATE_TRADE_NODES.get()(country) };
     }
 
-    let diplo = country + COUNTRY_DIPLOMACY;
-    let rel_begin = unsafe { *((country + COUNTRY_RELATIONS) as *const usize) };
-    let rel_end = unsafe { *((country + COUNTRY_RELATIONS + 8) as *const usize) };
-    let rel_count = rel_end.saturating_sub(rel_begin) / COUNTRY_RELATION_SIZE;
+    let diplo = country + Country::DIPLOMACY;
+    let rel_begin = unsafe { *((country + Country::RELATIONS) as *const usize) };
+    let rel_end = unsafe { *((country + Country::RELATIONS + 8) as *const usize) };
+    let rel_count = rel_end.saturating_sub(rel_begin) / Country::RELATION_SIZE;
     if rel_begin == 0 || rel_count == 0 {
         return unsafe { ORIGINAL_UPDATE_TRADE_NODES.get()(country) };
     }
@@ -220,7 +214,7 @@ unsafe extern "C" fn update_trade_nodes_hook(country: usize) {
     type DummyNodeFn = unsafe extern "C" fn() -> usize;
     let dummy_fn: DummyNodeFn = unsafe { std::mem::transmute(m.at(DUMMY_TRADE_NODE)) };
     let dummy = unsafe { dummy_fn() };
-    let self_idx = tag_idx(unsafe { *((country + COUNTRY_TAG) as *const u64) });
+    let self_idx = tag_idx(unsafe { *((country + Country::TAG) as *const u64) });
     let partner_slice = partners.as_slice();
 
     // Stack buffer covers all ~80 vanilla trade nodes without heap allocation.
@@ -303,7 +297,7 @@ fn points() -> Vec<Point> {
             "48 8b 87 10 15 00 00 4c 8b 04 d0 4c 8b 5c d0 10 49 c1 eb 20 41 0f bf c3 49 8b 88 e0 00 00 00 49 63 90 ec 00 00 00",
             "trade node relation and transfer map lookup",
         )
-        .uses(&[COUNTRY_RELATIONS, COUNTRY_RELATION_OTHER, DIPLO_TRADE_TRANSFERS, DIPLO_TRADE_TRANSFERS_COUNT]),
+        .uses(&[Country::RELATIONS, Country::RELATION_OTHER, DIPLO_TRADE_TRANSFERS, DIPLO_TRADE_TRANSFERS_COUNT]),
         Point::keep(
             0x38b160,
             "39 01 74 0b 48 83 c1 10 48 3b ca 75 f3 eb 17 48 8b 41 08 48 85 c0 74 0e",
