@@ -309,7 +309,7 @@ mod tests {
         let world = World {
             world: super::super::NativeWorld::from_addr(provinces.world()).unwrap(),
             date: 0,
-            countries: super::super::CountryTable::new(std::num::NonZeroUsize::MIN),
+            countries: super::super::CountryTable::new(eu4_harmony_core_native::layout::DUMMY_ADDR),
             player: Player::Plays(tur()),
         };
         let session = WorldSession { m, world, view: View::Full, caller: Caller::Remote(As::Player), commands: Commands::Recorded };

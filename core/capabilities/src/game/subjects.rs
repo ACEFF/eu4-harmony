@@ -522,7 +522,7 @@ const USE: &str = "use this interaction";
 fn subject_of(m: &Memory, ctx: &Ctx, subject: Tag) -> GResult<Country> {
     let at = country(m, ctx, subject)?;
     let overlord = at.overlord(m)?;
-    if at.read_at::<u8>(m, OVERLORD_VALID)? == 0 || overlord.index() != ctx.player.index() {
+    if !overlord.valid() || overlord.index() != ctx.player.index() {
         return fail(Status::Rejected, format!("{} is not a subject of the player's", letters(subject)));
     }
     Ok(at)
@@ -749,11 +749,11 @@ mod tests {
     #[test]
     fn the_command_names_both_countries_and_the_interaction_s_number() {
         let ctx = Ctx {
-            world: crate::game::NativeWorld::new(std::num::NonZeroUsize::MIN),
+            world: crate::game::NativeWorld::new(eu4_harmony_core_native::layout::DUMMY_ADDR),
             date: 0,
             player: game_tag(b"TUR", 1),
-            country: Country::new(std::num::NonZeroUsize::MIN),
-            countries: crate::game::CountryTable::new(std::num::NonZeroUsize::MIN),
+            country: Country::new(eu4_harmony_core_native::layout::DUMMY_ADDR),
+            countries: crate::game::CountryTable::new(eu4_harmony_core_native::layout::DUMMY_ADDR),
         };
         let scutage = INTERACTIONS.iter().find(|i| i.key == "scutage").unwrap();
         assert_eq!(command(&ctx, game_tag(b"SER", 2), scutage, false, None, None), "subject={ overlord=\"TUR\" subject=\"SER\" interaction=12767 }");

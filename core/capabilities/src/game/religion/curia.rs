@@ -63,7 +63,7 @@ const BULL: usize = 0x40;
 const MAY_PICK_BULL: GameFunction<4> = GameFunction::at(0xdbf750);
 /// What a golden bull costs from the curia's treasury: the value at `+0xe4`
 /// of the world's `+0x2420` times a define, in thousandths.
-const WORLD_CURIA_BASE: usize = 0x2420;
+const WORLD_CURIA_BASE: usize = eu4_harmony_core_native::objects::World::AGE;
 const CURIA_BASE_VALUE: usize = 0xe4;
 const BULL_COST_FACTOR: usize = 0x233e598;
 

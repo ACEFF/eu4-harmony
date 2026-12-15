@@ -202,9 +202,9 @@ mod tests {
     /// nothing changed.
     fn at(session: u64, new_session: bool, date: i32, player: Player) -> Observed {
         let world = World {
-            world: super::super::NativeWorld::new(std::num::NonZeroUsize::MIN),
+            world: super::super::NativeWorld::new(eu4_harmony_core_native::layout::DUMMY_ADDR),
             date,
-            countries: super::super::CountryTable::new(std::num::NonZeroUsize::MIN),
+            countries: super::super::CountryTable::new(eu4_harmony_core_native::layout::DUMMY_ADDR),
             player,
         };
         Observed { world, seen: Seen { session, new_session }, visibility_current: true, changes: Vec::new() }

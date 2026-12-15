@@ -26,8 +26,8 @@ const RECALC_DIPLO_SLOTS: usize = 0x93e630;
 
 const RELATION_FIRST_TAG: usize = 0x10;
 const RELATION_SECOND_TAG: usize = 0x18;
-const COUNTRY_MGR_ARRAY: usize = 0x118;
-const COUNTRY_DIPLO_OFFSET: usize = 0x28c0;
+const COUNTRY_MGR_ARRAY: usize = eu4_harmony_core_native::objects::CountryManager::LIST;
+const COUNTRY_DIPLO_OFFSET: usize = eu4_harmony_core_native::objects::Country::MODIFIERS;
 
 type RefreshRelationSlotsFn = unsafe extern "C" fn(usize);
 type RecalcDiploSlotsFn = unsafe extern "C" fn(usize);

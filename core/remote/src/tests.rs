@@ -345,9 +345,9 @@ fn requests_from_other_threads_are_answered_on_the_one_that_runs_the_engine() {
 fn what_a_game_frame_tells_extensions_is_kept_as_signals() {
     let observed = |session, new_session, date, changes| game::frame::Observed {
         world: game::World {
-            world: game::NativeWorld::new(std::num::NonZeroUsize::MIN),
+            world: game::NativeWorld::new(eu4_harmony_core_native::layout::DUMMY_ADDR),
             date,
-            countries: game::CountryTable::new(std::num::NonZeroUsize::MIN),
+            countries: game::CountryTable::new(eu4_harmony_core_native::layout::DUMMY_ADDR),
             player: game::player::Player::Plays(tur()),
         },
         seen: eu4_harmony_core_session::sessions::Seen { session, new_session },

@@ -246,7 +246,7 @@ impl Drop for Image {
 }
 
 fn test_non_zero(addr: usize) -> std::num::NonZeroUsize {
-    std::num::NonZeroUsize::new(addr).unwrap_or(std::num::NonZeroUsize::MIN)
+    std::num::NonZeroUsize::new(addr).unwrap_or(eu4_harmony_core_native::layout::DUMMY_ADDR)
 }
 
 /// The session of the player `player`, whose country is the object at

@@ -26,7 +26,7 @@ use eu4_harmony_core_native::{
     points::{GameFunction, Point},
 };
 
-pub use eu4_harmony_core_native::objects::{campaign::Tag, Country, CountryTable, InGameIdler, Province, World as NativeWorld};
+pub use eu4_harmony_core_native::objects::{campaign::Tag, Country, CountryTable, Province, World as NativeWorld};
 pub use status::{fail, view, As, Caller, Fail, GResult, Status, View};
 
 /// A fixed-point number of the game's, kept in thousandths (a treasury, a
