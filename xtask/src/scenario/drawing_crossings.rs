@@ -61,6 +61,9 @@ const AUDITED_SAFE_DAY_CROSSINGS: &[(u32, &str)] = &[
     (0x10a10f0, "read-only vtable+0x2f0 visibility predicate called by 0x1054a20"),
     (0x10b3b20, "read-only single-field getter returning *(param_1 + 0x220)"),
     (0x16a32d0, "pdx_audio.cpp sound-table hash lookup (pure audio subsystem; touches no L1 graphics or GUI state)"),
+    (0x16a64e0, "CPdxAudioVoice base constructor called by 0x16a7d00 (pure audio subsystem; touches no L1 graphics or GUI state)"),
+    (0x16a7d00, "CPdxAudioSDL::PlaySound audio slot allocation and playback under audio mutex/SDL_LockAudioDevice (pure audio subsystem; touches no L1 graphics or GUI state)"),
+    (0x16a7f00, "CPdxAudioSDL stereo pan buffer scaling called by 0x16a7d00 (pure audio subsystem; touches no L1 graphics or GUI state)"),
     (0x16a9e10, "pdx_audiosound_sdl.cpp WAV loader / SDL_ConvertAudio (pure audio subsystem; touches no L1 graphics or GUI state)"),
     (0x14e3f00, "save stream header/token writer and checksum calculator in DO_AUTOSAVE (touches only save stream, no graphics or GUI state)"),
 ];

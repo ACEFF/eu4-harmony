@@ -6505,6 +6505,7 @@
 "0x16a4930" = { kind = "function", notes = ["game/program/loading.md"] }
 "0x16a4c78" = { kind = "code", notes = ["game/program/loading.md"] }
 "0x16a4cd0" = { kind = "function", notes = ["game/program/loading.md"] }
+"0x16a64e0" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
 "0x16a67f6" = { kind = "code", notes = ["game/program/headless.md"] }
 "0x16a68ed" = { kind = "code", name = "audio asked", notes = ["game/interface/rendering-architecture.md"] }
 "0x16a692d" = { kind = "code", notes = ["game/program/headless.md"] }
@@ -6513,6 +6514,7 @@
 "0x16a6c20" = { kind = "function", notes = ["game/day/threads.md", "game/interface/rendering-architecture.md"] }
 "0x16a74be" = { kind = "code", notes = ["game/program/loading.md"] }
 "0x16a7d00" = { kind = "function", notes = ["game/interface/extension-windows.md", "game/interface/frame-lifecycle.md", "game/interface/stream-locks.md"] }
+"0x16a7f00" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
 "0x16a8522" = { kind = "code", notes = ["game/program/loading.md"] }
 "0x16a9a40" = { kind = "function", name = "music read", notes = ["game/program/loading.md"] }
 "0x16a9e10" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }

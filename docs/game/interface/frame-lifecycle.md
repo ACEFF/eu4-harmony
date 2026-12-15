@@ -306,6 +306,9 @@ Recorded sites and partially understood addresses; a listing is not a complete f
 | `0x169e6d0` | function | `CAnimationManager::DestroyInstance(inst)`; erases and deletes a skeletal `AnimInstance` from its manager |
 | `0x16a32d0` | function | look up a sound effect by FNV hash in `pdx_audio.cpp` (pure audio subsystem; touches no L1 graphics or GUI state) |
 | `0x16a381d` | code | Referenced while examining the crossings a late day reaches (found 2026-11-09); complete role not established |
+| `0x16a64e0` | function | `CPdxAudioVoice` base constructor called by `0x16a7d00` (pure audio subsystem; touches no L1 graphics or GUI state) |
+| `0x16a7d00` | function | `CPdxAudioSDL::PlaySound`; allocates a voice slot, loads WAV via `0x16a9e10`, applies stereo pan via `0x16a7f00`, and publishes under audio mutex + `SDL_LockAudioDevice` (pure audio subsystem; touches no L1 graphics or GUI state) |
+| `0x16a7f00` | function | `CPdxAudioSDL` stereo pan PCM scaling called by `0x16a7d00` (pure audio subsystem; touches no L1 graphics or GUI state) |
 | `0x16a9e10` | function | load and convert a WAV sound buffer in `pdx_audiosound_sdl.cpp` (`SDL_LoadWAV_RW` / `SDL_ConvertAudio`, called by `0x16a7d00`; pure audio subsystem) |
 | `0x16bbe5f` | code | Referenced while examining frames late at speed 5 (measured 2026-11-10); complete role not established |
 | `0x16c2810` | function | Referenced while examining the game's locks, in one order (found 2026-11-11); complete role not established |
