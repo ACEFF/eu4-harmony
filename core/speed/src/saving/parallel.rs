@@ -66,16 +66,16 @@ const COUNTRIES_END: usize = 0x7517b4;
 /// `[world + PROVINCE_ARRAY]`, as many as the pointers from
 /// `[world + PROVINCE_FIRST]` to `[world + PROVINCE_LAST]`; each has its id at
 /// `+PROVINCE_ID` (0 for none) and writes itself with its method `+8`.
-const PROVINCE_FIRST: usize = 0x1c90;
-const PROVINCE_LAST: usize = 0x1c98;
+const PROVINCE_FIRST: usize = eu4_harmony_core_native::objects::World::PROVINCE_SLOTS_BEGIN;
+const PROVINCE_LAST: usize = eu4_harmony_core_native::objects::World::PROVINCE_SLOTS_END;
 use eu4_harmony_core_native::objects::campaign::{province::SIZE as PROVINCE_SIZE, world::PROVINCES as PROVINCE_ARRAY};
-const PROVINCE_ID: usize = 0x20;
+const PROVINCE_ID: usize = eu4_harmony_core_native::objects::Province::ID;
 const WRITE_ITSELF: usize = 0x8;
 /// The world's countries: as many as its method `+0x40` says, pointers at
 /// `[world + COUNTRY_ARRAY]`; each has its tag at `+COUNTRY_TAG`.
 const COUNTRY_COUNT: usize = 0x40;
-const COUNTRY_ARRAY: usize = 0x1ce8;
-const COUNTRY_TAG: usize = 0x20;
+const COUNTRY_ARRAY: usize = eu4_harmony_core_native::objects::World::ALL_COUNTRIES_BEGIN;
+const COUNTRY_TAG: usize = eu4_harmony_core_native::objects::Country::TAG;
 
 /// `(string, &tag)`: a tag as a `std::string`, which
 /// `game_string::destroy_checked` lets go; `(writer, &key, country)`: a

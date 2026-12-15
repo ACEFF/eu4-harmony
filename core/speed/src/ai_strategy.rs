@@ -68,8 +68,8 @@ const POST_1802C0: usize = 0x1802c0;
 
 const OPINION_MODIFIERS_GLOBAL: usize = 0x233ff08;
 
-const WORLD_COUNTRIES_ALL_BEGIN: usize = 0x1ce8;
-const WORLD_COUNTRIES_ALL_END: usize = 0x1cf0;
+const WORLD_COUNTRIES_ALL_BEGIN: usize = eu4_harmony_core_native::objects::World::ALL_COUNTRIES_BEGIN;
+const WORLD_COUNTRIES_ALL_END: usize = eu4_harmony_core_native::objects::World::ALL_COUNTRIES_END;
 const WORLD_SKIP_AI_STRATEGY: usize = 0x7483;
 
 const COUNTRY_STRATEGY: usize = 0x3d8;

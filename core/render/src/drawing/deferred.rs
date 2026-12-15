@@ -15,7 +15,7 @@ use super::{drawing_on, on_sim_work, APP, APP_IDLER, APP_MAP};
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::campaign::globals::WORLD;
+use eu4_harmony_core_native::objects::{campaign::globals::WORLD, World};
 use eu4_harmony_core_native::points::{Function, Point};
 use std::collections::HashMap;
 use std::sync::{
@@ -256,7 +256,7 @@ static ORIGINAL_DAILY_REFRESH: Function<DailyRefresh> = Function::new();
 const MONTHLY_REFRESH: usize = 0x81e280;
 type MonthlyRefresh = unsafe extern "C" fn(usize) -> usize;
 static ORIGINAL_MONTHLY_REFRESH: Function<MonthlyRefresh> = Function::new();
-const WORLD_INTERFACE: usize = 0x1e00;
+const WORLD_INTERFACE: usize = World::MAP_MANAGER;
 /// The graphical map told that a province changed owner (`0xa00598`,
 /// `0xa0e734`): its map entry's flag `+0x13f8` gets bit 3 (`|= 8`), or every
 /// entry's for -1, which the map's drawing reads. It answers nothing. Its
@@ -780,12 +780,12 @@ unsafe extern "C" fn save_error_popup(code: u32) {
 /// guaranteed to take its early no-op exit (observer mode, disabled handler,
 /// or no display flags set).
 fn message_defer_interface(m: &Memory, handler: usize, msg_ptr: usize) -> Option<usize> {
-    let world = m.ptr(m.at(WORLD)).ok().filter(|&w| w != 0)?;
-    if m.u8(world + WORLD_OBSERVER_STATE).ok()? == WORLD_OBSERVER_MODE {
+    let world = World::current(m).ok()??;
+    if world.read_at::<u8>(m, WORLD_OBSERVER_STATE).ok()? == WORLD_OBSERVER_MODE {
         return None;
     }
-    let interface = m.ptr(world + WORLD_INTERFACE).ok().filter(|&i| i != 0)?;
-    if m.u8(handler + MESSAGE_HANDLER_ENABLED).ok()? == 0 || m.u8(world + WORLD_MESSAGES_ACTIVE).ok()? == 0 {
+    let interface = world.map_manager(m).ok()??.addr();
+    if m.u8(handler + MESSAGE_HANDLER_ENABLED).ok()? == 0 || world.read_at::<u8>(m, WORLD_MESSAGES_ACTIVE).ok()? == 0 {
         return None;
     }
     let lookup: unsafe extern "C" fn(usize, usize) -> usize = unsafe { std::mem::transmute(m.at(MESSAGE_SETTINGS_LOOKUP)) };
@@ -829,15 +829,15 @@ unsafe extern "C" fn message_dispatch(handler: usize, msg_ptr: usize, action_ptr
 
 fn save_post_ui() -> usize {
     let m = eu4_harmony_core_native::hooked_memory();
-    let world = m.ptr(m.at(WORLD)).unwrap_or(0);
+    let world = World::current(&m).ok().flatten();
     if deferring() {
-        let interface = if world != 0 { m.ptr(world + WORLD_INTERFACE).unwrap_or(0) } else { 0 };
+        let interface = world.and_then(|w| w.map_manager(&m).ok().flatten()).map_or(0, |i| i.addr());
         if interface != 0 {
             DEFERRED.push_if_absent(Deferred::SavePostUi { interface }, |d| matches!(d, Deferred::SavePostUi { interface: i } if *i == interface));
         }
         return 0;
     }
-    world
+    world.map_or(0, |w| w.addr())
 }
 
 mid_hook! {
@@ -888,7 +888,10 @@ pub(super) fn done(m: &Memory) {
             0
         }
     };
-    let interface = match m.ptr(m.at(WORLD)).and_then(|world| m.ptr(world + WORLD_INTERFACE)) {
+    let interface = match World::current(m).and_then(|world| match world {
+        Some(w) => w.map_manager(m).map(|i| i.map_or(0, |i| i.addr())),
+        None => Ok(0),
+    }) {
         Ok(v) => v,
         Err(e) => {
             log_once!("drawing deferred: cannot read current interface in done(): {e}");

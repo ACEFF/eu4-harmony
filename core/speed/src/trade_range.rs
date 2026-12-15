@@ -62,8 +62,8 @@ const SENTINEL_MIN_DIST: i32 = 99_999_000;
 const MAX_WITNESS_ENTRIES: usize = 32_768;
 
 const WORLD_PROVINCES_END: usize = WORLD_PROVINCES + 8;
-const WORLD_COUNTRY_ARRAY: usize = 0x1ce8;
-const WORLD_COUNTRY_ARRAY_END: usize = WORLD_COUNTRY_ARRAY + 8;
+const WORLD_COUNTRY_ARRAY: usize = eu4_harmony_core_native::objects::World::ALL_COUNTRIES_BEGIN;
+const WORLD_COUNTRY_ARRAY_END: usize = eu4_harmony_core_native::objects::World::ALL_COUNTRIES_END;
 
 const COUNTRY_GOV: usize = 0x1420;
 const COUNTRY_RELATIONS_END: usize = COUNTRY_RELATIONS + 8;
