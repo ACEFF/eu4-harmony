@@ -32,23 +32,25 @@
 //! Checked mode (`speed::checked`) compares all four flags for every `(A, B)`
 //! pair against the game's original per-province logic.
 use crate::campaign_cache::{province_has_core as province_has_core_of, subject_relation_type, tag_idx, tag_valid, FastMap};
-use eu4_harmony_core_native::objects::campaign::{
-    adjacency::{KIND as ADJ_KIND, SIZE as ADJ_STRIDE},
-    countries,
-    country::{
-        CAPITAL as COUNTRY_CAPITAL, OVERLORD as COUNTRY_OVERLORD, OWNED as COUNTRY_OWNED_DATA, OWNED_COUNT as COUNTRY_OWNED_COUNT,
-        PRIMARY_CULTURE as COUNTRY_PRIMARY_CULTURE, STATE_RELIGION as COUNTRY_RELIGION, TAG as COUNTRY_TAG,
+use eu4_harmony_core_native::objects::{
+    campaign::{
+        countries,
+        country::{
+            CAPITAL as COUNTRY_CAPITAL, OVERLORD as COUNTRY_OVERLORD, OWNED as COUNTRY_OWNED_DATA, OWNED_COUNT as COUNTRY_OWNED_COUNT,
+            PRIMARY_CULTURE as COUNTRY_PRIMARY_CULTURE, STATE_RELIGION as COUNTRY_RELIGION, TAG as COUNTRY_TAG,
+        },
+        functions::{IS_SEPARATED as PROVINCE_OVERSEAS_FN, PAPACY_CURIA, SUBJECT_TYPE as SUBJECT_TYPE_FN},
+        geometry::ADJACENT as GEOM_ADJ_BEGIN,
+        globals::{COUNTRY_MANAGER, WORLD},
+        province::{
+            CLAIMS as PROVINCE_CLAIMS_HEAD, COLONIAL_REGION as PROVINCE_COLONIAL_REGION, CORES as PROVINCE_CORES_BEGIN, CULTURE as PROVINCE_CULTURE,
+            GEOMETRY as PROVINCE_GEOM, OWNER as PROVINCE_OWNER, SIZE as PROVINCE_SIZE,
+        },
+        religion::PAPACY as RELIGION_PAPACY,
+        tag,
+        world::{COUNTRIES as WORLD_COUNTRIES, COUNTRIES_COUNT as WORLD_COUNTRIES_COUNT, PROVINCES as WORLD_PROVINCES},
     },
-    functions::{IS_SEPARATED as PROVINCE_OVERSEAS_FN, PAPACY_CURIA, SUBJECT_TYPE as SUBJECT_TYPE_FN},
-    geometry::ADJACENT as GEOM_ADJ_BEGIN,
-    globals::{COUNTRY_MANAGER, WORLD},
-    province::{
-        CLAIMS as PROVINCE_CLAIMS_HEAD, COLONIAL_REGION as PROVINCE_COLONIAL_REGION, CORES as PROVINCE_CORES_BEGIN, CULTURE as PROVINCE_CULTURE,
-        GEOMETRY as PROVINCE_GEOM, OWNER as PROVINCE_OWNER, SIZE as PROVINCE_SIZE,
-    },
-    religion::PAPACY as RELIGION_PAPACY,
-    tag,
-    world::{COUNTRIES as WORLD_COUNTRIES, COUNTRIES_COUNT as WORLD_COUNTRIES_COUNT, PROVINCES as WORLD_PROVINCES},
+    Adjacency,
 };
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
@@ -449,8 +451,8 @@ unsafe fn prepare_context(m: &eu4_harmony_core_native::memory::Memory, st: &mut 
             let adj_begin = unsafe { *((geom + GEOM_ADJ_BEGIN) as *const usize) };
             let adj_end = unsafe { *((geom + GEOM_ADJ_END) as *const usize) };
             let mut cur = adj_begin;
-            while cur + ADJ_STRIDE <= adj_end {
-                let adj_type = unsafe { *((cur + ADJ_KIND) as *const i32) };
+            while cur + Adjacency::SIZE <= adj_end {
+                let adj_type = unsafe { *((cur + Adjacency::KIND) as *const i32) };
                 if adj_type != 3 {
                     let nbr_id = unsafe { *(cur as *const i32) };
                     if nbr_id >= 0 && (nbr_id as usize) < ctx.province_count {
@@ -473,7 +475,7 @@ unsafe fn prepare_context(m: &eu4_harmony_core_native::memory::Memory, st: &mut 
                         }
                     }
                 }
-                cur += ADJ_STRIDE;
+                cur += Adjacency::SIZE;
             }
         }
     }

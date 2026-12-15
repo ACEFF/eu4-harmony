@@ -110,11 +110,6 @@ fn entries(m: &Memory, country: Country) -> GResult<Vec<EstateEntry>> {
     Ok(country.estates().read(m, MOST)?)
 }
 
-/// The privileges a `std::map` with its head at `head` holds.
-fn granted(m: &Memory, head: usize) -> GResult<Vec<usize>> {
-    Ok(containers::map(m, head, MOST)?.into_iter().map(|node| m.ptr(node + map::VALUE)).collect::<eu4_harmony_core_base::Result<_>>()?)
-}
-
 fn privilege_database(m: &Memory) -> GResult<(usize, usize)> {
     let database = m.ptr(m.at(PRIVILEGE_DATABASE))?;
     if database == 0 {
@@ -164,7 +159,7 @@ pub fn list(Session { m, ctx, .. }: Session) -> GResult<Vec<Estate>> {
     for entry in entries(m, ctx.country)? {
         let estate = entry.estate(m)?;
         let key = game_string::key(m, estate + ESTATE_KEY)?;
-        let granted = granted(m, entry.granted(m)?)?;
+        let granted = entry.granted().ptr_values(m, MOST)?;
         let mut privileges = Vec::new();
         for privilege in containers::array(m, estate + ESTATE_PRIVILEGES, containers::MOST)? {
             let has = granted.contains(&privilege);
@@ -221,7 +216,7 @@ fn find(m: &Memory, country: Country, estate: &str, privilege: &str) -> GResult<
         }
         for p in containers::array(m, at + ESTATE_PRIVILEGES, containers::MOST)? {
             if game_string::key(m, p + PRIVILEGE_KEY)? == privilege {
-                let has = granted(m, entry.granted(m)?)?.contains(&p);
+                let has = entry.granted().ptr_values(m, MOST)?.contains(&p);
                 return Ok((entry.addr(), at, p, has));
             }
         }

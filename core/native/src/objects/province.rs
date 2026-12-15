@@ -1,9 +1,9 @@
 //! Strongly typed handle for provinces (`CProvince`).
 use crate::{
-    layout::{PtrList, PtrVec, StructVec, ValList, ValVec},
+    layout::{NativeString, PtrList, PtrVec, StructVec, ValList, ValVec},
     memory::Memory,
     objects::{
-        campaign::Tag,
+        campaign::{globals, Tag},
         country::{NamedModifier, Religion, Unit},
     },
 };
@@ -22,7 +22,7 @@ native_object! {
         /// Number of active entries in [`Self::PAIRS`] (`i32`).
         count: i32 @ 0x64,
         /// Named modifier set key (`std::string`).
-        addr name @ 0x158,
+        sub name: NativeString @ 0x158,
     }
 }
 
@@ -37,15 +37,141 @@ native_object! {
 }
 
 native_object! {
-    /// An inline building slot (`0x10` bytes) in `Province::BUILDINGS`.
-    pub struct BuildingSlot (size = 0x10) {
-        /// Building definition pointer (`0` when empty).
-        building: usize @ 0x00,
+    /// A kind of building (`common/buildings`, `campaign::building`).
+    pub struct Building {
+        /// Index in the building database (`i32`; `0` for the none placeholder).
+        index: i32 @ 0x14,
+        /// Building key (`std::string`, e.g. `marketplace`).
+        sub name: NativeString @ 0x28,
     }
 }
 
 native_object! {
-    /// An active province construction (`CConstruction`, `campaign::construction`).
+    /// An inline building slot (`0x10` bytes) in `Province::BUILDINGS`.
+    pub struct BuildingSlot (size = 0x10) {
+        /// Building definition pointer (`None` when empty).
+        building: Option<Building> @ 0x00,
+    }
+}
+
+native_object! {
+    /// A connection to a neighboring province (`0x24` bytes).
+    pub struct Adjacency (size = 0x24) {
+        /// Destination province ID (`i32`).
+        to: i32 @ 0x00,
+        /// Source province ID (`i32`).
+        from: i32 @ 0x04,
+        /// Sea zone crossed by a strait (`i32`).
+        through: i32 @ 0x08,
+        /// Connection kind (`i32`: `LAND`, `STRAIT`, `RIVER`, `CANAL`).
+        kind: i32 @ 0x1c,
+    }
+}
+
+impl Adjacency {
+    pub const LAND: i32 = 0;
+    pub const STRAIT: i32 = 1;
+    pub const RIVER: i32 = 2;
+    pub const CANAL: i32 = 4;
+}
+
+native_object! {
+    /// A terrain type (`map/terrain.txt`).
+    pub struct Terrain {
+        /// Terrain key (`std::string`, e.g. `farmlands`).
+        sub name: NativeString @ 0x118,
+    }
+}
+
+native_object! {
+    /// A province's map geometry data (`campaign::geometry`, at [`Province::GEOMETRY`]).
+    pub struct ProvinceGeometry {
+        /// Province display name (`std::string`).
+        sub name: NativeString @ 0x10,
+        /// Terrain type (`CTerrain*`).
+        terrain_type: Option<Terrain> @ 0x30,
+        /// Province ID (`i32`).
+        id: i32 @ 0x150,
+        /// Neighbor adjacency records (`std::vector<Adjacency>`).
+        sub adjacent: StructVec<Adjacency> @ 0x168,
+        /// Land and lake bitflags (`u8`).
+        terrain: u8 @ 0x228,
+        /// Climate bitflags (`u8`, including [`Self::IMPASSABLE`]).
+        climate: u8 @ 0x229,
+    }
+}
+
+impl ProvinceGeometry {
+    pub const LAND: u8 = 8;
+    pub const LAKE: u8 = 0x10;
+    pub const IMPASSABLE: u8 = 8;
+}
+
+native_object! {
+    /// An institution definition (`common/institutions`).
+    pub struct Institution {
+        /// Index in the institution arrays (`i32`).
+        index: i32 @ 0x10,
+        /// Institution key (`std::string`, e.g. `feudalism`).
+        sub key: NativeString @ 0x18,
+    }
+}
+
+impl Institution {
+    /// Offset of the database's vector (`begin`, `end`) of pointers to institutions.
+    pub const DATABASE_LIST: usize = 0x10;
+}
+
+native_object! {
+    /// A great project definition (`common/great_projects`).
+    pub struct GreatProjectDef {
+        /// Project key (`std::string`, e.g. `great_wall_of_china`).
+        sub key: NativeString @ 0x10,
+        /// Starting province ID (`i32`, `0` for none).
+        site: i32 @ 0x1d30,
+        /// Nonzero when the project can be built/moved anywhere.
+        movable: bool @ 0x1d34,
+        /// Kind (`u8`: `1` canal, `2` monument).
+        kind: u8 @ 0x1d36,
+    }
+}
+
+impl GreatProjectDef {
+    pub const CANAL: u8 = 1;
+}
+
+native_object! {
+    /// A great project instance (`0x5e8` bytes, in [`crate::objects::GreatProjects`]).
+    pub struct GreatProject (size = 0x5e8) {
+        /// Great project definition pointer.
+        definition: Option<GreatProjectDef> @ 0x10,
+        /// Province ID it stands in (`i32`, `0` when absent).
+        province: i32 @ 0x5e0,
+        /// Current tier (`u8`, `0..=3`).
+        tier: u8 @ 0x5e4,
+    }
+}
+
+native_object! {
+    /// The map singleton (`CMap`, at [`globals::MAP`]).
+    pub struct Map {
+        /// Contiguous province storage (`std::vector<Province>`).
+        sub provinces: StructVec<Province> @ 0x6f0,
+        /// Terrain definitions (`std::vector<Terrain*>`).
+        sub terrains: PtrVec<Terrain> @ 0x758,
+    }
+}
+
+impl Map {
+    /// Reads the global map singleton, returning `None` if null.
+    #[inline]
+    pub fn current(m: &Memory) -> Result<Option<Self>> {
+        Ok(Self::from_addr(m.ptr(m.at(globals::MAP))?))
+    }
+}
+
+native_object! {
+    /// An active province construction (`CConstruction`).
     pub struct Construction {
         /// Construction kind token (`u32`, e.g. `building_construction`).
         kind: u32 @ 0x08,
@@ -70,7 +196,7 @@ native_object! {
         /// Province ID (`i32`).
         id: i32 @ 0x20,
         /// Map geometry data pointer (`campaign::geometry`).
-        geometry: usize @ 0x28,
+        geometry: Option<ProvinceGeometry> @ 0x28,
         /// Owner-change history vector (`std::vector<HistoryEntry*>`).
         sub owner_history: PtrVec<HistoryEntry> @ 0x88,
         /// Core-change history vector (`std::vector<HistoryEntry*>`).

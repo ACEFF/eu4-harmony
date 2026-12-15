@@ -27,8 +27,8 @@ const WALKS: usize = 0x14b622;
 const ARMIES_WALK: usize = 0x14b645;
 const WALKED: usize = 0x14b675;
 use eu4_harmony_core_native::objects::{
-    campaign::ai_king::{AGENTS as ARMIES, CHILDREN},
     list::{NEXT, PREVIOUS, TAIL as LAST},
+    AiKing,
 };
 /// An agent's day, in its vtable.
 const DAY: usize = 0x58;
@@ -54,7 +54,7 @@ unsafe fn walk_list(list: usize, from: usize, step: usize, day: usize) {
 /// The two walks, in the switch's order.
 unsafe fn walk(top: usize, day: usize) {
     let (from, step) = if order() == AgentsOrder::Reversed { (LAST, PREVIOUS) } else { (0, NEXT) };
-    for list in [CHILDREN, ARMIES] {
+    for list in [AiKing::CHILDREN, AiKing::AGENTS] {
         unsafe { walk_list(top + list, from, step, day) };
     }
 }
@@ -82,8 +82,8 @@ pub fn chosen() -> bool {
 /// The framework's walks.
 pub fn points() -> Vec<Point> {
     vec![
-        Point::mid_hook(WALKS, "48 8b 5f 40 48 85 db 74 1a", "top agent's walk of its agents", &WALKS_HOOK).uses(&[CHILDREN]),
-        Point::keep(ARMIES_WALK, "48 8b 9f 50 0c 00 00", "top agent's walk of its armies' agents").uses(&[ARMIES]),
+        Point::mid_hook(WALKS, "48 8b 5f 40 48 85 db 74 1a", "top agent's walk of its agents", &WALKS_HOOK).uses(&[AiKing::CHILDREN]),
+        Point::keep(ARMIES_WALK, "48 8b 9f 50 0c 00 00", "top agent's walk of its armies' agents").uses(&[AiKing::AGENTS]),
         Point::keep(WALKED, "8b d6 48 8b cf", "top agent's step after its walks"),
     ]
 }

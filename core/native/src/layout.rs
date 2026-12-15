@@ -9,9 +9,9 @@
 //!   `speed` inner loops, using unaligned reads so packed game fields remain sound
 //!   with zero codegen overhead on x86-64.
 use crate::{
-    containers,
+    containers, game_string,
     memory::Memory,
-    objects::{campaign::Tag, list},
+    objects::{campaign::Tag, list, map},
 };
 use core::{marker::PhantomData, num::NonZeroUsize};
 use eu4_harmony_core_base::Result;
@@ -1163,6 +1163,214 @@ impl<V: NativeValue> ValList<V> {
     }
 }
 
+/// Strongly typed handle to an embedded MSVC `std::string` (`0x20` bytes:
+/// 16-byte inline/pointer union, `size` at `+0x10`, `capacity` at `+0x18`).
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct NativeString(NonZeroUsize);
+
+// SAFETY: `#[repr(transparent)]` around `NonZeroUsize`.
+unsafe impl NativeObject for NativeString {
+    const MIN_SIZE: usize = game_string::OBJECT;
+
+    #[inline(always)]
+    fn from_addr(addr: usize) -> Option<Self> {
+        Self::from_addr(addr)
+    }
+
+    #[inline(always)]
+    fn addr(self) -> usize {
+        self.0.get()
+    }
+}
+
+impl SizedNativeObject for NativeString {
+    const SIZE: usize = game_string::OBJECT;
+}
+
+impl NativeString {
+    /// Wraps a known non-null embedded `std::string` address.
+    #[inline(always)]
+    pub const fn new(addr: NonZeroUsize) -> Self {
+        Self(addr)
+    }
+
+    /// Wraps a raw `std::string` address, returning `None` for null (`0`).
+    #[inline(always)]
+    pub const fn from_addr(addr: usize) -> Option<Self> {
+        match NonZeroUsize::new(addr) {
+            Some(nz) => Some(Self(nz)),
+            None => None,
+        }
+    }
+
+    /// Raw address of this embedded `std::string` in `eu4.exe` memory.
+    #[inline(always)]
+    pub const fn addr(self) -> usize {
+        self.0.get()
+    }
+
+    /// Reads the raw game-text bytes through SEH-guarded [`Memory`].
+    #[inline]
+    pub fn read(self, m: &Memory) -> Result<Vec<u8>> {
+        game_string::read(m, self.addr())
+    }
+
+    /// Reads the content key as UTF-8 through SEH-guarded [`Memory`].
+    #[inline]
+    pub fn key(self, m: &Memory) -> Result<String> {
+        game_string::key(m, self.addr())
+    }
+
+    /// Reads player-visible plain text (color codes stripped) through SEH-guarded [`Memory`].
+    #[inline]
+    pub fn shown(self, m: &Memory) -> Result<String> {
+        game_string::shown(m, self.addr())
+    }
+
+    /// Returns the address of the backing NUL-terminated text bytes.
+    #[inline]
+    pub fn text_address(self, m: &Memory) -> Result<usize> {
+        game_string::text_address(m, self.addr())
+    }
+
+    /// Zero-copy view of the string's raw bytes without SEH overhead.
+    ///
+    /// # Safety
+    /// `self` must point to a live `std::string` that stays unmutated while the returned slice is in use.
+    #[inline(always)]
+    pub unsafe fn raw_bytes(&self) -> &[u8] {
+        unsafe { game_string::text(self.addr() as *const u8) }
+    }
+
+    /// Zero-copy mutable view of the string's raw bytes without SEH overhead.
+    ///
+    /// # Safety
+    /// `self` must point to a live `std::string` with exclusive access while the returned slice is in use.
+    #[inline(always)]
+    pub unsafe fn raw_bytes_mut(&mut self) -> &mut [u8] {
+        unsafe { game_string::text_mut(self.addr() as *mut u8) }
+    }
+}
+
+/// Strongly typed handle to an embedded MSVC `std::map` / `std::set` tree
+/// header (`_Myhead` at `+0x00`, `_Mysize` at `+0x08`, `0x10` bytes total).
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct NativeMap(NonZeroUsize);
+
+// SAFETY: `#[repr(transparent)]` around `NonZeroUsize`.
+unsafe impl NativeObject for NativeMap {
+    const MIN_SIZE: usize = 0x10;
+
+    #[inline(always)]
+    fn from_addr(addr: usize) -> Option<Self> {
+        Self::from_addr(addr)
+    }
+
+    #[inline(always)]
+    fn addr(self) -> usize {
+        self.0.get()
+    }
+}
+
+impl SizedNativeObject for NativeMap {
+    const SIZE: usize = 0x10;
+}
+
+impl NativeMap {
+    /// Wraps a known non-null embedded `std::map`/`std::set` header address.
+    #[inline(always)]
+    pub const fn new(addr: NonZeroUsize) -> Self {
+        Self(addr)
+    }
+
+    /// Wraps a raw tree header address, returning `None` for null (`0`).
+    #[inline(always)]
+    pub const fn from_addr(addr: usize) -> Option<Self> {
+        match NonZeroUsize::new(addr) {
+            Some(nz) => Some(Self(nz)),
+            None => None,
+        }
+    }
+
+    /// Raw address of this embedded tree header in `eu4.exe` memory.
+    #[inline(always)]
+    pub const fn addr(self) -> usize {
+        self.0.get()
+    }
+
+    /// Reads the sentinel head node pointer (`_Myhead` at `+0x00`).
+    #[inline]
+    pub fn head(self, m: &Memory) -> Result<usize> {
+        m.ptr(self.addr())
+    }
+
+    /// Reads the stored node count (`_Mysize` at `+0x08`).
+    #[inline]
+    pub fn size(self, m: &Memory) -> Result<usize> {
+        let addr = self.addr().checked_add(8).ok_or_else(|| "NativeMap size address overflow".to_string())?;
+        Ok(m.u64(addr)? as usize)
+    }
+
+    /// Walks all live tree nodes, bounded by `most`.
+    #[inline]
+    pub fn nodes(self, m: &Memory, most: usize) -> Result<Vec<usize>> {
+        containers::map(m, self.head(m)?, most)
+    }
+
+    /// Walks all live tree nodes and reads the pointer stored at `map::VALUE` (`+0x20`).
+    #[inline]
+    pub fn ptr_values(self, m: &Memory, most: usize) -> Result<Vec<usize>> {
+        let mut out = Vec::new();
+        for node in self.nodes(m, most)? {
+            let val_addr = node.checked_add(map::VALUE).ok_or_else(|| "NativeMap value address overflow".to_string())?;
+            out.push(m.ptr(val_addr)?);
+        }
+        Ok(out)
+    }
+}
+
+/// Strongly typed handle to an embedded MSVC `std::set<T*>` / `std::map<T*, ...>`
+/// header (`0x10` bytes) whose node `map::VALUE` (`+0x20`) stores a pointer `T*`.
+#[repr(transparent)]
+pub struct PtrTree<T>(NonZeroUsize, PhantomData<fn() -> T>);
+impl_typed_container_handle!(PtrTree<T>, size = 0x10);
+
+impl<T: NativeObject> PtrTree<T> {
+    /// Reads the sentinel head node pointer (`_Myhead` at `+0x00`).
+    #[inline]
+    pub fn head(self, m: &Memory) -> Result<usize> {
+        m.ptr(self.addr())
+    }
+
+    /// Reads the stored node count (`_Mysize` at `+0x08`).
+    #[inline]
+    pub fn size(self, m: &Memory) -> Result<usize> {
+        let addr = self.addr().checked_add(8).ok_or_else(|| "PtrTree size address overflow".to_string())?;
+        Ok(m.u64(addr)? as usize)
+    }
+
+    /// Walks all live tree nodes, bounded by `most`.
+    #[inline]
+    pub fn nodes(self, m: &Memory, most: usize) -> Result<Vec<usize>> {
+        containers::map(m, self.head(m)?, most)
+    }
+
+    /// Walks all live tree nodes and returns all non-null element handles at `map::VALUE`.
+    #[inline]
+    pub fn read(self, m: &Memory, most: usize) -> Result<Vec<T>> {
+        let mut out = Vec::new();
+        for node in self.nodes(m, most)? {
+            let val_addr = node.checked_add(map::VALUE).ok_or_else(|| "PtrTree value address overflow".to_string())?;
+            if let Some(item) = T::from_addr(m.ptr(val_addr)?) {
+                out.push(item);
+            }
+        }
+        Ok(out)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1362,6 +1570,41 @@ mod tests {
         let vlist_obj = Object::new(list::SIZE).u64(list::HEAD, vn1.at() as u64).i32(list::COUNT, 2);
         let vlist = ValList::<Tag>::from_addr(vlist_obj.at()).unwrap();
         assert_eq!(vlist.read(&m, 10).unwrap(), vec![t1, t2]);
+
+        // NativeString (inline SSO and heap-allocated)
+        assert_eq!(std::mem::size_of::<NativeString>(), std::mem::size_of::<usize>());
+        assert_eq!(<NativeString as SizedNativeObject>::SIZE, game_string::OBJECT);
+        let str_obj = Object::new(game_string::OBJECT).string(0, "ab_splendor");
+        let nstr = NativeString::from_addr(str_obj.at()).unwrap();
+        assert_eq!(nstr.key(&m).unwrap(), "ab_splendor");
+        assert_eq!(nstr.shown(&m).unwrap(), "ab_splendor");
+        assert_eq!(unsafe { nstr.raw_bytes() }, b"ab_splendor");
+
+        let heap_bytes = b"ab_justified_wars\0";
+        let heap_str_obj = Object::new(game_string::OBJECT).u64(0, heap_bytes.as_ptr() as u64).u64(game_string::SIZE, 17).u64(game_string::CAPACITY, 31);
+        let heap_nstr = NativeString::from_addr(heap_str_obj.at()).unwrap();
+        assert_eq!(heap_nstr.key(&m).unwrap(), "ab_justified_wars");
+        assert_eq!(unsafe { heap_nstr.raw_bytes() }, b"ab_justified_wars");
+
+        // NativeMap & PtrTree<Child>
+        assert_eq!(std::mem::size_of::<NativeMap>(), std::mem::size_of::<usize>());
+        assert_eq!(<NativeMap as SizedNativeObject>::SIZE, 0x10);
+        assert_eq!(<PtrTree<Child> as SizedNativeObject>::SIZE, 0x10);
+        let tree_head = Object::map(&[c1.at() as u64, c2.at() as u64]);
+        let tree_hdr = Object::new(0x10).points_to(0, tree_head).u64(8, 2);
+        let nmap = NativeMap::from_addr(tree_hdr.at()).unwrap();
+        assert_eq!(nmap.size(&m).unwrap(), 2);
+        let mut ptrs = nmap.ptr_values(&m, 10).unwrap();
+        ptrs.sort_unstable();
+        let mut expected = vec![c1.at(), c2.at()];
+        expected.sort_unstable();
+        assert_eq!(ptrs, expected);
+        let ptree = PtrTree::<Child>::from_addr(tree_hdr.at()).unwrap();
+        let mut children = ptree.read(&m, 10).unwrap();
+        children.sort_unstable();
+        let mut expected_c = vec![Child::from_addr(c1.at()).unwrap(), Child::from_addr(c2.at()).unwrap()];
+        expected_c.sort_unstable();
+        assert_eq!(children, expected_c);
     }
 
     #[test]

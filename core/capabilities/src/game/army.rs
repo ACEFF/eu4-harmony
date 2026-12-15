@@ -7,8 +7,9 @@
 use super::{country, geography, Ctx, GResult, Tag, View, MAX_UNITS};
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::campaign::{
-    classes, country as country_fields, functions, globals, list, province, regiment, route_options, tag, task, unit, unit_type,
+use eu4_harmony_core_native::objects::{
+    campaign::{classes, country as country_fields, functions, globals, list, province, regiment, route_options, tag, task, unit},
+    UnitType,
 };
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::checks::armies as checks;
@@ -162,7 +163,7 @@ pub fn points() -> Vec<Point> {
         Point::keep(0xadc9bfusize, "8b 5e 2c", "regiment morale").uses(&[regiment::MORALE]),
         Point::keep(0xadca87usize, "8b 5e 28 81 fb e8 03 00 00", "regiment strength").uses(&[regiment::STRENGTH]),
         // Consolidating fills a regiment up to its type's full strength.
-        Point::keep(0xd6925busize, "49 8b 57 20 8b 7a 58", "regiment full strength").uses(&[regiment::TYPE, unit_type::MAX_STRENGTH]),
+        Point::keep(0xd6925busize, "49 8b 57 20 8b 7a 58", "regiment full strength").uses(&[regiment::TYPE, UnitType::MAX_STRENGTH]),
         Point::method(classes::ARMY, unit::CAN_ENTER, CAN_ENTER.rva(), "army access method"),
         Point::method(classes::ARMY, unit::MILITARY_TAG, MILITARY_TAG.rva(), "army military tag method"),
         Point::method(classes::IDLE_TASK, task::IDLE_METHODS[0], IDLE_ANSWERS[0], "idle task method"),
@@ -371,16 +372,16 @@ pub fn regiments_of(m: &Memory, unit: usize) -> GResult<Vec<Regiment>> {
     let mut out = Vec::with_capacity(count);
     for i in 0..count {
         let r = m.ptr(begin + i * 8)?;
-        let kind = m.i32(m.ptr(r + regiment::TYPE)? + unit_type::KIND)?;
+        let unit_type = UnitType::from_addr(m.ptr(r + regiment::TYPE)?).ok_or_else(|| "a regiment has no unit type".to_string())?;
+        let kind = unit_type.kind(m)?;
         let kind = *UnitKind::ALL.get(kind as usize).ok_or_else(|| format!("a regiment of kind {kind}"))?;
-        let unit_type = m.ptr(r + regiment::TYPE)?;
         out.push(Regiment {
             number: m.u32(r + regiment::NUMBER)?,
             name: eu4_harmony_core_native::game_string::shown(m, r + regiment::NAME)?,
             kind,
-            unit_type: eu4_harmony_core_native::game_string::key(m, unit_type + unit_type::NAME)?,
+            unit_type: unit_type.name().key(m)?,
             strength: m.i32(r + regiment::STRENGTH)?,
-            max_strength: m.i32(unit_type + unit_type::MAX_STRENGTH)?,
+            max_strength: unit_type.max_strength(m)?,
             morale: m.i32(r + regiment::MORALE)?,
         });
     }

@@ -447,29 +447,6 @@ pub mod country {
     pub const EXPENSE_CATEGORIES: usize = Country::EXPENSE_CATEGORIES;
 }
 
-/// A ruler, an heir or a consort (`CMonarch`, monarch.cpp), as its save
-/// writer (`0xa4a750`) writes it.
-pub mod person {
-    /// The method (vtable offset) that says whether it is a person and not
-    /// the game's null one of its kind.
-    pub const PRESENT: usize = 0x58;
-    /// The given name, a `std::string` with a ruler's regnal number in it.
-    pub const GIVEN_NAME: usize = 0x28;
-    /// Administrative, diplomatic and military skill, whole i32.
-    pub const ADM: usize = 0x48;
-    pub const DIP: usize = 0x4c;
-    pub const MIL: usize = 0x50;
-    /// Their culture, a pointer to one as a province's.
-    pub const CULTURE: usize = 0x60;
-    /// Their dynasty: a pointer to one whose method [`DYNASTY_VALID`] says
-    /// whether it is one, its name a `std::string` at [`DYNASTY_NAME`].
-    pub const DYNASTY: usize = 0x68;
-    pub const DYNASTY_VALID: usize = 8;
-    pub const DYNASTY_NAME: usize = 8;
-    /// The day they were born, a date.
-    pub const BIRTH: usize = 0x70;
-}
-
 /// What a country keeps of its technology.
 pub mod technology {
     use crate::objects::country::Technology;
@@ -483,73 +460,12 @@ pub mod technology {
     pub const MIL: usize = 0x233fff8;
 }
 
-/// An idea group.
-pub mod idea_group {
-    /// Its key, as a token: the token's name is the key.
-    pub const TOKEN: usize = 0x56c;
-    /// A byte set for a country's national ideas, which take no slot.
-    pub const FREE: usize = 0x568;
-}
-
-/// A loan.
-pub mod loan {
-    use super::super::country::Loan;
-
-    /// The lender's tag letters, `---` for none (the bank).
-    pub const LENDER: usize = Loan::LENDER;
-    /// Interest, fixed point, in percent.
-    pub const INTEREST: usize = Loan::INTEREST;
-    /// Whole ducats.
-    pub const AMOUNT: usize = Loan::AMOUNT;
-    /// When it falls due, a date.
-    pub const DUE: usize = Loan::DUE;
-}
-
-/// A rebel faction.
-pub mod rebel_faction {
-    use super::super::country::RebelFaction;
-
-    /// Its ID, u64: its type in the low half, its number in the high.
-    pub const ID: usize = RebelFaction::ID;
-    /// Its rebel type, whose key is a `std::string` at [`TYPE_KEY`].
-    pub const TYPE: usize = RebelFaction::TYPE;
-    pub const TYPE_KEY: usize = 0x18;
-    /// Its name, a `std::string`.
-    pub const NAME: usize = RebelFaction::NAME;
-    /// Its progress, fixed point, in percent.
-    pub const PROGRESS: usize = RebelFaction::PROGRESS;
-}
-
-/// A mercenary company, which a country keeps among those it can hire.
-pub mod mercenary_company {
-    /// Its leader, which it owns: a [`super::leader`], the game's null
-    /// leader, or null.
-    pub const LEADER: usize = 0x48;
-}
-
 /// A leader: a general, an admiral, a conquistador or an explorer.
 pub mod leader {
     /// A method, by vtable offset, answering whether it is a leader: the
     /// game's null leader (`NO_LEADER`, made once, at `[0x233fec0]`) answers
     /// no.
     pub const REAL: usize = 0x50;
-}
-
-/// The agent at the top of a country's AI (`ai_king.cpp`), which the
-/// country's AI makes and deletes with itself; the AIs go with the world's
-/// clear. The agents it starts are not among those it deletes as it goes,
-/// the ones working for it.
-pub mod ai_king {
-    /// The agents it started ("Start new agents"), a [`super::list`] it owns.
-    /// One that retires leaves it for [`RETIRED`]. Its destructor lets the
-    /// nodes go, not the agents.
-    pub const AGENTS: usize = 0xc50;
-    /// Its children's list, the agents working for it.
-    #[cfg(feature = "dev")]
-    pub const CHILDREN: usize = 0x40;
-    /// The agents that retired since its last update, a [`super::list`],
-    /// which that update deletes; its destructor lets the nodes go.
-    pub const RETIRED: usize = 0xac8;
 }
 
 /// A country's diplomacy, which its [`country::RELATIONS`] records point to.
@@ -565,41 +481,6 @@ pub mod country_diplomacy {
     pub const OPINIONS_SIZE: usize = CountryDiplomacy::OPINIONS_SIZE;
     pub const OPINIONS_LIST: usize = CountryDiplomacy::OPINIONS_LIST;
     pub const OPINIONS_COUNT: usize = CountryDiplomacy::OPINIONS_COUNT;
-}
-
-/// One opinion modifier a country has toward another (an `opinion` in
-/// saves).
-pub mod opinion_modifier {
-    /// Its type, whose key is a `std::string` at [`TYPE_KEY`] in it (the
-    /// key `common/opinion_modifiers` gives it, such as
-    /// `aggressive_expansion`).
-    pub const TYPE: usize = 0x10;
-    pub const TYPE_KEY: usize = 0x10;
-    /// What it adds to the opinion now (i32, thousandths).
-    pub const VALUE: usize = 0x20;
-}
-
-/// What a subject is to its overlord, of [`classes::SUBJECT_RELATION`] (a
-/// `dependency` in saves).
-pub mod subject_relation {
-    /// Its [`super::subject_type`].
-    pub const TYPE: usize = 0x40;
-}
-
-/// A kind of subject, one that `common/subject_types` defines.
-pub mod subject_type {
-    /// Its key there (`vassal`), a `std::string` (`crate::game_string`).
-    pub const KEY: usize = 0x10;
-}
-
-/// A war going on, of [`classes::WAR`].
-pub mod war {
-    /// Its name, a `std::string` (`crate::game_string`).
-    pub const NAME: usize = 0x28;
-    /// The tags of its attackers and of its defenders, each a vector (begin,
-    /// end); the first of each side is the side's leader.
-    pub const ATTACKERS: usize = 0x48;
-    pub const DEFENDERS: usize = 0x78;
 }
 
 /// Province field offsets (aliases of [`crate::objects::Province`]).
@@ -664,158 +545,50 @@ pub mod province {
     pub const STATE_PROSPERITY: usize = Province::STATE_PROSPERITY;
 }
 
-/// One of the game's institutions (`common/institutions`), as its database
-/// holds it.
-pub mod institution {
-    /// Its index among the institutions, i32: the order of the database's
-    /// vector, which a province's progress and the world's appearances
-    /// follow.
-    pub const INDEX: usize = 0x10;
-    /// Its key (`renaissance`), a `std::string`.
-    pub const KEY: usize = 0x18;
-    /// The database's vector (begin, end) of pointers to institutions, from
-    /// the database its getter answers.
-    pub const DATABASE_LIST: usize = 0x10;
-}
-
-/// An ability of one of the ages (`common/ages`), from the ages' database:
-/// its getter (`0x8db70`) makes it on first use and keeps it at
-/// `[0x242b9e0]`; its abilities of every age are a vector (begin, end) of
-/// pointers at [`DATABASE_LIST`], in order of their [`INDEX`].
-pub mod age_ability {
-    use super::super::country::AgeAbility;
-
-    /// Its index among every age's abilities, i32: what the command writes.
-    pub const INDEX: usize = AgeAbility::INDEX;
-    /// The age it is of, a pointer to the age.
-    pub const AGE: usize = AgeAbility::AGE;
-    /// Its key (`ab_justified_wars`), a `std::string`.
-    pub const KEY: usize = AgeAbility::KEY;
-    /// The database's vector of every age's abilities.
-    pub const DATABASE_LIST: usize = 0x60;
-    /// An age's key (`age_of_discovery`), a `std::string`.
-    pub const AGE_KEY: usize = 0x10;
-}
-
-/// A great project, a monument or a canal: its definition from
-/// `common/great_projects` and its state in the world, one of the great
-/// projects' manager's (`world::GREAT_PROJECTS`).
-pub mod great_project {
-    /// Each project's bytes in the manager's array.
-    pub const SIZE: usize = 0x5e8;
-    /// Its definition: a pointer whose key (`great_wall_of_china`), a
-    /// `std::string`, is at [`DEFINITION_KEY`] and whose kind, u8, at
-    /// [`DEFINITION_KIND`]: 1 a canal, 2 a monument.
-    pub const DEFINITION: usize = 0x10;
-    pub const DEFINITION_KEY: usize = 0x10;
-    pub const DEFINITION_KIND: usize = 0x1d36;
-    pub const CANAL: u8 = 1;
-    /// The definition's site, the province it is built in, i32 (0 for
-    /// none), and whether it may be built and moved anywhere instead, u8.
-    pub const DEFINITION_SITE: usize = 0x1d30;
-    pub const DEFINITION_MOVABLE: usize = 0x1d34;
-    /// The province it stands in, i32; 0 for one the world does not have.
-    pub const PROVINCE: usize = 0x5e0;
-    /// Its tier, u8, from 0 to 3.
-    pub const TIER: usize = 0x5e4;
-}
-
 /// A province's map data, at [`province::GEOMETRY`].
 pub mod geometry {
+    use super::super::province::ProvinceGeometry;
+
     /// The province's ID again, i32.
-    pub const ID: usize = 0x150;
-    /// Its neighbors: a vector (begin, end) of [`super::adjacency`] records.
-    pub const ADJACENT: usize = 0x168;
+    pub const ID: usize = ProvinceGeometry::ID;
+    /// Its neighbors: a vector (begin, end) of [`crate::objects::Adjacency`] records.
+    pub const ADJACENT: usize = ProvinceGeometry::ADJACENT;
     /// Land and lake bits, u8.
-    pub const TERRAIN: usize = 0x228;
-    pub const LAND: u8 = 8;
-    pub const LAKE: u8 = 0x10;
+    pub const TERRAIN: usize = ProvinceGeometry::TERRAIN;
+    pub const LAND: u8 = ProvinceGeometry::LAND;
+    pub const LAKE: u8 = ProvinceGeometry::LAKE;
     /// The impassable bit, u8.
-    pub const CLIMATE: usize = 0x229;
-    pub const IMPASSABLE: u8 = 8;
+    pub const CLIMATE: usize = ProvinceGeometry::CLIMATE;
+    pub const IMPASSABLE: u8 = ProvinceGeometry::IMPASSABLE;
     /// The province's name, a `std::string` of game text: the localisation
     /// of `PROV<id>`, or what it was renamed to.
-    pub const NAME: usize = 0x10;
-    /// Its terrain (see [`super::terrain`]), such as farmlands: not the land
-    /// and lake bits of [`TERRAIN`].
-    pub const TERRAIN_TYPE: usize = 0x30;
-}
-
-/// A kind of terrain, one of the map's [`map::TERRAINS`].
-pub mod terrain {
-    /// Its key as in map/terrain.txt (`farmlands`), a `std::string`.
-    pub const NAME: usize = 0x118;
+    pub const NAME: usize = ProvinceGeometry::NAME;
+    /// Its terrain ([`crate::objects::Terrain`]), such as farmlands: not the
+    /// land and lake bits of [`TERRAIN`].
+    pub const TERRAIN_TYPE: usize = ProvinceGeometry::TERRAIN_TYPE;
 }
 
 /// A kind of building.
 pub mod building {
+    use super::super::province::Building;
+
     /// Its index in the building database, i32; 0 for the placeholder that
     /// stands for none.
-    pub const INDEX: usize = 0x14;
+    pub const INDEX: usize = Building::INDEX;
     /// Its key as in common/buildings (`marketplace`), a `std::string`.
-    pub const NAME: usize = 0x28;
-}
-
-/// Something being built or done in a province: a building, regiments or
-/// ships, a missionary's work, a colony, a core, a culture conversion.
-pub mod construction {
-    use super::super::province::Construction;
-
-    /// What it is, a token whose name is its key (`building_construction`).
-    pub const KIND: usize = Construction::KIND;
-    /// Its start and end dates.
-    pub const START: usize = Construction::START;
-    pub const END: usize = Construction::END;
-    /// Its progress, fixed point, from 0 to 1.
-    pub const PROGRESS: usize = Construction::PROGRESS;
-    /// Whose it is, a tag.
-    pub const COUNTRY: usize = Construction::COUNTRY;
-    /// What a building's or a military construction makes: a
-    /// [`super::building`] or a [`super::unit_type`]; a great project's
-    /// construction, the project's definition
-    /// ([`super::great_project::DEFINITION`]).
-    pub const MAKES: usize = Construction::MAKES;
-    /// A great project's construction's builder, a tag, which its cancel
-    /// and boost commands check against the country.
-    pub const BUILDER: usize = Construction::BUILDER;
-}
-
-/// A kind of regiment or ship, of class [`classes::UNIT_TYPE`].
-pub mod unit_type {
-    use super::super::country::UnitType;
-
-    /// Which of a country's [`super::country::UNIT_KINDS`] it is, i32.
-    pub const KIND: usize = UnitType::KIND;
-    /// Its key as in common/units (`western_medieval_infantry`), a
-    /// `std::string`.
-    pub const NAME: usize = UnitType::NAME;
-    /// The strength a regiment of it has at full, fixed point.
-    pub const MAX_STRENGTH: usize = UnitType::MAX_STRENGTH;
-}
-
-/// A connection to a neighbor, [`SIZE`] bytes: the neighbor's ID, the
-/// province's own, the sea zone a strait crosses (i32 each) and the kind.
-pub mod adjacency {
-    pub const TO: usize = 0;
-    pub const FROM: usize = 4;
-    pub const THROUGH: usize = 8;
-    pub const KIND: usize = 0x1c;
-    pub const SIZE: usize = 0x24;
-    /// Kinds: plain land, then `sea` (a strait), `river`, `impassable`, `canal`.
-    pub const LAND: i32 = 0;
-    pub const STRAIT: i32 = 1;
-    pub const RIVER: i32 = 2;
-    pub const CANAL: i32 = 4;
+    pub const NAME: usize = Building::NAME;
 }
 
 /// The map, at [`globals::MAP`].
 pub mod map {
+    use super::super::province::Map;
+
     /// The provinces: a vector (begin, end) of [`super::province::SIZE`]-byte
     /// records, the same the world's [`super::world::PROVINCES`] points to.
-    pub const PROVINCES: usize = 0x6f0;
+    pub const PROVINCES: usize = Map::PROVINCES;
     /// The kinds of terrain: a vector (begin, end) of pointers to
-    /// [`super::terrain`]s.
-    pub const TERRAINS: usize = 0x758;
+    /// [`crate::objects::Terrain`]s.
+    pub const TERRAINS: usize = Map::TERRAINS;
 }
 
 /// An army or a fleet.
@@ -906,29 +679,35 @@ pub mod route_options {
 }
 
 pub mod battle {
+    use super::super::country::Battle;
+
     /// The two sides, winner first once it is decided.
-    pub const SIDES: [usize; 2] = [0x20, 0x28];
+    pub const SIDES: [usize; 2] = [Battle::SIDES, Battle::SIDES + 8];
     /// Nonzero once the result is in, u8.
-    pub const SETTLED: usize = 0x44;
+    pub const SETTLED: usize = Battle::SETTLED;
 }
 
 /// A side in a battle.
 pub mod side {
+    use super::super::country::BattleSide;
+
     /// Its units, a [`super::list`], and their count (i32).
-    pub const UNITS: usize = 0xe8;
-    pub const COUNT: usize = 0xf8;
+    pub const UNITS: usize = BattleSide::UNITS;
+    pub const COUNT: usize = BattleSide::COUNT;
 }
 
 /// The map manager, at [`world::MAP_MANAGER`].
 pub mod map_manager {
+    use super::super::world::InGameIdler;
+
     /// The current map mode, i32.
-    pub const MODE: usize = 0x2c;
+    pub const MODE: usize = InGameIdler::MODE;
     /// The map mode before the current one, i32.
-    pub const PREVIOUS_MODE: usize = 0x30;
+    pub const PREVIOUS_MODE: usize = InGameIdler::PREVIOUS_MODE;
     /// The application, as every idler keeps it.
     pub use crate::objects::application::idler::APPLICATION;
     /// Its pause state (see [`super::pause`]).
-    pub const PAUSE: usize = 0x418;
+    pub const PAUSE: usize = InGameIdler::PAUSE;
     /// Its methods, by vtable offset: the refresh, and the one that answers
     /// its session (`objects::session`).
     pub const REFRESH: usize = 0xc8;
@@ -941,28 +720,28 @@ pub mod map_manager {
     /// asked every frame whether it stays ([`super::popup::UPDATE`]); a node
     /// whose window closed while the list was walked is marked
     /// [`super::list::REMOVED`] and goes later.
-    pub const POPUPS: usize = 0x78;
+    pub const POPUPS: usize = InGameIdler::POPUPS;
     /// What holds the diplomatic message icons, `gui::message_icon_holder`.
-    pub const MESSAGE_ICON_HOLDER: usize = 0x1400;
+    pub const MESSAGE_ICON_HOLDER: usize = InGameIdler::MESSAGE_ICON_HOLDER;
     /// The panel button strip, the `floating_buttons` window of the
     /// menubar (docs/game/interface/extension-windows.md §5).
-    pub const PANEL_BUTTONS: usize = 0x1198;
+    pub const PANEL_BUTTONS: usize = InGameIdler::PANEL_BUTTONS;
     /// The menubar's message windows, a [`super::list`] of the
     /// [`super::message_window`]s its message list shows, which go with
     /// that list.
-    pub const MESSAGE_WINDOWS: usize = 0x4b8;
+    pub const MESSAGE_WINDOWS: usize = InGameIdler::MESSAGE_WINDOWS;
     /// The dialogs open from those icons, a [`super::list`].
-    pub const OPEN_DIALOGS: usize = 0x370;
+    pub const OPEN_DIALOGS: usize = InGameIdler::OPEN_DIALOGS;
     /// Return to the main menu at its next frame, u8: the game starts
     /// `eu4.exe` again (docs/game/interface/main-menu.md).
-    pub const RETURN: usize = 0x12e9;
+    pub const RETURN: usize = InGameIdler::RETURN;
     /// The in-game menu container window (`menu`, built by `0x8318f0`),
     /// whose `menu_panel` subwindow shows while the top-level in-game menu
     /// is open (docs/game/interface/main-menu.md).
-    pub const MENU: usize = 0x12f0;
+    pub const MENU: usize = InGameIdler::MENU;
     /// Its minimap, a window it makes and never lets go: its destructor lets
     /// the others go, not this one.
-    pub const MINIMAP: usize = 0x10e0;
+    pub const MINIMAP: usize = InGameIdler::MINIMAP;
     /// More of the session's interface it makes, in its rebuild (`0x81af10`),
     /// and its destructor never lets go, in the order the rebuild makes them
     /// but for the end-of-game summary, last (docs/game/interface/main-menu.md).
@@ -976,7 +755,7 @@ pub mod map_manager {
     /// The in-game idler's per-frame window list (`0x6ecc80`): head pointer to
     /// nodes holding `CWindow*` at `+0`, next pointer at `+0x10`, and pending
     /// removal flag at `+0x18` (`docs/game/interface/window-construction.md`).
-    pub const WINDOWS: usize = 0x90;
+    pub const WINDOWS: usize = InGameIdler::WINDOWS;
     /// `(map manager, window)`: takes a window off the map manager's windows.
     pub const TAKE_WINDOW_OFF: crate::points::GameFunction<2> = crate::points::GameFunction::at(0x6ecc80);
     /// Two more, which the game lets go with a function of their own (the
@@ -1073,86 +852,16 @@ pub mod modifier_set {
     pub const NAME: usize = ModifierSet::NAME;
 }
 
-/// A named modifier a country or a province has: the named set of
-/// modifiers it gives ([`super::modifier_set::NAME`]), the day it ends (a
-/// day no later than [`NEVER`], 1.1.1, for none: one given for good holds
-/// -1.1.1), and bytes set when it does not end and when the scripts hide
-/// it.
-pub mod named_modifier {
-    use super::super::country::NamedModifier;
-
-    pub const SET: usize = NamedModifier::SET;
-    pub const EXPIRES: usize = NamedModifier::EXPIRES;
-    pub const NEVER: i32 = 0x29c77f8;
-    pub const PERMANENT: usize = NamedModifier::PERMANENT;
-    pub const HIDDEN: usize = NamedModifier::HIDDEN;
-}
-
-/// The kinds of modifier, built into the code: a vector (begin, end) at
-/// [`TYPES`] of [`SIZE`]-byte records by the modifier's index, each with its
-/// key (a `std::string`) at [`KEY`] and its index at [`INDEX`].
-pub mod modifier_type {
-    pub const TYPES: usize = 0x2358080;
-    pub const SIZE: usize = 0x60;
-    pub const KEY: usize = 0;
-    pub const INDEX: usize = 0x54;
-}
-
-/// The map modes' panel, at the map manager's `+0x2448`, which the game
-/// lets go with `0x81de20`: it hides its window and takes it off the map
-/// manager's windows, and never kills it.
-pub mod map_modes {
-    /// Its window, with the map modes' entries.
-    pub const WINDOW: usize = 8;
-}
-
-/// The panels of the units the player selected, at the map manager's
-/// `+0x5ba0`, of [`classes::UNIT_VIEW`], which the interface rebuild deletes
-/// and makes again.
-pub mod unit_view {
-    /// The map manager, among whose windows it puts its own.
-    pub const MAP_MANAGER: usize = 8;
-    /// The window of the selection's bar (`multi_unitpanel`: how many units
-    /// are selected, and the buttons to merge, reorganize and deselect them).
-    /// Made again, it is taken off the map manager's windows and killed;
-    /// the unit view's destructor never lets it go.
-    pub const SELECTION_BAR: usize = 0x200;
-}
-
-/// The outliner, at the map manager's `+0x1418`, which the game lets go
-/// with `0x81dc30`.
-pub mod outliner {
-    /// Its categories, [`CATEGORY_COUNT`] of [`CATEGORY_SIZE`] bytes each:
-    /// each holds the outliner's entries of the category, a [`super::list`]
-    /// at [`ENTRIES`]; the first holds the categories' headers, each holding
-    /// its window. Its refresh tells [`VIEW`] by its method [`VIEW_EMPTIED`],
-    /// then deletes the entries by their first slots before it makes them
-    /// again; `0x81dc30` lets the nodes go, and the headers stay.
-    pub const CATEGORIES: usize = 0x18;
-    pub const CATEGORY_SIZE: usize = 0x28;
-    pub const CATEGORY_COUNT: usize = 0x1a;
-    pub const ENTRIES: usize = 8;
-    /// What shows the entries, and its method the refresh calls first.
-    pub const VIEW: usize = 0x4b0;
-    pub const VIEW_EMPTIED: usize = 0x48;
-}
-
 /// The map manager's pause state, at [`map_manager::PAUSE`].
 pub mod pause {
+    use super::super::world::PauseState;
+
     /// The map manager it belongs to.
-    pub const MANAGER: usize = 0x50;
+    pub const MANAGER: usize = PauseState::MANAGER;
     /// The player's pause, u8: nonzero once the player paused the game (or
     /// remote control or an extension did); when it is zero and the game is
     /// paused, windows hold it paused.
-    pub const PLAYER_PAUSED: usize = 0x48;
-}
-
-/// One of the map manager's [`map_manager::MESSAGE_WINDOWS`].
-pub mod message_window {
-    /// Closed, u8: its popup is gone. The in-game load marks every one so.
-    pub const CLOSING: usize = 0x1d0;
-    /// The popup it holds, made with it and never let go by it.
-    pub const POPUP: usize = 0x130;
+    pub const PLAYER_PAUSED: usize = PauseState::PLAYER_PAUSED;
 }
 
 /// A window among the map manager's [`map_manager::POPUPS`].
@@ -1161,56 +870,16 @@ pub mod popup {
     pub const UPDATE: usize = 0x18;
 }
 
-/// One of the game's events shown to a player and not answered yet, one of
-/// the world's [`world::PENDING_EVENTS`], [`SIZE`] bytes.
-pub mod pending_event {
-    /// The event (see [`super::event`]).
-    pub const EVENT: usize = 0x10;
-    /// The last day to answer, i32; later, the event window picks an option.
-    pub const DEADLINE: usize = 0x20;
-    /// Its id, i32, unique in the save.
-    pub const ID: usize = 0x24;
-    pub const SIZE: usize = 0x28;
-}
-
-/// One of the game's events, as its files define it.
-pub mod event {
-    /// Its id in the game's files (`flavor_fra.1`), a `std::string`.
-    pub const NAME: usize = 0x20;
-    /// Its trigger, a content trigger (`game::conditions`), which firing it
-    /// from script asks first.
-    pub const TRIGGER: usize = 0x40;
-    /// Its options: a vector (begin, end) of pointers to
-    /// [`super::event_option`]s.
-    pub const OPTIONS: usize = 0x790;
-    /// The localisation key of its title, a `std::string`.
-    pub const TITLE: usize = 0x7e0;
-}
-
-pub mod event_option {
-    /// The localisation key of its text, a `std::string`.
-    pub const NAME: usize = 0x88;
-    /// Its trigger, a content trigger: whether it may be chosen.
-    pub const TRIGGER: usize = 0xa8;
-}
-
-/// An event window, of [`classes::EVENT_WINDOW`], among the map manager's
-/// popups.
-pub mod event_window {
-    /// The event, the scope it happens in (an object of the window's own,
-    /// copied from the pending event's) and the pending event's id (i32).
-    pub const EVENT: usize = 0x48;
-    pub const SCOPE: usize = 0x50;
-    pub const PENDING: usize = 0x120;
-    /// Nonzero while the window is open, u8; choosing an option clears it.
-    pub const OPEN: usize = 0x124;
-}
-
 pub use super::list;
 use crate::points::Point;
 
 pub fn points() -> Vec<Point> {
     use self::{functions::*, globals::*, *};
+    use super::{
+        country::{AiKing, MercenaryCompany, OpinionModifier, SubjectRelation, SubjectType, UnitType, War},
+        province::{Adjacency, Terrain},
+        world::{Event, EventOption, EventWindow, MessageWindow, Outliner, PendingEvent, UnitView},
+    };
     vec![
         // The player's country, as the game's own getter reads it.
         Point::keep(
@@ -1257,7 +926,7 @@ pub fn points() -> Vec<Point> {
             "48 8b d9 48 8b 79 08 40 32 f6 48 8b 91 00 02 00 00 48 85 d2 74 0f 0f b6 b2 f5 00 00 00 48 8b cf e8 67 75 27 ff",
             "unit view selection bar",
         )
-        .uses(&[unit_view::MAP_MANAGER, unit_view::SELECTION_BAR]),
+        .uses(&[UnitView::MAP_MANAGER, UnitView::SELECTION_BAR]),
         Point::keep(0x81d568usize, "49 89 86 00 14 00 00", "map manager message icon holder").uses(&[map_manager::MESSAGE_ICON_HOLDER]),
         Point::keep(0x814824usize, "49 8b 8d b8 04 00 00", "map manager message windows").uses(&[map_manager::MESSAGE_WINDOWS]),
         // A message window that is not closed has its popup closed as it
@@ -1267,8 +936,8 @@ pub fn points() -> Vec<Point> {
             "80 bf d0 01 00 00 00 75 26 8b 8f cc 01 00 00 48 8b 05 6d b6 b2 01 39 88 d0 1d 00 00 0f 8e a5 00 00 00 48 8b 8f 30 01 00 00",
             "message window popup",
         )
-        .uses(&[message_window::CLOSING, message_window::POPUP]),
-        Point::keep(0x123f9e1usize, "4c 89 a6 30 01 00 00", "message window keeps its popup").uses(&[message_window::POPUP]),
+        .uses(&[MessageWindow::CLOSING, MessageWindow::POPUP]),
+        Point::keep(0x123f9e1usize, "4c 89 a6 30 01 00 00", "message window keeps its popup").uses(&[MessageWindow::POPUP]),
         // The country tags' setup gives a country its array of bytes.
         Point::keep(0x283d8dusize, "48 89 83 a0 10 00 00", "country entry bytes").uses(&[country::ENTRY_BYTES]),
         // A rebel faction's destructor leaves its provinces be while the
@@ -1280,7 +949,7 @@ pub fn points() -> Vec<Point> {
         // A mercenary company's leader, which the game takes for one only
         // when it answers that it is.
         Point::keep(0x8fe37cusize, "48 8b 49 48 48 85 c9 0f 84 2e 0a 00 00 48 8b 01 ff 50 50 84 c0", "mercenary company leader")
-            .uses(&[mercenary_company::LEADER, leader::REAL]),
+            .uses(&[MercenaryCompany::LEADER, leader::REAL]),
         // The outliner's refresh deletes every category's entries; its
         // function that lets it go lets only the nodes go.
         Point::keep(
@@ -1288,11 +957,11 @@ pub fn points() -> Vec<Point> {
             "48 0f be c6 48 8d 0c 80 49 8d 3c ce 48 8b 5f 08 48 85 db 74 1e 48 8b 0b 48 85 c9 74 0a 48 8b 01 ba 01 00 00 00 ff 10",
             "outliner entries deleted",
         )
-        .uses(&[outliner::ENTRIES]),
-        Point::keep(0x12906a2usize, "ff c6 83 fe 1a", "outliner categories").uses(&[outliner::CATEGORY_COUNT]),
-        Point::keep(0x1290618usize, "49 8b 8f b0 04 00 00 48 85 c9 74 06 48 8b 01 ff 50 48", "outliner view emptied").uses(&[outliner::VIEW, outliner::VIEW_EMPTIED]),
+        .uses(&[Outliner::ENTRIES]),
+        Point::keep(0x12906a2usize, "ff c6 83 fe 1a", "outliner categories").uses(&[Outliner::CATEGORY_COUNT]),
+        Point::keep(0x1290618usize, "49 8b 8f b0 04 00 00 48 85 c9 74 06 48 8b 01 ff 50 48", "outliner view emptied").uses(&[Outliner::VIEW, Outliner::VIEW_EMPTIED]),
         Point::keep(0x81dcb8usize, "48 8d 4b 18 4c 8d 0d 1d f0 a6 00 ba 28 00 00 00 44 8d 42 f2", "outliner categories' nodes let go")
-            .uses(&[outliner::CATEGORIES, outliner::CATEGORY_SIZE]),
+            .uses(&[Outliner::CATEGORIES, Outliner::CATEGORY_SIZE]),
         // A country's modifiers keep the sets they copy, and their destructor
         // frees only the vector.
         Point::keep(0x931d69usize, "48 8b 5d 67 48 8b 0b 48 81 c1 40 64 00 00 48 8b 51 08 48 3b 51 10 74 14 4c 89 2a", "modifier copies kept")
@@ -1311,10 +980,10 @@ pub fn points() -> Vec<Point> {
         // An agent of the AI that retires leaves its parent's agents for
         // those retired, which the parent's update deletes; the parent's
         // destructor lets both lists' nodes go.
-        Point::keep(0x14a1f0usize, "48 8d 8f 50 0c 00 00", "AI agent retires").uses(&[ai_king::AGENTS]),
-        Point::keep(0x14b2e5usize, "48 8b 9f c8 0a 00 00", "AI retired agents deleted").uses(&[ai_king::RETIRED]),
-        Point::keep(0x14833fusize, "48 8b 8f 50 0c 00 00", "AI agents' nodes let go").uses(&[ai_king::AGENTS]),
-        Point::keep(0x148422usize, "48 8b 8f c8 0a 00 00", "AI retired agents' nodes let go").uses(&[ai_king::RETIRED]),
+        Point::keep(0x14a1f0usize, "48 8d 8f 50 0c 00 00", "AI agent retires").uses(&[AiKing::AGENTS]),
+        Point::keep(0x14b2e5usize, "48 8b 9f c8 0a 00 00", "AI retired agents deleted").uses(&[AiKing::RETIRED]),
+        Point::keep(0x14833fusize, "48 8b 8f 50 0c 00 00", "AI agents' nodes let go").uses(&[AiKing::AGENTS]),
+        Point::keep(0x148422usize, "48 8b 8f c8 0a 00 00", "AI retired agents' nodes let go").uses(&[AiKing::RETIRED]),
         // The saver writes the Empire's religious status, and the
         // achievements' lists.
         Point::keep(0x75117busize, "45 8b 86 18 24 00 00", "world religious status").uses(&[world::HRE_RELIGION_STATUS]),
@@ -1418,8 +1087,8 @@ pub fn points() -> Vec<Point> {
         // An opinion modifier's writer in saves: its type's key, then (after
         // the date) the token of `current_opinion` and its value.
         Point::keep(0x94963fusize, "48 8b 59 10 48 8b fa 48 8b f1 ba 68 29 00 00 48 8b cf 48 83 c3 10", "opinion modifier type key")
-            .uses(&[opinion_modifier::TYPE, opinion_modifier::TYPE_KEY]),
-        Point::keep(0x94969busize, "8b 5e 20 ba ca 2d 00 00", "opinion modifier value").uses(&[opinion_modifier::VALUE]),
+            .uses(&[OpinionModifier::TYPE, OpinionModifier::TYPE_KEY]),
+        Point::keep(0x94969busize, "8b 5e 20 ba ca 2d 00 00", "opinion modifier value").uses(&[OpinionModifier::VALUE]),
         // The sell province window leaving out the capital.
         Point::keep(0x13a3397usize, "48 8b 80 18 01 00 00 48 8b 0c d0 48 8b 03 48 39 81 b0 14 00 00", "country capital").uses(&[country::CAPITAL]),
         // Walking a country's allies, as the AI does.
@@ -1444,16 +1113,16 @@ pub fn points() -> Vec<Point> {
             country_diplomacy::SUBJECT_COUNT,
             country_diplomacy::SUBJECT_SIZE,
             country_diplomacy::SUBJECT_RELATION,
-            subject_relation::TYPE,
+            SubjectRelation::TYPE,
         ]),
         Point::keep(NO, "32 c0 c3", "answers no"),
         // A subject relation made: its class, its subject type.
         Point::keep(0x4e5d4busize, "48 8d 05 06 ba 79 01 48 89 03 4c 89 63 40", "subject relation")
-            .uses(&[classes::SUBJECT_RELATION, subject_relation::TYPE]),
+            .uses(&[classes::SUBJECT_RELATION, SubjectRelation::TYPE]),
         // A subject relation's writer in saves: its subject type's key, then
         // the token of `subject_type`.
         Point::keep(0xa62b6cusize, "48 8b 7b 40 48 85 ff 74 2c 48 83 c7 10 ba 2a 35 00 00", "subject type key")
-            .uses(&[subject_relation::TYPE, subject_type::KEY]),
+            .uses(&[SubjectRelation::TYPE, SubjectType::KEY]),
         // A country's diplomacy cleared: no subjects, their storage kept.
         Point::keep(0x2e2ca7usize, "48 8b 87 18 1a 00 00 48 89 87 20 1a 00 00", "country subjects").uses(&[country::SUBJECTS, country::SUBJECTS + 8]),
         // The `is_rival` trigger walking the country's rivals.
@@ -1475,20 +1144,20 @@ pub fn points() -> Vec<Point> {
         )
         .uses(&[
             classes::WAR,
-            war::NAME,
-            war::NAME + crate::game_string::SIZE,
-            war::NAME + crate::game_string::CAPACITY,
-            war::ATTACKERS,
-            war::ATTACKERS + 8,
-            war::DEFENDERS,
-            war::DEFENDERS + 8,
+            War::NAME,
+            War::NAME + crate::game_string::SIZE,
+            War::NAME + crate::game_string::CAPACITY,
+            War::ATTACKERS,
+            War::ATTACKERS + 8,
+            War::DEFENDERS,
+            War::DEFENDERS + 8,
         ]),
         Point::keep(
             0xd8950ausize,
             "48 8b 41 48 48 8b fa 48 8b da 48 c1 ef 20 41 0f b6 e8 48 8b f1 48 8b 10 48 c1 ea 20 66 3b d7 0f 84 b1 01 00 00 48 8b 41 78",
             "war leaders",
         )
-        .uses(&[war::ATTACKERS, war::DEFENDERS]),
+        .uses(&[War::ATTACKERS, War::DEFENDERS]),
         // The fog of war refresh walks a country's units.
         Point::keep(
             0x827c59usize,
@@ -1587,7 +1256,7 @@ pub fn points() -> Vec<Point> {
             "48 63 43 08 85 c0 0f 84 0f 01 00 00 48 8b 0d 34 08 9d 01 48 8b d0 e8 d4 b3 72 ff 48 8b 98 50 03 00 00",
             "strait units",
         )
-        .uses(&[adjacency::THROUGH, province::UNITS]),
+        .uses(&[Adjacency::THROUGH, province::UNITS]),
         // The province writer in saves.
         Point::keep(0x9d70fbusize, "49 8d 97 68 04 00 00", "province owner").uses(&[province::OWNER]),
         Point::keep(0x9d71adusize, "49 8d 97 70 04 00 00", "province controller").uses(&[province::CONTROLLER]),
@@ -1595,7 +1264,7 @@ pub fn points() -> Vec<Point> {
         // The route edge check: impassable, the kind of connection, the
         // neighbors, land.
         Point::keep(0x96f88dusize, "49 8b 47 28 f6 80 29 02 00 00 08 0f 85 81 03 00 00 48 8b 9c 24 a8 00 00 00 8b 43 1c", "province impassable")
-            .uses(&[province::GEOMETRY, geometry::CLIMATE, geometry::IMPASSABLE as usize, adjacency::KIND]),
+            .uses(&[province::GEOMETRY, geometry::CLIMATE, geometry::IMPASSABLE as usize, Adjacency::KIND]),
         Point::keep(0x96fa7busize, "4d 8b a6 70 01 00 00 4d 2b a6 68 01 00 00", "province neighbors").uses(&[geometry::ADJACENT + 8, geometry::ADJACENT]),
         // The map's set-up: the ID, land and not lake.
         Point::keep(0x87bd78usize, "89 bb 50 01 00 00", "map data ID").uses(&[geometry::ID]),
@@ -1607,7 +1276,7 @@ pub fn points() -> Vec<Point> {
              89 42 18 44 89 62 1c 44 88 52 20 49 83 47 08 24",
             "adjacency record",
         )
-        .uses(&[adjacency::TO, adjacency::FROM, adjacency::THROUGH, adjacency::KIND, adjacency::SIZE]),
+        .uses(&[Adjacency::TO, Adjacency::FROM, Adjacency::THROUGH, Adjacency::KIND, Adjacency::SIZE]),
         // Settling a battle; a side losing a unit.
         Point::keep(
             0x23a066usize,
@@ -1652,7 +1321,7 @@ pub fn points() -> Vec<Point> {
         // map finds a terrain by its key among its terrains.
         Point::keep(0xcd915eusize, "48 8b 54 0a 28 48 8b 47 68 48 39 42 30", "province terrain").uses(&[province::GEOMETRY, geometry::TERRAIN_TYPE]),
         Point::keep(0x88a10ausize, "4c 8b b1 58 07 00 00 33 db 48 8b a9 60 07 00 00", "map terrains").uses(&[map::TERRAINS, map::TERRAINS + 8]),
-        Point::keep(0x88a139usize, "48 81 c1 18 01 00 00", "terrain name").uses(&[terrain::NAME]),
+        Point::keep(0x88a139usize, "48 81 c1 18 01 00 00", "terrain name").uses(&[Terrain::NAME]),
         // The fort's defense: the level left while mothballed, or the
         // level.
         Point::keep(0xa0e890usize, "80 b9 f4 08 00 00 02 75 08 8b 81 dc 2d 00 00 eb 06 8b 81 e0 2d 00 00", "province fort level")
@@ -1675,7 +1344,7 @@ pub fn points() -> Vec<Point> {
             "country unit types",
         )
         .uses(&[country::UNIT_TYPES, country::UNIT_KINDS]),
-        Point::keep(0x267b40usize, "48 8d 41 60 c3", "unit type name").uses(&[unit_type::NAME]),
+        Point::keep(0x267b40usize, "48 8d 41 60 c3", "unit type name").uses(&[UnitType::NAME]),
         // infantry, cavalry, artillery, heavy_ship (these four in data),
         // light_ship, galley, transport.
         Point::keep(0x1dc2380usize, "81 27 00 00 80 27 00 00 82 27 00 00 84 27 00 00", "unit kind tokens"),
@@ -1694,7 +1363,7 @@ pub fn points() -> Vec<Point> {
              39 10 74 16 ff c5 49 ff c1 48 83 c0 28",
             "pending events",
         )
-        .uses(&[world::PENDING_EVENT_COUNT, world::PENDING_EVENTS, pending_event::ID, pending_event::SIZE]),
+        .uses(&[world::PENDING_EVENT_COUNT, world::PENDING_EVENTS, PendingEvent::ID, PendingEvent::SIZE]),
         // Adding one: the event, its scope, the deadline and the id.
         Point::keep(
             0x757058usize,
@@ -1702,7 +1371,7 @@ pub fn points() -> Vec<Point> {
              4c 89 72 18 8b 44 24 40 89 42 20 89 7a 24",
             "pending event record",
         )
-        .uses(&[pending_event::EVENT, pending_event::DEADLINE, pending_event::ID]),
+        .uses(&[PendingEvent::EVENT, PendingEvent::DEADLINE, PendingEvent::ID]),
         // The map manager asking each popup whether it stays.
         Point::keep(0x6ea4e7usize, "49 8b 5c 24 78 48 85 db 74 58 48 8b 75 f7 48 8b 0b 48 8b 01 ff 50 18", "popups").uses(&[map_manager::POPUPS, popup::UPDATE]),
         // Adding a popup walks the list for one of its kind.
@@ -1723,14 +1392,14 @@ pub fn points() -> Vec<Point> {
              4c 89 7b 48 48 8d 4b 50 49 8b d6 e8 2f 5b 01 ff 90 8b 45 60 89 83 20 01 00 00 40 88 b3 24 01 00 00",
             "event window",
         )
-        .uses(&[classes::EVENT_WINDOW, event_window::EVENT, event_window::SCOPE, event_window::PENDING, event_window::OPEN]),
+        .uses(&[classes::EVENT_WINDOW, EventWindow::EVENT, EventWindow::SCOPE, EventWindow::PENDING, EventWindow::OPEN]),
         // Choosing an option logs the event's id, and closes the window.
-        Point::keep(0x10bc44cusize, "48 8b 56 48 48 83 c2 20", "event id").uses(&[event_window::EVENT, event::NAME]),
-        Point::keep(0x10bc54busize, "c6 86 24 01 00 00 00", "event window closed").uses(&[event_window::OPEN]),
+        Point::keep(0x10bc44cusize, "48 8b 56 48 48 83 c2 20", "event id").uses(&[EventWindow::EVENT, Event::NAME]),
+        Point::keep(0x10bc54busize, "c6 86 24 01 00 00 00", "event window closed").uses(&[EventWindow::OPEN]),
         // The event window's title and options.
-        Point::keep(0x10ba2bfusize, "49 8b 57 48 48 81 c2 e0 07 00 00", "event title").uses(&[event_window::EVENT, event::TITLE]),
-        Point::keep(0x6f2778usize, "48 8b 80 98 07 00 00 48 2b 87 90 07 00 00 48 c1 f8 03", "event options").uses(&[event::OPTIONS + 8, event::OPTIONS]),
-        Point::keep(0x10bb6a8usize, "48 8d 97 88 00 00 00 48 8d 4d b8 e8 c8 9b fd fe", "event option text").uses(&[event_option::NAME]),
+        Point::keep(0x10ba2bfusize, "49 8b 57 48 48 81 c2 e0 07 00 00", "event title").uses(&[EventWindow::EVENT, Event::TITLE]),
+        Point::keep(0x6f2778usize, "48 8b 80 98 07 00 00 48 2b 87 90 07 00 00 48 c1 f8 03", "event options").uses(&[Event::OPTIONS + 8, Event::OPTIONS]),
+        Point::keep(0x10bb6a8usize, "48 8d 97 88 00 00 00 48 8d 4d b8 e8 c8 9b fd fe", "event option text").uses(&[EventOption::NAME]),
         // A popup that goes leaves the open dialogs too.
         Point::keep(0x6ea5deusize, "49 8b 8c 24 70 03 00 00 48 85 c9 74 79 0f 1f 44 00 00 48 39 39 74 0e", "open dialogs").uses(&[map_manager::OPEN_DIALOGS]),
         // In-game frame drawing checks whether the in-game menu window is open.

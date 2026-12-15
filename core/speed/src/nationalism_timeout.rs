@@ -28,19 +28,21 @@ use crate::campaign_cache::{
     modifier_transforms_absent, province_has_core, read_hist_tree_sig, read_hist_vec_sig, tag_idx, tag_valid, HistTreeSig, HistVecSig,
 };
 use eu4_harmony_core_base::called_by_game;
-use eu4_harmony_core_native::objects::campaign::{
-    countries,
-    country::{CAPITAL as COUNTRY_CAPITAL, MODIFIERS as COUNTRY_MODIFIERS, OVERLORD as COUNTRY_OVERLORD},
-    functions::{STATIC_LOGGER_INIT, SUBJECT_TYPE},
-    globals::{COUNTRY_MANAGER, WORLD},
-    modifier_type::{SIZE as MODIFIER_TYPE_SIZE, TYPES as MODIFIER_TYPES},
-    modifiers::{OWN as MODIFIERS_OWN, STATE as MODIFIERS_STATE},
-    province::{
-        CITY_BIT as PROVINCE_IS_CITY, COLONIAL_REGION as PROVINCE_COLONIAL_REGION, COLONY_SIZE as PROVINCE_COLONY_POP,
-        CORE_HISTORY as PROVINCE_CORE_HIST_BEGIN, HIDDEN as PROVINCE_FLAGS, ID as PROVINCE_ID, OWNER as PROVINCE_OWNER,
-        OWNER_HISTORY as PROVINCE_OWNER_HIST_BEGIN, SEPARATISM as PROVINCE_SEPARATISM,
+use eu4_harmony_core_native::objects::{
+    campaign::{
+        countries,
+        country::{CAPITAL as COUNTRY_CAPITAL, MODIFIERS as COUNTRY_MODIFIERS, OVERLORD as COUNTRY_OVERLORD},
+        functions::{STATIC_LOGGER_INIT, SUBJECT_TYPE},
+        globals::{COUNTRY_MANAGER, WORLD},
+        modifiers::{OWN as MODIFIERS_OWN, STATE as MODIFIERS_STATE},
+        province::{
+            CITY_BIT as PROVINCE_IS_CITY, COLONIAL_REGION as PROVINCE_COLONIAL_REGION, COLONY_SIZE as PROVINCE_COLONY_POP,
+            CORE_HISTORY as PROVINCE_CORE_HIST_BEGIN, HIDDEN as PROVINCE_FLAGS, ID as PROVINCE_ID, OWNER as PROVINCE_OWNER,
+            OWNER_HISTORY as PROVINCE_OWNER_HIST_BEGIN, SEPARATISM as PROVINCE_SEPARATISM,
+        },
+        world::DATE as WORLD_DATE,
     },
-    world::DATE as WORLD_DATE,
+    ModifierType,
 };
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
@@ -52,7 +54,7 @@ const DEFINE_NATIONALISM_YEARS: usize = 0x233f504;
 
 /// Modifier ID `0xc2` (`years_of_nationalism`) read from country modifiers in `0xa08700`.
 const MOD_YEARS_OF_NATIONALISM: i32 = 0xc2;
-const MOD_C2_TRANSFORM_BYTE_OFFSET: usize = (MOD_YEARS_OF_NATIONALISM as usize) * MODIFIER_TYPE_SIZE + crate::campaign_cache::MODIFIER_TRANSFORM_OFFSET;
+const MOD_C2_TRANSFORM_BYTE_OFFSET: usize = (MOD_YEARS_OF_NATIONALISM as usize) * ModifierType::SIZE + crate::campaign_cache::MODIFIER_TRANSFORM_OFFSET;
 
 const LOGGER_ACTIVE_FLAG: usize = 0x38;
 const PROVINCE_PREV_OWNER_FIELD: usize = 0x460;
@@ -644,7 +646,7 @@ fn points() -> Vec<Point> {
         .uses(&[SUBJECT_TYPE_NO_NAT_SAME_CONT, COUNTRY_CAPITAL, PROVINCE_COLONIAL_REGION]),
         Point::keep(0xa08840, "81 38 c2 00 00 00 0f 84 db 00 00 00", "nationalism years modifier id").uses(&[MOD_YEARS_OF_NATIONALISM as usize]),
         Point::keep(0xa08861, "48 8b 05 18 f8 94 01 4c 8b 90 00 49 00 00", "nationalism years modifier transform slot")
-            .uses(&[MODIFIER_TYPES, MOD_C2_TRANSFORM_BYTE_OFFSET]),
+            .uses(&[ModifierType::TYPES, MOD_C2_TRANSFORM_BYTE_OFFSET]),
         Point::keep(0xa088b5, "03 1d 49 6c 93 01 89 5c 24 48", "nationalism base years define").uses(&[DEFINE_NATIONALISM_YEARS]),
         Point::keep(0xa08c5f, "4d 8b 8f 68 04 00 00 bf f8 77 9c 02 49 8b 8f 90 00 00 00 49 8b 97 88 00 00 00", "nationalism province owner history vector")
             .uses(&[PROVINCE_OWNER, SENTINEL_MIN_DATE as usize, PROVINCE_OWNER_HIST_END, PROVINCE_OWNER_HIST_BEGIN]),

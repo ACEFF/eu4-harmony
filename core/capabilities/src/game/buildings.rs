@@ -11,8 +11,8 @@ use eu4_harmony_core_native::game_text;
 use eu4_harmony_core_native::hooks::Call;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{
-    campaign::{building as fields, construction, province as field},
-    list,
+    campaign::{building as fields, province as field},
+    list, Construction,
 };
 use eu4_harmony_core_native::physfs;
 use eu4_harmony_core_native::points::{GameFunction, Point};
@@ -60,7 +60,7 @@ const MOST_SUBJECTS: usize = 4096;
 /// building, tag, reasons).
 const CAN_CANCEL: GameFunction<4> = GameFunction::at(0xa1b540);
 /// A building construction's kind, and its fields besides a
-/// [`construction`]'s: its builder's tag and its province.
+/// [`Construction`]'s: its builder's tag and its province.
 const BUILDING_CONSTRUCTION: u32 = 0x28c7;
 const BUILDER: usize = 0x88;
 const PROVINCE: usize = 0x38;
@@ -87,7 +87,7 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x1eda62usize, "41 80 ba 7b 07 00 00 00", "building generic manufactory flag").uses(&[NOT_GENERIC_MANUFACTORY]),
         Point::keep(CAN_CANCEL, "48 89 5c 24 08 48 89 6c 24 18 48 89 74 24 20 57 48 83 ec 60", "cancel building check"),
         // The cancel check reads the construction's building and builder.
-        Point::keep(0xa1b576usize, "48 8b 80 80 00 00 00", "construction building").uses(&[construction::MAKES]),
+        Point::keep(0xa1b576usize, "48 8b 80 80 00 00 00", "construction building").uses(&[Construction::MAKES]),
         Point::keep(0xa1b663usize, "48 8b 81 88 00 00 00", "construction builder").uses(&[BUILDER]),
         // The building construction's constructor sets its class.
         Point::keep(0x253358usize, "48 8d 05 39 81 9f 01 48 89 01", "building construction class").uses(&[CONSTRUCTION_CLASS]),
@@ -96,7 +96,7 @@ pub fn points() -> Vec<Point> {
         Point::method(CONSTRUCTION_CLASS, 0x48, FINISH, "building construction finish"),
         Point::observe(FINISH, "48 89 5c 24 18 55 56 57 41 54 41 55 41 56 41 57 48 8d 6c 24", "building finished", 1, Some(finished), None),
         Point::keep(0x25382fusize, "48 8b 41 38", "construction province").uses(&[PROVINCE]),
-        Point::keep(0x253854usize, "48 8b 91 80 00 00 00", "finished building").uses(&[construction::MAKES]),
+        Point::keep(0x253854usize, "48 8b 91 80 00 00 00", "finished building").uses(&[Construction::MAKES]),
         // The command types.
         Point::method(0x1c4e490, 0x40, 0x2694b0, "build command check"),
         Point::method(0x1c4db60, 0x40, 0x271c30, "cancel building command check"),
@@ -116,8 +116,11 @@ fn finished(call: &mut Call) {
         if context_any(m).is_err() || m.ptr(construction)? != m.at(CONSTRUCTION_CLASS) {
             return Ok(None);
         }
+        let Some(c) = Construction::from_addr(construction) else {
+            return Ok(None);
+        };
         let province = m.ptr(construction + PROVINCE)?;
-        let building = m.ptr(construction + construction::MAKES)?;
+        let building = c.makes(m)?;
         let owner = Tag(m.u64(province + field::OWNER)?);
         let index = m.u32(building + fields::INDEX)?;
         let province = m.u32(province + field::ID)?;
@@ -179,11 +182,13 @@ fn stands(m: &Memory, province: usize, index: u32) -> GResult<bool> {
 }
 
 /// The building being built in the province: the construction.
-fn construction(m: &Memory, province: usize) -> GResult<Option<usize>> {
+fn construction(m: &Memory, province: usize) -> GResult<Option<Construction>> {
     for node in containers::chain(m, m.ptr(province + field::CONSTRUCTIONS)?, list::NEXT, MOST_CONSTRUCTIONS)? {
-        let construction = m.ptr(node)?;
-        if m.u32(construction + construction::KIND)? == BUILDING_CONSTRUCTION {
-            return Ok(Some(construction));
+        let Some(c) = Construction::from_addr(m.ptr(node)?) else {
+            continue;
+        };
+        if c.kind(m)? == BUILDING_CONSTRUCTION {
+            return Ok(Some(c));
         }
     }
     Ok(None)
@@ -376,17 +381,17 @@ pub fn options(session: Session, args::Options { province: asked }: args::Option
     let mut offers = Vec::new();
     let constructing = match construction(m, province)?.filter(|_| seen) {
         None => None,
-        Some(construction) => {
-            let building = m.ptr(construction + construction::MAKES)?;
-            let builder = Tag(m.u64(construction + BUILDER)?);
+        Some(c) => {
+            let building = c.makes(m)?;
+            let builder = c.builder(m)?;
             let (may, text) = game_string::written(m, |out| CAN_CANCEL.call(m, [province, building, ctx.player.0 as usize, out]).map_err(super::Fail::from))?;
             let choice = if may as u8 != 0 { Choice::can(Vec::new()) } else { Choice::cannot(super::administration::reasons(&text), Vec::new()) };
             let key = key(m, building)?;
             offers.push(offer("cancel", key.clone(), choice));
             Some(BuildingConstruction {
                 building: key,
-                progress: thousandths(m.i32(construction + construction::PROGRESS)?),
-                finished: Date(m.i32(construction + construction::END)?),
+                progress: thousandths(c.progress(m)?),
+                finished: Date(c.end(m)?),
                 builder: crate::catalogue::tag(builder),
             })
         }
@@ -436,10 +441,10 @@ pub fn build(Session { m, ctx, commands, .. }: Session, args::Build { province: 
 /// Cancels the building the player is building in the province.
 pub fn cancel(Session { m, ctx, commands, .. }: Session, args::Cancel { province: ProvinceId(id) }: args::Cancel) -> GResult<()> {
     let province = province_address(m, &ctx, id)?;
-    let Some(construction) = construction(m, province)? else {
+    let Some(c) = construction(m, province)? else {
         return Err(refuse::not_doing("building in", id));
     };
-    let building = m.ptr(construction + construction::MAKES)?;
+    let building = c.makes(m)?;
     let (may, text) = game_string::written(m, |out| CAN_CANCEL.call(m, [province, building, ctx.player.0 as usize, out]).map_err(super::Fail::from))?;
     if may as u8 == 0 {
         return Err(action::not_allowed("cancel it there", &super::administration::reasons(&text)));
@@ -882,10 +887,10 @@ mod tests {
         let slots = Object::new(4 * field::BUILDING_SLOT).u64(field::BUILDING_SLOT, marketplace.at() as u64);
         let (begin, end) = (slots.at() as u64, (slots.at() + 4 * field::BUILDING_SLOT) as u64);
         let construction = Object::new(BUILDER + 8)
-            .u32(construction::KIND, BUILDING_CONSTRUCTION)
-            .u64(construction::MAKES, workshop.at() as u64)
-            .i32(construction::PROGRESS, 500)
-            .i32(construction::END, 7)
+            .u32(Construction::KIND, BUILDING_CONSTRUCTION)
+            .u64(Construction::MAKES, workshop.at() as u64)
+            .i32(Construction::PROGRESS, 500)
+            .i32(Construction::END, 7)
             .u64(BUILDER, tur().0);
         let node = Object::new(list::NODE_SIZE).u64(list::ITEM, construction.at() as u64);
         let provinces = Provinces::new(&image, 4);

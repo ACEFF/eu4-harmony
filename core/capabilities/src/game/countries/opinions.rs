@@ -5,7 +5,10 @@ use super as countries;
 use super::super::{country, geography, thousandths, Country, GResult, Tag, WorldSession};
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::campaign::{country as fields, country_diplomacy, opinion_modifier};
+use eu4_harmony_core_native::objects::{
+    campaign::{country as fields, country_diplomacy},
+    OpinionModifier,
+};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_core_native::game_text;
 use eu4_harmony_remote::{
@@ -124,9 +127,11 @@ fn held(m: &Memory, record: usize, key: &str) -> GResult<i32> {
     let list = if count > 0 { m.ptr(item + country_diplomacy::OPINIONS_LIST)? } else { 0 };
     let mut sum = 0i32;
     for i in 0..count as usize {
-        let modifier = m.ptr(list + i * 8)?;
-        if game_string::key(m, m.ptr(modifier + opinion_modifier::TYPE)? + opinion_modifier::TYPE_KEY)? == key {
-            sum = sum.saturating_add(m.i32(modifier + opinion_modifier::VALUE)?);
+        let Some(modifier) = OpinionModifier::from_addr(m.ptr(list + i * 8)?) else {
+            return Err("null opinion modifier".to_string().into());
+        };
+        if game_string::key(m, modifier.r#type(m)? + OpinionModifier::TYPE_KEY)? == key {
+            sum = sum.saturating_add(modifier.value(m)?);
         }
     }
     Ok(sum)

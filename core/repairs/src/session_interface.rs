@@ -11,8 +11,8 @@ use eu4_harmony_core_native::{
     hooks::Call,
     memory::Memory,
     objects::{
-        campaign::{classes, globals::WORLD, map_manager as manager_fields, message_window, world},
-        list,
+        campaign::{classes, globals::WORLD, map_manager as manager_fields, world},
+        list, MessageWindow,
     },
     points::{GameFunction, Point},
 };
@@ -103,7 +103,7 @@ fn release_message_window_popup(
     popups: &[usize],
     protect_open_land_combat: bool,
 ) -> eu4_harmony_core_base::Result<bool> {
-    let popup = m.ptr(window + message_window::POPUP)?;
+    let popup = m.ptr(window + MessageWindow::POPUP)?;
     if popup == 0 || popups.contains(&popup) {
         return Ok(false);
     }
@@ -119,7 +119,7 @@ fn release_message_window_popup(
     if !popup_safe_to_delete(kind, has_open_land_combat) {
         return Ok(false);
     }
-    m.write_in_process(window + message_window::POPUP, &0usize.to_le_bytes())?;
+    m.write_in_process(window + MessageWindow::POPUP, &0usize.to_le_bytes())?;
     let _letting_go = LettingGo::new("message window's popup");
     m.call(m.vslot(popup, 0)?, &[popup, 1])?;
     RECLAIMED_POPUPS.fetch_add(1, Ordering::Relaxed);
@@ -137,7 +137,7 @@ fn message_window_going(call: &mut Call) {
     }
     let m = call.memory();
     let result = (|| -> eu4_harmony_core_base::Result<()> {
-        if m.ptr(window + message_window::POPUP)? == 0 {
+        if m.ptr(window + MessageWindow::POPUP)? == 0 {
             return Ok(());
         }
         let world = m.ptr(m.at(WORLD))?;

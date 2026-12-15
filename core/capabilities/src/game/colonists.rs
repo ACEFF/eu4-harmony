@@ -10,7 +10,10 @@ use super::{
 };
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::campaign::{construction, country, province as field};
+use eu4_harmony_core_native::objects::{
+    campaign::{country, province as field},
+    Construction,
+};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::colonists::args;
 use eu4_harmony_remote::{
@@ -66,7 +69,7 @@ pub fn points() -> Vec<Point> {
         // The cancel colonist command's check: the location, then the
         // construction's country.
         Point::keep(0x446850usize, "48 63 41 58 85 c0 0f 88 83 00 00 00 80 79 5c 00 75 74 4c 8b 41 50", "cancel colonist check"),
-        Point::keep(0x4468d9usize, "48 8b 42 40", "colonist construction's country").uses(&[construction::COUNTRY]),
+        Point::keep(0x4468d9usize, "48 8b 42 40", "colonist construction's country").uses(&[Construction::COUNTRY]),
         Point::keep(UPKEEP, "4c 89 4c 24 20 4c 89 44 24 18 48 89 54 24 10 48 89 4c 24 08 55 53", "colonial upkeep"),
         // The budget's colonial upkeep: the sum times the country's factor.
         Point::keep(0xeb78bfusize, "48 63 9f 14 0e 00 00", "colonial upkeep factor").uses(&[UPKEEP_FACTOR]),
@@ -119,8 +122,8 @@ fn cost(m: &Memory, ctx: &Ctx, p: &Province) -> GResult<Vec<Amount>> {
 }
 
 fn read(m: &Memory, ctx: &Ctx, p: &Province, id: u32) -> GResult<ColonistOptions> {
-    let construction = CONSTRUCTION.call(m, [p.address])?;
-    let working = construction != 0 && Tag(m.u64(construction + construction::COUNTRY)?) == ctx.player;
+    let construction = Construction::from_addr(CONSTRUCTION.call(m, [p.address])?);
+    let working = construction.map(|c| c.country(m)).transpose()? == Some(ctx.player);
     let size = m.i32(p.address + field::COLONY_SIZE)?;
     let colony = size > 0 && m.u8(p.address + field::HIDDEN)? & field::CITY_BIT == 0;
     let cost = cost(m, ctx, p)?;
@@ -131,8 +134,8 @@ fn read(m: &Memory, ctx: &Ctx, p: &Province, id: u32) -> GResult<ColonistOptions
         Choice::cannot(envoys::lines(&text), cost.clone())
     };
     let recall = if working { Choice::can(Vec::new()) } else { Choice::cannot(Vec::new(), Vec::new()) };
-    let growth = CONSTRUCTION_OF.call(m, [p.address, GROWTH])?;
-    let growing = growth != 0 && Tag(m.u64(growth + construction::COUNTRY)?) == ctx.player;
+    let growth = Construction::from_addr(CONSTRUCTION_OF.call(m, [p.address, GROWTH])?);
+    let growing = growth.map(|c| c.country(m)).transpose()? == Some(ctx.player);
     let (may, text) = game_string::written(m, |out| MAY_GROW.call(m, [ctx.country.addr(), p.address, out]))?;
     let start_growth = if may as u8 != 0 { Choice::can(cost.clone()) } else { Choice::cannot(envoys::lines(&text), cost.clone()) };
     let stop_growth = if growing { Choice::can(Vec::new()) } else { Choice::cannot(Vec::new(), Vec::new()) };
@@ -412,7 +415,7 @@ mod tests {
         /// A colonist of the player's working in province `id`, colonizing or
         /// promoting settlement growth.
         fn working(mut self, id: u32, growth: bool) -> Self {
-            let work = Object::new(construction::COUNTRY + 8).u64(construction::COUNTRY, tur().0);
+            let work = Object::new(Construction::COUNTRY + 8).u64(Construction::COUNTRY, tur().0);
             let place = (self.provinces.province(id), work.at());
             GAME.with(|g| g.set(if growth { Game { growing: place, ..g.get() } } else { Game { working: place, ..g.get() } }));
             self.objects.push(work);

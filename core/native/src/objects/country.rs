@@ -2,7 +2,7 @@
 //! referenced sub-objects (`CReligion`, `CTechGroup`, `CTechnology`,
 //! `CCountryDiplomacy`).
 use crate::{
-    layout::{InlineArray, PtrCArray, PtrList, PtrVec, StructVec, ValList, ValVec},
+    layout::{InlineArray, NativeMap, NativeString, PtrCArray, PtrList, PtrVec, StructVec, ValList, ValVec},
     objects::{
         campaign::Tag,
         province::{ModifierSet, Province},
@@ -47,23 +47,176 @@ native_object! {
 }
 
 native_object! {
-    /// An active age ability (`campaign::age_ability`).
+    /// A monarch's dynasty (`Person::DYNASTY`).
+    pub struct Dynasty {
+        /// Dynasty name (`std::string`).
+        sub name: NativeString @ 0x08,
+    }
+}
+
+impl Dynasty {
+    /// Vtable offset of the method answering whether this is a real dynasty.
+    pub const VALID: usize = 8;
+}
+
+native_object! {
+    /// A ruler, heir, or consort (`CMonarch`).
+    pub struct Person {
+        /// Given name including regnal number (`std::string`).
+        sub given_name: NativeString @ 0x28,
+        /// Administrative skill (`i32`).
+        adm: i32 @ 0x48,
+        /// Diplomatic skill (`i32`).
+        dip: i32 @ 0x4c,
+        /// Military skill (`i32`).
+        mil: i32 @ 0x50,
+        /// Culture definition pointer.
+        culture: usize @ 0x60,
+        /// Dynasty pointer.
+        dynasty: Option<Dynasty> @ 0x68,
+        /// Birth date (`i32`).
+        birth: i32 @ 0x70,
+    }
+}
+
+impl Person {
+    /// Vtable offset of the method answering whether this is a present person (not null monarch).
+    pub const PRESENT: usize = 0x58;
+}
+
+native_object! {
+    /// An idea group definition.
+    pub struct IdeaGroup {
+        /// Nonzero for national ideas, which take no idea group slot.
+        free: bool @ 0x568,
+        /// Token ID whose type name is the idea group key (`u32`).
+        token: u32 @ 0x56c,
+    }
+}
+
+native_object! {
+    /// A mercenary company.
+    pub struct MercenaryCompany {
+        /// Owned leader pointer (`campaign::leader`, null leader, or null).
+        leader: usize @ 0x48,
+    }
+}
+
+native_object! {
+    /// Top-level country AI controller (`CAIKing`).
+    pub struct AiKing {
+        /// Working child agents (`list` of agent pointers).
+        #[cfg(feature = "dev")]
+        sub children: ValList<usize> @ 0x40,
+        /// Agents retired since the last update (`list` of agent pointers).
+        sub retired: ValList<usize> @ 0xac8,
+        /// Agents started by this king (`list` of agent pointers).
+        sub agents: ValList<usize> @ 0xc50,
+    }
+}
+
+native_object! {
+    /// An opinion modifier toward another country.
+    pub struct OpinionModifier {
+        /// Opinion modifier type pointer (its key `std::string` is at `+0x10`).
+        r#type: usize @ 0x10,
+        /// Current opinion contribution (`i32` thousandths).
+        value: i32 @ 0x20,
+    }
+}
+
+impl OpinionModifier {
+    pub const TYPE_KEY: usize = 0x10;
+}
+
+native_object! {
+    /// A subject type definition (`common/subject_types`).
+    pub struct SubjectType {
+        /// Subject type key (`std::string`, e.g. `vassal`).
+        sub key: NativeString @ 0x10,
+    }
+}
+
+native_object! {
+    /// A subject-overlord dependency relation.
+    pub struct SubjectRelation {
+        /// Subject type definition pointer.
+        r#type: Option<SubjectType> @ 0x40,
+    }
+}
+
+native_object! {
+    /// An active war (`CWar`).
+    pub struct War {
+        /// War display name (`std::string`).
+        sub name: NativeString @ 0x28,
+        /// Attacker country tags (`std::vector<Tag>`, leader first).
+        sub attackers: ValVec<Tag> @ 0x48,
+        /// Defender country tags (`std::vector<Tag>`, leader first).
+        sub defenders: ValVec<Tag> @ 0x78,
+    }
+}
+
+native_object! {
+    /// One side in an active battle (`campaign::side`).
+    pub struct BattleSide {
+        /// Participating units (`list` of `CUnit*`).
+        sub units: PtrList<Unit> @ 0xe8,
+        /// Unit count (`i32`).
+        count: i32 @ 0xf8,
+    }
+}
+
+native_object! {
+    /// An active battle (`CBattle`, `campaign::battle`).
+    pub struct Battle {
+        /// The two participating sides (`[Option<BattleSide>; 2]`, winner first once settled).
+        sub sides: InlineArray<Option<BattleSide>, 2> @ 0x20,
+        /// Nonzero once the battle result is settled.
+        settled: bool @ 0x44,
+    }
+}
+
+native_object! {
+    /// A built-in modifier type record (`0x60` bytes, `ModifierType::TYPES`).
+    pub struct ModifierType (size = 0x60) {
+        /// Modifier key (`std::string`).
+        sub key: NativeString @ 0x00,
+        /// Modifier index (`i32`).
+        index: i32 @ 0x54,
+    }
+}
+
+impl ModifierType {
+    /// Global vector (`begin`, `end`) of built-in modifier type records.
+    pub const TYPES: usize = 0x2358080;
+}
+
+native_object! {
+    /// An active age ability (`AgeAbility::DATABASE_LIST`).
     pub struct AgeAbility {
         /// Index among all ages' abilities (`i32`).
         index: i32 @ 0x10,
         /// Owning age pointer.
         age: usize @ 0x18,
         /// Ability key (`std::string`, e.g. `ab_justified_wars`).
-        addr key @ 0x98,
+        sub key: NativeString @ 0x98,
     }
 }
 
+impl AgeAbility {
+    /// Offset of the database's vector of every age's abilities.
+    pub const DATABASE_LIST: usize = 0x60;
+    /// Offset of an age's key (`std::string`, e.g. `age_of_discovery`).
+    pub const AGE_KEY: usize = 0x10;
+}
+
 native_object! {
-    /// A scripted named modifier (`campaign::named_modifier`).
+    /// A scripted named modifier (`Country::NAMED_MODIFIERS`, `Province::NAMED_MODIFIERS`).
     pub struct NamedModifier {
         /// Modifier set granted by this named modifier (`CModifierSet*`).
         set: Option<ModifierSet> @ 0x30,
-        /// Expiration date (`i32`; `<= campaign::named_modifier::NEVER` when permanent).
+        /// Expiration date (`i32`; `<= Self::NEVER` when permanent).
         expires: i32 @ 0x44,
         /// Nonzero when the modifier does not expire.
         permanent: bool @ 0x4a,
@@ -72,15 +225,20 @@ native_object! {
     }
 }
 
+impl NamedModifier {
+    /// Date threshold (`1.1.1`) at or below which a named modifier never expires.
+    pub const NEVER: i32 = 0x29c77f8;
+}
+
 native_object! {
-    /// A regiment or ship unit type (`campaign::unit_type`).
+    /// A regiment or ship unit type.
     pub struct UnitType {
         /// Unit kind index (`i32`, `0..Country::UNIT_KINDS`).
         kind: i32 @ 0x10,
         /// Full-strength value (`i32` fixed-point).
         max_strength: i32 @ 0x58,
         /// Unit type key (`std::string`, e.g. `western_medieval_infantry`).
-        addr name @ 0x60,
+        sub name: NativeString @ 0x60,
     }
 }
 
@@ -98,7 +256,7 @@ native_object! {
         /// Current morale (`i32` fixed-point).
         morale: i32 @ 0x2c,
         /// Regiment name (`std::string`).
-        addr name @ 0x68,
+        sub name: NativeString @ 0x68,
     }
 }
 
@@ -119,8 +277,8 @@ native_object! {
         sub contexts: InlineArray<usize, 2> @ 0x98,
         /// Additional active task-side contexts (`std::vector`).
         addr context_vector @ 0xa8,
-        /// Active battle pointer (`0` when not in battle).
-        battle: usize @ 0xc0,
+        /// Active battle pointer (`None` when not in battle).
+        battle: Option<Battle> @ 0xc0,
         /// Active siege pointer (`0` when not besieging).
         siege: usize @ 0xc8,
         /// Owning country tag (`Tag`).
@@ -166,7 +324,7 @@ impl Unit {
 }
 
 native_object! {
-    /// A country loan (`campaign::loan`).
+    /// A country loan.
     pub struct Loan {
         /// Lender country tag (`---` for the bank).
         lender: Tag @ 0x20,
@@ -180,24 +338,29 @@ native_object! {
 }
 
 native_object! {
-    /// A rebel faction (`campaign::rebel_faction`).
+    /// A rebel faction (`Country::REBEL_FACTIONS`).
     pub struct RebelFaction {
         /// Persistent faction ID (`u64`: type in low 32 bits, number in high 32 bits).
         id: u64 @ 0x10,
-        /// Rebel type definition pointer (its key `std::string` is at `+0x18`).
+        /// Rebel type definition pointer (its key `std::string` is at [`Self::TYPE_KEY`]).
         r#type: usize @ 0x20,
         /// Localized faction name (`std::string`).
-        addr name @ 0x60,
+        sub name: NativeString @ 0x60,
         /// Uprising progress (`i32`, fixed-point percent).
         progress: i32 @ 0x148,
     }
+}
+
+impl RebelFaction {
+    /// Offset of the rebel type's key (`std::string`) inside `Self::TYPE`.
+    pub const TYPE_KEY: usize = 0x18;
 }
 
 native_object! {
     /// A church aspect or blessing (`common/church_aspects`, `Country::BLESSINGS`).
     pub struct ChurchAspect {
         /// Aspect key (`std::string`).
-        addr key @ 0x10,
+        sub key: NativeString @ 0x10,
         /// Cost in church power (`i32` thousandths).
         cost: i32 @ 0x358,
     }
@@ -206,8 +369,8 @@ native_object! {
 native_object! {
     /// An inline entry in `Country::IDEA_GROUPS` (`0x10` bytes).
     pub struct IdeaGroupEntry (size = 0x10) {
-        /// Idea group definition pointer (`campaign::idea_group`).
-        group: usize @ 0x00,
+        /// Idea group definition pointer.
+        group: Option<IdeaGroup> @ 0x00,
         /// Number of ideas bought in this group (`i32`).
         count: i32 @ 0x08,
     }
@@ -232,8 +395,8 @@ native_object! {
         loyalty: i32 @ 0x18,
         /// Estate land share (`i32` thousandths).
         land: i32 @ 0x20,
-        /// Head pointer of the `std::map` of granted privileges.
-        granted: usize @ 0x90,
+        /// Embedded `std::map` header of granted privileges.
+        sub granted: NativeMap @ 0x90,
     }
 }
 
@@ -251,10 +414,10 @@ impl GuruTeaching {
     /// Teaching key offset (`std::string`, inherited from [`ModifierSet::NAME`]).
     pub const KEY: usize = ModifierSet::NAME;
 
-    /// Address of the teaching key (`std::string`).
+    /// Typed view of the teaching key (`std::string`).
     #[inline(always)]
-    pub const fn key_addr(self) -> usize {
-        self.modifiers().name_addr()
+    pub const fn key(self) -> NativeString {
+        self.modifiers().name()
     }
 }
 
@@ -405,11 +568,11 @@ native_object! {
         /// Primary culture pointer.
         primary_culture: usize @ 0x1228,
         /// Current ruler (`CMonarch*`).
-        ruler: usize @ 0x1280,
+        ruler: Option<Person> @ 0x1280,
         /// Current heir (`CMonarch*`).
-        heir: usize @ 0x1298,
+        heir: Option<Person> @ 0x1298,
         /// Current consort (`CMonarch*`).
-        consort: usize @ 0x12b0,
+        consort: Option<Person> @ 0x12b0,
         /// Owned province IDs array (`i32*` data pointer).
         owned: usize @ 0x1338,
         /// Number of owned provinces (`i32`).

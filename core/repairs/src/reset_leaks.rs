@@ -7,7 +7,10 @@ use super::LettingGo;
 use eu4_harmony_core_native::{
     hooks::Call,
     memory::Memory,
-    objects::campaign::{ai_king, classes, country, functions, leader, mercenary_company},
+    objects::{
+        campaign::{classes, country, functions, leader},
+        AiKing, MercenaryCompany,
+    },
     points::Point,
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -81,11 +84,11 @@ fn company_going(call: &mut Call) {
     let m = call.memory();
     let company = call.arg(0);
     let deleted = (|| {
-        let leader = m.ptr(company + mercenary_company::LEADER)?;
+        let leader = m.ptr(company + MercenaryCompany::LEADER)?;
         if leader == 0 || m.call(m.vslot(leader, leader::REAL)?, &[leader])? as u8 == 0 {
             return Ok(());
         }
-        m.write_in_process(company + mercenary_company::LEADER, &0usize.to_le_bytes())?;
+        m.write_in_process(company + MercenaryCompany::LEADER, &0usize.to_le_bytes())?;
         let _letting_go = LettingGo::new("mercenary company's leader");
         m.call(m.vslot(leader, 0)?, &[leader, 1])?;
         LEADERS.fetch_add(1, Ordering::Relaxed);
@@ -147,8 +150,8 @@ fn ai_king_going(call: &mut Call) {
     }
     let m = call.memory();
     let kept = (|| {
-        let mut agents = list_items(&m, king + ai_king::AGENTS)?;
-        agents.extend(list_items(&m, king + ai_king::RETIRED)?);
+        let mut agents = list_items(&m, king + AiKing::AGENTS)?;
+        agents.extend(list_items(&m, king + AiKing::RETIRED)?);
         agents.retain(|&a| a != 0);
         eu4_harmony_core_base::Result::Ok(agents)
     })();

@@ -26,13 +26,20 @@ pub mod setup;
 pub mod text;
 pub mod world;
 
-pub use crate::layout::{InlineArray, PtrCArray, PtrList, PtrVec, SizedNativeObject, StructVec, ValList, ValVec};
+pub use crate::layout::{InlineArray, NativeMap, NativeString, PtrCArray, PtrList, PtrTree, PtrVec, SizedNativeObject, StructVec, ValList, ValVec};
 pub use country::{
-    AgeAbility, ChurchAspect, Country, CountryCachedData, CountryDiplomacy, CountryModifiers, EstateEntry, GuruTeaching, IdeaGroupEntry, Loan, NamedModifier,
-    RebelFaction, Regiment, Religion, ReligiousReformEntry, TechGroup, Technology, Unit, UnitType,
+    AgeAbility, AiKing, Battle, BattleSide, ChurchAspect, Country, CountryCachedData, CountryDiplomacy, CountryModifiers, Dynasty, EstateEntry, GuruTeaching,
+    IdeaGroup, IdeaGroupEntry, Loan, MercenaryCompany, ModifierType, NamedModifier, OpinionModifier, Person, RebelFaction, Regiment, Religion,
+    ReligiousReformEntry, SubjectRelation, SubjectType, TechGroup, Technology, Unit, UnitType, War,
 };
-pub use province::{BuildingSlot, Construction, HistoryEntry, ModifierSet, Province};
-pub use world::{CountryManager, CountryTable, GreatProjects, InGameIdler, ReligionStates, World};
+pub use province::{
+    Adjacency, Building, BuildingSlot, Construction, GreatProject, GreatProjectDef, HistoryEntry, Institution, Map, ModifierSet, Province, ProvinceGeometry,
+    Terrain,
+};
+pub use world::{
+    CountryManager, CountryTable, Event, EventOption, EventWindow, GreatProjects, InGameIdler, MapModesPanel, MessageWindow, Outliner, PauseState,
+    PendingEvent, ReligionStates, UnitView, World,
+};
 
 /// The game's doubly linked lists: a header with the first and the last
 /// node, their count (i32) and a byte set while the list is being walked,

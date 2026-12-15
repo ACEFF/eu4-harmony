@@ -5,9 +5,11 @@
 //! modifiers asks them here.
 use super::{thousandths, GResult};
 use eu4_harmony_core_native::{
-    game_string,
     memory::Memory,
-    objects::campaign::{country, modifier_set, modifier_type, modifiers, named_modifier},
+    objects::{
+        campaign::{country, modifier_set, modifiers},
+        ModifierType, NamedModifier as NativeNamedModifier, StructVec,
+    },
     points::{GameFunction, Point},
 };
 use eu4_harmony_remote::{
@@ -38,11 +40,11 @@ pub fn points() -> Vec<Point> {
         // A named modifier's save writer: its set's key, the day it ends
         // unless it is none, and the bytes for one that does not end and one
         // that is hidden.
-        Point::keep(0xb35bc3usize, "48 8b 5e 30", "named modifier's set").uses(&[named_modifier::SET]),
+        Point::keep(0xb35bc3usize, "48 8b 5e 30", "named modifier's set").uses(&[NativeNamedModifier::SET]),
         Point::keep(0xb35bd9usize, "48 8d 93 58 01 00 00", "named set's key").uses(&[modifier_set::NAME]),
-        Point::keep(0xb35c6ausize, "81 7e 44 f8 77 9c 02", "named modifier's end").uses(&[named_modifier::EXPIRES, named_modifier::NEVER as usize]),
-        Point::keep(0xb35d18usize, "0f b6 5e 4a", "named modifier that does not end").uses(&[named_modifier::PERMANENT]),
-        Point::keep(0xb35d40usize, "0f b6 5e 4b", "hidden named modifier").uses(&[named_modifier::HIDDEN]),
+        Point::keep(0xb35c6ausize, "81 7e 44 f8 77 9c 02", "named modifier's end").uses(&[NativeNamedModifier::EXPIRES, NativeNamedModifier::NEVER as usize]),
+        Point::keep(0xb35d18usize, "0f b6 5e 4a", "named modifier that does not end").uses(&[NativeNamedModifier::PERMANENT]),
+        Point::keep(0xb35d40usize, "0f b6 5e 4b", "hidden named modifier").uses(&[NativeNamedModifier::HIDDEN]),
         // The getter of one modifier's value: by the modifier's place, or
         // its pairs searched.
         Point::keep(0x8e6be2usize, "41 81 f8 86 02 00 00 7f 0e 48 8b 41 58 4d 63 c8 46 8b 54 c8 04", "modifier set by modifier").uses(&[
@@ -53,8 +55,8 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x8e6bf9usize, "48 63 41 64 45 33 d2 85 c0 7e 23", "modifier set pairs").uses(&[modifier_set::COUNT]),
         // The kinds' records as they are built: the index times 0x60 into
         // the vector, and a record's index read back.
-        Point::keep(0x8f09eausize, "48 8d 0c 5b 48 c1 e1 05 48 03 0d 87 76 a6 01", "modifier types").uses(&[modifier_type::TYPES]),
-        Point::keep(0x8e7b76usize, "4c 8d 04 5b 49 c1 e0 05 4b 8b 4c 08 40 47 8b 54 08 54", "modifier type's index").uses(&[modifier_type::INDEX]),
+        Point::keep(0x8f09eausize, "48 8d 0c 5b 48 c1 e1 05 48 03 0d 87 76 a6 01", "modifier types").uses(&[ModifierType::TYPES]),
+        Point::keep(0x8e7b76usize, "4c 8d 04 5b 49 c1 e0 05 4b 8b 4c 08 40 47 8b 54 08 54", "modifier type's index").uses(&[ModifierType::INDEX]),
     ]
 }
 
@@ -80,33 +82,31 @@ pub fn has(m: &Memory, country: usize, modifier: usize) -> GResult<bool> {
     Ok(HAS.call(m, [values, modifier])? & 0xff != 0)
 }
 
-/// The kinds of modifier, by index: the vector's begin and how many.
-fn types(m: &Memory) -> GResult<(usize, usize)> {
-    let begin = m.ptr(m.at(modifier_type::TYPES))?;
-    let count = eu4_harmony_core_native::containers::span(begin, m.ptr(m.at(modifier_type::TYPES) + 8)?, modifier_type::SIZE, MOST_TYPES)?;
-    Ok((begin, count))
+/// The kinds of modifier, by index.
+fn types(m: &Memory) -> GResult<StructVec<ModifierType>> {
+    StructVec::from_addr(m.at(ModifierType::TYPES)).ok_or_else(|| "modifier types vector is null".to_string().into())
 }
 
 /// The key of the modifier of index `index`, such as `discipline`.
 pub fn key(m: &Memory, index: i32) -> GResult<String> {
-    let (begin, count) = types(m)?;
-    if !(0..count as i32).contains(&index) {
+    let table = types(m)?;
+    let count = table.len(m, MOST_TYPES)?;
+    let Some(record) = usize::try_from(index).ok().map(|i| table.get(m, i, MOST_TYPES)).transpose()?.flatten() else {
         return Err(format!("modifier {index} of {count}").into());
-    }
-    let record = begin + index as usize * modifier_type::SIZE;
-    if m.i32(record + modifier_type::INDEX)? != index {
+    };
+    if record.index(m)? != index {
         return Err(format!("modifier {index}'s record holds another").into());
     }
-    Ok(game_string::key(m, record + modifier_type::KEY)?)
+    Ok(record.key().key(m)?)
 }
 
 /// The indices of the modifiers `keys` name, in their order; refused for a
 /// key that names none.
 pub fn indices(m: &Memory, keys: &[String]) -> GResult<Vec<i32>> {
-    let (begin, count) = types(m)?;
+    let records = types(m)?.read(m, MOST_TYPES)?;
     let mut found: Vec<Option<i32>> = vec![None; keys.len()];
-    for index in 0..count {
-        let key = game_string::key(m, begin + index * modifier_type::SIZE + modifier_type::KEY)?;
+    for (index, record) in records.into_iter().enumerate() {
+        let key = record.key().key(m)?;
         for (i, asked) in keys.iter().enumerate() {
             if found[i].is_none() && *asked == key {
                 found[i] = Some(index as i32);
@@ -136,21 +136,20 @@ pub fn value(m: &Memory, set: usize, index: i32) -> GResult<i32> {
     Ok(value)
 }
 
-/// The named modifiers at `entries`, each with the day it ends; one the
+/// The named modifiers in `entries`, each with the day it ends; one the
 /// scripts hide only with `hidden`.
-pub fn named_modifiers(m: &Memory, entries: Vec<usize>, hidden: bool) -> GResult<Vec<NamedModifier>> {
+pub fn named_modifiers(m: &Memory, entries: Vec<NativeNamedModifier>, hidden: bool) -> GResult<Vec<NamedModifier>> {
     let mut out = Vec::with_capacity(entries.len());
     for entry in entries {
-        if !hidden && m.u8(entry + named_modifier::HIDDEN)? != 0 {
+        if !hidden && entry.hidden(m)? {
             continue;
         }
-        let set = m.ptr(entry + named_modifier::SET)?;
-        if set == 0 {
+        let Some(set) = entry.set(m)? else {
             return Err("a named modifier without its set".to_string().into());
-        }
-        let expires = m.i32(entry + named_modifier::EXPIRES)?;
-        let lasts = m.u8(entry + named_modifier::PERMANENT)? != 0 || expires <= named_modifier::NEVER;
-        out.push(NamedModifier { key: game_string::key(m, set + modifier_set::NAME)?, expires: (!lasts).then_some(Date(expires)) });
+        };
+        let expires = entry.expires(m)?;
+        let lasts = entry.permanent(m)? || expires <= NativeNamedModifier::NEVER;
+        out.push(NamedModifier { key: set.name().key(m)?, expires: (!lasts).then_some(Date(expires)) });
     }
     Ok(out)
 }
@@ -200,12 +199,12 @@ mod tests {
     fn a_set_s_modifiers_are_read_by_their_keys() {
         let image = Image::new();
         let m = image.memory();
-        let mut table = Object::new(modifier_type::SIZE * 3);
+        let mut table = Object::new(ModifierType::SIZE * 3);
         for (i, key) in ["discipline", "land_morale", "prestige"].into_iter().enumerate() {
-            let record = i * modifier_type::SIZE;
-            table = table.string(record + modifier_type::KEY, key).i32(record + modifier_type::INDEX, i as i32);
+            let record = i * ModifierType::SIZE;
+            table = table.string(record + ModifierType::KEY, key).i32(record + ModifierType::INDEX, i as i32);
         }
-        image.u64(modifier_type::TYPES, table.at() as u64).u64(modifier_type::TYPES + 8, (table.at() + modifier_type::SIZE * 3) as u64);
+        image.u64(ModifierType::TYPES, table.at() as u64).u64(ModifierType::TYPES + 8, (table.at() + ModifierType::SIZE * 3) as u64);
         let pairs = |pairs: &[(i32, i32)]| {
             let array = Object::new(pairs.len().max(1) * modifier_set::PAIR);
             for (i, (modifier, value)) in pairs.iter().enumerate() {
@@ -233,12 +232,12 @@ mod tests {
     fn keys_are_found_by_their_kinds_and_an_unknown_one_refused() {
         let image = Image::new();
         let m = image.memory();
-        let mut table = Object::new(modifier_type::SIZE * 2);
+        let mut table = Object::new(ModifierType::SIZE * 2);
         for (i, key) in ["discipline", "land_morale"].into_iter().enumerate() {
-            let record = i * modifier_type::SIZE;
-            table = table.string(record + modifier_type::KEY, key).i32(record + modifier_type::INDEX, i as i32);
+            let record = i * ModifierType::SIZE;
+            table = table.string(record + ModifierType::KEY, key).i32(record + ModifierType::INDEX, i as i32);
         }
-        image.u64(modifier_type::TYPES, table.at() as u64).u64(modifier_type::TYPES + 8, (table.at() + modifier_type::SIZE * 2) as u64);
+        image.u64(ModifierType::TYPES, table.at() as u64).u64(ModifierType::TYPES + 8, (table.at() + ModifierType::SIZE * 2) as u64);
         let keys = |keys: &[&str]| keys.iter().map(|k| k.to_string()).collect::<Vec<_>>();
         assert_eq!(indices(m, &keys(&["land_morale", "discipline", "land_morale"])).unwrap(), [1, 0, 1]);
         assert_eq!(indices(m, &keys(&["discipline", "flying"])).unwrap_err(), checks::not_found("flying"));
@@ -248,24 +247,25 @@ mod tests {
     /// and a hidden one, read with and without it.
     #[test]
     fn named_modifiers_are_read_with_the_day_they_end() {
+        use eu4_harmony_core_native::game_string;
         let m = Memory { base: 0x1_4000_0000 };
         let entry = |key: &str, expires: i32, permanent: bool, hidden: bool| {
             let set = Object::new(modifier_set::NAME + game_string::OBJECT).string(modifier_set::NAME, key);
-            Object::new(named_modifier::HIDDEN + 1)
-                .points_to(named_modifier::SET, set)
-                .i32(named_modifier::EXPIRES, expires)
-                .u8(named_modifier::PERMANENT, u8::from(permanent))
-                .u8(named_modifier::HIDDEN, u8::from(hidden))
+            Object::new(NativeNamedModifier::HIDDEN + 1)
+                .points_to(NativeNamedModifier::SET, set)
+                .i32(NativeNamedModifier::EXPIRES, expires)
+                .u8(NativeNamedModifier::PERMANENT, u8::from(permanent))
+                .u8(NativeNamedModifier::HIDDEN, u8::from(hidden))
         };
         let day = Date::from_ymd(1500, 1, 1).unwrap().0;
         let entries = [
             entry("war_taxes", day, false, false),
             entry("the_wonder", day, true, false),
-            entry("old_glory", named_modifier::NEVER, false, false),
-            entry("for_good", named_modifier::NEVER - 2 * 8760, false, false),
+            entry("old_glory", NativeNamedModifier::NEVER, false, false),
+            entry("for_good", NativeNamedModifier::NEVER - 2 * 8760, false, false),
             entry("secret_plan", day, false, true),
         ];
-        let at = || entries.iter().map(Object::at).collect::<Vec<_>>();
+        let at = || entries.iter().map(|o| NativeNamedModifier::from_addr(o.at()).unwrap()).collect::<Vec<_>>();
         let named = |key: &str, expires: Option<i32>| NamedModifier { key: key.into(), expires: expires.map(Date) };
         assert_eq!(
             named_modifiers(&m, at(), false).unwrap(),

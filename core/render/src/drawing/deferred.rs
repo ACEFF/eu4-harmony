@@ -415,7 +415,7 @@ static ORIGINAL_SHOW_EVENT: Function<ShowEvent> = Function::new();
 /// World flag checked by `CEventWindow`'s constructor (`0x10b9eeb`) before
 /// opening the window (`+0x124 = 1`), building its GUI, and auto-pausing.
 const WORLD_EVENT_WINDOW_OPEN: usize = 0x7484;
-/// Byte size of `CEventScope` (`event_window::PENDING - event_window::SCOPE`).
+/// Byte size of `CEventScope` (`EventWindow::PENDING - EventWindow::SCOPE`).
 const EVENT_SCOPE_SIZE: usize = 0xd0;
 
 #[repr(C, align(16))]

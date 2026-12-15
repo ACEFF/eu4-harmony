@@ -7,7 +7,7 @@ use super::{action, conditions, content, envoys, questions, script, thousandths,
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::campaign::event_option;
+use eu4_harmony_core_native::objects::{Event, EventOption};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::choices::{Amount, Choice, Resource};
 use eu4_harmony_remote::empire::{args, EmpireReforms, ImperialIncident, ImperialReform, IncidentOption};
@@ -285,7 +285,7 @@ pub fn revoke_reform(Session { m, ctx, commands, .. }: Session) -> GResult<()> {
 struct Incident {
     at: usize,
     definition: usize,
-    event: usize,
+    event: Event,
 }
 
 /// The incident in progress and its event, when there is one and the
@@ -344,7 +344,7 @@ fn picked(m: &Memory, ctx: &Ctx, at: usize, emperor: bool) -> GResult<Option<i32
 /// Whether the player may pick each of the incident's options, as the pick
 /// command's check asks: the player must be the emperor or a member, and
 /// the option's conditions must hold in the incident's scope.
-fn choices(m: &Memory, ctx: &Ctx, incident: &Incident) -> GResult<Vec<(usize, Choice)>> {
+fn choices(m: &Memory, ctx: &Ctx, incident: &Incident) -> GResult<Vec<(EventOption, Choice)>> {
     let (emperor, member) = standing(m, ctx)?;
     let mut scope = conditions::Scope::copy(m, incident.at + incident::SCOPE)?;
     questions::options(m, incident.event)?
@@ -353,7 +353,7 @@ fn choices(m: &Memory, ctx: &Ctx, incident: &Incident) -> GResult<Vec<(usize, Ch
             let choice = if !emperor && !member {
                 Choice::cannot(vec![checks::NOT_A_MEMBER.to_string()], Vec::new())
             } else {
-                let (can, reasons) = scope.check(option + event_option::TRIGGER)?;
+                let (can, reasons) = scope.check(option.trigger_addr())?;
                 if can {
                     Choice::can(Vec::new())
                 } else {
@@ -384,7 +384,7 @@ pub fn incident(Session { m, ctx, .. }: Session) -> GResult<ImperialIncident> {
             let index = index as i32;
             Ok(IncidentOption {
                 option: index as u32,
-                name: questions::localize(m, scope.address(), &game_string::read(m, option + event_option::NAME)?)?,
+                name: questions::localize(m, scope.address(), &option.name().read(m)?)?,
                 votes: votes.iter().filter(|(_, o)| *o == index).count() as u32,
                 favored: favored == index,
                 picked: mine == Some(index),

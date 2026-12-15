@@ -11,12 +11,14 @@
 //!   [`province_has_core`], [`read_hist_vec_sig`], [`read_hist_tree_sig`], and
 //!   [`modifier_transforms_absent`].
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::campaign::{
-    country::{RELATIONS as COUNTRY_RELATIONS, RELATION_OTHER as COUNTRY_RELATION_OTHER, RELATION_SIZE as COUNTRY_RELATION_SIZE},
-    country_diplomacy::{SUBJECTS as DIPLO_SUBJECTS, SUBJECT_COUNT as DIPLO_SUBJECT_COUNT},
-    modifier_type::{SIZE as MODIFIER_TYPE_SIZE, TYPES as MODIFIER_TYPES},
-    province::{CORES as PROVINCE_CORES, HISTORY_ENTRY_DATE, HISTORY_ENTRY_TAG},
-    tag,
+use eu4_harmony_core_native::objects::{
+    campaign::{
+        country::{RELATIONS as COUNTRY_RELATIONS, RELATION_OTHER as COUNTRY_RELATION_OTHER, RELATION_SIZE as COUNTRY_RELATION_SIZE},
+        country_diplomacy::{SUBJECTS as DIPLO_SUBJECTS, SUBJECT_COUNT as DIPLO_SUBJECT_COUNT},
+        province::{CORES as PROVINCE_CORES, HISTORY_ENTRY_DATE, HISTORY_ENTRY_TAG},
+        tag,
+    },
+    ModifierType,
 };
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -312,11 +314,11 @@ pub(crate) unsafe fn read_hist_tree_sig(list_head_addr: usize) -> HistTreeSig {
     HistTreeSig { head, tail, count, tail_child_head, tail_child_tail, tail_child_count }
 }
 
-/// Returns `true` when none of the given modifier IDs in `MODIFIER_TYPES`
+/// Returns `true` when none of the given modifier IDs in `ModifierType::TYPES`
 /// carries a custom transform callback (`+0x40 == 0`).
 #[inline]
 pub(crate) unsafe fn modifier_transforms_absent(m: &Memory, ids: &[i32]) -> bool {
-    let base = unsafe { *(m.at(MODIFIER_TYPES) as *const usize) };
+    let base = unsafe { *(m.at(ModifierType::TYPES) as *const usize) };
     if base == 0 {
         return false;
     }
@@ -324,7 +326,7 @@ pub(crate) unsafe fn modifier_transforms_absent(m: &Memory, ids: &[i32]) -> bool
         if id < 0 {
             return false;
         }
-        let transform = unsafe { *((base + (id as usize) * MODIFIER_TYPE_SIZE + MODIFIER_TRANSFORM_OFFSET) as *const usize) };
+        let transform = unsafe { *((base + (id as usize) * ModifierType::SIZE + MODIFIER_TRANSFORM_OFFSET) as *const usize) };
         if transform != 0 {
             return false;
         }

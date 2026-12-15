@@ -4,7 +4,10 @@
 use super::{country, fail, player::Eyes, special_countries, GResult, InWorld, NativeWorld, Status, Tag};
 use eu4_harmony_core_native::{
     memory::Memory,
-    objects::campaign::{adjacency, countries as countries_fields, country as country_fields, geometry, globals, province},
+    objects::{
+        campaign::{countries as countries_fields, country as country_fields, geometry, globals, province},
+        Adjacency,
+    },
     points::{GameFunction, Point},
 };
 pub(super) const STRAIT_BLOCKED: GameFunction<2> = GameFunction::at(0x96f650);
@@ -131,26 +134,26 @@ fn le_u32(bytes: &[u8], offset: usize) -> GResult<u32> {
 }
 
 fn decode_edges(bytes: &[u8], id: usize, total: usize, address: usize) -> GResult<Vec<Edge>> {
-    if !bytes.len().is_multiple_of(adjacency::SIZE) || bytes.len() / adjacency::SIZE > total {
+    if !bytes.len().is_multiple_of(Adjacency::SIZE) || bytes.len() / Adjacency::SIZE > total {
         return Err("adjacency vector bound".to_string().into());
     }
-    let mut edges = Vec::with_capacity(bytes.len() / adjacency::SIZE);
-    for (j, record) in bytes.chunks_exact(adjacency::SIZE).enumerate() {
-        let to = le_u32(record, adjacency::TO)? as i32;
-        let from = le_u32(record, adjacency::FROM)? as i32;
-        let kind = le_u32(record, adjacency::KIND)? as i32;
-        if from != id as i32 || to < 0 || to as usize >= total || to == from || !(adjacency::LAND..=adjacency::CANAL).contains(&kind) {
+    let mut edges = Vec::with_capacity(bytes.len() / Adjacency::SIZE);
+    for (j, record) in bytes.chunks_exact(Adjacency::SIZE).enumerate() {
+        let to = le_u32(record, Adjacency::TO)? as i32;
+        let from = le_u32(record, Adjacency::FROM)? as i32;
+        let kind = le_u32(record, Adjacency::KIND)? as i32;
+        if from != id as i32 || to < 0 || to as usize >= total || to == from || !(Adjacency::LAND..=Adjacency::CANAL).contains(&kind) {
             return Err("invalid adjacency record".to_string().into());
         }
-        let through = le_u32(record, adjacency::THROUGH)? as i32;
-        edges.push(Edge { to: to as u32, through, kind, address: address + j * adjacency::SIZE });
+        let through = le_u32(record, Adjacency::THROUGH)? as i32;
+        edges.push(Edge { to: to as u32, through, kind, address: address + j * Adjacency::SIZE });
     }
     Ok(edges)
 }
 
 /// A connection a land army can take: plain, across a strait or over a river.
 fn by_land(kind: i32) -> bool {
-    (adjacency::LAND..=adjacency::RIVER).contains(&kind)
+    (Adjacency::LAND..=Adjacency::RIVER).contains(&kind)
 }
 
 fn read_node(m: &Memory, provinces: ProvinceArray, id: usize) -> GResult<Node> {
@@ -286,7 +289,7 @@ impl Geography {
             .edges
             .iter()
             .filter(|e| by_land(e.kind) && nodes.get(e.to as usize).is_some_and(Node::admissible))
-            .map(|e| Neighbor { to: e.to, strait: e.kind == adjacency::STRAIT })
+            .map(|e| Neighbor { to: e.to, strait: e.kind == Adjacency::STRAIT })
             .collect())
     }
 
@@ -299,7 +302,7 @@ impl Geography {
         let Some(&edge) = node.edges.iter().find(|e| e.to == to && by_land(e.kind)) else {
             return fail(Status::NotFound, format!("{to} is not a land neighbor of {from}"));
         };
-        if edge.kind != adjacency::STRAIT {
+        if edge.kind != Adjacency::STRAIT {
             return Ok(None);
         }
         if edge.through != 0 && (edge.through < 0 || !nodes.get(edge.through as usize).is_some_and(|n| !n.land && !n.lake)) {

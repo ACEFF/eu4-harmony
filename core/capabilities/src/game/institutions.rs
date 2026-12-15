@@ -5,10 +5,8 @@ use super::commands::{write, Block};
 use super::content::{self, checks};
 use super::provinces::INSTITUTIONS;
 use super::{action, thousandths, Country, GResult, NativeWorld, Session, Tag};
-use eu4_harmony_core_native::containers;
-use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::campaign::{country, institution};
+use eu4_harmony_core_native::objects::{campaign::country, Institution, PtrVec};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::choices::{Amount, Choice, Resource};
 use eu4_harmony_remote::institutions::{args, InstitutionOption};
@@ -38,11 +36,14 @@ pub fn points() -> Vec<Point> {
 
 /// The institutions of the game's database, in the order of their index,
 /// with the world's appearances.
-fn database(m: &Memory, world: NativeWorld) -> GResult<Vec<(usize, bool)>> {
-    let database = INSTITUTIONS.call(m, [])?;
-    let all = containers::pointers(m, database + institution::DATABASE_LIST, MOST)?;
+fn database(m: &Memory, world: NativeWorld) -> GResult<Vec<(Institution, bool)>> {
+    let db = INSTITUTIONS.call(m, [])?;
+    let Some(list) = db.checked_add(Institution::DATABASE_LIST).and_then(PtrVec::<Institution>::from_addr) else {
+        return Err("institutions database is null".to_string().into());
+    };
+    let all = list.read(m, MOST)?;
     let appeared = world.institutions().read(m, MOST)?;
-    Ok(all.into_iter().enumerate().map(|(i, at)| (at, appeared.get(i).copied().unwrap_or(0) != 0)).collect())
+    Ok(all.into_iter().enumerate().map(|(i, it)| (it, appeared.get(i).copied().unwrap_or(0) != 0)).collect())
 }
 
 fn embraced(m: &Memory, country: Country, index: i32) -> GResult<bool> {
@@ -53,23 +54,23 @@ fn embraced(m: &Memory, country: Country, index: i32) -> GResult<bool> {
 }
 
 /// An i32 a function of the game's writes into the place it is given.
-fn written(m: &Memory, function: GameFunction<4>, country: Country, it: usize) -> GResult<i32> {
+fn written(m: &Memory, function: GameFunction<4>, country: Country, it: Institution) -> GResult<i32> {
     let mut out = 0i32;
-    function.call(m, [country.addr(), &mut out as *mut i32 as usize, it, 0])?;
+    function.call(m, [country.addr(), &mut out as *mut i32 as usize, it.addr(), 0])?;
     Ok(out)
 }
 
 /// What the view offers for one institution: nothing once embraced.
-fn offered(m: &Memory, country: Country, it: usize) -> GResult<InstitutionOption> {
-    let key = game_string::key(m, it + institution::KEY)?;
-    let index = m.i32(it + institution::INDEX)?;
+fn offered(m: &Memory, country: Country, it: Institution) -> GResult<InstitutionOption> {
+    let key = it.key().key(m)?;
+    let index = it.index(m)?;
     let embraced = embraced(m, country, index)?;
     let share = thousandths(written(m, SHARE, country, it)?) * 100.0;
     let choice = if embraced {
         Choice::cannot(Vec::new(), Vec::new())
     } else {
         let cost = vec![Amount::new(Resource::Ducats, thousandths(written(m, COST, country, it)?))];
-        let (can, reasons) = content::checked(m, |reasons| Ok(CAN_EMBRACE.call(m, [country.addr(), it, reasons, 1])?))?;
+        let (can, reasons) = content::checked(m, |reasons| Ok(CAN_EMBRACE.call(m, [country.addr(), it.addr(), reasons, 1])?))?;
         if can {
             Choice::can(cost)
         } else {
@@ -94,17 +95,17 @@ fn command(player: Tag, index: i32) -> String {
 /// Embraces an institution, as the view's button does.
 pub fn embrace(Session { m, ctx, commands, .. }: Session, args::Embrace { institution: wanted }: args::Embrace) -> GResult<()> {
     for (it, appeared) in database(m, ctx.world)? {
-        if game_string::key(m, it + institution::KEY)? != wanted {
+        if it.key().key(m)? != wanted {
             continue;
         }
-        let index = m.i32(it + institution::INDEX)?;
+        let index = it.index(m)?;
         if embraced(m, ctx.country, index)? {
             return Err(checks::not_now(format!("the player has embraced {wanted} already")));
         }
         let choice = match appeared {
             true => offered(m, ctx.country, it)?.choice,
             false => {
-                let (_, reasons) = content::checked(m, |reasons| Ok(CAN_EMBRACE.call(m, [ctx.country.addr(), it, reasons, 1])?))?;
+                let (_, reasons) = content::checked(m, |reasons| Ok(CAN_EMBRACE.call(m, [ctx.country.addr(), it.addr(), reasons, 1])?))?;
                 Choice::cannot(reasons, Vec::new())
             }
         };

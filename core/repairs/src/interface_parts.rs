@@ -11,10 +11,9 @@ use eu4_harmony_core_native::{
         campaign::{
             classes,
             map_manager::{LET_MAP_MODES_GO, LET_OUTLINER_GO, TAKE_WINDOW_OFF},
-            map_modes, outliner, unit_view,
         },
         gui::window as gui_window,
-        list,
+        list, MapModesPanel, Outliner, UnitView,
     },
     points::Point,
 };
@@ -32,7 +31,7 @@ const SELECTION_BAR_MADE_AGAIN: usize = 0x1471540;
 static MAP_MODES_WINDOW: InFlight<usize> = InFlight::new();
 
 fn remember_map_modes_window(m: &Memory, panel: usize) -> eu4_harmony_core_base::Result<()> {
-    let window = m.ptr(panel + map_modes::WINDOW)?;
+    let window = m.ptr(panel + MapModesPanel::WINDOW)?;
     if window != 0 {
         MAP_MODES_WINDOW.push(panel, window);
     }
@@ -48,17 +47,17 @@ fn kill_remembered_map_modes_window(m: &Memory, panel: usize) -> eu4_harmony_cor
 }
 
 fn detach_unit_view_selection_bar(m: &Memory, view: usize) -> eu4_harmony_core_base::Result<bool> {
-    teardown::detach_and_kill_field(m, "unit view's selection bar", view, unit_view::SELECTION_BAR, unit_view::MAP_MANAGER, TAKE_WINDOW_OFF)
+    teardown::detach_and_kill_field(m, "unit view's selection bar", view, UnitView::SELECTION_BAR, UnitView::MAP_MANAGER, TAKE_WINDOW_OFF)
 }
 
 fn delete_outliner_entries(m: &Memory, outliner: usize) -> eu4_harmony_core_base::Result<usize> {
-    let view = m.ptr(outliner + outliner::VIEW)?;
+    let view = m.ptr(outliner + Outliner::VIEW)?;
     if view != 0 {
-        m.call(m.vslot(view, outliner::VIEW_EMPTIED)?, &[view])?;
+        m.call(m.vslot(view, Outliner::VIEW_EMPTIED)?, &[view])?;
     }
     let mut deleted = 0;
-    for category in 0..outliner::CATEGORY_COUNT {
-        let entries = outliner + outliner::CATEGORIES + category * outliner::CATEGORY_SIZE + outliner::ENTRIES;
+    for category in 0..Outliner::CATEGORY_COUNT {
+        let entries = outliner + Outliner::CATEGORIES + category * Outliner::CATEGORY_SIZE + Outliner::ENTRIES;
         let mut node = m.ptr(entries + list::HEAD)?;
         while node != 0 {
             let entry = teardown::take_ptr_field(m, node, list::ITEM)?;
@@ -127,7 +126,7 @@ pub(super) fn points() -> Vec<Point> {
             Some(map_modes_going),
             Some(map_modes_gone),
         )
-        .uses(&[map_modes::WINDOW]),
+        .uses(&[MapModesPanel::WINDOW]),
         Point::observe(
             UNIT_VIEW_DELETE,
             "48 89 5c 24 08 57 48 83 ec 20 48 8d 05 7f 5b 91 00 8b fa 48 89 01 48 8b d9",
@@ -184,8 +183,8 @@ mod tests {
         let vtable = Object::new(gui_window::KILL + 8).u64(gui_window::KILL, kill_win as *const () as usize as u64);
         let win_a = Object::new(0x10).u64(0, vtable.at() as u64);
         let win_b = Object::new(0x10).u64(0, vtable.at() as u64);
-        let panel_a = Object::new(map_modes::WINDOW + 8).u64(map_modes::WINDOW, win_a.at() as u64);
-        let panel_b = Object::new(map_modes::WINDOW + 8).u64(map_modes::WINDOW, win_b.at() as u64);
+        let panel_a = Object::new(MapModesPanel::WINDOW + 8).u64(MapModesPanel::WINDOW, win_a.at() as u64);
+        let panel_b = Object::new(MapModesPanel::WINDOW + 8).u64(MapModesPanel::WINDOW, win_b.at() as u64);
 
         remember_map_modes_window(m, panel_a.at()).unwrap();
         remember_map_modes_window(m, panel_b.at()).unwrap();
@@ -207,14 +206,14 @@ mod tests {
 
         let win_vt = Object::new(gui_window::KILL + 8).u64(gui_window::KILL, kill_win as *const () as usize as u64);
         let bar = Object::new(0x10).u64(0, win_vt.at() as u64);
-        let unit_view = Object::new(unit_view::SELECTION_BAR.max(unit_view::MAP_MANAGER) + 8)
-            .u64(unit_view::SELECTION_BAR, bar.at() as u64)
-            .u64(unit_view::MAP_MANAGER, 0x7777);
+        let unit_view = Object::new(UnitView::SELECTION_BAR.max(UnitView::MAP_MANAGER) + 8)
+            .u64(UnitView::SELECTION_BAR, bar.at() as u64)
+            .u64(UnitView::MAP_MANAGER, 0x7777);
 
         assert!(detach_unit_view_selection_bar(m, unit_view.at()).unwrap());
-        assert_eq!(m.ptr(unit_view.at() + unit_view::SELECTION_BAR).unwrap(), 0);
+        assert_eq!(m.ptr(unit_view.at() + UnitView::SELECTION_BAR).unwrap(), 0);
 
-        let view_vt = Object::new(outliner::VIEW_EMPTIED + 8).u64(outliner::VIEW_EMPTIED, view_emptied as *const () as usize as u64);
+        let view_vt = Object::new(Outliner::VIEW_EMPTIED + 8).u64(Outliner::VIEW_EMPTIED, view_emptied as *const () as usize as u64);
         let view = Object::new(0x10).u64(0, view_vt.at() as u64);
         let entry_vt = Object::new(8).u64(0, delete_entry as *const () as usize as u64);
         let entry1 = Object::new(0x10).u64(0, entry_vt.at() as u64);
@@ -222,10 +221,10 @@ mod tests {
         let entry1_addr = entry1.at();
         let entry2_addr = entry2.at();
 
-        let outliner_size = outliner::VIEW.max(outliner::CATEGORIES + outliner::CATEGORY_COUNT * outliner::CATEGORY_SIZE) + 8;
+        let outliner_size = Outliner::VIEW.max(Outliner::CATEGORIES + Outliner::CATEGORY_COUNT * Outliner::CATEGORY_SIZE) + 8;
         let outliner_obj = Object::new(outliner_size)
-            .u64(outliner::VIEW, view.at() as u64)
-            .list(outliner::CATEGORIES + outliner::ENTRIES, vec![(entry1, false), (entry2, false)]);
+            .u64(Outliner::VIEW, view.at() as u64)
+            .list(Outliner::CATEGORIES + Outliner::ENTRIES, vec![(entry1, false), (entry2, false)]);
 
         let count = delete_outliner_entries(m, outliner_obj.at()).unwrap();
         assert_eq!(count, 2);

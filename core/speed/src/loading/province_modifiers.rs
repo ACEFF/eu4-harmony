@@ -34,14 +34,17 @@
 use crate::pool::Work;
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::mid_hook;
-use eu4_harmony_core_native::objects::campaign::{
-    functions::{REBUILD_PROVINCE_MODIFIERS, STATIC_LOGGER_INIT},
-    globals::RANDOM_FORBIDDEN,
-    great_project::SIZE as GREAT_PROJECT_SIZE,
-    province::SIZE as PROVINCE_SIZE,
-    world::{
-        GREAT_PROJECTS as WORLD_GREAT_PROJECTS, GREAT_PROJECTS_COUNT, GREAT_PROJECTS_DATA, PROVINCES as WORLD_PROVINCES, PROVINCE_PTRS as WORLD_PROVINCE_PTRS,
+use eu4_harmony_core_native::objects::{
+    campaign::{
+        functions::{REBUILD_PROVINCE_MODIFIERS, STATIC_LOGGER_INIT},
+        globals::RANDOM_FORBIDDEN,
+        province::SIZE as PROVINCE_SIZE,
+        world::{
+            GREAT_PROJECTS as WORLD_GREAT_PROJECTS, GREAT_PROJECTS_COUNT, GREAT_PROJECTS_DATA, PROVINCES as WORLD_PROVINCES,
+            PROVINCE_PTRS as WORLD_PROVINCE_PTRS,
+        },
     },
+    GreatProject,
 };
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::SpeedUp;
@@ -171,7 +174,7 @@ unsafe fn prewarm_great_projects(world: usize) {
     }
     let refresh = ORIG_REFRESH_GREAT_PROJECT.get();
     for i in 0..count as usize {
-        let gp = data + i * GREAT_PROJECT_SIZE;
+        let gp = data + i * GreatProject::SIZE;
         let vtable = unsafe { *(gp as *const usize) };
         if vtable == 0 {
             continue;

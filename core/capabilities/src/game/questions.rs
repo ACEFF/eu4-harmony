@@ -7,7 +7,10 @@ use super::{map_manager, Ctx, GResult, Session};
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::campaign::{self, classes, event, event_option, event_window as window, pending_event as pending, route_options::NO_TAG};
+use eu4_harmony_core_native::objects::{
+    campaign::{self, classes, route_options::NO_TAG},
+    Event, EventOption, EventWindow, PendingEvent,
+};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_core_native::game_text;
 use eu4_harmony_remote::{
@@ -51,11 +54,11 @@ pub fn answer(Session { m, ctx, .. }: Session, args::Answer { question, option }
     let Some(&chosen) = options.get(option as usize) else {
         return Err(checks::no_option(question, option));
     };
-    if !may_choose(m, chosen, w.scope)? {
+    if !may_choose(m, chosen, w.window.scope_addr())? {
         return Err(checks::not_allowed(question, option));
     }
-    CHOOSE.call(m, [w.address, option as usize])?;
-    if m.u8(w.address + window::OPEN)? != 0 {
+    CHOOSE.call(m, [w.window.addr(), option as usize])?;
+    if w.window.open(m)? {
         return Err(format!("the event window of question {question} stayed open").into());
     }
     Ok(())
@@ -71,26 +74,29 @@ pub fn count(m: &Memory, ctx: &Ctx) -> GResult<usize> {
 
 /// An open event window whose pending event still waits.
 struct Window {
-    address: usize,
+    window: EventWindow,
     id: u32,
-    event: usize,
-    scope: usize,
+    event: Event,
     deadline: i32,
 }
 
 /// The world's pending events: id, event, deadline.
-fn pending(m: &Memory, ctx: &Ctx) -> GResult<Vec<(u32, usize, i32)>> {
+fn pending(m: &Memory, ctx: &Ctx) -> GResult<Vec<(u32, Event, i32)>> {
     let count = ctx.world.pending_event_count(m)?;
     if !(0..=MOST as i32).contains(&count) {
         return Err(format!("{count} pending events").into());
     }
     let data = ctx.world.pending_events(m)?;
-    (0..count as usize)
-        .map(|i| {
-            let record = data + i * pending::SIZE;
-            Ok((m.u32(record + pending::ID)?, m.ptr(record + pending::EVENT)?, m.i32(record + pending::DEADLINE)?))
-        })
-        .collect()
+    let mut out = Vec::with_capacity(count as usize);
+    for i in 0..count as usize {
+        let Some(record) = PendingEvent::from_addr(data + i * PendingEvent::SIZE) else {
+            return Err("null pending event record".to_string().into());
+        };
+        if let Some(event) = record.event(m)? {
+            out.push((record.id(m)? as u32, event, record.deadline(m)?));
+        }
+    }
+    Ok(out)
 }
 
 /// The open event windows among the map manager's popups whose pending event
@@ -102,13 +108,18 @@ fn open(m: &Memory, ctx: &Ctx) -> GResult<Vec<Window>> {
     let pending = pending(m, ctx)?;
     let mut out = Vec::new();
     for address in containers::items(m, manager + campaign::map_manager::POPUPS, MOST)? {
-        if m.ptr(address)? != m.at(classes::EVENT_WINDOW) || m.u8(address + window::OPEN)? == 0 {
+        let Some(window) = EventWindow::from_addr(address) else {
+            continue;
+        };
+        if m.ptr(address)? != m.at(classes::EVENT_WINDOW) || !window.open(m)? {
             continue;
         }
-        let id = m.u32(address + window::PENDING)?;
-        let event = m.ptr(address + window::EVENT)?;
+        let id = window.pending(m)? as u32;
+        let Some(event) = window.event(m)? else {
+            continue;
+        };
         if let Some(&(_, _, deadline)) = pending.iter().find(|&&(p, e, _)| p == id && e == event) {
-            out.push(Window { address, id, event, scope: address + window::SCOPE, deadline });
+            out.push(Window { window, id, event, deadline });
         }
     }
     Ok(out)
@@ -121,27 +132,26 @@ fn find(m: &Memory, ctx: &Ctx, id: u32) -> GResult<Window> {
     }
 }
 
-pub(super) fn options(m: &Memory, event: usize) -> GResult<Vec<usize>> {
-    let begin = m.ptr(event + event::OPTIONS)?;
-    let count = containers::span(begin, m.ptr(event + event::OPTIONS + 8)?, 8, MOST_OPTIONS)?;
-    (0..count).map(|i| m.ptr(begin + i * 8)).collect::<eu4_harmony_core_base::Result<_>>().map_err(Into::into)
+pub(super) fn options(m: &Memory, event: Event) -> GResult<Vec<EventOption>> {
+    Ok(event.options().read(m, MOST_OPTIONS)?)
 }
 
-fn may_choose(m: &Memory, option: usize, scope: usize) -> GResult<bool> {
-    Ok(OPTION_OPEN.call(m, [option, scope])? as u8 != 0)
+fn may_choose(m: &Memory, option: EventOption, scope: usize) -> GResult<bool> {
+    Ok(OPTION_OPEN.call(m, [option.addr(), scope])? as u8 != 0)
 }
 
 fn read(m: &Memory, w: &Window) -> GResult<Question> {
+    let scope = w.window.scope_addr();
     let mut open = Vec::new();
     for (index, option) in options(m, w.event)?.into_iter().enumerate() {
-        if may_choose(m, option, w.scope)? {
-            open.push(QuestionOption { option: index as u32, text: localize(m, w.scope, &game_string::read(m, option + event_option::NAME)?)? });
+        if may_choose(m, option, scope)? {
+            open.push(QuestionOption { option: index as u32, text: localize(m, scope, &option.name().read(m)?)? });
         }
     }
     Ok(Question {
         id: w.id,
-        event: game_string::key(m, w.event + event::NAME)?,
-        title: localize(m, w.scope, &game_string::read(m, w.event + event::TITLE)?)?,
+        event: w.event.name().key(m)?,
+        title: localize(m, scope, &w.event.title().read(m)?)?,
         description: description(m, w)?,
         deadline: Date(w.deadline),
 
@@ -150,8 +160,9 @@ fn read(m: &Memory, w: &Window) -> GResult<Question> {
 }
 
 fn description(m: &Memory, w: &Window) -> GResult<String> {
-    let (_, key) = game_string::written(m, |slot| DESCRIPTION_KEY.call(m, [w.event, slot, w.scope]))?;
-    localize(m, w.scope, &key)
+    let scope = w.window.scope_addr();
+    let (_, key) = game_string::written(m, |slot| DESCRIPTION_KEY.call(m, [w.event.addr(), slot, scope]))?;
+    localize(m, scope, &key)
 }
 
 /// The text of the localisation key `key` in `scope`, as the event window
@@ -180,8 +191,8 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x487b4dusize, "41 b9 2d 2d 2d 00 4c 8b c0 48 8b d3 48 8d 4c 24 20 e8 fd 4c c3 00", "event text call").uses(&[NO_TAG as usize]),
         // The event window's description and options.
         Point::keep(DESCRIPTION_KEY, "48 89 5c 24 10 48 89 6c 24 18 48 89 74 24 20 57 41 54 41", "event description key"),
-        Point::keep(0x10bac67usize, "4d 8b c4 48 8d 55 f0 49 8b 4f 48 e8 39 33 63 ff", "event description").uses(&[window::EVENT]),
-        Point::keep(OPTION_OPEN, "48 81 c1 a8 00 00 00 e9 c4 16 4a 00", "event option open").uses(&[event_option::TRIGGER]),
+        Point::keep(0x10bac67usize, "4d 8b c4 48 8d 55 f0 49 8b 4f 48 e8 39 33 63 ff", "event description").uses(&[EventWindow::EVENT]),
+        Point::keep(OPTION_OPEN, "48 81 c1 a8 00 00 00 e9 c4 16 4a 00", "event option open").uses(&[EventOption::TRIGGER]),
         Point::keep(0x10bb5bdusize, "49 8b d4 48 8b cf e8 68 b5 63 ff", "event option shown"),
     ]
 }
@@ -217,7 +228,7 @@ mod tests {
     extern "C" fn choose(window: usize, option: usize) -> usize {
         CHOSEN.with(|c| c.borrow_mut().push((window, option)));
         if unsafe { *((window + STICKS) as *const u8) } == 0 {
-            unsafe { *((window + window::OPEN) as *mut u8) = 0 };
+            unsafe { *((window + EventWindow::OPEN) as *mut u8) = 0 };
         }
         0
     }
@@ -241,13 +252,13 @@ mod tests {
         let m = image.memory();
         image.function(CHOOSE.rva(), choose as *const ()).function(OPTION_OPEN.rva(), option_open as *const ());
         let options = [Object::new(CLOSED + 8), Object::new(CLOSED + 8).u8(CLOSED, 1)];
-        let event = Object::new(event::OPTIONS + 0x10).vector(event::OPTIONS, &options.iter().map(|o| o.at() as u64).collect::<Vec<_>>());
+        let event = Object::new(Event::OPTIONS + 0x10).vector(Event::OPTIONS, &options.iter().map(|o| o.at() as u64).collect::<Vec<_>>());
         let window = |pending: u32, sticks: bool| {
-            Object::new(window::OPEN + 8)
+            Object::new(EventWindow::OPEN + 8)
                 .u64(0, m.at(classes::EVENT_WINDOW) as u64)
-                .u64(window::EVENT, event.at() as u64)
-                .u32(window::PENDING, pending)
-                .u8(window::OPEN, 1)
+                .u64(EventWindow::EVENT, event.at() as u64)
+                .u32(EventWindow::PENDING, pending)
+                .u8(EventWindow::OPEN, 1)
                 .u8(STICKS, sticks.into())
         };
         let windows = [window(3, false), window(4, false), window(5, true)];
@@ -255,12 +266,12 @@ mod tests {
         let manager = Object::new(campaign::map_manager::POPUPS + 0x18)
             .u64(0, m.at(classes::MAP_MANAGER) as u64)
             .list(campaign::map_manager::POPUPS, windows.into_iter().map(|w| (w, false)).collect());
-        let records = Object::new(2 * pending::SIZE);
+        let records = Object::new(2 * PendingEvent::SIZE);
         for (i, id) in [3u32, 5].into_iter().enumerate() {
-            let at = i * pending::SIZE;
-            records.set(at + pending::EVENT, &(event.at() as u64).to_le_bytes());
-            records.set(at + pending::ID, &id.to_le_bytes());
-            records.set(at + pending::DEADLINE, &100i32.to_le_bytes());
+            let at = i * PendingEvent::SIZE;
+            records.set(at + PendingEvent::EVENT, &(event.at() as u64).to_le_bytes());
+            records.set(at + PendingEvent::ID, &id.to_le_bytes());
+            records.set(at + PendingEvent::DEADLINE, &100i32.to_le_bytes());
         }
         let world = Object::new(world::PENDING_EVENT_COUNT + 4)
             .points_to(world::MAP_MANAGER, manager)

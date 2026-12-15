@@ -11,7 +11,10 @@ use super::commands::{write, Block};
 use super::{action, army, power, with_state, Ctx, GResult, Session, Tag};
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::campaign::{country, rebel_faction, unit};
+use eu4_harmony_core_native::objects::{
+    campaign::{country, unit},
+    RebelFaction,
+};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::choices::{Amount, Choice, PowerKind, Resource};
 
@@ -92,7 +95,7 @@ pub fn points() -> Vec<Point> {
         // The spend_power check asks a native country's tribe.
         Point::keep(0x94f52dusize, "48 8b 8f 78 9a 00 00", "native tribe").uses(&[country::NATIVE]),
         // The rebel faction's writer writes its ID.
-        Point::keep(0xa94999usize, "4c 8d 41 10", "rebel faction ID").uses(&[rebel_faction::ID]),
+        Point::keep(0xa94999usize, "4c 8d 41 10", "rebel faction ID").uses(&[RebelFaction::ID]),
         // The raze command: its writer writes the country's index and the
         // province, its check is the raze check.
         Point::keep(0x2bb09dusize, "0f bf 5f 54 ba 9d 28 00 00", "raze command's country"),
@@ -343,12 +346,8 @@ pub fn factions(m: &Memory, ctx: &Ctx) -> GResult<Vec<Faction>> {
     super::countries::rebel_factions(m, ctx.country.addr())?
         .into_iter()
         .map(|at| {
-            Ok(Faction {
-                at,
-                id: m.u64(at + rebel_faction::ID)?,
-                rebels: super::countries::rebel_kind(m, at)?,
-                name: game_string::shown(m, at + rebel_faction::NAME)?,
-            })
+            let faction = RebelFaction::from_addr(at).ok_or_else(|| "null rebel faction".to_string())?;
+            Ok(Faction { at, id: faction.id(m)?, rebels: super::countries::rebel_kind(m, at)?, name: faction.name().shown(m)? })
         })
         .collect()
 }

@@ -291,8 +291,8 @@ mod tests {
         Fail, Status, Tag,
     };
     use eu4_harmony_core_native::objects::{
-        campaign::{classes, country, globals, regiment, unit_type},
-        list,
+        campaign::{classes, country, globals, regiment},
+        list, UnitType,
     };
     use std::cell::RefCell;
 
@@ -346,7 +346,7 @@ mod tests {
         let provinces = Provinces::new(&image, 3);
         provinces.owner(1, tur()).owner(2, byz());
         // A regiment of infantry at 900 men, its type full at 1000.
-        let unit_type = Object::new(0x80).i32(unit_type::KIND, 0).i32(unit_type::MAX_STRENGTH, 1000).string(unit_type::NAME, "tercio");
+        let unit_type = Object::new(0x80).i32(UnitType::KIND, 0).i32(UnitType::MAX_STRENGTH, 1000).string(UnitType::NAME, "tercio");
         let regiment = Object::new(0x88)
             .u32(regiment::NUMBER, 7)
             .u64(regiment::TYPE, unit_type.at() as u64)
@@ -436,7 +436,10 @@ mod tests {
 
     #[test]
     fn can_step_reuses_army_lookup_and_resolves_military_tag_only_for_straits() {
-        use eu4_harmony_core_native::objects::campaign::{adjacency, geometry, province};
+        use eu4_harmony_core_native::objects::{
+            campaign::{geometry, province},
+            Adjacency,
+        };
         use std::cell::Cell;
 
         thread_local! {
@@ -485,16 +488,16 @@ mod tests {
         let sea_geom = m.ptr(provinces.province(4) + province::GEOMETRY).unwrap();
         m.write(sea_geom + geometry::TERRAIN, &[0]).unwrap();
 
-        let mut edges = vec![0u8; adjacency::SIZE * 3];
+        let mut edges = vec![0u8; Adjacency::SIZE * 3];
         let write_edge = |buf: &mut [u8], to: u32, from: u32, through: i32, kind: i32| {
-            buf[adjacency::TO..adjacency::TO + 4].copy_from_slice(&to.to_le_bytes());
-            buf[adjacency::FROM..adjacency::FROM + 4].copy_from_slice(&from.to_le_bytes());
-            buf[adjacency::THROUGH..adjacency::THROUGH + 4].copy_from_slice(&through.to_le_bytes());
-            buf[adjacency::KIND..adjacency::KIND + 4].copy_from_slice(&kind.to_le_bytes());
+            buf[Adjacency::TO..Adjacency::TO + 4].copy_from_slice(&to.to_le_bytes());
+            buf[Adjacency::FROM..Adjacency::FROM + 4].copy_from_slice(&from.to_le_bytes());
+            buf[Adjacency::THROUGH..Adjacency::THROUGH + 4].copy_from_slice(&through.to_le_bytes());
+            buf[Adjacency::KIND..Adjacency::KIND + 4].copy_from_slice(&kind.to_le_bytes());
         };
-        write_edge(&mut edges[..adjacency::SIZE], 2, 1, 0, adjacency::LAND);
-        write_edge(&mut edges[adjacency::SIZE..adjacency::SIZE * 2], 3, 1, 4, adjacency::STRAIT);
-        write_edge(&mut edges[adjacency::SIZE * 2..], 5, 1, 0, adjacency::RIVER);
+        write_edge(&mut edges[..Adjacency::SIZE], 2, 1, 0, Adjacency::LAND);
+        write_edge(&mut edges[Adjacency::SIZE..Adjacency::SIZE * 2], 3, 1, 4, Adjacency::STRAIT);
+        write_edge(&mut edges[Adjacency::SIZE * 2..], 5, 1, 0, Adjacency::RIVER);
         let edge_buf = Object::new(edges.len());
         edge_buf.set(0, &edges);
         let geom1 = m.ptr(provinces.province(1) + province::GEOMETRY).unwrap();
@@ -542,7 +545,7 @@ mod tests {
         reset();
         assert!(can_step(session, args::CanStep { army: ArmyId(11), from: ProvinceId(1), to: ProvinceId(3) }).unwrap());
         assert_eq!((FIND_CALLS.with(Cell::get), MILITARY_CALLS.with(Cell::get), STRAIT_CALLS.with(Cell::get)), (1, 1, 1));
-        assert_eq!(LAST_STRAIT_ARGS.with(Cell::get), (tur().0 as usize, edge_buf.at() + adjacency::SIZE));
+        assert_eq!(LAST_STRAIT_ARGS.with(Cell::get), (tur().0 as usize, edge_buf.at() + Adjacency::SIZE));
 
         // Blocked strait neighbor returns false.
         STRAIT_IS_BLOCKED.with(|c| c.set(true));

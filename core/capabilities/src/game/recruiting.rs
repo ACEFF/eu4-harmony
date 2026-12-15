@@ -10,8 +10,7 @@ use super::{
     provinces::{self, can_recruit, unit_type},
     with_state, Fail, GResult, Session, Status,
 };
-use eu4_harmony_core_native::game_string;
-use eu4_harmony_core_native::objects::campaign::unit_type as unit_type_fields;
+use eu4_harmony_core_native::objects::UnitType;
 use eu4_harmony_remote::recruiting::{args, Recruit};
 use eu4_harmony_remote::ProvinceId;
 
@@ -54,7 +53,7 @@ pub fn recruit(Session { m, ctx, commands, .. }: Session, args::Order { province
     if !allowed {
         return Err(action::not_allowed("recruit it there", &reasons));
     }
-    let unit = game_string::key(m, unit_type + unit_type_fields::NAME)?;
+    let unit = UnitType::from_addr(unit_type).ok_or_else(|| no_unit_type(kind.key()))?.name().key(m)?;
     // The command's own check adds what the snapshot leaves out: its rule
     // for ships.
     action::post(commands, &written(ctx.player.letters(), id, &unit), "recruit it there")
@@ -92,6 +91,7 @@ mod tests {
         provinces::{CAN_RECRUIT, RECRUIT_PLACE},
         Caller, Tag,
     };
+    use eu4_harmony_core_native::game_string;
     use eu4_harmony_core_native::objects::campaign::{classes, country};
     use eu4_harmony_remote::recruiting::UnitKind as Kind;
 
@@ -117,8 +117,7 @@ mod tests {
         image.function(CAN_RECRUIT.rva(), check).function(RECRUIT_PLACE.rva(), yes as *const ()).function(game_string::DESTROY_AT.rva(), no as *const ());
         let provinces = Provinces::new(&image, 3);
         let fra = Tag(u64::from_le_bytes(*b"FRA\0\0\0\0\0"));
-        let infantry =
-            Object::new(unit_type_fields::NAME + game_string::OBJECT).u64(0, m.at(classes::UNIT_TYPE) as u64).string(unit_type_fields::NAME, "w_infantry");
+        let infantry = Object::new(UnitType::NAME + game_string::OBJECT).u64(0, m.at(classes::UNIT_TYPE) as u64).string(UnitType::NAME, "w_infantry");
         let france = Object::country(fra, country::UNIT_TYPES + 8 * country::UNIT_KINDS).points_to(country::UNIT_TYPES, infantry);
         let countries = Object::countries(&[&france]);
         let session = buffers::session(m, provinces.world(), fra, france.at(), countries.at(), Caller::Remote(As::Player));

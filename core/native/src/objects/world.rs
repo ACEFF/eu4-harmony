@@ -1,7 +1,7 @@
 //! Strongly typed handles for the campaign world (`CWorld`) and country
 //! manager (`CCountryManager`) singletons.
 use crate::{
-    layout::{self, PtrCArray, PtrVec, ValVec},
+    layout::{self, NativeString, PtrCArray, PtrList, PtrVec, ValList, ValVec},
     memory::Memory,
     objects::{
         campaign::{globals, Tag},
@@ -14,8 +14,138 @@ use eu4_harmony_core_base::Result;
 use eu4_harmony_core_macros::native_object;
 
 native_object! {
+    /// One option of a game event.
+    pub struct EventOption {
+        /// Localisation key of the option text (`std::string`).
+        sub name: NativeString @ 0x88,
+        /// Embedded option trigger (`game::conditions`).
+        addr trigger @ 0xa8,
+    }
+}
+
+native_object! {
+    /// A game event definition.
+    pub struct Event {
+        /// Event ID in script files (`std::string`, e.g. `flavor_fra.1`).
+        sub name: NativeString @ 0x20,
+        /// Embedded event trigger (`game::conditions`).
+        addr trigger @ 0x40,
+        /// Event options (`std::vector<CEventOption*>`).
+        sub options: PtrVec<EventOption> @ 0x790,
+        /// Localisation key of the event title (`std::string`).
+        sub title: NativeString @ 0x7e0,
+    }
+}
+
+native_object! {
+    /// A pending event shown to a player (`0x28` bytes, in [`World::PENDING_EVENTS`]).
+    pub struct PendingEvent (size = 0x28) {
+        /// Event definition pointer.
+        event: Option<Event> @ 0x10,
+        /// Last date to answer (`i32`).
+        deadline: i32 @ 0x20,
+        /// Save-unique pending event ID (`i32`).
+        id: i32 @ 0x24,
+    }
+}
+
+native_object! {
+    /// An open event popup window (`CEventWindow`).
+    pub struct EventWindow {
+        /// Event definition pointer.
+        event: Option<Event> @ 0x48,
+        /// Embedded event scope (`CEventScope`, `0xd0` bytes).
+        addr scope @ 0x50,
+        /// Matching pending event ID (`i32`).
+        pending: i32 @ 0x120,
+        /// Nonzero while the window is open.
+        open: bool @ 0x124,
+    }
+}
+
+native_object! {
+    /// One of the menubar's message windows.
+    pub struct MessageWindow {
+        /// Owned popup window pointer.
+        popup: usize @ 0x130,
+        /// Nonzero once closed.
+        mut closing: bool @ 0x1d0,
+    }
+}
+
+native_object! {
+    /// The map manager's pause state (`campaign::pause`).
+    pub struct PauseState {
+        /// Nonzero when the player (or remote control/extension) paused the game.
+        mut player_paused: bool @ 0x48,
+        /// Owning in-game map manager (`CInGameIdler*`).
+        manager: Option<InGameIdler> @ 0x50,
+    }
+}
+
+native_object! {
+    /// The map modes panel (at `InGameIdler + 0x2448`).
+    pub struct MapModesPanel {
+        /// Backing GUI window pointer.
+        window: usize @ 0x08,
+    }
+}
+
+native_object! {
+    /// The selected-units panel (`CUnitView`, at `InGameIdler + 0x5ba0`).
+    pub struct UnitView {
+        /// Owning in-game map manager (`CInGameIdler*`).
+        map_manager: Option<InGameIdler> @ 0x08,
+        /// `multi_unitpanel` selection bar window pointer.
+        selection_bar: usize @ 0x200,
+    }
+}
+
+native_object! {
+    /// The outliner (at `InGameIdler + 0x1418`).
+    pub struct Outliner {
+        /// Inline category headers (`CATEGORY_COUNT` entries of `CATEGORY_SIZE` bytes).
+        addr categories @ 0x18,
+        /// Outliner view object pointer.
+        view: usize @ 0x4b0,
+    }
+}
+
+impl Outliner {
+    pub const CATEGORY_SIZE: usize = 0x28;
+    pub const CATEGORY_COUNT: usize = 0x1a;
+    pub const ENTRIES: usize = 8;
+    pub const VIEW_EMPTIED: usize = 0x48;
+}
+
+native_object! {
     /// The in-game map manager / idler (`CInGameIdler`, vtable [`crate::objects::campaign::classes::MAP_MANAGER`]).
-    pub struct InGameIdler {}
+    pub struct InGameIdler {
+        /// Current map mode (`i32`).
+        mode: i32 @ 0x2c,
+        /// Previous map mode (`i32`).
+        previous_mode: i32 @ 0x30,
+        /// Open popup windows (`list` of window pointers).
+        sub popups: ValList<usize> @ 0x78,
+        /// Per-frame active GUI windows (`list` of `CWindow*`).
+        sub windows: ValList<usize> @ 0x90,
+        /// Open diplomatic dialogs (`list` of dialog pointers).
+        sub open_dialogs: ValList<usize> @ 0x370,
+        /// Pause state pointer (`PauseState*`).
+        pause: Option<PauseState> @ 0x418,
+        /// Menubar message windows (`list` of `MessageWindow*`).
+        sub message_windows: PtrList<MessageWindow> @ 0x4b8,
+        /// Minimap window pointer.
+        minimap: usize @ 0x10e0,
+        /// Panel button strip (`floating_buttons` window pointer).
+        panel_buttons: usize @ 0x1198,
+        /// Nonzero when returning to the main menu on the next frame.
+        r#return: bool @ 0x12e9,
+        /// Top-level in-game menu container window pointer.
+        menu: usize @ 0x12f0,
+        /// Diplomatic message icon holder (`gui::message_icon_holder`).
+        message_icon_holder: usize @ 0x1400,
+    }
 }
 
 native_object! {

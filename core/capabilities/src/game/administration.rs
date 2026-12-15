@@ -9,8 +9,8 @@ use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{
-    campaign::{construction, country, province as field},
-    list,
+    campaign::{country, province as field},
+    list, Construction,
 };
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::provinces::args;
@@ -216,7 +216,7 @@ pub fn points() -> Vec<Point> {
             "48 8b 86 d8 04 00 00 48 85 c0 74 25 66 0f 1f 84 00 00 00 00 00 48 8b 08 81 79 08 c7 28 00 00 0f 84 a7 00 00 00 48 8b 48 10",
             "province constructions",
         )
-        .uses(&[field::CONSTRUCTIONS, construction::KIND, list::NEXT]),
+        .uses(&[field::CONSTRUCTIONS, Construction::KIND, list::NEXT]),
         // The command types: their written forms are made here.
         Point::method(0x1c554c0, 0x40, 0x2a76d0, "spend power check"),
         Point::method(0x1c38810, 0x40, 0xc6250, "exploit check"),
@@ -374,8 +374,10 @@ fn player_state(m: &Memory, ctx: &Ctx, place: &Place) -> GResult<Option<usize>> 
 /// Whether the player is building a construction of `kind` in the province.
 fn doing(m: &Memory, ctx: &Ctx, place: &Place, kind: u32) -> GResult<bool> {
     for node in containers::chain(m, m.ptr(place.address + field::CONSTRUCTIONS)?, list::NEXT, MOST_CONSTRUCTIONS)? {
-        let construction = m.ptr(node)?;
-        if m.u32(construction + construction::KIND)? == kind && m.u64(construction + construction::COUNTRY)? == ctx.player.0 {
+        let Some(c) = Construction::from_addr(m.ptr(node)?) else {
+            continue;
+        };
+        if c.kind(m)? == kind && c.country(m)? == ctx.player {
             return Ok(true);
         }
     }
@@ -693,7 +695,7 @@ mod tests {
         image.u64(EDICTS, database.at() as u64);
         let enacted = Object::new(field::EDICT_DEFINITION + 8).u64(field::EDICT_DEFINITION, edict_a.at() as u64);
         let state = Object::new(field::STATE_EDICT + 8).u64(STATE_TAG, tur().0).u64(field::STATE_EDICT, if edict_set { enacted.at() as u64 } else { 0 });
-        let coring = Object::new(construction::COUNTRY + 8).u32(construction::KIND, CORE_CONSTRUCTION).u64(construction::COUNTRY, tur().0);
+        let coring = Object::new(Construction::COUNTRY + 8).u32(Construction::KIND, CORE_CONSTRUCTION).u64(Construction::COUNTRY, tur().0);
         let node = Object::new(list::NODE_SIZE).u64(list::ITEM, coring.at() as u64);
         let provinces = Provinces::new(&image, 4);
         provinces.owner(1, tur()).u64(1, field::CULTURE, greek.at() as u64).u64(1, field::STATE, state.at() as u64).u64(
