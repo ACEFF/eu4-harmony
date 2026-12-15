@@ -20,6 +20,7 @@ pub mod game_heap;
 pub mod game_string;
 pub mod game_text;
 pub mod hooks;
+pub mod layout;
 pub mod memory;
 pub mod objects;
 pub mod physfs;

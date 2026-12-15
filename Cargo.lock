@@ -332,6 +332,7 @@ name = "eu4-harmony-core-native"
 version = "1.3.11"
 dependencies = [
  "eu4-harmony-core-base",
+ "eu4-harmony-core-macros",
  "eu4-harmony-core-native-sys",
  "eu4-harmony-folders",
  "eu4-harmony-manifest",
