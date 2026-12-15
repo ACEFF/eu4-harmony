@@ -3,11 +3,12 @@
 //! kept and done by it as the next frame is prepared ([`done`]), while it
 //! holds the lock and the frame's update has finished: a text floating on the
 //! map, a message dispatched to the interface (its popup, message-list icon,
-//! map text, and message-log row), the interface's daily and monthly refreshes,
-//! the map told of a province's new owner, the map's province and sea names
-//! rebuilt, the minimap drawn again, a mesh object let go; and, from the
-//! day's and the commands' code, the map mode set, a port's model, and a
-//! province's flag model. Until then the drawing thread draws on, as
+//! map text, and message-log row), an event window shown to the player, the
+//! interface's daily and monthly refreshes, the map told of a province's new
+//! owner, the map's province and sea names rebuilt, the minimap drawn again,
+//! a mesh object let go; and, from the day's and the commands' code, the map
+//! mode set, a port's model, and a province's flag model. Until then the
+//! drawing thread draws on, as
 //! nothing changed. Done anywhere else, each would be a crossing, which holds
 //! the frame prepared back to the next update: from the commands' step before
 //! a day, through the whole day.
@@ -15,7 +16,10 @@ use super::{drawing_on, on_sim_work, APP, APP_IDLER, APP_MAP};
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::campaign::globals::WORLD;
+use eu4_harmony_core_native::objects::campaign::{
+    functions::{SCOPE_COPY, SCOPE_DESTROY, SHOW_EVENT},
+    globals::WORLD,
+};
 use eu4_harmony_core_native::points::{Function, Point};
 use std::collections::HashMap;
 use std::sync::{
@@ -209,6 +213,16 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(MESSAGE_ACTION_CLONE, "48 89 4c 24 08 53 48 83 ec 20 48 8b d9 48 c7 41 38 00 00 00 00", "message action clone"),
         Point::keep(MESSAGE_ACTION_DESTROY, "40 53 48 83 ec 20 48 8b d9 48 8b 49 38 48 85 c9 74 14", "message action destructor"),
         Point::keep(MESSAGE_LIST_DESTROY, "48 89 5c 24 10 56 48 83 ec 20 48 8b 19 48 8b f1", "message parameter list destructor"),
+        Point::replace(
+            SHOW_EVENT,
+            "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 57 48 83 ec 40",
+            "an event's window shown to the player",
+            show_event as ShowEvent,
+            &ORIGINAL_SHOW_EVENT,
+        ),
+        Point::keep(0x828c20, "48 8b 05 51 72 b1 01 80 b8 e0 74 00 00 00 74 30", "show event world active guard").uses(&[WORLD, WORLD_MESSAGES_ACTIVE]),
+        Point::keep(0x10b9eeb, "48 8b 3d 86 5f 28 01 40 38 b7 84 74 00 00 0f 84 fe 00 00 00", "event window open guard")
+            .uses(&[WORLD, WORLD_EVENT_WINDOW_OPEN]),
     ]
 }
 
@@ -227,6 +241,7 @@ pub(super) fn guarded_rvas() -> &'static [u32] {
         MESH_LET_GO as u32,
         SAVE_ERROR_POPUP as u32,
         MESSAGE_DISPATCH as u32,
+        SHOW_EVENT as u32,
     ]
 }
 
@@ -390,6 +405,15 @@ const MESSAGE_LIST_OFFSET: usize = 0x10;
 const MESSAGE_STRING_OFFSET: usize = 0x60;
 const MESSAGE_SIZE: usize = 0x90;
 const ACTION_SIZE: usize = 0x40;
+/// `CInGameIdler::ShowEvent(idler, event, scope, pending_id)` (`0x828c00`):
+/// constructs a `CEventWindow` and adds it to the idler's popup list.
+type ShowEvent = unsafe extern "C" fn(usize, usize, usize, u32);
+static ORIGINAL_SHOW_EVENT: Function<ShowEvent> = Function::new();
+/// World flag checked by `CEventWindow`'s constructor (`0x10b9eeb`) before
+/// opening the window (`+0x124 = 1`), building its GUI, and auto-pausing.
+const WORLD_EVENT_WINDOW_OPEN: usize = 0x7484;
+/// Byte size of `CEventScope` (`event_window::PENDING - event_window::SCOPE`).
+const EVENT_SCOPE_SIZE: usize = 0xd0;
 
 #[repr(C, align(16))]
 struct RawMessageStorage {
@@ -472,6 +496,73 @@ fn destroy_game_action(action_ptr: usize) {
     unsafe { destroy_action(action_ptr) };
 }
 
+#[repr(C, align(16))]
+struct RawEventScopeStorage {
+    scope: [u8; EVENT_SCOPE_SIZE],
+}
+
+/// Heap-pinned native `CEventScope` (`0xd0` bytes) deep-copied via `0xcf6a0`
+/// when deferring `CInGameIdler::ShowEvent` (`0x828c00`) from simulation work
+/// to the OS main thread.
+///
+/// Stored behind a raw [`std::ptr::NonNull`] (reclaimed via `Box::from_raw` in
+/// `Drop`) rather than a `Box<RawEventScopeStorage>` directly because `0xcf6a0`
+/// writes self-referential pointers (`ROOT` at `+0x10`, `FROM` at `+0x18`,
+/// `PREV` at `+0x20`) pointing into the storage itself; moving a `Box` by value
+/// through [`DeferredQueue`] would assert `noalias` unique provenance over
+/// those self-pointers.
+struct DeferredEventScope {
+    storage: std::ptr::NonNull<RawEventScopeStorage>,
+    destroy: fn(usize),
+}
+
+// SAFETY: `DeferredEventScope` owns its heap allocation and deep-copied child
+// scopes exclusively, and is only transferred from simulation threads to the
+// OS main thread through `DEFERRED`'s `Mutex` while synchronized by `WorldGate`
+// before replay.
+unsafe impl Send for DeferredEventScope {}
+
+impl DeferredEventScope {
+    /// Allocates pinned storage and initializes the `CEventScope` in place.
+    ///
+    /// # Safety
+    /// `init` must leave `storage.scope` in a valid state for `destroy` (and
+    /// for reading as the `scope` parameter of `CInGameIdler::ShowEvent`).
+    unsafe fn new_pinned(init: impl FnOnce(usize), destroy: fn(usize)) -> Self {
+        let raw = Box::into_raw(Box::new(RawEventScopeStorage { scope: [0; EVENT_SCOPE_SIZE] }));
+        let storage = unsafe { std::ptr::NonNull::new_unchecked(raw) };
+        init(Self::raw_ptr(storage));
+        Self { storage, destroy }
+    }
+
+    fn raw_ptr(storage: std::ptr::NonNull<RawEventScopeStorage>) -> usize {
+        let base = storage.as_ptr();
+        let ptr = unsafe { std::ptr::addr_of_mut!((*base).scope) };
+        ptr as usize
+    }
+
+    fn scope_ptr(&self) -> usize {
+        Self::raw_ptr(self.storage)
+    }
+}
+
+impl Drop for DeferredEventScope {
+    fn drop(&mut self) {
+        // Unlike `CMessageHandler` (`0x8c07b0`), `CInGameIdler::ShowEvent`
+        // (`0x828c00`) only reads `scope` (copying it into `CEventWindow` via
+        // `0xcf6a0`), so our cloned scope is always destroyed here whether
+        // replayed or discarded.
+        (self.destroy)(self.scope_ptr());
+        drop(unsafe { Box::from_raw(self.storage.as_ptr()) });
+    }
+}
+
+fn destroy_game_scope(scope_ptr: usize) {
+    let m = eu4_harmony_core_native::hooked_memory();
+    let destroy: unsafe extern "C" fn(usize) = unsafe { std::mem::transmute(m.at(SCOPE_DESTROY.rva())) };
+    unsafe { destroy(scope_ptr) };
+}
+
 /// What the day asked of the interface and waits for nothing of: done at the
 /// next application frame, before its update. Until then the drawing thread
 /// draws on, as nothing changed.
@@ -488,6 +579,7 @@ enum Deferred {
     SaveErrorPopup { code: u32 },
     SavePostUi { interface: usize },
     MessageDispatch { interface: usize, handler: usize, message: DeferredMessage },
+    ShowEvent { idler: usize, event: usize, scope: DeferredEventScope, pending_id: u32, opens_window: bool },
 }
 
 static DEFERRED: DeferredQueue<Deferred> = DeferredQueue::new();
@@ -502,6 +594,21 @@ fn defer(call: Deferred) {
 /// How many calls were deferred since the last log.
 pub(super) fn logged() -> u64 {
     DEFERRED.logged()
+}
+
+fn has_deferred_events_in(queue: &DeferredQueue<Deferred>) -> bool {
+    queue
+        .items
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .any(|d| matches!(d, Deferred::ShowEvent { opens_window: true, pending_id, .. } if *pending_id != 0))
+}
+
+/// Whether at least one simulation-deferred event (`0x828c00`) is waiting to
+/// open a `CEventWindow` on the OS main thread at frame preparation.
+pub(super) fn has_deferred_events() -> bool {
+    has_deferred_events_in(&DEFERRED)
 }
 
 /// Whether simulation-side deferrals are active. Both the simulation thread and
@@ -827,6 +934,38 @@ unsafe extern "C" fn message_dispatch(handler: usize, msg_ptr: usize, action_ptr
     unsafe { ORIGINAL_MESSAGE_DISPATCH.get()(handler, msg_ptr, action_ptr) };
 }
 
+/// Defers `CInGameIdler::ShowEvent(idler, event, scope, pending_id)` (`0x828c00`)
+/// from simulation work to OS main-thread frame preparation by deep-copying
+/// `scope` (`0xcf6a0`) into pinned storage, eliminating the presentation-lock
+/// crossing and L1 hold-back during heavy/monthly event days.
+#[called_by_game]
+unsafe extern "C" fn show_event(idler: usize, event: usize, scope: usize, pending_id: u32) {
+    if deferring() && idler != 0 && event != 0 && scope != 0 {
+        let m = eu4_harmony_core_native::hooked_memory();
+        let world = m.ptr(m.at(WORLD)).unwrap_or(0);
+        if world != 0 {
+            if m.u8(world + WORLD_MESSAGES_ACTIVE).unwrap_or(1) == 0 {
+                // Matches `0x828c20`: `ShowEvent` returns without building a
+                // window when `world + 0x74e0 == 0`.
+                return;
+            }
+            let opens_window = m.u8(world + WORLD_EVENT_WINDOW_OPEN).unwrap_or(1) != 0;
+            let copy_scope: unsafe extern "C" fn(usize, usize) -> usize = unsafe { std::mem::transmute(m.at(SCOPE_COPY.rva())) };
+            let owned_scope = unsafe {
+                DeferredEventScope::new_pinned(
+                    |dst| {
+                        copy_scope(dst, scope);
+                    },
+                    destroy_game_scope,
+                )
+            };
+            defer(Deferred::ShowEvent { idler, event, scope: owned_scope, pending_id, opens_window });
+            return;
+        }
+    }
+    unsafe { ORIGINAL_SHOW_EVENT.get()(idler, event, scope, pending_id) };
+}
+
 fn save_post_ui() -> usize {
     let m = eu4_harmony_core_native::hooked_memory();
     let world = m.ptr(m.at(WORLD)).unwrap_or(0);
@@ -854,7 +993,7 @@ mid_hook! {
 
 /// Discards any queued deferred calls without invoking game callbacks (for
 /// process shutdown where game objects may already be tearing down), dropping
-/// owned `DeferredMessage` buffers cleanly.
+/// owned `DeferredMessage` and `DeferredEventScope` buffers cleanly.
 pub(super) fn discard() {
     let _ = DEFERRED.take_for_execution();
 }
@@ -964,6 +1103,9 @@ pub(super) fn done(m: &Memory) {
                 let (msg_ptr, action_ptr) = message.take_for_dispatch();
                 unsafe { ORIGINAL_MESSAGE_DISPATCH.get()(handler, msg_ptr, action_ptr) };
             }
+            Deferred::ShowEvent { idler: of, event, scope, pending_id, .. } if of == idler && of == interface => unsafe {
+                ORIGINAL_SHOW_EVENT.get()(of, event, scope.scope_ptr(), pending_id);
+            },
             _ => {}
         }
     }
@@ -1147,5 +1289,72 @@ mod tests {
                 assert!(covered, "deferred hook {} ({rva:#x}) missing from guarded_rvas/guarded_ranges", p.what);
             }
         }
+    }
+
+    static SCOPE_DROP_LOG: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+
+    fn record_scope_destroy(ptr: usize) {
+        // Read back the simulated `CEventScope` ROOT/FROM/PREV self-pointers
+        // at `+0x10`, `+0x18`, `+0x20` to verify provenance stayed intact
+        // across by-value `DeferredQueue` moves.
+        for offset in [0x10usize, 0x18, 0x20] {
+            let self_ptr = unsafe { *((ptr + offset) as *const *const u64) };
+            assert_eq!(self_ptr as usize, ptr);
+            assert_eq!(unsafe { *self_ptr }, 0x0165_0000_cafe_babe);
+        }
+        SCOPE_DROP_LOG.lock().unwrap_or_else(|e| e.into_inner()).push(ptr);
+    }
+
+    #[test]
+    fn deferred_event_scope_pins_storage_destroys_on_drop_and_reports_open_events() {
+        static TEST_LOCK: Mutex<()> = Mutex::new(());
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        SCOPE_DROP_LOG.lock().unwrap_or_else(|e| e.into_inner()).clear();
+
+        let make_scope = |slot: &mut usize| unsafe {
+            DeferredEventScope::new_pinned(
+                |dst| {
+                    *slot = dst;
+                    *(dst as *mut u64) = 0x0165_0000_cafe_babe;
+                    *((dst + 0x10) as *mut usize) = dst;
+                    *((dst + 0x18) as *mut usize) = dst;
+                    *((dst + 0x20) as *mut usize) = dst;
+                },
+                record_scope_destroy,
+            )
+        };
+
+        let (mut s1_init, mut s2_init, mut s3_init) = (0usize, 0usize, 0usize);
+        let s1 = make_scope(&mut s1_init);
+        let s2 = make_scope(&mut s2_init);
+        let s3 = make_scope(&mut s3_init);
+
+        let queue: DeferredQueue<Deferred> = DeferredQueue::new();
+        assert!(!has_deferred_events_in(&queue));
+        queue.push(Deferred::ShowEvent { idler: 1, event: 2, scope: s1, pending_id: 10, opens_window: false });
+        assert!(!has_deferred_events_in(&queue), "hidden event window must not pause advance");
+        queue.push(Deferred::ShowEvent { idler: 1, event: 4, scope: s3, pending_id: 0, opens_window: true });
+        assert!(!has_deferred_events_in(&queue), "zero-option event (pending_id 0) must not pause advance");
+        queue.push(Deferred::ShowEvent { idler: 1, event: 3, scope: s2, pending_id: 11, opens_window: true });
+        assert!(has_deferred_events_in(&queue), "open event window with pending_id must signal pending question");
+
+        let (drained, _doing) = queue.take_for_execution().unwrap();
+        assert!(!has_deferred_events_in(&queue));
+        match &drained[0] {
+            Deferred::ShowEvent { scope, .. } => assert_eq!(scope.scope_ptr(), s1_init),
+            _ => unreachable!(),
+        }
+        match &drained[1] {
+            Deferred::ShowEvent { scope, .. } => assert_eq!(scope.scope_ptr(), s3_init),
+            _ => unreachable!(),
+        }
+        match &drained[2] {
+            Deferred::ShowEvent { scope, .. } => assert_eq!(scope.scope_ptr(), s2_init),
+            _ => unreachable!(),
+        }
+        drop(drained);
+
+        let log = SCOPE_DROP_LOG.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        assert_eq!(log, vec![s1_init, s3_init, s2_init]);
     }
 }

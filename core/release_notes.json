@@ -1,6 +1,269 @@
 {
   "releases": [
     {
+      "version": "1.3.14",
+      "languages": {
+        "english": {
+          "summary": "Fixes brief freezes when event windows pop up and intermittent stutters or slowdowns while advancing time.",
+          "highlights": [
+            {
+              "title": "Harmony fix: brief freezes when event windows pop up",
+              "detail": "Fixed an issue where event windows popping up while the game was advancing could briefly freeze the display."
+            },
+            {
+              "title": "Harmony fix: intermittent stutters or slowdowns while advancing time",
+              "detail": "Fixed an issue where file reads or audio playback during active play could force simulation progress to wait on frame presentation, causing intermittent stutters or slower day ticks."
+            }
+          ]
+        },
+        "french": {
+          "summary": "Corrige de brefs blocages à l'apparition des fenêtres d'événement ainsi que des saccades ou ralentissements intermittents lors de l'avancement du temps.",
+          "highlights": [
+            {
+              "title": "Correction de Harmony : brefs blocages à l'ouverture des fenêtres d'événement",
+              "detail": "Correction d'un problème où l'apparition d'une fenêtre d'événement pendant que le jeu avançait pouvait brièvement figer l'affichage."
+            },
+            {
+              "title": "Correction de Harmony : saccades ou ralentissements intermittents lors de l'avancement du temps",
+              "detail": "Correction d'un problème où la lecture de fichiers ou de sons en cours de partie pouvait forcer la simulation à attendre l'affichage d'une image, provoquant des saccades intermittentes ou un déroulement plus lent des jours."
+            }
+          ]
+        },
+        "german": {
+          "summary": "Behebt kurze Aussetzer beim Öffnen von Ereignisfenstern sowie gelegentliches Ruckeln oder verlangsamtes Fortschreiten der Zeit.",
+          "highlights": [
+            {
+              "title": "Harmony-Korrektur: kurze Aussetzer beim Öffnen von Ereignisfenstern",
+              "detail": "Ein Problem wurde behoben, bei dem das Öffnen von Ereignisfenstern während des laufenden Spiels die Anzeige kurzzeitig einfrieren konnte."
+            },
+            {
+              "title": "Harmony-Korrektur: gelegentliches Ruckeln oder Verlangsamungen beim Zeitfortschritt",
+              "detail": "Ein Problem wurde behoben, bei dem Dateizugriffe oder Audiowiedergabe während des Spiels den Simulationsfortschritt auf die Bilddarstellung warten ließen und gelegentliches Ruckeln oder langsamere Tageswechsel verursachten."
+            }
+          ]
+        },
+        "spanish": {
+          "summary": "Corrige breves bloqueos al aparecer ventanas de evento y tirones o ralentizaciones intermitentes al avanzar el tiempo.",
+          "highlights": [
+            {
+              "title": "Corrección de Harmony: breves bloqueos al abrir ventanas de evento",
+              "detail": "Se ha corregido un problema por el que la aparición de ventanas de evento mientras avanzaba la partida podía congelar brevemente la pantalla."
+            },
+            {
+              "title": "Corrección de Harmony: tirones o ralentizaciones intermitentes al avanzar el tiempo",
+              "detail": "Se ha corregido un problema por el que la lectura de archivos o la reproducción de audio durante la partida podía obligar a la simulación a esperar la presentación de fotogramas, provocando tirones intermitentes o días más lentos."
+            }
+          ]
+        },
+        "simp_chinese": {
+          "summary": "修复弹出事件时画面短暂卡顿，以及游戏推进期间偶发间歇性卡顿或跑日变慢的问题。",
+          "highlights": [
+            {
+              "title": "和鸣修复：弹出事件时画面短暂卡顿",
+              "detail": "修复了一个问题，曾导致游戏推进期间弹出事件窗口时，画面会短暂卡顿。"
+            },
+            {
+              "title": "和鸣修复：游戏推进期间偶发间歇性卡顿或跑日变慢",
+              "detail": "修复了一个问题，曾导致运行中读取文件或播放音效时，游戏推进可能被迫等待画面刷新，引发间歇性卡顿或跑日变慢。"
+            }
+          ]
+        },
+        "trad_chinese": {
+          "summary": "修復彈出事件時畫面短暫卡頓，以及遊戲推進期間偶發間歇性卡頓或跑日變慢的問題。",
+          "highlights": [
+            {
+              "title": "和鳴修復：彈出事件時畫面短暫卡頓",
+              "detail": "修復了一個問題，曾導致遊戲推進期間彈出事件視窗時，畫面會短暫卡頓。"
+            },
+            {
+              "title": "和鳴修復：遊戲推進期間偶發間歇性卡頓或跑日變慢",
+              "detail": "修復了一個問題，曾導致執行中讀取檔案或播放音效時，遊戲推進可能被迫等待畫面重新整理，引發間歇性卡頓或跑日變慢。"
+            }
+          ]
+        },
+        "japanese": {
+          "summary": "イベント画面の表示時の一時的なフリーズや、時間経過中の断続的なカクつき・進行速度低下を修正しました。",
+          "highlights": [
+            {
+              "title": "Harmony の修正：イベント表示時に画面が一時的に止まる不具合",
+              "detail": "ゲーム進行中にイベントウィンドウが開いた際、画面が一時的に止まる問題を修正しました。"
+            },
+            {
+              "title": "Harmony の修正：時間経過中に断続的なカクつきや進行低下が起きる不具合",
+              "detail": "プレイ中のファイル読み込みや音声再生によってゲームの進行処理が画面更新待ちになり、断続的なカクつきや日数の進み低下を引き起こす問題を修正しました。"
+            }
+          ]
+        },
+        "korean": {
+          "summary": "이벤트 창이 뜰 때 화면이 잠시 멈추는 문제와 시간 진행 중 간헐적인 끊김 또는 속도 저하를 수정했습니다.",
+          "highlights": [
+            {
+              "title": "Harmony 수정: 이벤트 창이 뜰 때 화면이 잠시 멈추던 문제",
+              "detail": "게임이 진행되는 도중 이벤트 창이 열릴 때 화면이 잠시 멈출 수 있던 문제를 수정했습니다."
+            },
+            {
+              "title": "Harmony 수정: 시간 진행 중 간헐적 끊김 및 속도 저하",
+              "detail": "플레이 중 파일 읽기나 오디오 재생이 시뮬레이션 진행을 화면 출력 대기로 묶어 간헐적인 끊김이나 날짜 진행 저하를 일으키던 문제를 수정했습니다."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "version": "1.3.13",
+      "languages": {
+        "english": {
+          "summary": "Optimized the default Simplified Chinese body and heading fonts.",
+          "highlights": [
+            {
+              "title": "Default Simplified Chinese fonts",
+              "detail": "Optimized the default Simplified Chinese body and heading fonts."
+            }
+          ]
+        },
+        "french": {
+          "summary": "Optimisation des polices par défaut pour le texte et les titres en chinois simplifié.",
+          "highlights": [
+            {
+              "title": "Polices par défaut du chinois simplifié",
+              "detail": "Optimisation des polices par défaut pour le texte et les titres en chinois simplifié."
+            }
+          ]
+        },
+        "german": {
+          "summary": "Die Standardschriftarten für Text und Überschriften in vereinfachtem Chinesisch wurden optimiert.",
+          "highlights": [
+            {
+              "title": "Standardschriftarten für vereinfachtes Chinesisch",
+              "detail": "Die Standardschriftarten für Text und Überschriften in vereinfachtem Chinesisch wurden optimiert."
+            }
+          ]
+        },
+        "spanish": {
+          "summary": "Se optimizaron las fuentes predeterminadas de cuerpo y títulos para chino simplificado.",
+          "highlights": [
+            {
+              "title": "Fuentes predeterminadas de chino simplificado",
+              "detail": "Se optimizaron las fuentes predeterminadas de cuerpo y títulos para chino simplificado."
+            }
+          ]
+        },
+        "simp_chinese": {
+          "summary": "优化了默认正文与标题字体。",
+          "highlights": [
+            {
+              "title": "简体中文默认字体",
+              "detail": "优化了默认正文与标题字体。"
+            }
+          ]
+        },
+        "trad_chinese": {
+          "summary": "優化了簡體中文預設正文與標題字體。",
+          "highlights": [
+            {
+              "title": "簡體中文預設字體",
+              "detail": "優化了簡體中文預設正文與標題字體。"
+            }
+          ]
+        },
+        "japanese": {
+          "summary": "簡体字中国語のデフォルト本文・見出しフォントを最適化しました。",
+          "highlights": [
+            {
+              "title": "簡体字中国語のデフォルトフォント",
+              "detail": "簡体字中国語のデフォルト本文・見出しフォントを最適化しました。"
+            }
+          ]
+        },
+        "korean": {
+          "summary": "중국어 간체 기본 본문 및 제목 글꼴을 최적화했습니다.",
+          "highlights": [
+            {
+              "title": "중국어 간체 기본 글꼴",
+              "detail": "중국어 간체 기본 본문 및 제목 글꼴을 최적화했습니다."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "version": "1.3.12",
+      "languages": {
+        "english": {
+          "summary": "Fixes ironman saves and their backup files being hidden from the in-game Load Game list.",
+          "highlights": [
+            {
+              "title": "Harmony fix: ironman saves missing from the in-game load list",
+              "detail": "Fixed an issue where opening the Load Game window during an ironman game hid ironman saves and their backup files from the save list."
+            }
+          ]
+        },
+        "french": {
+          "summary": "Corrige la disparition des sauvegardes Ironman et de leurs sauvegardes de secours dans la liste de chargement en jeu.",
+          "highlights": [
+            {
+              "title": "Correction de Harmony : sauvegardes Ironman absentes de la liste de chargement en jeu",
+              "detail": "Correction d'un problème où l'ouverture de la fenêtre Charger une partie pendant une partie Ironman masquait les sauvegardes Ironman ainsi que leurs sauvegardes de secours dans la liste."
+            }
+          ]
+        },
+        "german": {
+          "summary": "Behebt, dass Ironman-Spielstände und deren Sicherungsdateien im Laden-Fenster im Spiel ausgeblendet wurden.",
+          "highlights": [
+            {
+              "title": "Harmony-Korrektur: Ironman-Spielstände fehlten in der Ladeliste im Spiel",
+              "detail": "Ein Problem wurde behoben, bei dem beim Öffnen des Fensters Spiel laden während einer Ironman-Partie Ironman-Spielstände und ihre Sicherungsdateien in der Liste ausgeblendet wurden."
+            }
+          ]
+        },
+        "spanish": {
+          "summary": "Corrige que las partidas Ironman y sus copias de seguridad quedaran ocultas en la lista de carga dentro del juego.",
+          "highlights": [
+            {
+              "title": "Corrección de Harmony: partidas Ironman ausentes en la lista de carga en partida",
+              "detail": "Se ha corregido un problema por el que abrir la ventana Cargar partida durante una partida Ironman ocultaba las partidas Ironman y sus archivos de respaldo de la lista."
+            }
+          ]
+        },
+        "simp_chinese": {
+          "summary": "修复铁人模式下局内「读取游戏」列表不显示铁人存档及其备份存档的问题。",
+          "highlights": [
+            {
+              "title": "和鸣修复：铁人模式下局内读取列表不显示铁人存档",
+              "detail": "修复了一个问题，曾导致在铁人模式局内打开「读取游戏」窗口时，列表中不会显示铁人存档及其备份存档。"
+            }
+          ]
+        },
+        "trad_chinese": {
+          "summary": "修復鐵人模式下局內「載入遊戲」清單不顯示鐵人存檔及其備份存檔的問題。",
+          "highlights": [
+            {
+              "title": "和鳴修復：鐵人模式下局內載入清單不顯示鐵人存檔",
+              "detail": "修復了一個問題，曾導致在鐵人模式局內開啟「載入遊戲」視窗時，清單中不會顯示鐵人存檔及其備份存檔。"
+            }
+          ]
+        },
+        "japanese": {
+          "summary": "アイアンマン中にゲーム内の「ゲームをロード」一覧からアイアンマンセーブとバックアップが非表示になる不具合を修正しました。",
+          "highlights": [
+            {
+              "title": "Harmony の修正：ゲーム内ロード一覧にアイアンマンセーブが表示されない不具合",
+              "detail": "アイアンマン中にゲーム内のロード画面を開いた際、アイアンマンセーブとそのバックアップがセーブ一覧に表示されない問題を修正しました。"
+            }
+          ]
+        },
+        "korean": {
+          "summary": "철인 모드 중 게임 내 불러오기 목록에서 철인 세이브와 백업 파일이 숨겨지던 문제를 수정했습니다.",
+          "highlights": [
+            {
+              "title": "Harmony 수정: 게임 내 불러오기 목록에서 철인 세이브가 보이지 않던 문제",
+              "detail": "철인 모드 진행 중 게임 내 불러오기 창을 열었을 때 철인 세이브와 백업 세이브가 목록에 표시되지 않던 문제를 수정했습니다."
+            }
+          ]
+        }
+      }
+    },
+    {
       "version": "1.3.11",
       "languages": {
         "english": {

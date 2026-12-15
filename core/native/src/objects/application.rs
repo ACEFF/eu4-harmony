@@ -9,7 +9,7 @@ pub mod globals {
     pub const SETTINGS: usize = 0x242bde8;
     /// Global `CEU4Application` pointer.
     pub const APP: usize = 0x242bf50;
-    /// Pointer to PhysFS's heap-allocated `CRITICAL_SECTION` (`stateLock`).
+    /// Pointer to PhysFS's heap-allocated global `CRITICAL_SECTION` (`stateLock`).
     pub const PHYSFS_STATE_LOCK: usize = 0x2339238;
 }
 
