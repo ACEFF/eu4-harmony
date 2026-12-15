@@ -321,6 +321,7 @@ fn field_offset_parser_handles_consts_and_native_object_fields() {
     assert_eq!(field_offset_from_line("addr income @ 0xab4,"), Some(("INCOME".into(), 0xab4)));
     assert_eq!(field_offset_from_line("r#type: u32 @ 0x120,"), Some(("TYPE".into(), 0x120)));
     assert_eq!(field_offset_from_line("derived: i32 @ 0x100 + 8,"), None);
+    assert_eq!(field_offset_from_line("pub struct Province (size = 0x2e10) {"), None);
     assert_eq!(field_offset_from_line("pub const DATE: usize = NativeWorld::DATE;"), None);
 }
 

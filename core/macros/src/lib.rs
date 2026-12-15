@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use syn::{
     braced,
     ext::IdentExt,
+    parenthesized,
     parse::{Parse, ParseStream},
     parse_macro_input,
     punctuated::Punctuated,
@@ -98,6 +99,7 @@ struct NativeObjectDef {
     attrs: Vec<Attribute>,
     vis: Visibility,
     name: Ident,
+    size: Option<Expr>,
     fields: Punctuated<ObjectField, Token![,]>,
 }
 
@@ -117,10 +119,26 @@ impl Parse for NativeObjectDef {
         let vis: Visibility = input.parse()?;
         input.parse::<Token![struct]>()?;
         let name: Ident = input.parse()?;
+        let size = if input.peek(syn::token::Paren) {
+            let inner;
+            parenthesized!(inner in input);
+            let kw: Ident = inner.parse()?;
+            if kw != "size" {
+                return Err(syn::Error::new_spanned(kw, "expected `size`"));
+            }
+            inner.parse::<Token![=]>()?;
+            let expr: Expr = inner.parse()?;
+            if !inner.is_empty() {
+                return Err(inner.error("unexpected token after size expression"));
+            }
+            Some(expr)
+        } else {
+            None
+        };
         let content;
         braced!(content in input);
         let fields = content.parse_terminated(ObjectField::parse, Token![,])?;
-        Ok(Self { crate_path, attrs, vis, name, fields })
+        Ok(Self { crate_path, attrs, vis, name, size, fields })
     }
 }
 
@@ -146,7 +164,7 @@ fn literal_usize(expr: &Expr) -> Option<usize> {
 #[proc_macro]
 pub fn native_object(input: TokenStream) -> TokenStream {
     let def = parse_macro_input!(input as NativeObjectDef);
-    let NativeObjectDef { crate_path, attrs, vis, name, fields } = def;
+    let NativeObjectDef { crate_path, attrs, vis, name, size, fields } = def;
 
     let mut consts = Vec::with_capacity(fields.len());
     let mut offset_entries = Vec::with_capacity(fields.len());
@@ -261,6 +279,31 @@ pub fn native_object(input: TokenStream) -> TokenStream {
         }
     }
 
+    let size_const = size.as_ref().map(|expr| {
+        quote! {
+            /// Total size in bytes of this native object in `eu4.exe` memory.
+            pub const SIZE: usize = #expr;
+        }
+    });
+
+    let sized_impl_and_check = size.as_ref().map(|_| {
+        quote! {
+            impl #crate_path::layout::SizedNativeObject for #name {
+                const SIZE: usize = Self::SIZE;
+            }
+
+            const _: () = {
+                assert!(#name::SIZE > 0, concat!("native object size must be positive in ", stringify!(#name)));
+                const OFFSETS: &[usize] = &[#(#offset_entries),*];
+                let mut i = 0;
+                while i < OFFSETS.len() {
+                    assert!(OFFSETS[i] < #name::SIZE, concat!("field offset exceeds struct size in ", stringify!(#name)));
+                    i += 1;
+                }
+            };
+        }
+    });
+
     let unique_check = if offset_entries.len() >= 2 {
         quote! {
             const _: () = {
@@ -302,6 +345,7 @@ pub fn native_object(input: TokenStream) -> TokenStream {
         }
 
         impl #name {
+            #size_const
             #(#consts)*
 
             /// Wraps a known non-null native object address.
@@ -374,6 +418,7 @@ pub fn native_object(input: TokenStream) -> TokenStream {
             #(#methods)*
         }
 
+        #sized_impl_and_check
         #unique_check
     }
     .into()
