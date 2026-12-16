@@ -13,7 +13,7 @@ use super::{fail, GResult, Status, WorldSession};
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::hooks::Call;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::console::{result, GLOBAL as CONSOLE};
+use eu4_harmony_core_native::objects::{console::GLOBAL as CONSOLE, ConsoleResult};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_core_native::game_text;
 
@@ -21,7 +21,7 @@ use eu4_harmony_core_native::game_text;
 /// none.
 const GET: GameFunction<0> = GameFunction::at(0x6e74c0);
 /// `run(console, &result, &words) -> &result`: runs the command the first
-/// word names with the words after it, and fills in the [`result`].
+/// word names with the words after it, and fills in the [`ConsoleResult`].
 const RUN: GameFunction<3> = GameFunction::at(0x1721320);
 
 pub fn points() -> Vec<Point> {
@@ -72,13 +72,13 @@ fn run_words(m: &Memory, words: &Words) -> GResult<(bool, Vec<u8>)> {
     if console == 0 {
         return fail(Status::Unavailable, "the game has no game console");
     }
-    let mut answer = [0u64; result::SIZE / 8];
+    let mut answer = [0u64; ConsoleResult::SIZE / 8];
     let at = answer.as_mut_ptr() as usize;
     let vector = words.vector();
     RUN.call(m, [console, at, vector.as_ptr() as usize]).map_err(|e| format!("the game console failed: {e}"))?;
-    let succeeded = m.u8(at + result::SUCCEEDED)? != 0;
-    let printed = game_string::read(m, at + result::TEXT);
-    game_string::destroy_checked(m, at + result::TEXT)?;
+    let succeeded = m.u8(at + ConsoleResult::SUCCEEDED)? != 0;
+    let printed = game_string::read(m, at + ConsoleResult::TEXT);
+    game_string::destroy_checked(m, at + ConsoleResult::TEXT)?;
     Ok((succeeded, printed?))
 }
 
@@ -277,7 +277,7 @@ mod tests {
                 _ => (false, "Unknown command"),
             };
             GIVEN.with(|g| *g.borrow_mut() = given);
-            let text = result + result::TEXT;
+            let text = result + ConsoleResult::TEXT;
             unsafe {
                 *(result as *mut u8) = succeeded as u8;
                 *((text + game_string::CAPACITY) as *mut u64) = game_string::INLINE as u64;

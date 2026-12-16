@@ -4,7 +4,10 @@
 //! graphics, stays loaded.
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::{
-    objects::gui::{classes as gui_classes, functions::SPRITE_TYPE_UNLOAD, sprite_type},
+    objects::{
+        gui::{classes as gui_classes, functions::SPRITE_TYPE_UNLOAD},
+        SpriteType,
+    },
     points::{Function, Point},
 };
 
@@ -24,16 +27,16 @@ unsafe extern "C" fn sprite_type_unloading(kind: usize) {
     let stays = eu4_harmony_core_base::guarded("sprite type unload", || {
         let m = eu4_harmony_core_native::hooked_memory();
         let kept = (|| -> eu4_harmony_core_base::Result<u32> {
-            let shown = if m.u8(kind + sprite_type::LAZY)? != 0 { m.u32(kind + sprite_type::SHOWN)? } else { 0 };
+            let shown = if m.u8(kind + SpriteType::LAZY)? != 0 { m.u32(kind + SpriteType::SHOWN)? } else { 0 };
             if shown != 0 {
-                m.write(kind + sprite_type::LOADED, &[1])?;
+                m.write(kind + SpriteType::LOADED, &[1])?;
             }
             Ok(shown)
         })();
         match kept {
             Ok(0) => false,
             Ok(shown) => {
-                let name = eu4_harmony_core_native::game_string::key(&m, kind + sprite_type::NAME).unwrap_or_default();
+                let name = eu4_harmony_core_native::game_string::key(&m, kind + SpriteType::NAME).unwrap_or_default();
                 log!("repair: the sprite type {name} stays loaded with its group: {shown} shown sprite(s) show it");
                 true
             }
@@ -64,14 +67,14 @@ pub(super) fn points() -> Vec<Point> {
             sprite_type_unloading as SpriteTypeUnload,
             &ORIGINAL_SPRITE_TYPE_UNLOAD,
         ),
-        Point::method(gui_classes::SPRITE_TYPE, sprite_type::UNLOAD, SPRITE_TYPE_UNLOAD, "sprite type unload method"),
+        Point::method(gui_classes::SPRITE_TYPE, SpriteType::UNLOAD, SPRITE_TYPE_UNLOAD, "sprite type unload method"),
         Point::keep(0x14dc2a5usize, "80 79 44 00 74 0d 48 8b 01 48 8b d7 c6 41 44 00 ff 50 48", "graphics group unload")
-            .uses(&[sprite_type::LOADED, sprite_type::UNLOAD]),
+            .uses(&[SpriteType::LOADED, SpriteType::UNLOAD]),
         Point::keep(0x10d5ca9usize, "ba 03 00 00 00 48 8b c8 e8 8a 65 40 00", "main menu unloads the game's graphics"),
         Point::keep(0x15bd47fusize, "8b 87 88 02 00 00 85 c0 75 29 80 bf 8c 02 00 00 01 75 20 83 bf 58 02 00 00 ff", "sprite shown loads its type").uses(&[
-            sprite_type::SHOWN,
-            sprite_type::LAZY,
-            sprite_type::TEXTURE,
+            SpriteType::SHOWN,
+            SpriteType::LAZY,
+            SpriteType::TEXTURE,
         ]),
     ]
 }

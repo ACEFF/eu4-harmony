@@ -16,10 +16,8 @@ use super::native_gui::{self, Callback, Subscription};
 use eu4_harmony_core_base::{called_by_game, Result};
 use eu4_harmony_core_native::{
     game_text,
-    {
-        memory::Memory,
-        objects::gui::{element, functions, list_box},
-    },
+    memory::Memory,
+    objects::{gui::functions, GuiElement, GuiListBox},
 };
 use eu4_harmony_lua::Property;
 use std::collections::BTreeMap;
@@ -222,7 +220,7 @@ impl BoundElement {
 
     /// Whether it is shown now, as the game has it.
     pub fn visible(&self, m: &Memory) -> Result<bool> {
-        Ok(m.u8(self.native_object() + element::VISIBLE)? != 0)
+        Ok(m.u8(self.native_object() + GuiElement::VISIBLE)? != 0)
     }
 
     pub fn wanted_visible(&self) -> bool {
@@ -266,7 +264,7 @@ impl BoundElement {
             Look::List => {
                 if let Some(visible) = want.visible {
                     if self.visible(m)? != visible {
-                        let (slot, known) = if visible { (element::SHOW, list_box::SHOW) } else { (element::HIDE, list_box::HIDE) };
+                        let (slot, known) = if visible { (GuiElement::SHOW, GuiListBox::SHOW) } else { (GuiElement::HIDE, GuiListBox::HIDE) };
                         self.call(m, slot, &[known], &[])?;
                     }
                 }
@@ -293,20 +291,20 @@ impl BoundElement {
                 }
                 if let Some(on) = want.enabled.filter(|_| self.look == Look::Button) {
                     if self.applied.enabled != Some(on) {
-                        self.call(m, element::ENABLE, &[native_gui::SET_ENABLED.rva()], &[on as usize])?;
+                        self.call(m, GuiElement::ENABLE, &[native_gui::SET_ENABLED.rva()], &[on as usize])?;
                         self.applied.enabled = Some(on);
                     }
                 }
                 if let Some(frame) = want.frame {
                     if self.applied.frame != Some(frame) {
                         let known: &[usize] = if self.look == Look::Icon { &functions::ICON_FRAMES } else { &[functions::BUTTON_FRAME] };
-                        self.call(m, element::FRAME, known, &[frame as usize])?;
+                        self.call(m, GuiElement::FRAME, known, &[frame as usize])?;
                         self.applied.frame = Some(frame);
                     }
                 }
                 if let Some(value) = want.value.filter(|_| self.look == Look::Icon) {
                     if self.applied.value != Some(value) {
-                        self.call(m, element::FRAME, &functions::ICON_FRAMES, &[(value.clamp(0.0, 1.0) * 100.0) as usize])?;
+                        self.call(m, GuiElement::FRAME, &functions::ICON_FRAMES, &[(value.clamp(0.0, 1.0) * 100.0) as usize])?;
                         self.applied.value = Some(value);
                     }
                 }
@@ -318,7 +316,7 @@ impl BoundElement {
                             (true, true) => &functions::ICON_SHOWS,
                             (false, true) => &functions::ICON_HIDES,
                         };
-                        self.call(m, if on { element::SHOW } else { element::HIDE }, known, &[])?;
+                        self.call(m, if on { GuiElement::SHOW } else { GuiElement::HIDE }, known, &[])?;
                     }
                 }
                 Ok(())
@@ -327,7 +325,7 @@ impl BoundElement {
     }
 
     fn native_object(&self) -> usize {
-        self.object + if self.look == Look::List { list_box::ELEMENT } else { 0 }
+        self.object + if self.look == Look::List { GuiListBox::ELEMENT } else { 0 }
     }
 
     /// Calls its method in `slot` with `args`, when it is one of `known`.
@@ -445,11 +443,11 @@ mod tests {
                 .function(native_gui::TEXT_SET.rva(), text_set as *const ())
                 .function(game_string::DESTROY_AT.rva(), destroy as *const ());
             let vtable = Object::new(0x300)
-                .u64(element::SHOW, m.at(shows) as u64)
-                .u64(element::HIDE, m.at(hides) as u64)
-                .u64(element::ENABLE, m.at(native_gui::SET_ENABLED.rva()) as u64)
-                .u64(element::FRAME, m.at(frames) as u64);
-            let element = Object::new(0x200).u64(0, vtable.at() as u64).u8(element::VISIBLE, 1);
+                .u64(GuiElement::SHOW, m.at(shows) as u64)
+                .u64(GuiElement::HIDE, m.at(hides) as u64)
+                .u64(GuiElement::ENABLE, m.at(native_gui::SET_ENABLED.rva()) as u64)
+                .u64(GuiElement::FRAME, m.at(frames) as u64);
+            let element = Object::new(0x200).u64(0, vtable.at() as u64).u8(GuiElement::VISIBLE, 1);
             taken();
             Self { image, vtable, element }
         }
@@ -468,10 +466,10 @@ mod tests {
         b.apply(m, &want).unwrap();
         assert_eq!(taken(), [("enable", 0), ("frame", 2), ("hide", 0)]);
         // The hide is the game's own here; what the game shows is what counts.
-        game.element.set(element::VISIBLE, &[0]);
+        game.element.set(GuiElement::VISIBLE, &[0]);
         b.apply(m, &want).unwrap();
         assert_eq!(taken(), [], "nothing differs");
-        game.element.set(element::VISIBLE, &[1]);
+        game.element.set(GuiElement::VISIBLE, &[1]);
         b.apply(m, &want).unwrap();
         assert_eq!(taken(), [("hide", 0)], "the game showed it again");
         b.apply(m, &Shown { enabled: Some(true), ..want }).unwrap();
@@ -482,7 +480,7 @@ mod tests {
     fn a_method_the_framework_does_not_know_is_not_called() {
         let game = Game::new(Look::Button);
         let m = game.image.memory();
-        game.vtable.set(element::HIDE, &(m.at(native_gui::SHOW) as u64).to_le_bytes());
+        game.vtable.set(GuiElement::HIDE, &(m.at(native_gui::SHOW) as u64).to_le_bytes());
         let mut b = game.bound(Look::Button);
         assert!(b.apply(m, &Shown { visible: Some(false), ..Shown::default() }).unwrap_err().contains("not one the framework knows"));
         assert_eq!(taken(), []);

@@ -27,7 +27,7 @@ use super::panels::PROVINCE_VIEW;
 use eu4_harmony_core_native::{
     hooks::Call,
     memory::Memory,
-    objects::gui::{classes, edit_box, element, window},
+    objects::{gui::classes, GuiEditBox, GuiElement, GuiWindow},
     points::{GameFunction, Point},
 };
 use std::ffi::CStr;
@@ -53,10 +53,10 @@ struct HeaderControl {
 /// Unconditional province-header edit boxes and text boxes in `top_section_window`
 /// that lie behind `state_window`.
 const HEADER_CONTROLS: [HeaderControl; 4] = [
-    HeaderControl { name: c"provincename", find_slot: window::FIND_EDIT_BOX, expected_class: classes::EDIT_BOX, is_edit_box: true },
-    HeaderControl { name: c"capitalname", find_slot: window::FIND_EDIT_BOX, expected_class: classes::EDIT_BOX, is_edit_box: true },
-    HeaderControl { name: c"area_name", find_slot: window::FIND_TEXT, expected_class: classes::TEXT_BOX, is_edit_box: false },
-    HeaderControl { name: c"region_name", find_slot: window::FIND_TEXT, expected_class: classes::TEXT_BOX, is_edit_box: false },
+    HeaderControl { name: c"provincename", find_slot: GuiWindow::FIND_EDIT_BOX, expected_class: classes::EDIT_BOX, is_edit_box: true },
+    HeaderControl { name: c"capitalname", find_slot: GuiWindow::FIND_EDIT_BOX, expected_class: classes::EDIT_BOX, is_edit_box: true },
+    HeaderControl { name: c"area_name", find_slot: GuiWindow::FIND_TEXT, expected_class: classes::TEXT_BOX, is_edit_box: false },
+    HeaderControl { name: c"region_name", find_slot: GuiWindow::FIND_TEXT, expected_class: classes::TEXT_BOX, is_edit_box: false },
 ];
 
 /// The repair as the world reset sees it ([`super::REPAIRS`]): it counts
@@ -91,18 +91,18 @@ fn sync_control(m: &Memory, top_section: usize, control: &HeaderControl, state_o
     if elem == 0 || m.ptr(elem)? != m.at(control.expected_class) {
         return Ok(());
     }
-    let visible = m.u8(elem + element::VISIBLE)? != 0;
+    let visible = m.u8(elem + GuiElement::VISIBLE)? != 0;
     match decide_action(state_open, top_open, visible) {
         VisibilityAction::Hide => {
-            if control.is_edit_box && m.u8(elem + edit_box::FOCUSED)? != 0 {
-                let blur = m.vslot(elem, edit_box::BLUR)?;
+            if control.is_edit_box && m.u8(elem + GuiEditBox::FOCUSED)? != 0 {
+                let blur = m.vslot(elem, GuiEditBox::BLUR)?;
                 m.call(blur, &[elem])?;
             }
-            let hide = m.vslot(elem, element::HIDE)?;
+            let hide = m.vslot(elem, GuiElement::HIDE)?;
             m.call(hide, &[elem])?;
         }
         VisibilityAction::Show => {
-            let show = m.vslot(elem, element::SHOW)?;
+            let show = m.vslot(elem, GuiElement::SHOW)?;
             m.call(show, &[elem])?;
         }
         VisibilityAction::None => {}
@@ -118,7 +118,7 @@ fn sync_header_text(m: &Memory, view: usize, state_open: bool) -> eu4_harmony_co
     if top_section == 0 || m.ptr(top_section)? != m.at(classes::WINDOW) {
         return Ok(());
     }
-    let top_open = m.u8(top_section + window::OPEN)? != 0;
+    let top_open = m.u8(top_section + GuiWindow::OPEN)? != 0;
     for control in &HEADER_CONTROLS {
         sync_control(m, top_section, control, state_open, top_open)?;
     }
@@ -156,14 +156,14 @@ fn province_view_updated(call: &mut Call) {
             return Ok(());
         }
         let province_window = m.ptr(view + PROVINCE_WINDOW)?;
-        if province_window == 0 || m.ptr(province_window)? != m.at(classes::WINDOW) || m.u8(province_window + window::OPEN)? == 0 {
+        if province_window == 0 || m.ptr(province_window)? != m.at(classes::WINDOW) || m.u8(province_window + GuiWindow::OPEN)? == 0 {
             return Ok(());
         }
         let state_window = GET_STATE_WINDOW.call(&m, [view])?;
         if state_window == 0 || m.ptr(state_window)? != m.at(classes::WINDOW) {
             return Ok(());
         }
-        let state_open = m.u8(state_window + window::OPEN)? != 0;
+        let state_open = m.u8(state_window + GuiWindow::OPEN)? != 0;
         sync_header_text(&m, view, state_open)
     })();
     if let Err(e) = res {
@@ -199,11 +199,11 @@ pub(super) fn points() -> Vec<Point> {
             Some(province_view_updated),
         ),
         Point::keep(GET_STATE_WINDOW, "40 53 48 83 ec 40 48 8b 89 a0 00 00 00 48 8b 01 4c 8b 88 c0 01 00 00", "province view state window lookup")
-            .uses(&[PROVINCE_WINDOW, window::FIND_WINDOW]),
+            .uses(&[PROVINCE_WINDOW, GuiWindow::FIND_WINDOW]),
         Point::keep(0x134690busize, "0f b6 90 f5 00 00 00 48 8b 8e a8 00 00 00 48 8b 01 4c 8b 40", "province view top section window and state open check")
-            .uses(&[window::OPEN, TOP_SECTION_WINDOW]),
+            .uses(&[GuiWindow::OPEN, TOP_SECTION_WINDOW]),
         Point::keep(0x1347596usize, "48 8b 8b a8 00 00 00 48 8b 01 48 8d 15 b9 0c a3 00 ff 90 b8 00 00 00", "province view provincename edit box lookup")
-            .uses(&[TOP_SECTION_WINDOW, window::FIND_EDIT_BOX]),
+            .uses(&[TOP_SECTION_WINDOW, GuiWindow::FIND_EDIT_BOX]),
     ]
 }
 

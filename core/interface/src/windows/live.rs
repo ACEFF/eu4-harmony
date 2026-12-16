@@ -37,8 +37,8 @@ use eu4_harmony_core_native::{
     memory::Memory,
     objects::{
         campaign,
-        gui::{classes, element, functions, list_box, manager, scene, window},
-        World,
+        gui::{classes, functions},
+        GuiElement, GuiListBox, GuiManager, GuiScene, GuiWindow, World,
     },
     points::{GameFunction, Point},
 };
@@ -80,7 +80,6 @@ const TEXT_PLACE: GameFunction<2> = GameFunction::at(0x152af90);
 const TEXT_SHOW: GameFunction<1> = GameFunction::at(0x152ac90);
 const TEXT_HIDE: GameFunction<1> = GameFunction::at(0x152ad10);
 const TEXT_PLACE_SLOT: usize = 0x260;
-const LIST_ELEMENT: usize = list_box::ELEMENT;
 
 /// The strip's own vanilla slot count (`f_button_1..8`,
 /// docs/game/interface/extension-windows.md §5).
@@ -254,8 +253,8 @@ fn idler(m: &Memory) -> Result<usize> {
 
 /// The screen's size in GUI units.
 fn screen(m: &Memory, mgr: usize) -> Result<(i32, i32)> {
-    let scene = m.ptr(mgr + manager::SCENE)?;
-    Ok((m.i32(scene + scene::SIZE)?, m.i32(scene + scene::SIZE + 4)?))
+    let scene = m.ptr(mgr + GuiManager::SCENE)?;
+    Ok((m.i32(scene + GuiScene::SIZE)?, m.i32(scene + GuiScene::SIZE + 4)?))
 }
 
 /// Where a window of `size` stands on a screen of `screen`.
@@ -279,7 +278,7 @@ fn create(m: &Memory, mgr: usize, name: &str) -> Result<usize> {
     if root == 0 {
         return Err(format!("the game built no window {name}"));
     }
-    if m.ptr(root)? != m.at(classes::WINDOW) || m.vslot(root, window::KILL)? != m.at(native_gui::WINDOW_KILL) {
+    if m.ptr(root)? != m.at(classes::WINDOW) || m.vslot(root, GuiWindow::KILL)? != m.at(native_gui::WINDOW_KILL) {
         return Err(format!("{name} is not a window of the kind the framework knows"));
     }
     Ok(root)
@@ -294,14 +293,14 @@ fn set_position(m: &Memory, root: usize, at: (i32, i32)) -> Result<()> {
 fn find(m: &Memory, root: usize, kind: Option<&Kind>, name: &str) -> Result<usize> {
     let object = match kind {
         Some(Kind::List { .. }) => {
-            if m.vslot(root, window::FIND_LIST_BOX)? != m.at(functions::FIND_LIST_BOX) {
+            if m.vslot(root, GuiWindow::FIND_LIST_BOX)? != m.at(functions::FIND_LIST_BOX) {
                 return Err("a window's list box lookup is not the one the framework knows".into());
             }
             native_gui::with_string(m, name.as_bytes(), |n| functions::FIND_LIST_BOX.call(m, [root, n]))?
         }
-        Some(Kind::Text { .. }) => native_gui::lookup(m, root, (window::FIND_TEXT, functions::FIND_TEXT), name)?,
-        Some(Kind::Icon { .. } | Kind::Progress { .. }) => native_gui::lookup(m, root, (window::FIND_ICON, functions::FIND_ICON), name)?,
-        _ => native_gui::lookup(m, root, (window::FIND_BUTTON, functions::FIND_BUTTON), name)?,
+        Some(Kind::Text { .. }) => native_gui::lookup(m, root, (GuiWindow::FIND_TEXT, functions::FIND_TEXT), name)?,
+        Some(Kind::Icon { .. } | Kind::Progress { .. }) => native_gui::lookup(m, root, (GuiWindow::FIND_ICON, functions::FIND_ICON), name)?,
+        _ => native_gui::lookup(m, root, (GuiWindow::FIND_BUTTON, functions::FIND_BUTTON), name)?,
     };
     if object == 0 {
         return Err(format!("{name} not found"));
@@ -583,17 +582,17 @@ fn strip_after(call: &mut Call) {
 
 pub fn points() -> Vec<Point> {
     vec![
-        Point::keep(list_box::SHOW, "48 83 e9 08 e9 b3 e3 ff ff", "list show visual interface"),
-        Point::keep(list_box::HIDE, "48 83 e9 08 e9 fb e4 ff ff", "list hide visual interface"),
-        Point::method(list_box::ELEMENT_CLASS, element::SHOW, list_box::SHOW, "list show method"),
-        Point::method(list_box::ELEMENT_CLASS, element::HIDE, list_box::HIDE, "list hide method"),
-        Point::keep(0x152e2cdusize, "49 89 46 08", "list visual element interface").uses(&[LIST_ELEMENT]),
+        Point::keep(GuiListBox::SHOW, "48 83 e9 08 e9 b3 e3 ff ff", "list show visual interface"),
+        Point::keep(GuiListBox::HIDE, "48 83 e9 08 e9 fb e4 ff ff", "list hide visual interface"),
+        Point::method(GuiListBox::ELEMENT_CLASS, GuiElement::SHOW, GuiListBox::SHOW, "list show method"),
+        Point::method(GuiListBox::ELEMENT_CLASS, GuiElement::HIDE, GuiListBox::HIDE, "list hide method"),
+        Point::keep(0x152e2cdusize, "49 89 46 08", "list visual element interface").uses(&[GuiListBox::ELEMENT]),
         Point::keep(TEXT_PLACE, "40 53 48 83 ec 20 48 8b d9 48 8b 89 18 01 00 00", "entry number position"),
         Point::keep(TEXT_SHOW, "40 53 48 83 ec 20 80 b9 9c 01 00 00 00 48 8b d9", "entry number show"),
         Point::keep(TEXT_HIDE, "40 53 48 83 ec 20 c6 81 c5 00 00 00 00 48 8b d9", "entry number hide"),
         Point::method(classes::TEXT_BOX, TEXT_PLACE_SLOT, TEXT_PLACE.rva(), "entry number position method"),
-        Point::method(classes::TEXT_BOX, element::SHOW, TEXT_SHOW.rva(), "entry number show method"),
-        Point::method(classes::TEXT_BOX, element::HIDE, TEXT_HIDE.rva(), "entry number hide method"),
+        Point::method(classes::TEXT_BOX, GuiElement::SHOW, TEXT_SHOW.rva(), "entry number show method"),
+        Point::method(classes::TEXT_BOX, GuiElement::HIDE, TEXT_HIDE.rva(), "entry number hide method"),
         Point::keep(CLOSE_VIEWS, "48 89 5c 24 10 57 48 83 ec 20 48 8b 99 80 1b 00 00 48 8b f9", "closing the views over the map"),
         Point::keep(OPEN_DIPLOMACY, "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 20 48 8b 81 10 11", "opening the diplomacy view on a country"),
         Point::observe(CLOSE_PANELS, "48 89 5c 24 10 57 48 83 ec 20 48 8b 99 b8 10 00 00 48 8b f9", "closing the big panels", 1, Some(panels_closing), None),
@@ -792,7 +791,7 @@ mod tests {
                 root: 10,
                 placed: (0, 0),
                 moveable: false,
-                elements: vec![Bound { name: "results".into(), element: list_el, tooltip_object: 500 + list_box::ELEMENT, row: None }, row_btn],
+                elements: vec![Bound { name: "results".into(), element: list_el, tooltip_object: 500 + GuiListBox::ELEMENT, row: None }, row_btn],
                 rows: BTreeMap::new(),
             }],
             entries: vec![Entry {
@@ -807,14 +806,14 @@ mod tests {
             ..Live::default()
         };
 
-        assert_eq!(live.managed_tooltip(500 + list_box::ELEMENT), Some(Vec::new()), "hidden list hides its own tooltip");
+        assert_eq!(live.managed_tooltip(500 + GuiListBox::ELEMENT), Some(Vec::new()), "hidden list hides its own tooltip");
         assert_eq!(live.managed_tooltip(501), Some(Vec::new()), "hidden parent list must suppress row tooltips");
         assert_eq!(live.managed_tooltip(600), Some(b"EntryTip".to_vec()));
         assert_eq!(live.managed_tooltip(999), None);
 
         // Showing the parent list restores both the list's and the row's tooltips.
         live.built[0].elements[0].element.record_for_test(&Shown { visible: Some(true), ..Default::default() });
-        assert_eq!(live.managed_tooltip(500 + list_box::ELEMENT), Some(b"List".to_vec()));
+        assert_eq!(live.managed_tooltip(500 + GuiListBox::ELEMENT), Some(b"List".to_vec()));
         assert_eq!(live.managed_tooltip(501), Some(b"RowTip".to_vec()));
     }
 

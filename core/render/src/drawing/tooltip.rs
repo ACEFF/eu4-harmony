@@ -9,12 +9,10 @@
 use super::{drawing_on, on_main, IDLER_MAP, OTHER_CAMERA};
 use crate::input::{GameCursor, GuiPos};
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::gui::element;
+use eu4_harmony_core_native::objects::{GuiElement, GuiScene};
 use eu4_harmony_core_native::points::Point;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
-
-const WINDOW_DEAD: usize = 0xc4;
 
 pub(super) fn points() -> Vec<Point> {
     vec![
@@ -56,10 +54,10 @@ pub(super) fn points() -> Vec<Point> {
             "48 8b 4e 20 48 8b 01 ff 50 78 66 41 0f 6e 4c 24 04 0f 5b c9 f3 0f 59 88 dc 04 00 00 66 41 0f 6e 04 24 0f 5b c0 f3 0f 59 80 d8 04 00 00",
             "the tooltip's cursor in GUI units",
         )
-        .uses(&[TOOLTIPS_MANAGER, MANAGER_GRAPHICS, GRAPHICS_TO_GUI, GRAPHICS_TO_GUI + 4]),
+        .uses(&[TOOLTIPS_MANAGER, MANAGER_GRAPHICS, GuiScene::CURSOR_SCALE_X, GuiScene::CURSOR_SCALE_Y]),
         // mov rcx, [rsi + 0x20]; mov rax, [rcx]; call [rax + 0x78];
         // mov rcx, [rax + 0x490]: the screen's size in GUI units.
-        Point::keep(0x1415744, "48 8b 4e 20 48 8b 01 ff 50 78 48 8b 88 90 04 00 00", "the tooltip's screen").uses(&[GRAPHICS_SCREEN]),
+        Point::keep(0x1415744, "48 8b 4e 20 48 8b 01 ff 50 78 48 8b 88 90 04 00 00", "the tooltip's screen").uses(&[GuiScene::SIZE]),
         // mov rax, [rsi + 8]; mov rcx, [rax + 0xd0]; mov rax, [rcx];
         // lea rdx, [rbp + 0xa8]; call [rax + 0x180]: the tooltip's size.
         Point::keep(0x14157cb, "48 8b 46 08 48 8b 88 d0 00 00 00 48 8b 01 48 8d 95 a8 00 00 00 ff 90 80 01 00 00", "the tooltip's size")
@@ -130,13 +128,9 @@ const GUI_SIZE: usize = 0x180;
 /// anchor, the place): the place plus what of the anchor the orientation
 /// takes. It writes only its out.
 const ORIENTED: usize = 0x152dce0;
-/// The tooltips' GUI manager, its slot that gives the graphics object, and in
-/// that the factors from pixels to GUI units (two f32) and the screen's size
-/// in GUI units (two i32).
+/// The tooltips' GUI manager and its slot that gives the [`GuiScene`] object.
 const TOOLTIPS_MANAGER: usize = 0x20;
 const MANAGER_GRAPHICS: usize = 0x78;
-const GRAPHICS_TO_GUI: usize = 0x4d8;
-const GRAPHICS_SCREEN: usize = 0x490;
 
 /// Width and height of a tooltip or screen in GUI logical units.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -254,14 +248,14 @@ pub(super) fn follow_cursor(m: &Memory, idler: usize) -> eu4_harmony_core_base::
     if graphics == 0 {
         return Ok(false);
     }
-    let to_gui = [f32::from_bits(m.u32(graphics + GRAPHICS_TO_GUI)?), f32::from_bits(m.u32(graphics + GRAPHICS_TO_GUI + 4)?)];
-    let screen = GuiSize([m.u32(graphics + GRAPHICS_SCREEN)? as i32, m.u32(graphics + GRAPHICS_SCREEN + 4)? as i32]);
+    let to_gui = [f32::from_bits(m.u32(graphics + GuiScene::CURSOR_SCALE_X)?), f32::from_bits(m.u32(graphics + GuiScene::CURSOR_SCALE_Y)?)];
+    let screen = GuiSize([m.u32(graphics + GuiScene::SIZE)? as i32, m.u32(graphics + GuiScene::SIZE + 4)? as i32]);
     let window = m.ptr(placed.tooltips + TOOLTIPS_WINDOW)?;
-    if window == 0 || m.u8(window + WINDOW_DEAD)? != 0 {
+    if window == 0 || m.u8(window + GuiElement::DEAD)? != 0 {
         *placing = None;
         return Ok(false);
     }
-    if m.u8(window + element::VISIBLE)? == 0 {
+    if m.u8(window + GuiElement::VISIBLE)? == 0 {
         return Ok(false);
     }
     let gui = m.ptr(window + WINDOW_GUI)?;

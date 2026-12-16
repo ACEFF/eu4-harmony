@@ -15,7 +15,10 @@ use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     game_heap,
     memory::Memory,
-    objects::gui::{functions, globals, list_box, list_entry, window},
+    objects::{
+        gui::{functions, globals},
+        GuiListBox, GuiListEntry, GuiWindow,
+    },
 };
 use eu4_harmony_lua::{
     layout::{self, Kind, Placed},
@@ -120,7 +123,7 @@ impl Native for Game<'_> {
         live::set_position(self.m, root, at)
     }
     fn placed(&mut self, root: usize) -> Result<(i32, i32)> {
-        self.m.u64(root + window::POSITION).map(live::unpack)
+        self.m.u64(root + GuiWindow::POSITION).map(live::unpack)
     }
     fn find(&mut self, root: usize, kind: Option<&Kind>, name: &str) -> Result<usize> {
         live::find(self.m, root, kind, name)
@@ -132,7 +135,7 @@ impl Native for Game<'_> {
         native_gui::show_window(self.m, root, shown)
     }
     fn kill(&mut self, root: usize) -> Kill {
-        let checked = self.m.vslot(root, window::KILL).and_then(|kill| {
+        let checked = self.m.vslot(root, GuiWindow::KILL).and_then(|kill| {
             if kill == self.m.at(native_gui::WINDOW_KILL) {
                 Ok(kill)
             } else {
@@ -150,7 +153,7 @@ impl Native for Game<'_> {
         }
     }
     fn clear_rows(&mut self, list: usize) -> Result<()> {
-        for (slot, function) in [(list_box::CLEAR, functions::LIST_CLEAR.rva()), (list_box::ADD, functions::LIST_ADD.rva())] {
+        for (slot, function) in [(GuiListBox::CLEAR, functions::LIST_CLEAR.rva()), (GuiListBox::ADD, functions::LIST_ADD.rva())] {
             if self.m.vslot(list, slot)? != self.m.at(function) {
                 return Err("a list box's method is not the one the framework knows".into());
             }
@@ -158,14 +161,14 @@ impl Native for Game<'_> {
         functions::LIST_CLEAR.call(self.m, [list]).map(|_| ())
     }
     fn row(&mut self, list: usize, name: &str) -> Result<usize> {
-        let entry = game_heap::new(self.m, list_entry::SIZE)?;
+        let entry = game_heap::new(self.m, GuiListEntry::SIZE)?;
         if entry == 0 {
             return Err("the game allocated no list entry".into());
         }
         native_gui::with_string(self.m, name.as_bytes(), |t| functions::LIST_ENTRY.call(self.m, [entry, self.manager, t]))?;
-        let root = self.m.ptr(entry + list_entry::WINDOW)?;
+        let root = self.m.ptr(entry + GuiListEntry::WINDOW)?;
         if root == 0 {
-            game_heap::delete(self.m, entry, list_entry::SIZE)?;
+            game_heap::delete(self.m, entry, GuiListEntry::SIZE)?;
             return Err(format!("the game built no row {name}"));
         }
         // The list owns the entry from here, including when later binding
@@ -419,7 +422,7 @@ fn retry_closing(native: &mut impl Native, live: &mut Live) -> Result<()> {
 
 fn bind_one(native: &mut impl Native, built: &mut Built, name: String, object: usize, look: Look, listens: bool, row: Option<(String, u32)>) -> Result<()> {
     let element = if listens { native.listener(object, look)? } else { BoundElement::new(object, look) };
-    built.elements.push(Bound { name, tooltip_object: object + if look == Look::List { list_box::ELEMENT } else { 0 }, element, row });
+    built.elements.push(Bound { name, tooltip_object: object + if look == Look::List { GuiListBox::ELEMENT } else { 0 }, element, row });
     // Link may fail after native code has retained the callback: ownership
     // is already in Built, so rollback will always retire it.
     if listens {

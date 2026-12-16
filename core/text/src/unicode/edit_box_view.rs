@@ -24,8 +24,8 @@ use eu4_harmony_core_native::game_text;
 use eu4_harmony_core_native::hooks::Call;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{
-    gui::{classes, edit_box, editor, element, functions::EDIT_BOX_BLUR},
-    BitmapFont,
+    gui::{classes, functions::EDIT_BOX_BLUR},
+    BitmapFont, GuiEditBox, GuiEditor, GuiElement,
 };
 use eu4_harmony_core_native::points::{Function, GameFunction, Point};
 use std::collections::HashMap;
@@ -372,25 +372,25 @@ unsafe fn is_single_line_edit_box(edit_box: usize) -> bool {
     if *(edit_box as *const usize) != m.at(classes::EDIT_BOX) {
         return false;
     }
-    if *((edit_box + edit_box::TEXT_NODE) as *const usize) == 0 {
+    if *((edit_box + GuiEditBox::TEXT_NODE) as *const usize) == 0 {
         return false;
     }
-    if *((edit_box + edit_box::PASSWORD) as *const u8) != 0 {
+    if *((edit_box + GuiEditBox::PASSWORD) as *const u8) != 0 {
         return false;
     }
-    if *((edit_box + edit_box::MASK_LEN) as *const usize) != 0 || *((edit_box + edit_box::MASKED_TEXT_LEN) as *const usize) != 0 {
+    if *((edit_box + GuiEditBox::MASK_LEN) as *const usize) != 0 || *((edit_box + GuiEditBox::MASKED_TEXT_LEN) as *const usize) != 0 {
         return false;
     }
-    let inner = edit_box + edit_box::EDITOR;
-    if *((inner + editor::NEWLINE_ON_ENTER) as *const u8) != 0 || *((inner + editor::MULTILINE) as *const u8) != 0 {
+    let inner = edit_box + GuiEditBox::EDITOR;
+    if *((inner + GuiEditor::NEWLINE_ON_ENTER) as *const u8) != 0 || *((inner + GuiEditor::MULTILINE) as *const u8) != 0 {
         return false;
     }
-    if *((inner + editor::MAX_LINES) as *const i32) > 1 {
+    if *((inner + GuiEditor::MAX_LINES) as *const i32) > 1 {
         return false;
     }
-    let width = *((inner + editor::WIDTH) as *const u16) as i32;
-    let height = *((inner + editor::HEIGHT) as *const u16) as i32;
-    let font_ptr = *((inner + editor::FONT) as *const usize);
+    let width = *((inner + GuiEditor::WIDTH) as *const u16) as i32;
+    let height = *((inner + GuiEditor::HEIGHT) as *const u16) as i32;
+    let font_ptr = *((inner + GuiEditor::FONT) as *const usize);
     if width <= 0 || font_ptr == 0 {
         return false;
     }
@@ -398,18 +398,18 @@ unsafe fn is_single_line_edit_box(edit_box: usize) -> bool {
     if line_height > 0 && height >= line_height * 3 {
         return false;
     }
-    !game_string::text((inner + editor::TEXT) as *const u8).contains(&b'\n')
+    !game_string::text((inner + GuiEditor::TEXT) as *const u8).contains(&b'\n')
 }
 
 unsafe fn single_line_box_from_editor(inner: usize) -> Option<usize> {
-    if inner < edit_box::EDITOR {
+    if inner < GuiEditBox::EDITOR {
         return None;
     }
     let m = eu4_harmony_core_native::hooked_memory();
     if *(inner as *const usize) != m.at(classes::EDITOR) {
         return None;
     }
-    let edit_box = inner - edit_box::EDITOR;
+    let edit_box = inner - GuiEditBox::EDITOR;
     is_single_line_edit_box(edit_box).then_some(edit_box)
 }
 
@@ -421,26 +421,26 @@ unsafe fn set_text_node_display(edit_box: usize, bytes: &[u8]) {
         let _ = game_string::destroy_checked(&m, temp_ptr);
         return;
     }
-    let text_node = *((edit_box + edit_box::TEXT_NODE) as *const usize);
+    let text_node = *((edit_box + GuiEditBox::TEXT_NODE) as *const usize);
     let vtable = *(text_node as *const *const usize);
-    let set_text: SetNodeText = std::mem::transmute(*vtable.add(edit_box::TEXT_NODE_SET_TEXT / 8));
-    let border = *((edit_box + edit_box::INSET_X[1]) as *const u64);
-    let size_x = *((edit_box + edit_box::TEXT_SIZE_X) as *const u32);
-    let size_y = *((edit_box + edit_box::TEXT_SIZE_Y) as *const u32);
-    set_text(text_node, temp_ptr as *const u8, edit_box + edit_box::TEXTURE_NAME, edit_box + edit_box::FONT_NAME, size_x, size_y, border, 0, 0);
+    let set_text: SetNodeText = std::mem::transmute(*vtable.add(GuiEditBox::TEXT_NODE_SET_TEXT / 8));
+    let border = *((edit_box + GuiEditBox::INSET_X[1]) as *const u64);
+    let size_x = *((edit_box + GuiEditBox::TEXT_SIZE_X) as *const u32);
+    let size_y = *((edit_box + GuiEditBox::TEXT_SIZE_Y) as *const u32);
+    set_text(text_node, temp_ptr as *const u8, edit_box + GuiEditBox::TEXTURE_NAME, edit_box + GuiEditBox::FONT_NAME, size_x, size_y, border, 0, 0);
     let _ = game_string::destroy_checked(&m, temp_ptr);
 }
 
 unsafe fn refresh_single_line(edit_box: usize) -> bool {
-    let inner = edit_box + edit_box::EDITOR;
+    let inner = edit_box + GuiEditBox::EDITOR;
     let view = ViewSnapshot {
-        full_text: game_string::text((inner + editor::TEXT) as *const u8),
-        focused: *((edit_box + edit_box::FOCUSED) as *const u8) != 0,
-        caret_col: *((inner + editor::COLUMN) as *const u16) as usize,
-        box_width: *((inner + editor::WIDTH) as *const u16) as i32,
+        full_text: game_string::text((inner + GuiEditor::TEXT) as *const u8),
+        focused: *((edit_box + GuiEditBox::FOCUSED) as *const u8) != 0,
+        caret_col: *((inner + GuiEditor::COLUMN) as *const u16) as usize,
+        box_width: *((inner + GuiEditor::WIDTH) as *const u16) as i32,
     };
-    let font_ptr = *((inner + editor::FONT) as *const usize);
-    let formatting = *((inner + editor::FORMATTING) as *const u8);
+    let font_ptr = *((inner + GuiEditor::FONT) as *const usize);
+    let formatting = *((inner + GuiEditor::FORMATTING) as *const u8);
     let mut measure = |slice: &[u8]| measure_width(font_ptr, slice, formatting);
 
     let prev = VIEWS.lock().unwrap_or_else(|e| e.into_inner()).get(edit_box);
@@ -453,7 +453,7 @@ unsafe fn refresh_single_line(edit_box: usize) -> bool {
 #[called_by_game]
 unsafe extern "C" fn split_lines(inner: usize, text_ptr: *mut u8, out: usize) {
     let original = ORIGINAL_SPLIT_LINES.get();
-    let no_wrap_ptr = (inner + editor::NO_WRAP) as *mut u8;
+    let no_wrap_ptr = (inner + GuiEditor::NO_WRAP) as *mut u8;
     let bypass = single_line_box_from_editor(inner).is_some() && *no_wrap_ptr == 0 && !game_string::text(text_ptr).contains(&b'\n');
     if bypass {
         *no_wrap_ptr = 1;
@@ -487,12 +487,12 @@ unsafe fn single_line_pixel_offset(
     cache_offset: usize,
     cache_key_offset: usize,
 ) -> *mut u16 {
-    let font_ptr = *((inner + editor::FONT) as *const usize);
-    let formatting = *((inner + editor::FORMATTING) as *const u8);
+    let font_ptr = *((inner + GuiEditor::FONT) as *const usize);
+    let formatting = *((inner + GuiEditor::FORMATTING) as *const u8);
     let query = PixelOffsetQuery {
-        full_text: game_string::text((inner + editor::TEXT) as *const u8),
+        full_text: game_string::text((inner + GuiEditor::TEXT) as *const u8),
         col: *((inner + col_offset) as *const u16) as usize,
-        box_width: *((inner + editor::WIDTH) as *const u16) as i32,
+        box_width: *((inner + GuiEditor::WIDTH) as *const u16) as i32,
         extra_x,
         font_offset: FontOffset { x: *((font_ptr + BitmapFont::OFFSET_X) as *const i32), y: *((font_ptr + BitmapFont::OFFSET_Y) as *const i32) },
     };
@@ -512,7 +512,7 @@ unsafe fn single_line_pixel_offset(
 unsafe extern "C" fn caret_pixel_offset(inner: usize, out: *mut u16) -> *mut u16 {
     if let Some(edit_box) = single_line_box_from_editor(inner) {
         return eu4_harmony_core_base::guarded("edit box caret offset", || {
-            single_line_pixel_offset(inner, edit_box, editor::COLUMN, 0, out, editor::CARET_OFFSET_CACHE, editor::CARET_CACHE_KEY)
+            single_line_pixel_offset(inner, edit_box, GuiEditor::COLUMN, 0, out, GuiEditor::CARET_OFFSET_CACHE, GuiEditor::CARET_CACHE_KEY)
         });
     }
     ORIGINAL_CARET_OFFSET.get()(inner, out)
@@ -522,7 +522,7 @@ unsafe extern "C" fn caret_pixel_offset(inner: usize, out: *mut u16) -> *mut u16
 unsafe extern "C" fn selection_pixel_offset(inner: usize, out: *mut u16) -> *mut u16 {
     if let Some(edit_box) = single_line_box_from_editor(inner) {
         return eu4_harmony_core_base::guarded("edit box selection offset", || {
-            single_line_pixel_offset(inner, edit_box, editor::SELECTION_COLUMN, 3, out, editor::SELECTION_OFFSET_CACHE, editor::SELECTION_CACHE_KEY)
+            single_line_pixel_offset(inner, edit_box, GuiEditor::SELECTION_COLUMN, 3, out, GuiEditor::SELECTION_OFFSET_CACHE, GuiEditor::SELECTION_CACHE_KEY)
         });
     }
     ORIGINAL_SELECTION_OFFSET.get()(inner, out)
@@ -537,7 +537,7 @@ unsafe extern "C" fn edit_box_click(edit_box: usize, pos: *mut [i32; 2]) {
     eu4_harmony_core_base::guarded("edit box click", || {
         let m = eu4_harmony_core_native::hooked_memory();
         let mut box_pos = [0i32; 2];
-        if m.vslot(edit_box, edit_box::PLACE).and_then(|place| m.call(place, &[edit_box, box_pos.as_mut_ptr() as usize])).is_err() {
+        if m.vslot(edit_box, GuiEditBox::PLACE).and_then(|place| m.call(place, &[edit_box, box_pos.as_mut_ptr() as usize])).is_err() {
             return;
         }
         let rel_x = (*pos)[0] - box_pos[0];
@@ -545,15 +545,15 @@ unsafe extern "C" fn edit_box_click(edit_box: usize, pos: *mut [i32; 2]) {
         (*pos)[0] = rel_x;
         (*pos)[1] = rel_y;
         if rel_x >= 0 && rel_y >= 0 {
-            let inner = edit_box + edit_box::EDITOR;
-            let full_text = game_string::text((inner + editor::TEXT) as *const u8);
-            let font_ptr = *((inner + editor::FONT) as *const usize);
-            let formatting = *((inner + editor::FORMATTING) as *const u8);
+            let inner = edit_box + GuiEditBox::EDITOR;
+            let full_text = game_string::text((inner + GuiEditor::TEXT) as *const u8);
+            let font_ptr = *((inner + GuiEditor::FONT) as *const usize);
+            let formatting = *((inner + GuiEditor::FORMATTING) as *const u8);
             let state = VIEWS.lock().unwrap_or_else(|e| e.into_inner()).get(edit_box);
             let mut measure = |slice: &[u8]| measure_width(font_ptr, slice, formatting);
             let col = compute_click_column(state, full_text, rel_x, &mut measure);
-            *((inner + editor::LINE) as *mut u16) = 0;
-            *((inner + editor::COLUMN) as *mut u16) = col.min(u16::MAX as usize) as u16;
+            *((inner + GuiEditor::LINE) as *mut u16) = 0;
+            *((inner + GuiEditor::COLUMN) as *mut u16) = col.min(u16::MAX as usize) as u16;
         }
         refresh_single_line(edit_box);
         let _ = UPDATE_CARET.call(&m, [edit_box]);
@@ -602,10 +602,10 @@ pub fn merged_tooltip(m: &Memory, target: usize, existing: &mut dyn FnMut() -> O
     if m.ptr(target).ok()? != m.at(classes::EDIT_BOX) {
         return None;
     }
-    if m.u8(target + element::VISIBLE).ok()? == 0 || m.u8(target + edit_box::FOCUSED).ok()? != 0 || m.u8(target + edit_box::PASSWORD).ok()? != 0 {
+    if m.u8(target + GuiElement::VISIBLE).ok()? == 0 || m.u8(target + GuiEditBox::FOCUSED).ok()? != 0 || m.u8(target + GuiEditBox::PASSWORD).ok()? != 0 {
         return None;
     }
-    let full = game_string::read(m, target + edit_box::EDITOR + editor::TEXT).ok()?;
+    let full = game_string::read(m, target + GuiEditBox::EDITOR + GuiEditor::TEXT).ok()?;
     if full.is_empty() || full.contains(&b'\n') {
         return None;
     }

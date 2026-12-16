@@ -48,7 +48,7 @@
 //! `0xe0cfb0`/`0xe0d180` are not separately hashed.
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::hooks::Call;
-use eu4_harmony_core_native::objects::{campaign::globals::WORLD, gui::mouse_input, World};
+use eu4_harmony_core_native::objects::{campaign::globals::WORLD, MouseInput, World};
 use eu4_harmony_core_native::points::Point;
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
 use std::cell::RefCell;
@@ -384,9 +384,9 @@ fn input_enqueue_before(call: &mut Call) {
     if event == 0 {
         return;
     }
-    let device = unsafe { *((event + mouse_input::DEVICE) as *const u32) };
-    let kind = unsafe { *((event + mouse_input::KIND) as *const u32) };
-    if device != mouse_input::MOUSE || kind != MOUSE_MOVE_KIND {
+    let device = unsafe { *((event + MouseInput::DEVICE) as *const u32) };
+    let kind = unsafe { *((event + MouseInput::KIND) as *const u32) };
+    if device != MouseInput::MOUSE || kind != MOUSE_MOVE_KIND {
         speed::note_world_state_changed();
     }
 }

@@ -422,8 +422,8 @@ pub fn in_game_menu_open(m: &eu4_harmony_core_native::memory::Memory) -> bool {
 fn in_game_menu_visible(m: &eu4_harmony_core_native::memory::Memory) -> eu4_harmony_core_base::Result<bool> {
     use eu4_harmony_core_native::objects::{
         campaign::{classes as campaign_classes, globals},
-        gui::{classes as gui_classes, window},
-        InGameIdler, World,
+        gui::classes as gui_classes,
+        GuiWindow, InGameIdler, SubwindowEntry, World,
     };
     let w = m.ptr(m.at(globals::WORLD))?;
     let manager = if w == 0 { 0 } else { m.ptr(w + World::MAP_MANAGER)? };
@@ -431,17 +431,17 @@ fn in_game_menu_visible(m: &eu4_harmony_core_native::memory::Memory) -> eu4_harm
         return Ok(false);
     }
     let menu = m.ptr(manager + InGameIdler::MENU)?;
-    if menu == 0 || m.ptr(menu)? != m.at(gui_classes::WINDOW) || m.u8(menu + window::DEAD)? != 0 || m.u8(menu + window::OPEN)? == 0 {
+    if menu == 0 || m.ptr(menu)? != m.at(gui_classes::WINDOW) || m.u8(menu + GuiWindow::DEAD)? != 0 || m.u8(menu + GuiWindow::OPEN)? == 0 {
         return Ok(false);
     }
-    let begin = m.ptr(menu + window::SUBWINDOWS)?;
-    let end = m.ptr(menu + window::SUBWINDOWS_END)?;
-    let count = eu4_harmony_core_native::containers::span(begin, end, window::SUBWINDOW_ENTRY, 64)?;
+    let begin = m.ptr(menu + GuiWindow::SUBWINDOWS)?;
+    let end = m.ptr(menu + GuiWindow::SUBWINDOWS_END)?;
+    let count = eu4_harmony_core_native::containers::span(begin, end, SubwindowEntry::SIZE, 64)?;
     for i in 0..count {
-        let entry = begin + i * window::SUBWINDOW_ENTRY;
+        let entry = begin + i * SubwindowEntry::SIZE;
         if eu4_harmony_core_native::game_string::read(m, entry)? == b"menu_panel" {
-            let panel = m.ptr(entry + window::SUBWINDOW_PTR)?;
-            return Ok(panel != 0 && m.ptr(panel)? == m.at(gui_classes::WINDOW) && m.u8(panel + window::DEAD)? == 0 && m.u8(panel + window::OPEN)? != 0);
+            let panel = m.ptr(entry + SubwindowEntry::WINDOW)?;
+            return Ok(panel != 0 && m.ptr(panel)? == m.at(gui_classes::WINDOW) && m.u8(panel + GuiWindow::DEAD)? == 0 && m.u8(panel + GuiWindow::OPEN)? != 0);
         }
     }
     Ok(false)
@@ -654,47 +654,47 @@ mod tests {
     fn in_game_menu_visible_requires_live_menu_and_open_menu_panel() {
         use eu4_harmony_core_native::objects::{
             campaign::{classes as campaign_classes, globals},
-            gui::{classes as gui_classes, window},
-            InGameIdler, World,
+            gui::classes as gui_classes,
+            GuiWindow, InGameIdler, SubwindowEntry, World,
         };
         use eu4_harmony_core_native::test_image::{Image, Object};
 
         let image = Image::new();
         let m = image.memory();
 
-        let panel = Object::new(0x100).u64(0, m.at(gui_classes::WINDOW) as u64).u8(window::DEAD, 0).u8(window::OPEN, 1);
-        let other = Object::new(0x100).u64(0, m.at(gui_classes::WINDOW) as u64).u8(window::DEAD, 0).u8(window::OPEN, 1);
-        let mut subwindows = Object::new(window::SUBWINDOW_ENTRY * 2);
-        subwindows = subwindows.string(0, "menu_unsync").u64(window::SUBWINDOW_PTR, other.at() as u64);
-        subwindows = subwindows.string(window::SUBWINDOW_ENTRY, "menu_panel").u64(window::SUBWINDOW_ENTRY + window::SUBWINDOW_PTR, panel.at() as u64);
+        let panel = Object::new(0x100).u64(0, m.at(gui_classes::WINDOW) as u64).u8(GuiWindow::DEAD, 0).u8(GuiWindow::OPEN, 1);
+        let other = Object::new(0x100).u64(0, m.at(gui_classes::WINDOW) as u64).u8(GuiWindow::DEAD, 0).u8(GuiWindow::OPEN, 1);
+        let mut subwindows = Object::new(SubwindowEntry::SIZE * 2);
+        subwindows = subwindows.string(0, "menu_unsync").u64(SubwindowEntry::WINDOW, other.at() as u64);
+        subwindows = subwindows.string(SubwindowEntry::SIZE, "menu_panel").u64(SubwindowEntry::SIZE + SubwindowEntry::WINDOW, panel.at() as u64);
 
-        let menu = Object::new(window::SUBWINDOWS_END + 8)
+        let menu = Object::new(GuiWindow::SUBWINDOWS_END + 8)
             .u64(0, m.at(gui_classes::WINDOW) as u64)
-            .u8(window::DEAD, 0)
-            .u8(window::OPEN, 1)
-            .u64(window::SUBWINDOWS, subwindows.at() as u64)
-            .u64(window::SUBWINDOWS_END, (subwindows.at() + window::SUBWINDOW_ENTRY * 2) as u64);
+            .u8(GuiWindow::DEAD, 0)
+            .u8(GuiWindow::OPEN, 1)
+            .u64(GuiWindow::SUBWINDOWS, subwindows.at() as u64)
+            .u64(GuiWindow::SUBWINDOWS_END, (subwindows.at() + SubwindowEntry::SIZE * 2) as u64);
         let manager = Object::new(InGameIdler::MENU + 8).u64(0, m.at(campaign_classes::MAP_MANAGER) as u64).u64(InGameIdler::MENU, menu.at() as u64);
         let world_obj = Object::new(World::MAP_MANAGER + 8).u64(World::MAP_MANAGER, manager.at() as u64);
         image.u64(globals::WORLD, world_obj.at() as u64);
 
         assert_eq!(in_game_menu_visible(m), Ok(true));
 
-        panel.set(window::OPEN, &[0]);
+        panel.set(GuiWindow::OPEN, &[0]);
         assert_eq!(in_game_menu_visible(m), Ok(false));
-        panel.set(window::OPEN, &[1]);
+        panel.set(GuiWindow::OPEN, &[1]);
 
-        menu.set(window::OPEN, &[0]);
+        menu.set(GuiWindow::OPEN, &[0]);
         assert_eq!(in_game_menu_visible(m), Ok(false));
-        menu.set(window::OPEN, &[1]);
+        menu.set(GuiWindow::OPEN, &[1]);
 
-        panel.set(window::DEAD, &[1]);
+        panel.set(GuiWindow::DEAD, &[1]);
         assert_eq!(in_game_menu_visible(m), Ok(false));
-        panel.set(window::DEAD, &[0]);
+        panel.set(GuiWindow::DEAD, &[0]);
 
-        menu.set(window::DEAD, &[1]);
+        menu.set(GuiWindow::DEAD, &[1]);
         assert_eq!(in_game_menu_visible(m), Ok(false));
-        menu.set(window::DEAD, &[0]);
+        menu.set(GuiWindow::DEAD, &[0]);
 
         manager.set(0, &(m.at(gui_classes::MAIN_MENU) as u64).to_le_bytes());
         assert_eq!(in_game_menu_visible(m), Ok(false));

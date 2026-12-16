@@ -11,8 +11,8 @@ use eu4_harmony_core_native::{
     game_text,
     memory::Memory,
     objects::{
-        gui::{classes, element, functions, window},
-        InGameIdler,
+        gui::{classes, functions},
+        GuiElement, GuiWindow, InGameIdler,
     },
 };
 use eu4_harmony_lua::windows::ResolvedEntry;
@@ -199,12 +199,12 @@ impl StripNative for GameStrip<'_> {
     }
 
     fn vanilla_shown(&mut self, strip: usize, index: usize) -> Result<bool> {
-        let button = native_gui::lookup(self.m, strip, (window::FIND_BUTTON, functions::FIND_BUTTON), &format!("f_button_{index}"))?;
-        Ok(button != 0 && self.m.u8(button + element::VISIBLE)? != 0)
+        let button = native_gui::lookup(self.m, strip, (GuiWindow::FIND_BUTTON, functions::FIND_BUTTON), &format!("f_button_{index}"))?;
+        Ok(button != 0 && self.m.u8(button + GuiElement::VISIBLE)? != 0)
     }
 
     fn vanilla_button_placed(&mut self, strip: usize, index: usize) -> Result<Option<(i32, i32)>> {
-        let button = native_gui::lookup(self.m, strip, (window::FIND_BUTTON, functions::FIND_BUTTON), &format!("f_button_{index}"))?;
+        let button = native_gui::lookup(self.m, strip, (GuiWindow::FIND_BUTTON, functions::FIND_BUTTON), &format!("f_button_{index}"))?;
         if button == 0 || self.m.ptr(button)? != self.m.at(classes::BUTTON) {
             return Ok(None);
         }
@@ -214,13 +214,13 @@ impl StripNative for GameStrip<'_> {
     }
 
     fn find_entry(&mut self, strip: usize, button_name: &str, background_name: &str) -> Result<Option<(usize, usize, usize)>> {
-        let button = native_gui::lookup(self.m, strip, (window::FIND_BUTTON, functions::FIND_BUTTON), button_name)?;
+        let button = native_gui::lookup(self.m, strip, (GuiWindow::FIND_BUTTON, functions::FIND_BUTTON), button_name)?;
         if button == 0 || native_gui::element_name(self.m, button)? != button_name.as_bytes() || self.m.ptr(button)? != self.m.at(classes::BUTTON) {
             return Ok(None);
         }
-        let background = native_gui::lookup(self.m, strip, (window::FIND_ICON, functions::FIND_ICON), background_name)?;
+        let background = native_gui::lookup(self.m, strip, (GuiWindow::FIND_ICON, functions::FIND_ICON), background_name)?;
         let number_name = format!("{button_name}_number");
-        let number = native_gui::lookup(self.m, strip, (window::FIND_TEXT, functions::FIND_TEXT), &number_name)?;
+        let number = native_gui::lookup(self.m, strip, (GuiWindow::FIND_TEXT, functions::FIND_TEXT), &number_name)?;
         if number == 0 || self.m.ptr(number)? != self.m.at(classes::TEXT_BOX) || native_gui::element_name(self.m, number)? != number_name.as_bytes() {
             return Err(format!("the entry {button_name} has no independent number"));
         }
@@ -233,8 +233,8 @@ impl StripNative for GameStrip<'_> {
             native_gui::write_text(self.m, number, &game_text::from_str(&text))?;
             *previous = Some(text);
         }
-        if (self.m.u8(number + element::VISIBLE)? != 0) != visible {
-            let (slot, function) = if visible { (element::SHOW, TEXT_SHOW) } else { (element::HIDE, TEXT_HIDE) };
+        if (self.m.u8(number + GuiElement::VISIBLE)? != 0) != visible {
+            let (slot, function) = if visible { (GuiElement::SHOW, TEXT_SHOW) } else { (GuiElement::HIDE, TEXT_HIDE) };
             if self.m.vslot(number, slot)? != self.m.at(function.rva()) {
                 return Err("entry number visibility method changed".into());
             }
@@ -251,7 +251,7 @@ impl StripNative for GameStrip<'_> {
     }
 
     fn place(&mut self, button: usize, background: usize, at: (i32, i32), background_offset: (i32, i32)) -> Result<(i32, i32)> {
-        if self.m.vslot(button, element::PLACE)? != self.m.at(functions::BUTTON_PLACE.rva()) {
+        if self.m.vslot(button, GuiElement::PLACE)? != self.m.at(functions::BUTTON_PLACE.rva()) {
             return Err("entry button position method changed".into());
         }
         functions::BUTTON_PLACE.call(self.m, [button, super::pack(at)])?;
@@ -259,7 +259,7 @@ impl StripNative for GameStrip<'_> {
         functions::PLACED.call(self.m, [button, &mut resolved as *mut u64 as usize])?;
         let (x, y) = super::unpack(resolved);
         if background != 0 {
-            let place = self.m.vslot(background, element::PLACE)?;
+            let place = self.m.vslot(background, GuiElement::PLACE)?;
             if !functions::ICON_PLACES.iter().any(|&k| self.m.at(k) == place) {
                 return Err("entry background position method changed".into());
             }

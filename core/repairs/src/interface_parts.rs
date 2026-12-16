@@ -7,7 +7,7 @@ use super::LettingGo;
 use eu4_harmony_core_native::{
     hooks::Call,
     memory::Memory,
-    objects::{campaign::classes, gui::window as gui_window, list, InGameIdler, MapModesPanel, Outliner, UnitView},
+    objects::{campaign::classes, list, GuiWindow, InGameIdler, MapModesPanel, Outliner, UnitView},
     points::Point,
 };
 
@@ -143,7 +143,7 @@ pub(super) fn points() -> Vec<Point> {
             "48 8b 91 a0 01 00 00 48 85 d2 74 18 48 8b cf e8 2c b7 27 ff 48 8b 8b a0 01 00 00 48 8b 01 ff 90 30 01 00 00",
             "selection bar let go",
         )
-        .uses(&[gui_window::KILL]),
+        .uses(&[GuiWindow::KILL]),
     ]
 }
 
@@ -180,7 +180,7 @@ mod tests {
         let image = Image::new();
         let m = image.memory();
 
-        let vtable = Object::new(gui_window::KILL + 8).u64(gui_window::KILL, kill_win as *const () as usize as u64);
+        let vtable = Object::new(GuiWindow::KILL + 8).u64(GuiWindow::KILL, kill_win as *const () as usize as u64);
         let win_a = Object::new(0x10).u64(0, vtable.at() as u64);
         let win_b = Object::new(0x10).u64(0, vtable.at() as u64);
         let panel_a = Object::new(MapModesPanel::WINDOW + 8).u64(MapModesPanel::WINDOW, win_a.at() as u64);
@@ -204,7 +204,7 @@ mod tests {
         image.function(InGameIdler::TAKE_WINDOW_OFF.rva(), take_off as *const ());
         let m = image.memory();
 
-        let win_vt = Object::new(gui_window::KILL + 8).u64(gui_window::KILL, kill_win as *const () as usize as u64);
+        let win_vt = Object::new(GuiWindow::KILL + 8).u64(GuiWindow::KILL, kill_win as *const () as usize as u64);
         let bar = Object::new(0x10).u64(0, win_vt.at() as u64);
         let unit_view = Object::new(UnitView::SELECTION_BAR.max(UnitView::MAP_MANAGER) + 8)
             .u64(UnitView::SELECTION_BAR, bar.at() as u64)

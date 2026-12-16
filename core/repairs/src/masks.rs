@@ -5,7 +5,7 @@
 use super::LettingGo;
 use eu4_harmony_core_native::{
     hooks::Call,
-    objects::{application::functions::VECTOR_U32_DTOR, gui::transparency_mask},
+    objects::{application::functions::VECTOR_U32_DTOR, TransparencyMask},
     points::Point,
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -41,14 +41,14 @@ fn mask_resizing(call: &mut Call) {
     }
     let (mask, bits) = (call.arg(0), call.arg(1));
     let let_go = (|| {
-        let (begin, capacity) = (m.ptr(mask + transparency_mask::WORDS)?, m.ptr(mask + transparency_mask::CAPACITY)?);
+        let (begin, capacity) = (m.ptr(mask + TransparencyMask::WORDS)?, m.ptr(mask + TransparencyMask::CAPACITY)?);
         let needed = bits.div_ceil(32) * 4;
         if begin == 0 || capacity <= begin + needed {
             return Ok(0);
         }
         let _letting_go = LettingGo::new("transparency mask");
-        VECTOR_U32_DTOR.call(&m, [mask + transparency_mask::WORDS])?;
-        m.write_in_process(mask + transparency_mask::BITS, &0usize.to_le_bytes())?;
+        VECTOR_U32_DTOR.call(&m, [mask + TransparencyMask::WORDS])?;
+        m.write_in_process(mask + TransparencyMask::BITS, &0usize.to_le_bytes())?;
         eu4_harmony_core_base::Result::Ok(capacity - begin)
     })();
     match let_go {
@@ -64,7 +64,7 @@ pub(super) fn points() -> Vec<Point> {
         // The texture loader resizes the transparency mask of the texture's
         // ID to its pixels, then writes every bit.
         Point::observe(BIT_VECTOR_RESIZE, "48 89 5c 24 10 57 48 83 ec 50 4c 8b 41 18 48 8b da 48 8b f9", "vector of bits resize", 2, Some(mask_resizing), None)
-            .uses(&[transparency_mask::BITS]),
+            .uses(&[TransparencyMask::BITS]),
         Point::keep(0x16c3025usize, "49 8b cf e8 93 d5 01 ff 4d 8b 6e 18", "transparency mask resized for a texture"),
         Point::keep(0x16c3079usize, "49 8b 0f 8b c2 48 c1 e8 05 4c 8d 14 81", "transparency mask's bits written"),
     ]

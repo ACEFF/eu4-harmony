@@ -39,7 +39,7 @@ use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::{
     game_string,
     memory::Memory,
-    objects::{campaign::Tag, gui::window, Province, ProvinceGeometry},
+    objects::{campaign::Tag, GuiWindow, Province, ProvinceGeometry},
     points::{Function, GameFunction, Point},
 };
 use std::cmp::Ordering;
@@ -300,7 +300,7 @@ fn find_listbox(m: &Memory, parent_window: usize, name: &[u8]) -> eu4_harmony_co
     }
     let mut list_name = game_string::empty();
     unsafe { game_string::set_inline(list_name.as_mut_ptr().cast::<u8>(), name) };
-    let find_list_box = m.vslot(parent_window, window::FIND_LIST_BOX)?;
+    let find_list_box = m.vslot(parent_window, GuiWindow::FIND_LIST_BOX)?;
     let listbox = m.call(find_list_box, &[parent_window, list_name.as_ptr() as usize])?;
     if listbox == 0 {
         return Err("war overview listbox is null".into());

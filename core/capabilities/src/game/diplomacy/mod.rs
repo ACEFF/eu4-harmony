@@ -21,8 +21,8 @@ use eu4_harmony_core_native::hooks::Call;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{
     diplomacy::{classes, functions::ACCEPTS, globals},
-    gui, AcceptanceFactor, CasusBelli, DeclareWarAction, DiplomaticAction, DiplomaticCommand, PeaceAction, SendDiplomacyWindow, WarEntry,
-    WarGoal as NativeWarGoal, WarGoalList, WarGoalType, WarSide, WarSides, World,
+    AcceptanceFactor, CasusBelli, DeclareWarAction, DiplomaticAction, DiplomaticCommand, GuiDialog, GuiListBox, GuiWindow, PeaceAction, SendDiplomacyWindow,
+    WarEntry, WarGoal as NativeWarGoal, WarGoalList, WarGoalType, WarSide, WarSides, World,
 };
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_core_native::game_text;
@@ -866,7 +866,7 @@ struct Asking<'a> {
     action: usize,
     window: Box<[usize; SendDiplomacyWindow::SIZE / 8]>,
     element: Box<[usize; 2]>,
-    methods: Box<[usize; gui::window::FIND_LIST_BOX / 8 + 1]>,
+    methods: Box<[usize; GuiWindow::FIND_LIST_BOX / 8 + 1]>,
 }
 
 /// The made-up window's methods: its list box of any name is the window
@@ -888,12 +888,12 @@ impl<'a> Asking<'a> {
             action,
             window: Box::new([0; SendDiplomacyWindow::SIZE / 8]),
             element: Box::new([0; 2]),
-            methods: Box::new([0; gui::window::FIND_LIST_BOX / 8 + 1]),
+            methods: Box::new([0; GuiWindow::FIND_LIST_BOX / 8 + 1]),
         };
-        asking.methods[gui::window::FIND_LIST_BOX / 8] = list_box_of as *const () as usize;
-        asking.methods[gui::list_box::ENTRIES / 8] = no_entries as *const () as usize;
+        asking.methods[GuiWindow::FIND_LIST_BOX / 8] = list_box_of as *const () as usize;
+        asking.methods[GuiListBox::ENTRIES / 8] = no_entries as *const () as usize;
         asking.element[0] = asking.methods.as_ptr() as usize;
-        asking.window[gui::dialog::WINDOW / 8] = asking.element.as_ptr() as usize;
+        asking.window[GuiDialog::WINDOW / 8] = asking.element.as_ptr() as usize;
         asking.window[SendDiplomacyWindow::ACTION / 8] = action;
         asking
     }

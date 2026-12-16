@@ -5,7 +5,10 @@ use super::{
     native, placement,
 };
 use eu4_harmony_core_base::Result;
-use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::{
+    memory::Memory,
+    objects::{gui::classes, GuiWindow},
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -321,7 +324,7 @@ impl Registry {
         if self.backdrop_roots.contains_key(&root) {
             return Ok(());
         }
-        if m.ptr(root + eu4_harmony_core_native::objects::gui::window::GUI)? != m.at(eu4_harmony_core_native::objects::gui::classes::WINDOW_GUI) {
+        if m.ptr(root + GuiWindow::GUI)? != m.at(classes::WINDOW_GUI) {
             return Ok(());
         }
         let Some((_, scene)) = native::scene(m)? else {
@@ -400,7 +403,7 @@ impl Registry {
         }
         // Derived windows also enter the shared display methods. Only an
         // ordinary GUI interface permits adopting its container into a scope.
-        if m.ptr(root + eu4_harmony_core_native::objects::gui::window::GUI)? != m.at(eu4_harmony_core_native::objects::gui::classes::WINDOW_GUI) {
+        if m.ptr(root + GuiWindow::GUI)? != m.at(classes::WINDOW_GUI) {
             return Ok(());
         }
         let node = native::window_node(m, root)?;

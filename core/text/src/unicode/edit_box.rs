@@ -1,5 +1,5 @@
 //! Edit boxes, a character at a time. The game's text editor (inside the
-//! box, [`eu4_harmony_core_native::objects::gui::editor`]) keeps its text as a `std::string` and its
+//! box, [`eu4_harmony_core_native::objects::GuiEditor`]) keeps its text as a `std::string` and its
 //! caret as a line and a byte column within it; every operation moved, cut
 //! and deleted single bytes, which splits a UTF-8 sequence. Here
 //! each one moves over, cuts before or deletes a whole character
@@ -25,9 +25,9 @@ use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::game_text;
 use eu4_harmony_core_native::hooks::Call;
-use eu4_harmony_core_native::objects::gui::{
-    editor::{CARET_MOVED, COLUMN, LINE, SELECT_LEFT, SELECT_RIGHT, TEXT},
-    functions::{EDITOR_SELECT_LEFT, EDITOR_SELECT_RIGHT},
+use eu4_harmony_core_native::objects::{
+    gui::functions::{EDITOR_SELECT_LEFT, EDITOR_SELECT_RIGHT},
+    GuiEditor,
 };
 use eu4_harmony_core_native::points::{Function, GameFunction, Point};
 use std::cell::RefCell;
@@ -144,12 +144,12 @@ pub fn remove_in(text: &mut [u8], forbidden: &[u8]) -> usize {
 
 /// The editor's text.
 unsafe fn text<'a>(inner: usize) -> &'a [u8] {
-    game_string::text((inner + TEXT) as *const u8)
+    game_string::text((inner + GuiEditor::TEXT) as *const u8)
 }
 
 /// The caret's line and byte column.
 unsafe fn caret(inner: usize) -> (usize, usize) {
-    (*((inner + LINE) as *const u16) as usize, *((inner + COLUMN) as *const u16) as usize)
+    (*((inner + GuiEditor::LINE) as *const u16) as usize, *((inner + GuiEditor::COLUMN) as *const u16) as usize)
 }
 
 /// Where a line and column are in the text, as the editor counts (it never
@@ -188,7 +188,7 @@ fn backspace_prepare(inner: usize, index: u32) -> u32 {
         if let Err(e) = erase(inner, span.start, span.len - 1) {
             eu4_harmony_core_base::fatal(&format!("edit box backspace: {e}"));
         }
-        let column = unsafe { &mut *((inner + COLUMN) as *mut u16) };
+        let column = unsafe { &mut *((inner + GuiEditor::COLUMN) as *mut u16) };
         *column = column.saturating_sub(span.len as u16 - 1);
     }
     span.start as u32
@@ -228,7 +228,7 @@ fn snap_caret(call: &mut Call) {
             let m = call.memory();
             SET_CARET.call(&m, [inner, start])?;
             // The editor's own "caret moved" method, as Up and Down end.
-            m.call(m.vslot(inner, CARET_MOVED)?, &[inner])?;
+            m.call(m.vslot(inner, GuiEditor::CARET_MOVED)?, &[inner])?;
         }
         Ok(())
     })();
@@ -311,14 +311,14 @@ mid_hook! {
     /// dec ax; mov [rcx+0x54], ax`.
     LEFT_HOOK(ctx) -> AtLineStart = LEFT_LINE_START, Done = LEFT_MOVED => {
         ctx.rdi = ctx.rcx;
-        let col = unsafe { *((ctx.rcx + COLUMN) as *const u16) };
+        let col = unsafe { *((ctx.rcx + GuiEditor::COLUMN) as *const u16) };
         ctx.set_eax(col as u32);
         if col == 0 {
             Exit::AtLineStart
         } else {
             let next = left_column(ctx.rdi);
             ctx.set_eax(next);
-            unsafe { *((ctx.rdi + COLUMN) as *mut u16) = next as u16 };
+            unsafe { *((ctx.rdi + GuiEditor::COLUMN) as *mut u16) = next as u16 };
             Exit::Done
         }
     }
@@ -329,13 +329,13 @@ mid_hook! {
     /// its Ctrl shortcuts once no plain key matched (key code at `[rsi]`,
     /// modifiers at `[rsi+8]`, 4 for Shift; the editor in `rdi`). Shift with
     /// Left or Right selects a character with the editor's own methods
-    /// [`SELECT_LEFT`] and [`SELECT_RIGHT`], which the game never called, so
+    /// [`GuiEditor::SELECT_LEFT`] and [`GuiEditor::SELECT_RIGHT`], which the game never called, so
     /// those keys used to fall through to the map.
     SHIFT_ARROW_HOOK(ctx) -> Next = KEY_NEXT, Handled = KEY_HANDLED => {
         if unsafe { *((ctx.rsi + 8) as *const u32) } == 4 {
             let key = unsafe { *(ctx.rsi as *const u32) };
             if key == 0x4000_0050 || key == 0x4000_004f {
-                let slot = if key == 0x4000_0050 { SELECT_LEFT } else { SELECT_RIGHT };
+                let slot = if key == 0x4000_0050 { GuiEditor::SELECT_LEFT } else { GuiEditor::SELECT_RIGHT };
                 unsafe {
                     let vtable = *(ctx.rdi as *const usize);
                     let f: unsafe extern "C" fn(usize) = std::mem::transmute(*((vtable + slot) as *const usize));
@@ -384,8 +384,8 @@ mid_hook! {
         let col = line_column(ctx.rdi as *const u8, ctx.esi());
         ctx.set_esi(col);
         unsafe {
-            *((ctx.r15 + LINE) as *mut u16) = ctx.rax as u16;
-            *((ctx.r15 + COLUMN) as *mut u16) = col as u16;
+            *((ctx.r15 + GuiEditor::LINE) as *mut u16) = ctx.rax as u16;
+            *((ctx.r15 + GuiEditor::COLUMN) as *mut u16) = col as u16;
         }
         Exit::Done
     }
@@ -432,20 +432,20 @@ pub fn points() -> Vec<Point> {
         Point::keep(LINE_COL_TO_INDEX, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 48", "editor line and column to index"),
         Point::keep(SET_CARET, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 18 4c", "editor caret from index"),
         Point::keep(ERASE_AT, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 18 4c", "editor erase at"),
-        Point::mid_hook(LEFT, "0f b7 41 54 48 8b f9 66 85 c0 74 09 66 ff c8 66 89 41 54", "editor left", &LEFT_HOOK).uses(&[COLUMN]),
+        Point::mid_hook(LEFT, "0f b7 41 54 48 8b f9 66 85 c0 74 09 66 ff c8 66 89 41 54", "editor left", &LEFT_HOOK).uses(&[GuiEditor::COLUMN]),
         Point::keep(LEFT_LINE_START, "48 8b 01 48 89 5c 24 30", "editor left at line start"),
-        Point::keep(LEFT_MOVED, "0f b7 47 54 48 8d 4f 70", "editor left moved").uses(&[COLUMN]),
+        Point::keep(LEFT_MOVED, "0f b7 47 54 48 8d 4f 70", "editor left moved").uses(&[GuiEditor::COLUMN]),
         Point::mid_hook(RIGHT, "48 8b cf 8d 50 01", "editor right", &RIGHT_HOOK),
         Point::keep(RIGHT_SET, "e8 2f e9 ff ff", "editor right sets the caret"),
         Point::mid_hook(BACKSPACE, "48 8b cf 8d 50 ff", "editor backspace", &BACKSPACE_HOOK),
         Point::keep(BACKSPACE_ERASE, "e8 26 1d 00 00 48 8b 07 48 8b cf ff 90 d8 00 00 00", "editor backspace erases and moves left"),
         Point::mid_hook(DELETE, "8b d0 48 8b cb", "editor delete", &DELETE_HOOK),
         Point::keep(DELETE_ERASE, "e8 c8 1b 00 00", "editor delete erases"),
-        Point::mid_hook(CLICK, "66 41 89 47 56 66 41 89 77 54", "editor click", &CLICK_HOOK).uses(&[LINE, COLUMN]),
+        Point::mid_hook(CLICK, "66 41 89 47 56 66 41 89 77 54", "editor click", &CLICK_HOOK).uses(&[GuiEditor::LINE, GuiEditor::COLUMN]),
         Point::keep(CLICK_DONE, "4c 8d 5c 24 60", "editor click done"),
         // The click loop's line record: its length is the string size at +0x10.
         Point::keep(0x153645busize, "8b 47 10", "editor click line length"),
-        Point::observe(UP, "40 56 48 83 ec 20 0f b7 41 56 48 8b f1 66 85 c0", "editor up", 1, None, Some(snap_caret)).uses(&[LINE]),
+        Point::observe(UP, "40 56 48 83 ec 20 0f b7 41 56 48 8b f1 66 85 c0", "editor up", 1, None, Some(snap_caret)).uses(&[GuiEditor::LINE]),
         Point::observe(DOWN, "48 89 5c 24 18 56 48 83 ec 20 48 8b f1 48 8d 15", "editor down", 1, None, Some(snap_caret)),
         Point::mid_hook(INSERT_CUT, "3b d1 0f 4e ca 44 8b c1", "editor insert length cut", &INSERT_CUT_HOOK),
         Point::keep(INSERT_CUT_DONE, "4c 39 47 10", "editor insert cut done"),

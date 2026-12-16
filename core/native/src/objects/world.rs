@@ -149,7 +149,7 @@ native_object! {
         r#return: bool @ 0x12e9,
         /// Top-level in-game menu container window pointer.
         menu: usize @ 0x12f0,
-        /// Diplomatic message icon holder (`gui::message_icon_holder`).
+        /// Diplomatic message icon holder ([`super::MessageIconHolder`]).
         message_icon_holder: usize @ 0x1400,
     }
 }

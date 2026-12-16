@@ -18,7 +18,10 @@ use eu4_harmony_core_native::{
     game_string,
     hooks::Call,
     memory::Memory,
-    objects::gui::{classes, element, functions, main_menu, window},
+    objects::{
+        gui::{classes, functions},
+        GuiElement, GuiWindow, MainMenu, MainMenuFirstPage, SubwindowEntry,
+    },
     points::Point,
 };
 use std::sync::{
@@ -110,13 +113,13 @@ pub(crate) fn resolve_shield_country(m: &Memory, named: Option<&str>) -> Result<
     Ok(Some(tag.0))
 }
 
-/// Whether the main menu shows its first page ([`main_menu::PAGE`];
+/// Whether the main menu shows its first page ([`MainMenu::PAGE`];
 /// `0x10daf60` switches pages).
 fn main_menu_page(m: &Memory, frontend: usize) -> Result<bool> {
     if m.ptr(frontend)? != m.at(classes::MAIN_MENU) {
         return Err("unexpected main menu object".into());
     }
-    Ok(m.u32(frontend + main_menu::PAGE)? == 0)
+    Ok(m.u32(frontend + MainMenu::PAGE)? == 0)
 }
 
 /// The native main-menu multiplayer button while page 0 is alive, kept disabled
@@ -138,7 +141,7 @@ pub(crate) fn multiplayer_tooltip(target: usize) -> Option<Vec<u8>> {
 /// disables it so the game's per-frame Steam/dialog refresh (`0x10eff90`,
 /// `0x10f0860`) cannot re-enable it.
 fn disable_multiplayer_button(m: &Memory, frontend: usize) -> Result<()> {
-    let pages = m.ptr(frontend + main_menu::PAGES)?;
+    let pages = m.ptr(frontend + MainMenu::PAGES)?;
     if pages == 0 {
         return Err("main menu has no pages array".into());
     }
@@ -146,35 +149,35 @@ fn disable_multiplayer_button(m: &Memory, frontend: usize) -> Result<()> {
     if page0 == 0 || m.ptr(page0)? != m.at(classes::MAIN_MENU_FIRST_PAGE) {
         return Err("unexpected main menu first page object".into());
     }
-    let mainmenu = m.ptr(page0 + main_menu::FIRST_PAGE_WINDOW)?;
+    let mainmenu = m.ptr(page0 + MainMenuFirstPage::WINDOW)?;
     if mainmenu == 0 || m.ptr(mainmenu)? != m.at(classes::WINDOW) {
         return Err("unexpected main menu root window".into());
     }
-    let begin = m.ptr(mainmenu + window::SUBWINDOWS)?;
-    let end = m.ptr(mainmenu + window::SUBWINDOWS_END)?;
-    if begin == 0 || end < begin || !(end - begin).is_multiple_of(window::SUBWINDOW_ENTRY) {
+    let begin = m.ptr(mainmenu + GuiWindow::SUBWINDOWS)?;
+    let end = m.ptr(mainmenu + GuiWindow::SUBWINDOWS_END)?;
+    if begin == 0 || end < begin || !(end - begin).is_multiple_of(SubwindowEntry::SIZE) {
         return Err("unexpected main menu subwindows vector".into());
     }
-    let count = ((end - begin) / window::SUBWINDOW_ENTRY).min(64);
+    let count = ((end - begin) / SubwindowEntry::SIZE).min(64);
     let mut panel = 0usize;
     for i in 0..count {
-        let entry = begin + i * window::SUBWINDOW_ENTRY;
+        let entry = begin + i * SubwindowEntry::SIZE;
         if game_string::read(m, entry).is_ok_and(|name| name == b"mainmenu_panel_bottom") {
-            panel = m.ptr(entry + window::SUBWINDOW_PTR)?;
+            panel = m.ptr(entry + SubwindowEntry::WINDOW)?;
             break;
         }
     }
     if panel == 0 || m.ptr(panel)? != m.at(classes::WINDOW) {
         return Err("mainmenu_panel_bottom subwindow not found".into());
     }
-    let button = native_gui::lookup(m, panel, (window::FIND_BUTTON, functions::FIND_BUTTON), "multi_player_button")?;
+    let button = native_gui::lookup(m, panel, (GuiWindow::FIND_BUTTON, functions::FIND_BUTTON), "multi_player_button")?;
     if button == 0 || m.ptr(button)? != m.at(classes::BUTTON) {
         return Err("multi_player_button not found".into());
     }
     if native_gui::element_name(m, button)? != b"multi_player_button" {
         return Err("multi_player_button lookup returned another element".into());
     }
-    if m.vslot(button, element::ENABLE)? != m.at(native_gui::SET_ENABLED) {
+    if m.vslot(button, GuiElement::ENABLE)? != m.at(native_gui::SET_ENABLED) {
         return Err("multi_player_button enable method changed".into());
     }
     native_gui::SET_ENABLED.call(m, [button, 0])?;
@@ -254,7 +257,7 @@ pub fn points() -> Vec<Point> {
         ),
         Point::observe(MENU_FRAME, "48 8b c4 48 89 58 10 55 56 57 41 54 41 55 41 56", "main menu frame", 2, None, Some(menu_after)),
         Point::keep(0x10db037usize, "41 8b 8e 00 09 00 00 49 8b 86 e8 08 00 00 48 8b 0c c8 48 8b 01 ff 50 18 41 89 be 00 09 00 00", "main menu page switch")
-            .uses(&[main_menu::PAGE]),
+            .uses(&[MainMenu::PAGE]),
     ]);
     all.extend(ui::points());
     all.extend(windows::points());

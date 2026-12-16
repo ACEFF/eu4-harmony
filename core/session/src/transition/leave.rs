@@ -52,7 +52,7 @@ use eu4_harmony_core_native::{
     objects::{
         application,
         campaign::{globals, Tag},
-        gui, Achievements, Application, InGameIdler, LoadRequest, World,
+        gui, Achievements, Application, InGameIdler, LoadRequest, MainMenu, World,
     },
     points::{Function, GameFunction, Point},
 };
@@ -481,7 +481,7 @@ pub(super) fn request_restart_from_main_menu(m: &Memory, frontend: usize) -> Res
     if m.ptr(frontend)? != m.at(gui::classes::MAIN_MENU) {
         return Err("unexpected main menu object".into());
     }
-    let app = m.ptr(frontend + gui::main_menu::APPLICATION)?;
+    let app = m.ptr(frontend + MainMenu::APPLICATION)?;
     if app == 0 {
         return Err("main menu has no application".into());
     }
@@ -711,7 +711,7 @@ fn arm_skip_intro(m: &Memory, frontend: usize) -> eu4_harmony_core_base::Result<
     if m.ptr(frontend)? != m.at(gui::classes::MAIN_MENU) {
         return Err("unexpected main menu object".into());
     }
-    if m.u32(frontend + gui::main_menu::PAGE)? != gui::main_menu::FIRST_PAGE {
+    if m.u32(frontend + MainMenu::PAGE)? != MainMenu::FIRST_PAGE {
         return Ok(());
     }
     let fade = f32::from_bits(m.u32(m.at(FADE_IN_DONE_TIME))?);
@@ -927,7 +927,7 @@ pub fn points() -> Vec<Point> {
             "e8 c5 86 0e 00 84 c0 74 1d 41 b0 01 41 8b 96 00 09 00 00 49 8b ce e8 4f 7a 00 00",
             "main menu opens page after load screen",
         )
-        .uses(&[gui::main_menu::PAGE]),
+        .uses(&[MainMenu::PAGE]),
         Point::replace(
             SLIDE_LOAD_SCREEN,
             "48 89 5c 24 08 48 89 74 24 18 55 57 41 54 41 56 41 57 48 8b ec 48 83 ec 60",
@@ -965,16 +965,14 @@ mod tests {
         image.i32(FADE_IN_DONE_TIME, 2.2f32.to_bits() as i32).i32(GUI_START_MOVE_TIME, 1.4f32.to_bits() as i32);
         let m = image.memory();
 
-        let setup_page = Object::new(MAIN_MENU_INTRO_ELAPSED.max(gui::main_menu::PAGE) + 8)
-            .u64(0, m.at(gui::classes::MAIN_MENU) as u64)
-            .u32(gui::main_menu::PAGE, gui::main_menu::SETUP_PAGE);
+        let setup_page =
+            Object::new(MAIN_MENU_INTRO_ELAPSED.max(MainMenu::PAGE) + 8).u64(0, m.at(gui::classes::MAIN_MENU) as u64).u32(MainMenu::PAGE, MainMenu::SETUP_PAGE);
         assert_eq!(arm_skip_intro(m, setup_page.at()), Ok(()));
         assert_eq!(m.u32(setup_page.at() + MAIN_MENU_INTRO_ELAPSED).unwrap(), 0.0f32.to_bits());
         assert_eq!(SKIP_INTRO.load(Ordering::Relaxed), 0);
 
-        let first_page = Object::new(MAIN_MENU_INTRO_ELAPSED.max(gui::main_menu::PAGE) + 8)
-            .u64(0, m.at(gui::classes::MAIN_MENU) as u64)
-            .u32(gui::main_menu::PAGE, gui::main_menu::FIRST_PAGE);
+        let first_page =
+            Object::new(MAIN_MENU_INTRO_ELAPSED.max(MainMenu::PAGE) + 8).u64(0, m.at(gui::classes::MAIN_MENU) as u64).u32(MainMenu::PAGE, MainMenu::FIRST_PAGE);
         assert_eq!(arm_skip_intro(m, first_page.at()), Ok(()));
         assert!(f32::from_bits(m.u32(first_page.at() + MAIN_MENU_INTRO_ELAPSED).unwrap()) > 2.2);
         assert_eq!(SKIP_INTRO.load(Ordering::Relaxed), first_page.at());

@@ -43,21 +43,18 @@ use coordinator::{AutosaveCheckAction, FrameHost, FrameTurnCoordinator, GuiHints
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::hooks::Call;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::gui::{
-    classes::EDIT_BOX_LISTENER,
-    edit_box,
-    functions::SETUP_RENDER_STATE,
-    globals::{MANAGER as GUI_MANAGER, OTHER_CAMERA, SCALE as GRAPHICS_GLOBAL},
-    manager::FOCUSED_LISTENER,
-    scene::FIRST_SCENE_WALK_START as GUI_WALK_START,
-};
 use eu4_harmony_core_native::objects::{
     campaign::{
         classes::MAP_MANAGER,
         functions::{DO_AUTOSAVE as DO_AUTOSAVE_RVA, DO_AUTOSAVE_BYTES, IS_PAUSED as PAUSE_QUERY, MAP_MANAGER_FRAME as INGAME_FRAME},
         globals::{RANDOM_FORBIDDEN, WORLD},
     },
-    InGameIdler, World,
+    gui::{
+        classes::EDIT_BOX_LISTENER,
+        functions::SETUP_RENDER_STATE,
+        globals::{MANAGER as GUI_MANAGER, OTHER_CAMERA, SCALE as GRAPHICS_GLOBAL},
+    },
+    GuiEditBox, GuiManager, GuiScene, InGameIdler, World,
 };
 use eu4_harmony_core_native::points::{Function, GameFunction, Point};
 use eu4_harmony_core_native::speed_up::SpeedUp;
@@ -198,7 +195,6 @@ const DEBUG_COUNTRY: usize = 0x2340040;
 /// First GUI scene pass walk gate (`0x14dd049`).
 const GUI_WALK_GATE: usize = 0x14dd049;
 const GUI_DRAW_LIST_CALL: usize = 0x14dd2b2;
-const GUI_DRAW_LIST_OFFSET: usize = 0x298;
 /// The game's check for a frame inside a day (`0x769ea0`).
 const FRAME_CHECK: usize = 0x769ea0;
 type FrameCheck = unsafe extern "C" fn(usize, u8, usize, u32);
@@ -414,13 +410,13 @@ impl Drop for LearnLocksGuard {
 }
 
 mid_hook! {
-    GUI_WALK_GATE_HOOK(ctx) -> Walk = GUI_WALK_START, Draw = GUI_DRAW_LIST_CALL => {
+    GUI_WALK_GATE_HOOK(ctx) -> Walk = GuiScene::FIRST_SCENE_WALK_START, Draw = GUI_DRAW_LIST_CALL => {
         let setup: unsafe extern "C" fn(usize) =
             unsafe { std::mem::transmute(eu4_harmony_core_native::hooked_memory().at(SETUP_RENDER_STATE.rva())) };
         ctx.rcx = ctx.r14;
         unsafe { setup(ctx.r14) };
         if reuse_gui_lists(ctx.r14) {
-            ctx.rdi = ctx.r14.wrapping_add(GUI_DRAW_LIST_OFFSET);
+            ctx.rdi = ctx.r14.wrapping_add(GuiScene::DRAW_LIST);
             Exit::Draw
         } else {
             Exit::Walk
@@ -1391,11 +1387,11 @@ fn gui_edit_box_focused(m: &Memory) -> bool {
         if gui == 0 {
             return Ok(false);
         }
-        let listener = m.ptr(gui + FOCUSED_LISTENER)?;
+        let listener = m.ptr(gui + GuiManager::FOCUSED_LISTENER)?;
         if listener == 0 || m.ptr(listener)? != m.at(EDIT_BOX_LISTENER) {
             return Ok(false);
         }
-        Ok(m.u8(listener - edit_box::LISTENER + edit_box::FOCUSED)? != 0)
+        Ok(m.u8(listener - GuiEditBox::LISTENER + GuiEditBox::FOCUSED)? != 0)
     };
     focused().unwrap_or(false)
 }

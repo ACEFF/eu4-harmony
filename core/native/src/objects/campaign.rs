@@ -721,7 +721,7 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x6ea5deusize, "49 8b 8c 24 70 03 00 00 48 85 c9 74 79 0f 1f 44 00 00 48 39 39 74 0e", "open dialogs").uses(&[InGameIdler::OPEN_DIALOGS]),
         // In-game frame drawing checks whether the in-game menu window is open.
         Point::keep(0x81892dusize, "49 8b 87 f0 12 00 00 80 b8 f5 00 00 00 00", "in-game menu open check")
-            .uses(&[InGameIdler::MENU, super::gui::window::OPEN]),
+            .uses(&[InGameIdler::MENU, super::GuiWindow::OPEN]),
         Point::keep(InGameIdler::TAKE_WINDOW_OFF, "40 53 48 83 ec 20 48 8b d9 48 8b 89 90 00 00 00 48 85 c9", "take a window off the map manager's windows")
             .uses(&[InGameIdler::WINDOWS]),
         Point::keep(0x5cc282usize, "80 bf 81 74 00 00 00", "ironman exit save checks cloud flag").uses(&[World::CLOUD_IRONMAN]),

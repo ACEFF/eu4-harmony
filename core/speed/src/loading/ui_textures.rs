@@ -27,10 +27,7 @@ use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::hooks::Call;
 use eu4_harmony_core_native::mid_hook;
-use eu4_harmony_core_native::objects::{
-    gui::{functions::SPRITE_TYPE_UNLOAD, sprite_type},
-    Application,
-};
+use eu4_harmony_core_native::objects::{gui::functions::SPRITE_TYPE_UNLOAD, Application, SpriteType};
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::SpeedUp;
 use std::cell::RefCell;
@@ -258,7 +255,7 @@ fn points() -> Vec<Point> {
         Point::keep(PHYSFS_READ, "40 53 48 83 ec 20 41 8b d8 45 8b c1 4c 0f af c3", "PHYSFS_read").recorded(PHYSFS_READ_FN.slot()),
         Point::keep(PHYSFS_CLOSE, "48 89 5c 24 08 57 48 83 ec 20 48 8b f9 48 8b 0d", "PHYSFS_close").recorded(PHYSFS_CLOSE_FN.slot()),
         Point::keep(0x14dc2a0usize, "39 69 40 75 13 80 79 44 00 74 0d 48", "graphic database object group and loaded offsets")
-            .uses(&[GRAPHIC_OBJ_GROUP, sprite_type::LOADED]),
+            .uses(&[GRAPHIC_OBJ_GROUP, SpriteType::LOADED]),
         Point::keep(0x156e115usize, "49 8d 56 70 e8 92 54 15 00 41", "CSpriteType primary texturefile string offset").uses(&[SPRITE_PRIMARY_TEX]),
         Point::keep(0x156d440usize, "48 8d 96 e8 01 00 00 c6 44 24", "CSpriteType mask texturefile string offset").uses(&[SPRITE_MASK_TEX]),
     ]
@@ -392,14 +389,14 @@ unsafe fn collect_unloaded_ui_textures_from_db(db: usize) -> Vec<(String, String
                 continue;
             }
             let vtable = unsafe { *(obj as *const usize) };
-            if vtable == 0 || unsafe { *((vtable + 0x48) as *const usize) } != sprite_unload_addr {
+            if vtable == 0 || unsafe { *((vtable + SpriteType::UNLOAD) as *const usize) } != sprite_unload_addr {
                 continue;
             }
             if unsafe { *((obj + GRAPHIC_OBJ_GROUP) as *const i32) } == GRAPHIC_MAIN_MENU_GROUP {
                 continue;
             }
-            let loaded = unsafe { *((obj + sprite_type::LOADED) as *const u8) } != 0;
-            let is_lazy = unsafe { *((obj + sprite_type::LAZY) as *const u8) } != 0;
+            let loaded = unsafe { *((obj + SpriteType::LOADED) as *const u8) } != 0;
+            let is_lazy = unsafe { *((obj + SpriteType::LAZY) as *const u8) } != 0;
             // Group-0 lazy sprites already have `LOADED == 1` after startup while
             // their texture ID stays `-1` until first UI draw; preload their
             // top-level `gfx/interface/` files while skipping deep rarely-shown
@@ -411,7 +408,7 @@ unsafe fn collect_unloaded_ui_textures_from_db(db: usize) -> Vec<(String, String
             let dst = if is_lazy { &mut lazy } else { &mut eager };
 
             // Primary texturefile (`+0x70`), loaded when `TEXTURE == -1`.
-            if unsafe { *((obj + sprite_type::TEXTURE) as *const i32) } < 0 {
+            if unsafe { *((obj + SpriteType::TEXTURE) as *const i32) } < 0 {
                 unsafe { push_if_interface(obj + SPRITE_PRIMARY_TEX, top_level_only, &mut seen, dst) };
             }
             // Optional masking texture (`+0x1e8`).

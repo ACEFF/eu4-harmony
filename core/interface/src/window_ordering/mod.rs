@@ -7,7 +7,7 @@ mod placement;
 mod registry;
 
 use eu4_harmony_core_base::Result;
-use eu4_harmony_core_native::{hooks::Call, memory::Memory, points::Point};
+use eu4_harmony_core_native::{hooks::Call, memory::Memory, objects::GuiWindow, points::Point};
 use eu4_harmony_core_render::input::GameCursor;
 use input::Input;
 use registry::Registry;
@@ -315,7 +315,7 @@ fn handler_after(call: &mut Call) {
 
 fn gui_visibility_before(call: &mut Call) {
     if eu4_harmony_core_base::thread_id() == eu4_harmony_core_base::main_thread() {
-        if let Some(root) = call.arg(0).checked_sub(eu4_harmony_core_native::objects::gui::window::GUI) {
+        if let Some(root) = call.arg(0).checked_sub(GuiWindow::GUI) {
             checked(live().before_visibility(&call.memory(), root));
         }
     }
@@ -345,7 +345,7 @@ fn map_markers_after(_: &mut Call) {
 }
 fn prepend_to_first_root_before(call: &mut Call) {
     if eu4_harmony_core_base::thread_id() == eu4_harmony_core_base::main_thread() {
-        if let Some(root) = call.arg(0).checked_sub(eu4_harmony_core_native::objects::gui::window::GUI) {
+        if let Some(root) = call.arg(0).checked_sub(GuiWindow::GUI) {
             checked(live().prepend_backdrop(&call.memory(), root));
         }
     }

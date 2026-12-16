@@ -4,11 +4,11 @@
 //! leader skills, and outliner labels.
 //!
 //! When `0x15f42c0` fits text through `0x159f510` and appends `"..."`, the
-//! engine records `was_truncated = 1` at `text_renderer::TRUNCATED` (`+0x281`)
-//! while keeping the full un-truncated string at `text_box::TEXT` (`+0x170`).
+//! engine records `was_truncated = 1` at `GuiTextRenderer::TRUNCATED` (`+0x281`)
+//! while keeping the full un-truncated string at `GuiTextBox::TEXT` (`+0x170`).
 //! Non-transparent text boxes arrive directly as the scene hit target from
 //! `0x14debe0`; `alwaystransparent = yes` text boxes pass clicks through to
-//! the underlying button or background, yet still sit in `scene::DRAW_LIST`
+//! the underlying button or background, yet still sit in `GuiScene::DRAW_LIST`
 //! (`+0x298`) above that hit target in Z-order. Scanning `DRAW_LIST` from top
 //! to bottom until the native hit target locates only overlays drawn *above*
 //! the hit element, never peeking through an occluding dialog or panel.
@@ -17,7 +17,7 @@ use eu4_harmony_core_native::{
     containers, game_string, game_text,
     hooks::Call,
     memory::Memory,
-    objects::gui::{classes, element, scene, text_box, text_renderer},
+    objects::{gui::classes, GuiElement, GuiScene, GuiTextBox, GuiTextRenderer},
     points::{GameFunction, Point},
 };
 
@@ -63,7 +63,7 @@ struct GuiScale {
     y: f32,
 }
 
-/// Scissor clip rectangle in clip pixels (`text_renderer::CLIP_RECT`).
+/// Scissor clip rectangle in clip pixels (`GuiTextRenderer::CLIP_RECT`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ClipRect {
     left: i16,
@@ -158,22 +158,22 @@ fn merge_tooltip(full_text: &[u8], existing_main: &[u8]) -> Option<Vec<u8>> {
 
 /// Returns whether `text_box` is a live, visible, non-scrolling `CTextBox`
 /// whose renderer is `expected_renderer` (when `Some`) and currently marked
-/// truncated (`text_renderer::TRUNCATED != 0`).
+/// truncated (`GuiTextRenderer::TRUNCATED != 0`).
 fn is_truncated_text_box(m: &Memory, text_box: usize, expected_renderer: Option<usize>) -> bool {
     let check = || -> eu4_harmony_core_base::Result<bool> {
         if text_box == 0
             || m.ptr(text_box)? != m.at(classes::TEXT_BOX)
-            || m.u8(text_box + element::VISIBLE)? == 0
-            || m.u8(text_box + element::DEAD)? != 0
-            || m.ptr(text_box + text_box::SCROLLBAR)? != 0
+            || m.u8(text_box + GuiElement::VISIBLE)? == 0
+            || m.u8(text_box + GuiElement::DEAD)? != 0
+            || m.ptr(text_box + GuiTextBox::SCROLLBAR)? != 0
         {
             return Ok(false);
         }
-        let renderer = m.ptr(text_box + text_box::RENDERER)?;
+        let renderer = m.ptr(text_box + GuiTextBox::RENDERER)?;
         if renderer == 0 || expected_renderer.is_some_and(|want| want != renderer) || m.ptr(renderer)? != m.at(classes::TEXT_RENDERER) {
             return Ok(false);
         }
-        Ok(m.u8(renderer + text_renderer::TRUNCATED)? != 0)
+        Ok(m.u8(renderer + GuiTextRenderer::TRUNCATED)? != 0)
     };
     check().unwrap_or(false)
 }
@@ -182,24 +182,24 @@ fn is_truncated_text_box(m: &Memory, text_box: usize, expected_renderer: Option<
 /// any active scissor clip rectangle).
 fn renderer_hit(m: &Memory, node: usize, cursor: GuiCursor, clip_scale: GuiScale) -> bool {
     let check = || -> eu4_harmony_core_base::Result<bool> {
-        if m.u8(node + text_renderer::CLIP_ENABLED)? != 0 {
+        if m.u8(node + GuiTextRenderer::CLIP_ENABLED)? != 0 {
             let clip = ClipRect {
-                left: m.u16(node + text_renderer::CLIP_RECT)? as i16,
-                top: m.u16(node + text_renderer::CLIP_RECT + 2)? as i16,
-                right: m.u16(node + text_renderer::CLIP_RECT + 4)? as i16,
-                bottom: m.u16(node + text_renderer::CLIP_RECT + 6)? as i16,
+                left: m.u16(node + GuiTextRenderer::CLIP_RECT)? as i16,
+                top: m.u16(node + GuiTextRenderer::CLIP_RECT + 2)? as i16,
+                right: m.u16(node + GuiTextRenderer::CLIP_RECT + 4)? as i16,
+                bottom: m.u16(node + GuiTextRenderer::CLIP_RECT + 6)? as i16,
             };
             if !clip_contains(clip, cursor, clip_scale) {
                 return Ok(false);
             }
         }
-        let orientation = m.u32(node + text_renderer::ORIENTATION)?;
-        let pos = [m.i32(node + text_renderer::POS)?, m.i32(node + text_renderer::POS + 4)?];
-        let parent = [m.i32(node + text_renderer::PARENT_SIZE)?, m.i32(node + text_renderer::PARENT_SIZE + 4)?];
-        let width = m.i32(node + text_renderer::WIDTH)?;
-        let height = m.i32(node + text_renderer::HEIGHT)?;
-        let world_tx = f32::from_bits(m.u32(node + text_renderer::WORLD_TX)?);
-        let world_ty = f32::from_bits(m.u32(node + text_renderer::WORLD_TY)?);
+        let orientation = m.u32(node + GuiTextRenderer::ORIENTATION)?;
+        let pos = [m.i32(node + GuiTextRenderer::POS)?, m.i32(node + GuiTextRenderer::POS + 4)?];
+        let parent = [m.i32(node + GuiTextRenderer::PARENT_SIZE)?, m.i32(node + GuiTextRenderer::PARENT_SIZE + 4)?];
+        let width = m.i32(node + GuiTextRenderer::WIDTH)?;
+        let height = m.i32(node + GuiTextRenderer::HEIGHT)?;
+        let world_tx = f32::from_bits(m.u32(node + GuiTextRenderer::WORLD_TX)?);
+        let world_ty = f32::from_bits(m.u32(node + GuiTextRenderer::WORLD_TY)?);
         let Some(bounds) = resolve_bounds(orientation, parent, pos, world_tx, world_ty, width, height) else {
             return Ok(false);
         };
@@ -210,26 +210,26 @@ fn renderer_hit(m: &Memory, node: usize, cursor: GuiCursor, clip_scale: GuiScale
 
 /// Finds the topmost truncated read-only `CTextBox` under `client_cursor`:
 /// first checking `alwaystransparent = yes` text boxes drawn above `hit_element`
-/// in `scene::DRAW_LIST`, then falling back to `hit_element` itself.
+/// in `GuiScene::DRAW_LIST`, then falling back to `hit_element` itself.
 pub(crate) fn find_at(m: &Memory, scene_ptr: usize, client_cursor: ClientCursor, hit_element: usize) -> Option<usize> {
     if scene_ptr != 0 {
         let scan = || -> eu4_harmony_core_base::Result<Option<usize>> {
             let cursor_scale =
-                GuiScale { x: f32::from_bits(m.u32(scene_ptr + scene::CURSOR_SCALE_X)?), y: f32::from_bits(m.u32(scene_ptr + scene::CURSOR_SCALE_Y)?) };
+                GuiScale { x: f32::from_bits(m.u32(scene_ptr + GuiScene::CURSOR_SCALE_X)?), y: f32::from_bits(m.u32(scene_ptr + GuiScene::CURSOR_SCALE_Y)?) };
             let clip_scale =
-                GuiScale { x: f32::from_bits(m.u32(scene_ptr + scene::CLIP_SCALE_X)?), y: f32::from_bits(m.u32(scene_ptr + scene::CLIP_SCALE_Y)?) };
+                GuiScale { x: f32::from_bits(m.u32(scene_ptr + GuiScene::CLIP_SCALE_X)?), y: f32::from_bits(m.u32(scene_ptr + GuiScene::CLIP_SCALE_Y)?) };
             let cursor = GuiCursor { x: client_cursor.x as f32 * cursor_scale.x, y: client_cursor.y as f32 * cursor_scale.y };
             let text_renderer_class = m.at(classes::TEXT_RENDERER);
-            let nodes = containers::pointers(m, scene_ptr + scene::DRAW_LIST, MAX_DRAW_NODES)?;
+            let nodes = containers::pointers(m, scene_ptr + GuiScene::DRAW_LIST, MAX_DRAW_NODES)?;
             for &node in nodes.iter().rev() {
                 if node == 0 {
                     continue;
                 }
-                let owner = m.ptr(node + text_renderer::OWNER)?;
+                let owner = m.ptr(node + GuiTextRenderer::OWNER)?;
                 if hit_element != 0 && owner == hit_element {
                     break;
                 }
-                if m.ptr(node)? != text_renderer_class || m.u8(node + text_renderer::TRUNCATED)? == 0 || m.u8(node + text_renderer::TRANSPARENT)? == 0 {
+                if m.ptr(node)? != text_renderer_class || m.u8(node + GuiTextRenderer::TRUNCATED)? == 0 || m.u8(node + GuiTextRenderer::TRANSPARENT)? == 0 {
                     continue;
                 }
                 if is_truncated_text_box(m, owner, Some(node)) && renderer_hit(m, node, cursor, clip_scale) {
@@ -256,7 +256,7 @@ pub(crate) fn resolve_tooltip(m: &Memory, text_box: usize, existing: &mut dyn Fn
     if !is_truncated_text_box(m, text_box, None) {
         return None;
     }
-    let full = game_string::read(m, text_box + text_box::TEXT).ok()?;
+    let full = game_string::read(m, text_box + GuiTextBox::TEXT).ok()?;
     let trimmed = mergeable_text(&full)?;
     let existing_main = existing()?;
     game_text::merge_tooltip(trimmed, &existing_main)
@@ -298,7 +298,7 @@ fn compact_leader_skill(bytes: &[u8]) -> Option<Vec<u8>> {
 
 /// After `0x1235060` lays out `company_leader_skill` through `0x15f42c0`,
 /// retry with a whitespace-compacted temporary string only if the native
-/// layout ellipsized (`text_renderer::TRUNCATED != 0`). Vanilla fonts and UI
+/// layout ellipsized (`GuiTextRenderer::TRUNCATED != 0`). Vanilla fonts and UI
 /// mods with a wider box stay pixel-identical; the full original string stays
 /// in `CTextBox + 0x170` so the generic tooltip fallback still applies if even
 /// the compacted text overflows (or if an external re-layout rebuilds from
@@ -317,7 +317,7 @@ fn set_text_after(call: &mut Call) {
     if renderer == 0 || text_ptr == 0 {
         return;
     }
-    let truncated = match m.u8(renderer + text_renderer::TRUNCATED) {
+    let truncated = match m.u8(renderer + GuiTextRenderer::TRUNCATED) {
         Ok(v) => v != 0,
         Err(e) => {
             log_once!("mercenary leader skill: cannot read truncation flag: {e}");
@@ -366,7 +366,7 @@ pub(crate) fn points() -> Vec<Point> {
         ),
         Point::keep(0x1235885usize, "48 8d 15 14 57 b3 00 ff 90 98 00 00 00", "mercenary entry looks up company_leader_skill"),
         Point::keep(0x12358c6usize, "45 33 c0 48 8d 96 70 01 00 00 48 8b 8e 18 01 00 00 e8 e4 e9 3b 00", "mercenary entry lays out company_leader_skill")
-            .uses(&[text_box::TEXT, text_box::RENDERER]),
+            .uses(&[GuiTextBox::TEXT, GuiTextBox::RENDERER]),
     ]
 }
 
@@ -478,24 +478,24 @@ mod tests {
             let write_i32 = |buf: &mut [u8], off: usize, v: i32| buf[off..off + 4].copy_from_slice(&v.to_le_bytes());
 
             write_usize(&mut tb[..], 0, classes::TEXT_BOX);
-            tb[element::VISIBLE] = 1;
-            tb[element::DEAD] = 0;
-            write_usize(&mut tb[..], text_box::RENDERER, r_ptr);
-            write_usize(&mut tb[..], text_box::SCROLLBAR, 0);
+            tb[GuiElement::VISIBLE] = 1;
+            tb[GuiElement::DEAD] = 0;
+            write_usize(&mut tb[..], GuiTextBox::RENDERER, r_ptr);
+            write_usize(&mut tb[..], GuiTextBox::SCROLLBAR, 0);
             // Inline std::string (SSO, len <= 15) for small test strings.
             assert!(text.len() <= 15);
-            tb[text_box::TEXT..text_box::TEXT + text.len()].copy_from_slice(text);
-            write_usize(&mut tb[..], text_box::TEXT + 0x10, text.len());
-            write_usize(&mut tb[..], text_box::TEXT + 0x18, 15);
+            tb[GuiTextBox::TEXT..GuiTextBox::TEXT + text.len()].copy_from_slice(text);
+            write_usize(&mut tb[..], GuiTextBox::TEXT + 0x10, text.len());
+            write_usize(&mut tb[..], GuiTextBox::TEXT + 0x18, 15);
 
             write_usize(&mut renderer[..], 0, classes::TEXT_RENDERER);
-            write_usize(&mut renderer[..], text_renderer::OWNER, tb_ptr);
-            write_i32(&mut renderer[..], text_renderer::POS, pos[0]);
-            write_i32(&mut renderer[..], text_renderer::POS + 4, pos[1]);
-            write_i32(&mut renderer[..], text_renderer::WIDTH, size[0]);
-            write_i32(&mut renderer[..], text_renderer::HEIGHT, size[1]);
-            renderer[text_renderer::TRANSPARENT] = transparent as u8;
-            renderer[text_renderer::TRUNCATED] = truncated as u8;
+            write_usize(&mut renderer[..], GuiTextRenderer::OWNER, tb_ptr);
+            write_i32(&mut renderer[..], GuiTextRenderer::POS, pos[0]);
+            write_i32(&mut renderer[..], GuiTextRenderer::POS + 4, pos[1]);
+            write_i32(&mut renderer[..], GuiTextRenderer::WIDTH, size[0]);
+            write_i32(&mut renderer[..], GuiTextRenderer::HEIGHT, size[1]);
+            renderer[GuiTextRenderer::TRANSPARENT] = transparent as u8;
+            renderer[GuiTextRenderer::TRUNCATED] = truncated as u8;
 
             Self { tb, renderer }
         }
@@ -509,15 +509,15 @@ mod tests {
         }
 
         fn set_clip(&mut self, clip: ClipRect) {
-            self.renderer[text_renderer::CLIP_ENABLED] = 1;
-            self.renderer[text_renderer::CLIP_RECT..text_renderer::CLIP_RECT + 2].copy_from_slice(&clip.left.to_le_bytes());
-            self.renderer[text_renderer::CLIP_RECT + 2..text_renderer::CLIP_RECT + 4].copy_from_slice(&clip.top.to_le_bytes());
-            self.renderer[text_renderer::CLIP_RECT + 4..text_renderer::CLIP_RECT + 6].copy_from_slice(&clip.right.to_le_bytes());
-            self.renderer[text_renderer::CLIP_RECT + 6..text_renderer::CLIP_RECT + 8].copy_from_slice(&clip.bottom.to_le_bytes());
+            self.renderer[GuiTextRenderer::CLIP_ENABLED] = 1;
+            self.renderer[GuiTextRenderer::CLIP_RECT..GuiTextRenderer::CLIP_RECT + 2].copy_from_slice(&clip.left.to_le_bytes());
+            self.renderer[GuiTextRenderer::CLIP_RECT + 2..GuiTextRenderer::CLIP_RECT + 4].copy_from_slice(&clip.top.to_le_bytes());
+            self.renderer[GuiTextRenderer::CLIP_RECT + 4..GuiTextRenderer::CLIP_RECT + 6].copy_from_slice(&clip.right.to_le_bytes());
+            self.renderer[GuiTextRenderer::CLIP_RECT + 6..GuiTextRenderer::CLIP_RECT + 8].copy_from_slice(&clip.bottom.to_le_bytes());
         }
 
         fn set_scrollbar(&mut self, scrollbar: usize) {
-            self.tb[text_box::SCROLLBAR..text_box::SCROLLBAR + 8].copy_from_slice(&scrollbar.to_le_bytes());
+            self.tb[GuiTextBox::SCROLLBAR..GuiTextBox::SCROLLBAR + 8].copy_from_slice(&scrollbar.to_le_bytes());
         }
     }
 
@@ -528,7 +528,7 @@ mod tests {
     impl FakeNode {
         fn new(owner: usize) -> Self {
             let mut buf = Box::new([0u8; 0x140]);
-            buf[text_renderer::OWNER..text_renderer::OWNER + 8].copy_from_slice(&owner.to_le_bytes());
+            buf[GuiTextRenderer::OWNER..GuiTextRenderer::OWNER + 8].copy_from_slice(&owner.to_le_bytes());
             Self { buf }
         }
 
@@ -547,10 +547,10 @@ mod tests {
             let mut buf = Box::new([0u8; 0x500]);
             let begin = nodes.as_ptr() as usize;
             let end = begin + nodes.len() * size_of::<usize>();
-            buf[scene::DRAW_LIST..scene::DRAW_LIST + 8].copy_from_slice(&begin.to_le_bytes());
-            buf[scene::DRAW_LIST + 8..scene::DRAW_LIST + 16].copy_from_slice(&end.to_le_bytes());
-            buf[scene::DRAW_LIST + 16..scene::DRAW_LIST + 24].copy_from_slice(&end.to_le_bytes());
-            for off in [scene::CURSOR_SCALE_X, scene::CURSOR_SCALE_Y, scene::CLIP_SCALE_X, scene::CLIP_SCALE_Y] {
+            buf[GuiScene::DRAW_LIST..GuiScene::DRAW_LIST + 8].copy_from_slice(&begin.to_le_bytes());
+            buf[GuiScene::DRAW_LIST + 8..GuiScene::DRAW_LIST + 16].copy_from_slice(&end.to_le_bytes());
+            buf[GuiScene::DRAW_LIST + 16..GuiScene::DRAW_LIST + 24].copy_from_slice(&end.to_le_bytes());
+            for off in [GuiScene::CURSOR_SCALE_X, GuiScene::CURSOR_SCALE_Y, GuiScene::CLIP_SCALE_X, GuiScene::CLIP_SCALE_Y] {
                 buf[off..off + 4].copy_from_slice(&1.0f32.to_bits().to_le_bytes());
             }
             Self { buf, _nodes: nodes }
