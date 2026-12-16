@@ -202,11 +202,11 @@ unsafe fn hash_msvc_string(addr: usize, seed: u64) -> u64 {
     let Some(s) = NativeString::from_addr(addr) else {
         return seed;
     };
-    let bytes = unsafe { s.raw_bytes() };
-    let mut h = seed ^ (bytes.len() as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
-    if bytes.is_empty() || bytes.len() > 1 << 20 {
+    let len = unsafe { s.len_raw() };
+    let mut h = seed ^ (len as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    let Some(bytes) = (unsafe { s.raw_bytes_bounded(1 << 20) }) else {
         return h;
-    }
+    };
     for &b in bytes {
         h = (h ^ b as u64).wrapping_mul(0x1000_0000_01b3);
     }

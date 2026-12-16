@@ -1356,6 +1356,27 @@ impl NativeString {
     pub unsafe fn raw_bytes(&self) -> &[u8] {
         unsafe { game_string::text(self.addr() as *const u8) }
     }
+
+    /// Reads the stored byte length (`size`) without SEH overhead.
+    ///
+    /// # Safety
+    /// `self` must point to a live, readable `std::string` header.
+    #[inline(always)]
+    pub unsafe fn len_raw(self) -> usize {
+        unsafe { ((self.addr() + game_string::SIZE) as *const usize).read_unaligned() }
+    }
+
+    /// Zero-copy view of the string's raw bytes without SEH overhead,
+    /// validating `size <= capacity`, `size <= max_len`, and a non-null heap
+    /// buffer before constructing the slice.
+    ///
+    /// # Safety
+    /// `self` must point to a readable `std::string` header and any valid
+    /// backing buffer must remain unmutated while the slice is in use.
+    #[inline(always)]
+    pub unsafe fn raw_bytes_bounded(&self, max_len: usize) -> Option<&[u8]> {
+        unsafe { game_string::text_bounded(self.addr() as *const u8, max_len) }
+    }
 }
 
 /// Strongly typed handle to an embedded MSVC `std::map` / `std::set` tree
@@ -1712,7 +1733,16 @@ mod tests {
         let empty_str_obj = Object::new(game_string::OBJECT).u64(game_string::SIZE, 0).u64(game_string::CAPACITY, game_string::INLINE as u64);
         assert_eq!(unsafe { NativeString::from_addr(empty_str_obj.at()).unwrap().raw_bytes() }, b"");
         let null_heap_str_obj = Object::new(game_string::OBJECT).u64(0, 0).u64(game_string::SIZE, 10).u64(game_string::CAPACITY, 31);
-        assert_eq!(unsafe { NativeString::from_addr(null_heap_str_obj.at()).unwrap().raw_bytes() }, b"");
+        let null_heap_nstr = NativeString::from_addr(null_heap_str_obj.at()).unwrap();
+        assert_eq!(unsafe { null_heap_nstr.raw_bytes() }, b"");
+        assert_eq!(unsafe { null_heap_nstr.len_raw() }, 10);
+        assert_eq!(unsafe { null_heap_nstr.raw_bytes_bounded(1024) }, None);
+        assert_eq!(unsafe { heap_nstr.raw_bytes_bounded(1024) }, Some(&b"ab_justified_wars"[..]));
+        assert_eq!(unsafe { heap_nstr.raw_bytes_bounded(8) }, None);
+        let torn_str_obj = Object::new(game_string::OBJECT).u64(game_string::SIZE, 32).u64(game_string::CAPACITY, 15);
+        let torn_nstr = NativeString::from_addr(torn_str_obj.at()).unwrap();
+        assert_eq!(unsafe { torn_nstr.len_raw() }, 32);
+        assert_eq!(unsafe { torn_nstr.raw_bytes_bounded(1024) }, None);
 
         // NativeMap & PtrTree<Child>
         assert_eq!(std::mem::size_of::<NativeMap>(), std::mem::size_of::<usize>());

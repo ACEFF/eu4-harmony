@@ -143,6 +143,29 @@ pub unsafe fn text<'a>(string: *const u8) -> &'a [u8] {
     std::slice::from_raw_parts(ptr, size)
 }
 
+/// Like [`text`], but validates `size <= capacity`, `size <= max_len`, and a
+/// non-null backing pointer before constructing the slice. Returns `None` when
+/// the header looks torn or exceeds `max_len`.
+///
+/// # Safety
+/// `string` must point to a readable `std::string` header (`OBJECT` bytes) and
+/// any valid backing buffer must remain unmutated while the slice is in use.
+pub unsafe fn text_bounded<'a>(string: *const u8, max_len: usize) -> Option<&'a [u8]> {
+    let size = (string.add(SIZE) as *const usize).read_unaligned();
+    let capacity = (string.add(CAPACITY) as *const usize).read_unaligned();
+    if size > capacity || size > max_len || size > isize::MAX as usize {
+        return None;
+    }
+    if size == 0 {
+        return Some(&[]);
+    }
+    let ptr = text_at(string as usize, capacity, || (string as *const usize).read_unaligned()) as *const u8;
+    if ptr.is_null() {
+        return None;
+    }
+    Some(std::slice::from_raw_parts(ptr, size))
+}
+
 /// [`text`], to change the text in place (not its length).
 ///
 /// # Safety
