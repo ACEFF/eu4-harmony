@@ -21,7 +21,7 @@ use eu4_harmony_core_native::{
     memory::Memory,
     objects::{
         campaign::{self, globals},
-        CountryManager, InGameIdler, Map, PauseState,
+        CountryManager, GameSession, InGameIdler, Map, PauseState,
     },
     points::{GameFunction, Point},
 };
@@ -299,10 +299,10 @@ pub fn map_manager(m: &Memory, ctx: &impl InWorld) -> GResult<usize> {
 
 /// The game's session, which takes the player's commands, as the player's
 /// buttons find it: the map manager's method answers it
-/// (`objects::session`).
+/// ([`GameSession`]).
 pub fn command_session(m: &Memory, ctx: &impl InWorld) -> GResult<usize> {
-    let session = eu4_harmony_core_native::objects::session::OF_MAP_MANAGER.call(m, [map_manager(m, ctx)?])?;
-    if session == 0 || m.ptr(session)? != m.at(eu4_harmony_core_native::objects::session::CLASS) {
+    let session = GameSession::OF_MAP_MANAGER.call(m, [map_manager(m, ctx)?])?;
+    if session == 0 || m.ptr(session)? != m.at(GameSession::CLASS) {
         return Err("the map manager has no session".to_string().into());
     }
     Ok(session)

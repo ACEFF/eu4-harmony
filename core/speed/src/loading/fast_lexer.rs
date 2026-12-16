@@ -17,10 +17,7 @@
 //! (`at == 0` for UTF-8 BOM probing), EOF, or multi-segment buffer falls back
 //! cleanly to `text::unicode::ingest`'s normal path and native `0x170e700`.
 use crate::loading::token_lookup;
-use eu4_harmony_core_native::objects::stream::{
-    AT as STREAM_AT, BUFFER as STREAM_BUFFER, CAPACITY as STREAM_CAPACITY, FULL as STREAM_FULL, GROWING as STREAM_GROWING, KEPT as STREAM_KEPT,
-    LAST_CHAR as STREAM_LAST_CHAR, VTABLE as MEMORY_STREAM_VTABLE,
-};
+use eu4_harmony_core_native::objects::MemoryStream;
 use eu4_harmony_core_native::points::Point;
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
 use eu4_harmony_core_native::text_lexer::{
@@ -47,13 +44,13 @@ fn points() -> Vec<Point> {
             "4c 63 4a 4c 03 4a 48 44 3b c9 7c 0d b0 ff 41 8d 49 01 89 4a 4c 88 42 0c c3 44 3b 4a 50 7c 13 49 8b 08 41 0f b6 04 09 41 8d 49 01 89 4a 4c 88 42 0c c3 48 8b 4a 40",
             "CMemoryStream::GetChar buffer/kept/at/capacity layout",
         )
-        .uses(&[STREAM_AT, STREAM_KEPT, STREAM_LAST_CHAR, STREAM_CAPACITY, STREAM_BUFFER]),
+        .uses(&[MemoryStream::AT, MemoryStream::KEPT, MemoryStream::LAST_CHAR, MemoryStream::CAPACITY, MemoryStream::BUFFER]),
         Point::keep(
             0x153d4b0,
             "48 8b 41 38 48 85 c0 74 07 8b 50 08 2b 10 eb 02 33 d2 80 79 54 00",
             "CMemoryStream::IsNotEof full flag at +0x54",
         )
-        .uses(&[STREAM_GROWING, STREAM_FULL]),
+        .uses(&[MemoryStream::GROWING, MemoryStream::FULL]),
     ]
 }
 
@@ -71,7 +68,7 @@ pub fn sync_registration() {
 #[inline]
 fn memory_stream_vtable() -> usize {
     static VTABLE: OnceLock<usize> = OnceLock::new();
-    *VTABLE.get_or_init(|| eu4_harmony_core_native::hooked_memory().at(MEMORY_STREAM_VTABLE))
+    *VTABLE.get_or_init(|| eu4_harmony_core_native::hooked_memory().at(MemoryStream::VTABLE))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

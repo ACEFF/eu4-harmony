@@ -16,6 +16,7 @@
 //! the layout pass ends a word after a non-ASCII character that a line may
 //! break after (`breaks`), as it does after a space.
 use super::{breaks, text_loops};
+use eu4_harmony_core_native::objects::BitmapFont;
 use eu4_harmony_core_native::points::Point;
 
 const LAYOUT_GLYPH: usize = 0x1599728;
@@ -78,7 +79,7 @@ mid_hook! {
         ctx.rdx = glyph as usize;
         ctx.set_r15d(ctx.r15d().wrapping_add((char_len as u32).wrapping_sub(1)));
         ctx.set_r8d(u32::from(unsafe { *(ctx.rcx.wrapping_add(ctx.r9) as *const u8) }));
-        ctx.set_xmm_f32(3, unsafe { *((ctx.r14 + eu4_harmony_core_native::objects::text::font::SCALE) as *const f32) });
+        ctx.set_xmm_f32(3, unsafe { *((ctx.r14 + BitmapFont::SCALE) as *const f32) });
         Exit::Done
     }
 }
@@ -108,7 +109,7 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x159a230usize, "49 63 cf 80 bd a0 23 00 00 00 0f 84 56 05 00 00", "text drawing index"),
         Point::keep(0x159b085usize, "4c 8d 0d 04 0f e9 00 48 8b 44 24 40 41 ff c7 44 3b f8 0f 8c 93 f1 ff ff", "text drawing next byte"),
         Point::mid_hook(DRAW_GLYPH, "46 0f b6 04 09 f3 41 0f 10 9e 68 09 00 00 4b 8b 94 c6 20 01 00 00", "text drawing glyph", &DRAW_HOOK)
-            .uses(&[eu4_harmony_core_native::objects::text::font::SCALE, eu4_harmony_core_native::objects::text::font::OWN_GLYPHS]),
+            .uses(&[BitmapFont::SCALE, BitmapFont::OWN_GLYPHS]),
         Point::keep(DRAW_GLYPH_DONE, "48 89 55 38", "text drawing glyph found"),
     ]
 }

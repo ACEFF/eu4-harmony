@@ -5,10 +5,9 @@
 //! While a day runs on the simulation thread, the OS main thread moves the
 //! camera on L1 frames and re-projects each recorded icon across the camera's
 //! active views, parking behind-camera icons off-screen.
-use super::IDLER_CAMERA;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::camera::CameraViews;
 use eu4_harmony_core_native::objects::gui::globals::SCALE as GRAPHICS;
+use eu4_harmony_core_native::objects::{CameraViews, InGameIdler};
 use eu4_harmony_core_native::points::Point;
 use std::sync::Mutex;
 
@@ -205,7 +204,7 @@ pub(super) fn follow_camera(m: &Memory, idler: usize) -> eu4_harmony_core_base::
     let size = m.u64(m.ptr(m.at(GRAPHICS))? + SCREEN_SIZE)?;
     let (width, height) = (size as u32 as i32 as f32, (size >> 32) as u32 as i32 as f32);
 
-    let camera = m.ptr(idler + IDLER_CAMERA)?;
+    let camera = m.ptr(idler + InGameIdler::CAMERA)?;
     let mut camera_view_addrs = [0usize; 3];
     let mut active_views = Vec::with_capacity(3);
     if camera != 0 {

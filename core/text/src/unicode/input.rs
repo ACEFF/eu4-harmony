@@ -28,7 +28,7 @@ use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::game_text;
 use eu4_harmony_core_native::objects::{
     gui::{self, edit_box, editor, events, manager},
-    text::font,
+    BitmapFont,
 };
 use eu4_harmony_core_native::points::{Function, Point};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -198,7 +198,7 @@ fn caret_at(edit_box: usize, offset: u32) {
         }
         let Ok((x, y)) = caret_on_screen(&m, edit_box, offset) else { return };
         // The font's line height, as its method at 0x159ba20 works it out.
-        let line = (*((font + font::LINE_HEIGHT) as *const i32) as f32 * *((font + font::SCALE) as *const f32)) as i32;
+        let line = (*((font + BitmapFont::LINE_HEIGHT) as *const i32) as f32 * *((font + BitmapFont::SCALE) as *const f32)) as i32;
         let (px, py, ph) = caret_pixels((x, y), line, (across, down));
         let key = (px as u16 as u64) | (py as u16 as u64) << 16 | (ph as u16 as u64) << 32;
         if PLACED.swap(key, Ordering::Relaxed) == key {

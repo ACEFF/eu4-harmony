@@ -1,7 +1,11 @@
-//! The application, which runs the game's main loop and switches between the
-//! main menu and a game by its idler switch (docs/game/interface/main-menu.md,
-//! docs/game/interface/window-construction.md). Every idler keeps it at
-//! [`idler::APPLICATION`].
+//! The application (`CEU4Application`), which runs the game's main loop and
+//! switches between the main menu and a game by its idler switch
+//! (docs/game/interface/main-menu.md, docs/game/interface/window-construction.md).
+//! Every idler keeps it at [`idler::APPLICATION`].
+use super::GraphicalMap;
+use crate::{memory::Memory, points::Point};
+use eu4_harmony_core_base::Result;
+use eu4_harmony_core_macros::native_object;
 
 /// Globals, by RVA.
 pub mod globals {
@@ -41,33 +45,49 @@ pub mod idler {
     pub const APPLICATION: usize = 0x330;
 }
 
-/// An idler switch is pending, u8: the application's frame switches to the
-/// idler it keeps, such as a game's.
-pub const SWITCH_PENDING: usize = 0x48;
-/// What the main menu is made with, besides the application: startup hands
-/// these two to its constructor.
-pub const MAIN_MENU_ARGS: (usize, usize) = (0x350, 0x358);
-/// The continue box's information (`0x210a80` copies it), and a task of
-/// startup's that fills it in, which whatever touches it waits for first.
-pub const CONTINUE: usize = 0x5d8;
-pub const CONTINUE_TASK: usize = 0x5d0;
-/// The map the game draws (`objects::text::map`).
-pub const MAP: usize = 0x360;
+native_object! {
+    /// The global application singleton (`CEU4Application`, at [`globals::APP`]).
+    pub struct Application {
+        /// Nonzero when an idler switch is pending on the next frame.
+        switch_pending: bool @ 0x48,
+        /// First extra argument passed to the main menu constructor at startup.
+        main_menu_arg_a: usize @ 0x350,
+        /// Second extra argument passed to the main menu constructor at startup.
+        main_menu_arg_b: usize @ 0x358,
+        /// The graphical map (`GraphicalMap*`).
+        map: Option<GraphicalMap> @ 0x360,
+        /// Startup task that populates [`Self::CONTINUE_INFO`].
+        continue_task: usize @ 0x5d0,
+        /// Continue-game metadata copied by `0x210a80`.
+        continue_info: usize @ 0x5d8,
+    }
+}
 
-use crate::points::Point;
+impl Application {
+    /// Pair of constructor argument offsets passed when rebuilding the main menu.
+    pub const MAIN_MENU_ARGS: (usize, usize) = (Self::MAIN_MENU_ARG_A, Self::MAIN_MENU_ARG_B);
+
+    /// Reads the live global application singleton from [`globals::APP`].
+    #[inline]
+    pub fn current(m: &Memory) -> Result<Option<Self>> {
+        Ok(Self::from_addr(m.ptr(m.at(globals::APP))?))
+    }
+}
 
 pub fn points() -> Vec<Point> {
     vec![
         // The idler switch.
-        Point::keep(0x14c2542usize, "c6 41 48 01", "idler switch pending").uses(&[SWITCH_PENDING]),
+        Point::keep(0x14c2542usize, "c6 41 48 01", "idler switch pending").uses(&[Application::SWITCH_PENDING]),
         // Startup making the main menu.
-        Point::keep(0x205841usize, "4d 8b cf 4d 8b 87 58 03 00 00 49 8b 97 50 03 00 00", "main menu made with").uses(&[MAIN_MENU_ARGS.0, MAIN_MENU_ARGS.1]),
+        Point::keep(0x205841usize, "4d 8b cf 4d 8b 87 58 03 00 00 49 8b 97 50 03 00 00", "main menu made with")
+            .uses(&[Application::MAIN_MENU_ARGS.0, Application::MAIN_MENU_ARGS.1]),
         // Setting the continue information, after its task.
-        Point::keep(0x2110d0usize, "48 8b 89 d0 05 00 00 48 85 c9 74 05 e8 df 28 50 01", "continue task").uses(&[CONTINUE_TASK]),
-        Point::keep(0x210aa8usize, "48 8b b6 d8 05 00 00", "continue information").uses(&[CONTINUE]),
+        Point::keep(0x2110d0usize, "48 8b 89 d0 05 00 00 48 85 c9 74 05 e8 df 28 50 01", "continue task").uses(&[Application::CONTINUE_TASK]),
+        Point::keep(0x210aa8usize, "48 8b b6 d8 05 00 00", "continue information").uses(&[Application::CONTINUE_INFO]),
         // The map manager's frame building the names on the map again,
         // through its application's map.
-        Point::keep(0x8152aausize, "49 8b 8d 30 03 00 00 48 8b 89 60 03 00 00 e8 b3 9f 89 00", "map manager's map").uses(&[idler::APPLICATION, MAP]),
+        Point::keep(0x8152aausize, "49 8b 8d 30 03 00 00 48 8b 89 60 03 00 00 e8 b3 9f 89 00", "map manager's map")
+            .uses(&[idler::APPLICATION, Application::MAP]),
         // Global CEU4Application pointer.
         Point::keep(0x81590dusize, "48 8b 0d 3c 66 c1 01", "the application, in the in-game frame").uses(&[globals::APP]),
         // Shared MSVC std::vector allocator and u32 vector destructor.

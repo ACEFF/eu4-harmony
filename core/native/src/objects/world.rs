@@ -5,6 +5,7 @@ use crate::{
     memory::Memory,
     objects::{
         application,
+        camera::Camera,
         campaign::{globals, Tag},
         country::Country,
         province::Province,
@@ -142,6 +143,8 @@ native_object! {
         minimap: usize @ 0x10e0,
         /// Panel button strip (`floating_buttons` window pointer).
         panel_buttons: usize @ 0x1198,
+        /// Active map camera (`CCamera*`).
+        camera: Option<Camera> @ 0x1200,
         /// Nonzero when returning to the main menu on the next frame.
         r#return: bool @ 0x12e9,
         /// Top-level in-game menu container window pointer.
@@ -156,7 +159,7 @@ impl InGameIdler {
     pub const APPLICATION: usize = application::idler::APPLICATION;
     /// Vtable offset of the refresh method.
     pub const REFRESH: usize = 0xc8;
-    /// Vtable offset of the method returning the session (`objects::session`).
+    /// Vtable offset of the method returning the session ([`super::GameSession`]).
     pub const SESSION: usize = 0x80;
     /// Vtable offset of `CInGameIdler::ShowEvent`.
     pub const SHOW_EVENT: usize = 0x108;

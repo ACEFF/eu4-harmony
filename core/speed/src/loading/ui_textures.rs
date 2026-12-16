@@ -27,8 +27,10 @@ use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::hooks::Call;
 use eu4_harmony_core_native::mid_hook;
-use eu4_harmony_core_native::objects::application::{globals::APP as APP_GLOBAL, MAIN_MENU_ARGS};
-use eu4_harmony_core_native::objects::gui::{functions::SPRITE_TYPE_UNLOAD, sprite_type};
+use eu4_harmony_core_native::objects::{
+    gui::{functions::SPRITE_TYPE_UNLOAD, sprite_type},
+    Application,
+};
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::SpeedUp;
 use std::cell::RefCell;
@@ -39,7 +41,6 @@ use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 const WORLD_INIT_81AB20: usize = 0x81ab20;
-const APP_GRAPHICS: usize = MAIN_MENU_ARGS.0;
 
 const LOAD_TEXTURE_CHECK: usize = 0x16c29f6;
 const LOAD_TEXTURE_MISS_DONE: usize = 0x16c2a05;
@@ -606,11 +607,8 @@ fn on_save_read_start(call: &mut Call) {
         return;
     }
     let m = call.memory();
-    let Ok(app) = m.ptr(m.at(APP_GLOBAL)) else { return };
-    if app == 0 {
-        return;
-    }
-    let Ok(db) = m.ptr(app + APP_GRAPHICS) else { return };
+    let Ok(Some(app)) = Application::current(&m) else { return };
+    let Ok(db) = app.main_menu_arg_a(&m) else { return };
     if db != 0 {
         let paths = unsafe { collect_unloaded_ui_textures_from_db(db) };
         start_background_preload(paths);

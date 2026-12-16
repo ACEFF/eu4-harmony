@@ -25,7 +25,7 @@
 use super::buttons;
 use super::fill;
 use super::glyphs::Glyph;
-use eu4_harmony_core_native::objects::text::text_texture;
+use eu4_harmony_core_native::objects::{BitmapFont, TextTexture};
 use eu4_harmony_core_native::points::Point;
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -220,7 +220,7 @@ mid_hook! {
             *(ctx.stack_addr(0x70) as *mut f32) = bottom;
         }
         ctx.set_eax(unsafe { *(ctx.rdx as *const i16) } as i32 as u32);
-        let page_width = unsafe { *((ctx.r14 + eu4_harmony_core_native::objects::text::font::PAGE_SIZE) as *const u32) };
+        let page_width = unsafe { *((ctx.r14 + BitmapFont::PAGE_SIZE) as *const u32) };
         ctx.xmm[0] = [0; 16];
         ctx.xmm[0][..4].copy_from_slice(&page_width.to_le_bytes());
         Exit::Done
@@ -400,7 +400,7 @@ unsafe fn current_viewport(raw_texture: *mut c_void) -> Option<D3DVIEWPORT9> {
 /// vertex shader's constants next.
 unsafe fn texture_shown(element: usize, matrix: *mut [f32; 16]) {
     unsafe {
-        let wrapper = *((element + text_texture::TEXTURE) as *const usize);
+        let wrapper = *((element + TextTexture::TEXTURE) as *const usize);
         // A texture a power of two across shows only the part of it the text
         // takes.
         if wrapper == 0 || buttons::powers_of_two() {
@@ -408,12 +408,12 @@ unsafe fn texture_shown(element: usize, matrix: *mut [f32; 16]) {
         }
         // Pure-memory early exits before touching cached state or D3D9:
         // skip degenerate, clipped/rotated, and non-plain-2D text elements.
-        let size = *((element + text_texture::SIZE) as *const [i32; 2]);
+        let size = *((element + TextTexture::SIZE) as *const [i32; 2]);
         let (width, height) = (size[0] as f32, size[1] as f32);
         if width < 1.0 || height < 1.0 {
             return;
         }
-        let [ex, ey] = *((element + text_texture::EXTENT) as *const [f32; 2]);
+        let [ex, ey] = *((element + TextTexture::EXTENT) as *const [f32; 2]);
         if (ex, ey) != (width, height) {
             return;
         }
@@ -428,7 +428,7 @@ unsafe fn texture_shown(element: usize, matrix: *mut [f32; 16]) {
         let Some(texels) = texture_dimensions(wrapper, raw) else { return };
         let Some(viewport) = current_viewport(raw) else { return };
         let Some(t) = Transform::new(m, &viewport) else { return };
-        let [cx, cy] = *((element + text_texture::CORNER) as *const [f32; 2]);
+        let [cx, cy] = *((element + TextTexture::CORNER) as *const [f32; 2]);
         if let Some(shown) = show(t, (cx, cy), (ex, ey), size, texels) {
             shown.write(m, &viewport);
         }
@@ -450,7 +450,7 @@ pub fn points() -> Vec<Point> {
     vec![
         Point::mid_hook(MAIN_TEXT_BEGIN, "48 c7 c0 ff ff ff ff", "text drawing begins", &MAIN_TEXT_BEGIN_HOOK),
         Point::mid_hook(MAIN_TEXT_QUAD, "0f bf 02 66 41 0f 6e 86 78 09 00 00", "text drawing glyph corners", &MAIN_TEXT_QUAD_HOOK)
-            .uses(&[eu4_harmony_core_native::objects::text::font::PAGE_SIZE]),
+            .uses(&[BitmapFont::PAGE_SIZE]),
         Point::mid_hook(BUTTON_TEXT_BEGIN, "48 89 45 e8 8b d6 89 55 f0", "button text drawing begins", &BUTTON_TEXT_BEGIN_HOOK),
         Point::mid_hook(BUTTON_QUAD, "f3 0f 2c c1 66 0f 6e d0", "button text glyph corners", &BUTTON_QUAD_HOOK),
         // The four corners go into the vertices as floats already.

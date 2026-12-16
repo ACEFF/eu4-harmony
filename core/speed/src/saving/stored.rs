@@ -13,7 +13,7 @@ use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_base::zip::{crc32, crc32_combine};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::stream;
+use eu4_harmony_core_native::objects::MemoryStream;
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::SpeedUp;
 
@@ -25,11 +25,6 @@ use eu4_harmony_core_native::speed_up::SpeedUp;
 const DEFLATE: usize = 0x153c790;
 const DEFLATE_READS: usize = 0x153c834;
 const DEFLATE_WRITES: usize = 0x153c8f2;
-/// A stream's methods: its size, a move to a place, a read, a write.
-const STREAM_SIZE: usize = stream::SIZE_SLOT;
-const STREAM_SEEK: usize = 0x60;
-const STREAM_READ: usize = 0x20;
-const STREAM_WRITE: usize = stream::WRITE_SLOT;
 
 /// A stored block holds at most this many bytes; the framework reads and
 /// writes sixteen at a time.
@@ -47,9 +42,9 @@ fn points() -> Vec<Point> {
             "49 8b 1e 49 8b ce ff 93 88 00 00 00 2b c7 49 8b ce 8b d0 ff 53 60 49 8b 06 41 3b fc 41 8b dc 48 8b d5 0f 4c df 49 8b ce 44 8b c3 ff 50 20",
             "zip deflate reads its data",
         )
-        .uses(&[STREAM_SIZE, STREAM_SEEK, STREAM_READ]),
+        .uses(&[MemoryStream::SIZE_SLOT, MemoryStream::SEEK_SLOT, MemoryStream::READ_BYTES_SLOT]),
         Point::keep(DEFLATE_WRITES, "48 8b 84 24 d0 00 00 00 49 8d 14 2c 03 f3 4c 63 c3 48 8b 08 48 8b 01 ff 50 50", "zip deflate writes")
-            .uses(&[STREAM_WRITE]),
+            .uses(&[MemoryStream::WRITE_SLOT]),
     ]
 }
 
@@ -80,10 +75,10 @@ fn memory_stream_parts(m: Memory, s: usize, expected_size: usize) -> Option<(usi
     if !super::is_memory_stream_vtable(m, vtable) {
         return None;
     }
-    let kept = usize::try_from(m.i32(s + stream::KEPT).ok()?).ok()?;
-    let cap_fixed = usize::try_from(m.i32(s + stream::CAPACITY).ok()?).ok()?;
+    let kept = usize::try_from(m.i32(s + MemoryStream::KEPT).ok()?).ok()?;
+    let cap_fixed = usize::try_from(m.i32(s + MemoryStream::CAPACITY).ok()?).ok()?;
     let buf = if kept > 0 {
-        let p = m.ptr(s + stream::BUFFER).ok()?;
+        let p = m.ptr(s + MemoryStream::BUFFER).ok()?;
         if p == 0 {
             return None;
         }
@@ -91,7 +86,7 @@ fn memory_stream_parts(m: Memory, s: usize, expected_size: usize) -> Option<(usi
     } else {
         0
     };
-    let growing = m.ptr(s + stream::GROWING).ok()?;
+    let growing = m.ptr(s + MemoryStream::GROWING).ok()?;
     let (grow_ptr, grow_len) = if growing != 0 {
         let begin = m.ptr(growing).ok()?;
         let end = m.ptr(growing + 8).ok()?;
@@ -125,9 +120,9 @@ fn stored_framed_len(size: usize) -> usize {
 /// Copies the data stream into the zip's stream as stored blocks; the bytes
 /// written.
 fn store(m: Memory, zip: usize, data: usize, crc: *mut u32) -> Result<u32> {
-    let size = (m.call(m.vslot(data, STREAM_SIZE)?, &[data])? as i32).max(0) as usize;
+    let size = (m.call(m.vslot(data, MemoryStream::SIZE_SLOT)?, &[data])? as i32).max(0) as usize;
     let out = m.ptr(zip)?;
-    let write = m.vslot(out, STREAM_WRITE)?;
+    let write = m.vslot(out, MemoryStream::WRITE_SLOT)?;
     let framed_len = stored_framed_len(size);
     super::reserve_memory_stream(m, out, framed_len);
 
@@ -146,12 +141,12 @@ fn store(m: Memory, zip: usize, data: usize, crc: *mut u32) -> Result<u32> {
             Ok(())
         })?;
         // Leave `data` positioned at EOF, matching the native deflate loop.
-        m.call(m.vslot(data, STREAM_SEEK)?, &[data, size])?;
+        m.call(m.vslot(data, MemoryStream::SEEK_SLOT)?, &[data, size])?;
         return u32::try_from(written).map_err(|_| "an entry of 4 GB or more".to_string());
     }
 
-    m.call(m.vslot(data, STREAM_SEEK)?, &[data, 0])?;
-    let read = m.vslot(data, STREAM_READ)?;
+    m.call(m.vslot(data, MemoryStream::SEEK_SLOT)?, &[data, 0])?;
+    let read = m.vslot(data, MemoryStream::READ_BYTES_SLOT)?;
     let mut all = vec![0u8; size];
     for batch in all.chunks_mut(STORED_BATCH) {
         m.call(read, &[data, batch.as_mut_ptr() as usize, batch.len()])?;

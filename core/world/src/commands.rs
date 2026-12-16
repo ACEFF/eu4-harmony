@@ -16,8 +16,7 @@ use eu4_harmony_core_native::{
     game_string, game_text,
     hooks::Call,
     memory::Memory,
-    objects::session::{self, fields as session_fields},
-    objects::stream,
+    objects::{GameSession, MemoryStream},
     points::{GameFunction, Point},
 };
 #[cfg(feature = "dev")]
@@ -50,7 +49,7 @@ const ID: usize = 0x4c;
 const WRITE_KEY: GameFunction<2> = GameFunction::at(0x1709280);
 /// The token table: whether it is set up, its last index, and its names, one
 /// `std::string` each.
-pub use eu4_harmony_core_native::objects::commands_rva::{STREAM_VTABLE, TOKENS_LAST, TOKENS_READY, TOKEN_NAMES, WRITER_VTABLE};
+pub use eu4_harmony_core_native::objects::commands_rva::{TOKENS_LAST, TOKENS_READY, TOKEN_NAMES, WRITER_VTABLE};
 const STREAM_MODE: usize = 0x171ed90;
 /// Reading, as the local handler's post reads back what it wrote: a text
 /// tokenizer (its base `(tokenizer, stream, owns)`, then its own vtable, whose
@@ -140,12 +139,12 @@ pub fn points() -> Vec<Point> {
             .uses(&[TOKENS_LAST, TOKEN_NAMES]),
         Point::keep(0x14cea2eusize, "80 3d fb 90 e8 00 00", "token table set up").uses(&[TOKENS_READY]),
         Point::keep(0x15804f9usize, "48 8d 3d 58 fe 83 00 48 89 7c 24 50 4c 8d 25 cc f2 83 00", "command stream and writer")
-            .uses(&[STREAM_VTABLE, WRITER_VTABLE]),
-        Point::method(STREAM_VTABLE, 0x18, STREAM_MODE, "memory stream mode"),
+            .uses(&[MemoryStream::VTABLE, WRITER_VTABLE]),
+        Point::method(MemoryStream::VTABLE, 0x18, STREAM_MODE, "memory stream mode"),
         Point::keep(STREAM_MODE, "89 51 10 4c 8b c9 44 89 41 14 66 c7 41 0c 00 00 c7 41 08 01 00 00 00", "memory stream mode").uses(&[
-            stream::MODE,
-            stream::WRITING,
-            stream::LINE,
+            MemoryStream::MODE,
+            MemoryStream::WRITING,
+            MemoryStream::LINE,
         ]),
         Point::keep(WRITE_KEY, "48 89 5c 24 08 57 48 81 ec 30 02 00 00 8b da 48 8b f9 e8 c9 f2 ff ff 80 7f 18 00", "write a key").uses(&[writer::BINARY]),
         Point::keep(
@@ -176,22 +175,22 @@ pub fn points() -> Vec<Point> {
         Point::keep(READ_TOKEN, "48 89 5c 24 10 57 48 81 ec 30 02 00 00 48 8b 59 28 48 8b f9", "read a token"),
         Point::keep(TOKEN_STORED, "48 8d 57 30", "a token stored in its reader").uses(&[READER_TOKEN]),
         Point::keep(MAKE, "48 89 5c 24 08 55 56 57 48 8d 6c 24 c0 48 81 ec 40 01 00 00 41 8b f8", "make a command"),
-        Point::keep(UPDATE_STATE, "8b 47 48 83 f8 07", "session state").uses(&[session_fields::STATE]),
+        Point::keep(UPDATE_STATE, "8b 47 48 83 f8 07", "session state").uses(&[GameSession::STATE]),
         Point::keep(
             UPDATE_RUNS_QUEUE,
             "83 f8 0f 77 43 b9 14 c0 00 00 0f a3 c1 73 39 c6 87 14 08 00 00 01 80 bf d4 07 00 00 00 75 1d 80 bf 41 08 00 00 00 75 14 \
              48 8b 4f 58 48 8b 01 33 d2 ff 50 38 48 8b cf e8 56 02 00 00",
             "the session's update runs its queue",
         )
-        .uses(&[session::RUNS_QUEUE as usize, session_fields::EXECUTING, session_fields::HELD]),
+        .uses(&[GameSession::RUNS_QUEUE as usize, GameSession::EXECUTING, GameSession::HELD]),
         Point::keep(
             UPDATE_RUNS_QUEUE_RUNNING,
             "80 bf d4 07 00 00 00 75 62 80 bf 41 08 00 00 00 75 59 83 7f 48 06 0f 85 c2 01 00 00 80 bf 40 08 00 00 00",
             "the running session's update runs its queue",
         )
-        .uses(&[session_fields::EXECUTING, session_fields::HELD, session_fields::STATE, session::RUNNING as usize, session_fields::STARTING]),
+        .uses(&[GameSession::EXECUTING, GameSession::HELD, GameSession::STATE, GameSession::RUNNING as usize, GameSession::STARTING]),
         Point::keep(SESSION_STAMPS, "8b 87 8c 00 00 00 b9 ff 7f 00 00 89 43 38 48 8b d3 8b 47 68 3b c1 66 0f 4c c8 66 89 4b 48", "a posted command stamped")
-            .uses(&[session_fields::SENDER, TICK_LIMIT as usize, SENDER, session_fields::TICK, TICK]),
+            .uses(&[GameSession::SENDER, TICK_LIMIT as usize, SENDER, GameSession::TICK, TICK]),
         Point::keep(
             SESSION_EXECUTES,
             "8b 4f 50 8d 41 fc a9 fc ff ff ff 75 0e 83 f9 05 74 09 48 8b 06 48 8b ce ff 50 68 4c 8d b7 d4 07 00 00 4c 89 75 90 \
@@ -201,7 +200,7 @@ pub fn points() -> Vec<Point> {
              8b 4f 50 8d 41 fc a9 fc ff ff ff 75 20 83 f9 05 74 1b 48 8b 06 48 8b ce ff 50 70",
             "a command executed",
         )
-        .uses(&[session_fields::MODE, BEFORE, session_fields::EXECUTING, ONE_MACHINE, RANDOM_FORBIDDEN, LAMBDA_VTABLE, LAMBDA_DESTROY, AFTER]),
+        .uses(&[GameSession::MODE, BEFORE, GameSession::EXECUTING, ONE_MACHINE, RANDOM_FORBIDDEN, LAMBDA_VTABLE, LAMBDA_DESTROY, AFTER]),
         Point::method(LAMBDA_VTABLE, 0x10, EXECUTE, "command execution"),
         Point::keep(RUN_LAMBDA, "48 89 4c 24 08 48 83 ec 38 e8 52 ff ff ff 0f b6 c0 85 c0 74", "run a function object"),
     ]
@@ -326,10 +325,10 @@ fn post_with(text: &str, around: impl FnOnce(&dyn Fn() -> GResult<()>) -> GResul
         let flag = |field| m.u8(session + field).unwrap_or(0xff);
         log!(
             "commands: the session executes no commands now (state {}, executing {}, held {}, starting {})",
-            m.u32(session + session_fields::STATE).unwrap_or(u32::MAX),
-            flag(session_fields::EXECUTING),
-            flag(session_fields::HELD),
-            flag(session_fields::STARTING)
+            m.u32(session + GameSession::STATE).unwrap_or(u32::MAX),
+            flag(GameSession::EXECUTING),
+            flag(GameSession::HELD),
+            flag(GameSession::STARTING)
         );
         return Err(Refused::NotTaken);
     }
@@ -394,16 +393,16 @@ pub fn passes(text: &str) -> Result<bool, Refused> {
 /// Whether the session's update would execute commands now: in a state in
 /// which it runs its queue, with no command executing and none held back.
 fn executes(m: &Memory, session: usize) -> GResult<bool> {
-    let state = m.u32(session + session_fields::STATE)?;
-    let runs = (state < 32 && session::RUNS_QUEUE >> state & 1 == 1) || (state == session::RUNNING && m.u8(session + session_fields::STARTING)? == 0);
-    Ok(runs && m.u8(session + session_fields::EXECUTING)? == 0 && m.u8(session + session_fields::HELD)? == 0)
+    let state = m.u32(session + GameSession::STATE)?;
+    let runs = (state < 32 && GameSession::RUNS_QUEUE >> state & 1 == 1) || (state == GameSession::RUNNING && m.u8(session + GameSession::STARTING)? == 0);
+    Ok(runs && m.u8(session + GameSession::EXECUTING)? == 0 && m.u8(session + GameSession::HELD)? == 0)
 }
 
 /// Stamps the command with the session's sender and tick, as the session's
 /// post does.
 fn stamp(m: &Memory, session: usize, command: usize) -> GResult<()> {
-    let sender = m.i32(session + session_fields::SENDER)?;
-    let tick = m.i32(session + session_fields::TICK)?;
+    let sender = m.i32(session + GameSession::SENDER)?;
+    let tick = m.i32(session + GameSession::TICK)?;
     let tick = if tick < TICK_LIMIT as i32 { tick as u16 } else { TICK_LIMIT as u16 };
     m.write(command + SENDER, &sender.to_le_bytes())?;
     m.write(command + TICK, &tick.to_le_bytes())?;
@@ -418,14 +417,14 @@ fn stamp(m: &Memory, session: usize, command: usize) -> GResult<()> {
 /// game posted before it, such as the next day, runs at the next frame as it
 /// would have.
 fn execute(m: &Memory, session: usize, command: usize) -> GResult<()> {
-    let mode = m.u32(session + session_fields::MODE)?;
+    let mode = m.u32(session + GameSession::MODE)?;
     let around = (4..=7).contains(&mode) && mode != 5;
     if around {
         m.call(m.vslot(command, BEFORE)?, &[command])?;
     }
-    let executing = m.u8(session + session_fields::EXECUTING)?;
+    let executing = m.u8(session + GameSession::EXECUTING)?;
     let random = m.u8(m.at(RANDOM_FORBIDDEN))?;
-    m.write(session + session_fields::EXECUTING, &[1])?;
+    m.write(session + GameSession::EXECUTING, &[1])?;
     m.write(m.at(RANDOM_FORBIDDEN), &[m.u8(command + ONE_MACHINE)?])?;
     let mut lambda = Object::<LAMBDA_SIZE>::new();
     let at = lambda.at();
@@ -434,7 +433,7 @@ fn execute(m: &Memory, session: usize, command: usize) -> GResult<()> {
     lambda.set(LAMBDA_SELF, &at.to_le_bytes());
     let ran = RUN_LAMBDA.call(m, [at]).and_then(|_| m.call(m.vslot(at, LAMBDA_DESTROY)?, &[at, 0]));
     m.write(m.at(RANDOM_FORBIDDEN), &[random])?;
-    m.write(session + session_fields::EXECUTING, &[executing])?;
+    m.write(session + GameSession::EXECUTING, &[executing])?;
     ran?;
     if around {
         m.call(m.vslot(command, AFTER)?, &[command])?;
@@ -575,15 +574,15 @@ impl<const N: usize> Object<N> {
 
 /// A memory stream over the byte vector `bytes` (begin, end, capacity), as
 /// the local handler's post makes it, writing to it or reading from it.
-fn memory_stream(m: &Memory, bytes: &mut [usize; 3], writing: bool) -> Object<{ stream::SIZE }> {
+fn memory_stream(m: &Memory, bytes: &mut [usize; 3], writing: bool) -> Object<{ MemoryStream::SIZE }> {
     let mut s = Object::new();
-    s.set(0, &m.at(STREAM_VTABLE).to_le_bytes());
-    s.set(stream::LINE, &1u32.to_le_bytes());
-    s.set(stream::MODE, &0u32.to_le_bytes());
-    s.set(stream::WRITING, &(writing as u32).to_le_bytes());
+    s.set(0, &m.at(MemoryStream::VTABLE).to_le_bytes());
+    s.set(MemoryStream::LINE, &1u32.to_le_bytes());
+    s.set(MemoryStream::MODE, &0u32.to_le_bytes());
+    s.set(MemoryStream::WRITING, &(writing as u32).to_le_bytes());
     // An empty name, its text held inline.
-    s.set(stream::NAME + game_string::CAPACITY, &(game_string::INLINE as u64).to_le_bytes());
-    s.set(stream::GROWING, &(bytes.as_mut_ptr() as usize).to_le_bytes());
+    s.set(MemoryStream::NAME + game_string::CAPACITY, &(game_string::INLINE as u64).to_le_bytes());
+    s.set(MemoryStream::GROWING, &(bytes.as_mut_ptr() as usize).to_le_bytes());
     s
 }
 

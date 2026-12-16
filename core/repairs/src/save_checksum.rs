@@ -3,6 +3,7 @@
 //! stream sums its bytes otherwise than the memory stream the save was
 //! written from, so such a save never matched and turned achievements off.
 //! The file is summed as the save was.
+use eu4_harmony_core_native::objects::MemoryStream;
 use eu4_harmony_core_native::points::Point;
 use eu4_harmony_core_native::save_sum::SaveSum;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -12,9 +13,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// bytes in `edx` (-1 for all of them).
 const SAVE_CHECKSUM_SUM: usize = 0x14e33f9;
 const SAVE_CHECKSUM_SUM_DONE: usize = 0x14e3403;
-/// A file's stream (vtable [`FILE_STREAM`]): its sum of its bytes, its
+/// A file's stream (vtable [`MemoryStream::FILE_VTABLE`]): its sum of its bytes, its
 /// method at `+0x98`, and where it keeps the file.
-use eu4_harmony_core_native::objects::stream::FILE_VTABLE as FILE_STREAM;
 const FILE_STREAM_SUM: usize = 0x1710c00;
 const FILE_STREAM_SUM_METHOD: usize = 0x98;
 const FILE_STREAM_FILE: usize = 0x38;
@@ -71,7 +71,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x14e33d5usize, "4c 8b a0 98 00 00 00", "save checksum stream sum method").uses(&[FILE_STREAM_SUM_METHOD]),
         Point::mid_hook(SAVE_CHECKSUM_SUM, "48 8b cb 41 ff d4 c6 45 c8 00", "save checksum stream sum", &SAVE_CHECKSUM_SUM_HOOK),
         Point::keep(SAVE_CHECKSUM_SUM_DONE, "45 33 e4 4c 89 64 24 70", "save checksum after the sum"),
-        Point::method(FILE_STREAM, FILE_STREAM_SUM_METHOD, FILE_STREAM_SUM, "file stream sum method"),
+        Point::method(MemoryStream::FILE_VTABLE, FILE_STREAM_SUM_METHOD, FILE_STREAM_SUM, "file stream sum method"),
         Point::keep(FILE_STREAM_SUM, "48 8b 49 38 e9 a7 ed ff ff", "file stream sum").uses(&[FILE_STREAM_FILE]).recorded(&FILE_STREAM_SUM_AT),
         Point::keep(0x170f9e0usize, "48 8b 09 e8 d8 74 2e 00", "file stream sum's file"),
     ]

@@ -8,7 +8,7 @@ use eu4_harmony_core_native::{
     memory::Memory,
     objects::{
         saves_rva::{READER_TOKENIZER, READER_VALUE_TYPE, SKIP_BLOCK_FN, TOKEN_TYPE},
-        stream,
+        MemoryStream,
     },
     points::{Function, GameFunction, Point},
     speed_up::SpeedUp,
@@ -16,7 +16,6 @@ use eu4_harmony_core_native::{
 
 const LOAD: GameFunction<2> = GameFunction::at(0x74b8a0);
 const PARSE_META: usize = 0xb28ee0;
-use eu4_harmony_core_native::objects::stream::FILE_VTABLE as FILE_STREAM;
 const FILE_HOLDER: usize = 0x38;
 const ZIPPED: usize = 0x28;
 const LOAD_CALL: usize = 0x5d0c78;
@@ -58,7 +57,7 @@ fn points() -> Vec<Point> {
 }
 
 #[repr(align(8))]
-struct Stream([u8; stream::SIZE]);
+struct Stream([u8; MemoryStream::SIZE]);
 
 struct Input {
     // The native stream borrows this allocation, stable when Input moves.
@@ -74,13 +73,13 @@ impl Input {
         if at > bytes.len() {
             return Err(format!("stream offset {at} exceeds snapshot length {}", bytes.len()));
         }
-        let mut stream = Stream([0; stream::SIZE]);
-        stream::MAKE.call(m, [stream.0.as_mut_ptr() as usize, bytes.as_ptr() as usize, bytes.len(), 0, 1, 0, 0, 0])?;
+        let mut stream = Stream([0; MemoryStream::SIZE]);
+        MemoryStream::MAKE.call(m, [stream.0.as_mut_ptr() as usize, bytes.as_ptr() as usize, bytes.len(), 0, 1, 0, 0, 0])?;
         // Borrow the common base, including its name, character, put-back
         // flag and line number. Neither name nor buffers are ours to free
         // through a native destructor; only Rust's byte allocation is owned.
-        m.read_into(original + stream::LINE, &mut stream.0[stream::LINE..stream::GROWING])?;
-        stream.0[stream::AT..stream::AT + 4].copy_from_slice(&(at as u32).to_le_bytes());
+        m.read_into(original + MemoryStream::LINE, &mut stream.0[MemoryStream::LINE..MemoryStream::GROWING])?;
+        stream.0[MemoryStream::AT..MemoryStream::AT + 4].copy_from_slice(&(at as u32).to_le_bytes());
         Ok(Self { _bytes: bytes, stream, original, reached_eof })
     }
 
@@ -89,7 +88,7 @@ impl Input {
             return Ok(None);
         }
         let original = m.ptr(save)?;
-        if m.ptr(original)? != m.at(FILE_STREAM) {
+        if m.ptr(original)? != m.at(MemoryStream::FILE_VTABLE) {
             return Ok(None);
         }
         let file = m.ptr(m.ptr(original + FILE_HOLDER)?)?;
@@ -102,7 +101,7 @@ impl Input {
             return Ok(None);
         }
         let original = m.ptr(save)?;
-        if m.ptr(original)? != m.at(FILE_STREAM) {
+        if m.ptr(original)? != m.at(MemoryStream::FILE_VTABLE) {
             return Ok(None);
         }
         let file = m.ptr(m.ptr(original + FILE_HOLDER)?)?;
@@ -114,7 +113,7 @@ impl Input {
     }
 
     fn consumed_to_end(&self) -> bool {
-        let pos = u32::from_le_bytes(self.stream.0[stream::AT..stream::AT + 4].try_into().unwrap()) as usize;
+        let pos = u32::from_le_bytes(self.stream.0[MemoryStream::AT..MemoryStream::AT + 4].try_into().unwrap()) as usize;
         pos + 16 >= self._bytes.len()
     }
 }

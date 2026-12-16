@@ -25,7 +25,7 @@ use eu4_harmony_core_native::hooks::Call;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{
     gui::{classes, edit_box, editor, element, functions::EDIT_BOX_BLUR},
-    text::font,
+    BitmapFont,
 };
 use eu4_harmony_core_native::points::{Function, GameFunction, Point};
 use std::collections::HashMap;
@@ -350,8 +350,8 @@ fn merge_tooltip(full_text: &[u8], existing_main: &[u8]) -> Option<Vec<u8>> {
 // Game-object adapters and hooks.
 
 unsafe fn font_line_height(font_ptr: usize) -> i32 {
-    let raw = *((font_ptr + font::LINE_HEIGHT) as *const i32);
-    let scale = *((font_ptr + font::SCALE) as *const f32);
+    let raw = *((font_ptr + BitmapFont::LINE_HEIGHT) as *const i32);
+    let scale = *((font_ptr + BitmapFont::SCALE) as *const f32);
     (raw as f32 * scale) as i32
 }
 
@@ -360,7 +360,7 @@ unsafe fn measure_width(font_ptr: usize, bytes: &[u8], formatting: u8) -> i32 {
         return 0;
     }
     let vtable = *(font_ptr as *const *const usize);
-    let get_width: FontGetWidth = std::mem::transmute(*vtable.add(font::GET_WIDTH / 8));
+    let get_width: FontGetWidth = std::mem::transmute(*vtable.add(BitmapFont::GET_WIDTH / 8));
     get_width(font_ptr, bytes.as_ptr(), bytes.len() as i32, formatting)
 }
 
@@ -494,7 +494,7 @@ unsafe fn single_line_pixel_offset(
         col: *((inner + col_offset) as *const u16) as usize,
         box_width: *((inner + editor::WIDTH) as *const u16) as i32,
         extra_x,
-        font_offset: FontOffset { x: *((font_ptr + font::OFFSET_X) as *const i32), y: *((font_ptr + font::OFFSET_Y) as *const i32) },
+        font_offset: FontOffset { x: *((font_ptr + BitmapFont::OFFSET_X) as *const i32), y: *((font_ptr + BitmapFont::OFFSET_Y) as *const i32) },
     };
     let state = VIEWS.lock().unwrap_or_else(|e| e.into_inner()).get(edit_box);
     let mut measure = |slice: &[u8]| measure_width(font_ptr, slice, formatting);

@@ -10,6 +10,7 @@ use super::sim::SimCrossing;
 use super::{drawing_on, on_sim_work, sim_holds, GATE};
 use eu4_harmony_core_base::{called_by_game, current_thread_role, ThreadRole};
 use eu4_harmony_core_native::hooks::Call;
+use eu4_harmony_core_native::objects::Renderer;
 use eu4_harmony_core_native::points::Point;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -349,7 +350,7 @@ pub(super) fn points() -> Vec<Point> {
         // mov rax, [rcx]; lea edx, [rdi + 1]; call [rax]; mov [rbx + 0x70], rdi
         Point::keep(0x14488c3, "84 d2 74 24 e8 64 f3 ff ff 48 8b 4b 70 48 85 c9 74 0c 48 8b 01 8d 57 01 ff 10 48 89 7b 70", "a unit's place's model let go")
             .uses(&[PLACE_MODEL]),
-        Point::observe(SCENE_BEGINS, "48 89 5c 24 08 57 48 83 ec 20 48 8b f9", "the renderer begins a scene", 1, Some(scene_begins), None),
+        Point::observe(Renderer::SCENE_BEGINS, "48 89 5c 24 08 57 48 83 ec 20 48 8b f9", "the renderer begins a scene", 1, Some(scene_begins), None),
         // mov qword ptr [rdi + 0x108], 0: the vertex declaration it keeps
         // forgotten.
         Point::keep(0x16d4e2f, "48 c7 87 08 01 00 00 00 00 00 00", "a scene forgets the renderer's vertex declaration").uses(&[RENDERER_DECLARATION]),
@@ -495,7 +496,6 @@ const UNIT_DESTROYED: usize = 0xd3b130;
 /// begins in a day (drawing into a texture) is a crossing, whatever led
 /// there; the drawing thread's own scenes are its frames. One the main
 /// thread begins with the lock held is not ([`renderer_called`]).
-use eu4_harmony_core_native::objects::text::renderer::SCENE_BEGINS;
 const RENDERER_DECLARATION: usize = 0x108;
 
 fn log_unexpected_scene(role: ThreadRole) {
@@ -1148,11 +1148,11 @@ mod tests {
                 continue;
             }
             if let Place::Rva(rva) = p.place {
-                // `SCENE_BEGINS` resets vertex-declaration state on the presenting thread;
+                // `Renderer::SCENE_BEGINS` resets vertex-declaration state on the presenting thread;
                 // `ENTER_SECTION`/`ACQUIRE_SRW` are IAT lock-order guards; `RENDERER_TABLE`
                 // vtable slots are guarded as a table rather than individual RVAs.
                 let in_renderer_table = (RENDERER_TABLE_AT..RENDERER_TABLE_AT + 8 * RENDERER_TABLE.len()).contains(&rva);
-                if matches!(rva, SCENE_BEGINS | ENTER_SECTION | ACQUIRE_SRW) || in_renderer_table {
+                if matches!(rva, Renderer::SCENE_BEGINS | ENTER_SECTION | ACQUIRE_SRW) || in_renderer_table {
                     continue;
                 }
                 assert!(rvas.contains(&(rva as u32)), "installed crossings hook {rva:#x} ({}) is missing from crossings::guarded_rvas()", p.what);

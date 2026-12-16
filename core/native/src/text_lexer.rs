@@ -12,7 +12,8 @@
 //!   fallback classification (`needs_unicode_fallback` /
 //!   `needs_token_normalization`), peeked-token reuse (`take_peeked` /
 //!   `ensure_peeked`), and token writeback (`commit_token`).
-use crate::objects::stream;
+use crate::objects::MemoryStream;
+use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicPtr, Ordering};
 
 /// `CTextLexer` field offsets: `STREAM` and `PEEKED` are verified by
@@ -81,20 +82,18 @@ pub const fn needs_token_normalization(b: u8) -> bool {
 /// `stream_ptr` must be `0` or point to a valid native stream object.
 #[inline]
 pub unsafe fn contiguous_memory_stream<'a>(stream_ptr: usize, mem_vtable: usize) -> Option<&'a [u8]> {
-    if stream_ptr == 0 || *(stream_ptr as *const usize) != mem_vtable {
+    let s = MemoryStream::from_addr(stream_ptr)?;
+    if *(s.addr() as *const usize) != mem_vtable || s.full_raw() {
         return None;
     }
-    if *((stream_ptr + stream::FULL) as *const u8) != 0 {
-        return None;
-    }
-    let growing = *((stream_ptr + stream::GROWING) as *const usize);
-    let kept = *((stream_ptr + stream::KEPT) as *const i32);
-    let cap = *((stream_ptr + stream::CAPACITY) as *const i32);
+    let growing = s.growing_raw();
+    let kept = s.kept_raw();
+    let cap = s.capacity_raw();
     if growing == 0 {
         if kept <= 0 || kept > cap {
             return None;
         }
-        let buf = *((stream_ptr + stream::BUFFER) as *const usize);
+        let buf = s.buffer_raw();
         if buf == 0 {
             return None;
         }
@@ -121,12 +120,9 @@ pub unsafe fn contiguous_memory_stream<'a>(stream_ptr: usize, mem_vtable: usize)
 /// `stream_ptr` must point to a valid native stream object.
 #[inline]
 pub unsafe fn read_stream_state(stream_ptr: usize) -> StreamState {
-    StreamState {
-        line: *((stream_ptr + stream::LINE) as *const i32),
-        last_char: *((stream_ptr + stream::LAST_CHAR) as *const u8),
-        putback: *((stream_ptr + stream::PUTBACK) as *const u8),
-        at: *((stream_ptr + stream::AT) as *const i32),
-    }
+    debug_assert!(stream_ptr != 0, "non-null CMemoryStream pointer");
+    let s = MemoryStream::new(NonZeroUsize::new_unchecked(stream_ptr));
+    StreamState { line: s.line_raw(), last_char: s.last_char_raw(), putback: s.putback_raw(), at: s.at_raw() }
 }
 
 /// Writes the cursor fields of `CMemoryStream`.
@@ -135,10 +131,12 @@ pub unsafe fn read_stream_state(stream_ptr: usize) -> StreamState {
 /// `stream_ptr` must point to a valid writable native stream object.
 #[inline]
 pub unsafe fn write_stream_state(stream_ptr: usize, state: StreamState) {
-    *((stream_ptr + stream::LINE) as *mut i32) = state.line;
-    *((stream_ptr + stream::LAST_CHAR) as *mut u8) = state.last_char;
-    *((stream_ptr + stream::PUTBACK) as *mut u8) = state.putback;
-    *((stream_ptr + stream::AT) as *mut i32) = state.at;
+    debug_assert!(stream_ptr != 0, "non-null CMemoryStream pointer");
+    let s = MemoryStream::new(NonZeroUsize::new_unchecked(stream_ptr));
+    s.set_line_raw(state.line);
+    s.set_last_char_raw(state.last_char);
+    s.set_putback_raw(state.putback);
+    s.set_at_raw(state.at);
 }
 
 /// Consumes an already-peeked token if `PEEKED == 1`, returning `LAST_RESULT`.
@@ -313,12 +311,12 @@ mod tests {
         const FAKE_VTABLE: usize = 0x1122_3344;
         let payload = *b"\xef\xbb\xbfowner=\xc2\xa7R";
 
-        let stream_obj = Object::new(stream::SIZE)
+        let stream_obj = Object::new(MemoryStream::SIZE)
             .u64(0, FAKE_VTABLE as u64)
-            .i32(stream::LINE, 1)
-            .u64(stream::BUFFER, payload.as_ptr() as u64)
-            .i32(stream::KEPT, payload.len() as i32)
-            .i32(stream::CAPACITY, payload.len() as i32);
+            .i32(MemoryStream::LINE, 1)
+            .u64(MemoryStream::BUFFER, payload.as_ptr() as u64)
+            .i32(MemoryStream::KEPT, payload.len() as i32)
+            .i32(MemoryStream::CAPACITY, payload.len() as i32);
 
         let lexer_obj = Object::new(0x230).points_to(STREAM, stream_obj);
 

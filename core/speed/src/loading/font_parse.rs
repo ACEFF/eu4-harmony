@@ -25,7 +25,10 @@
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::game_heap;
 use eu4_harmony_core_native::game_string;
-use eu4_harmony_core_native::objects::text::{context, font, FontGlyph, HighGlyph};
+use eu4_harmony_core_native::objects::{
+    text::{FontGlyph, HighGlyph},
+    BitmapFont, GraphicsContext,
+};
 use eu4_harmony_core_native::physfs;
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
@@ -85,15 +88,15 @@ fn points() -> Vec<Point> {
             "48 8b 41 48 f3 0f 10 80 00 26 03 00 0f 2f 05 38 c0 82 00 72 0e 4c 39 a9 10 01 00 00 b8 00 01 00 00 75 05 b8 e0 00 00 00",
             "font .fnt loader selects base or HiDPI name",
         )
-        .uses(&[font::CONTEXT, context::INTERFACE_SCALE, font::HIDPI_LEN, font::HIDPI_NAME, font::BASE_NAME]),
+        .uses(&[BitmapFont::CONTEXT, GraphicsContext::INTERFACE_SCALE, BitmapFont::HIDPI_LEN, BitmapFont::HIDPI_NAME, BitmapFont::BASE_NAME]),
         Point::keep(
             0x1595b3ausize,
             "49 8d 8f 20 09 00 00 4c 8d 85 48 11 00 00 48 8d 55 88 e8 3f ad 00 00 48 8b 08 8b 85 40 11 00 00 89 41 14 49 8b 84 df 20 01 00 00 c6 40 0e 01",
             "font .fnt loader inserts kerning entry and marks glyph kerned",
         )
-        .uses(&[font::KERNING_MAP, KERNING_NODE_VAL, font::OWN_GLYPHS]),
+        .uses(&[BitmapFont::KERNING_MAP, KERNING_NODE_VAL, BitmapFont::OWN_GLYPHS]),
         Point::keep(0x159618cusize, "41 89 bf 60 09 00 00 41 89 9f 64 09 00 00", "font .fnt loader stores lineHeight and base")
-            .uses(&[font::LINE_HEIGHT, font::BASE]),
+            .uses(&[BitmapFont::LINE_HEIGHT, BitmapFont::BASE]),
         Point::keep(KERNING_EMPLACE, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 48 89 7c 24 20 41 54", "font kerning map emplace")
             .recorded(KERNING_EMPLACE_FN.slot()),
     ]
@@ -317,13 +320,13 @@ fn parse_fnt_bytes(mut bytes: &[u8]) -> Option<ParsedFnt> {
 }
 
 unsafe fn font_fnt_path(font: usize) -> Option<String> {
-    let graphics = *(font.wrapping_add(font::CONTEXT) as *const usize);
+    let graphics = *(font.wrapping_add(BitmapFont::CONTEXT) as *const usize);
     if graphics == 0 {
         return None;
     }
-    let scale = *(graphics.wrapping_add(context::INTERFACE_SCALE) as *const f32);
-    let hidpi_len = *(font.wrapping_add(font::HIDPI_LEN) as *const usize);
-    let name_offset = if scale >= 1.1 && hidpi_len != 0 { font::HIDPI_NAME } else { font::BASE_NAME };
+    let scale = *(graphics.wrapping_add(GraphicsContext::INTERFACE_SCALE) as *const f32);
+    let hidpi_len = *(font.wrapping_add(BitmapFont::HIDPI_LEN) as *const usize);
+    let name_offset = if scale >= 1.1 && hidpi_len != 0 { BitmapFont::HIDPI_NAME } else { BitmapFont::BASE_NAME };
     let bytes = game_string::text((font + name_offset) as *const u8);
     if bytes.is_empty() {
         return None;
@@ -362,13 +365,13 @@ fn load_or_parse(path: &str) -> Option<Arc<ParsedFnt>> {
 
 unsafe fn materialize(font: usize, path: &str, parsed: &ParsedFnt) {
     if let Some(lh) = parsed.line_height {
-        *(font.wrapping_add(font::LINE_HEIGHT) as *mut i32) = lh;
+        *(font.wrapping_add(BitmapFont::LINE_HEIGHT) as *mut i32) = lh;
     }
     if let Some(b) = parsed.base {
-        *(font.wrapping_add(font::BASE) as *mut i32) = b;
+        *(font.wrapping_add(BitmapFont::BASE) as *mut i32) = b;
     }
     let m = eu4_harmony_core_native::hooked_memory();
-    let table = font.wrapping_add(font::OWN_GLYPHS) as *mut *mut FontGlyph;
+    let table = font.wrapping_add(BitmapFont::OWN_GLYPHS) as *mut *mut FontGlyph;
     for (id, slot) in parsed.low_glyphs.iter().enumerate() {
         if let Some(glyph) = slot {
             if !(*table.add(id)).is_null() {
@@ -386,7 +389,7 @@ unsafe fn materialize(font: usize, path: &str, parsed: &ParsedFnt) {
         }
     }
     let kerning_emplace = KERNING_EMPLACE_FN.get();
-    let kerning_map = font.wrapping_add(font::KERNING_MAP);
+    let kerning_map = font.wrapping_add(BitmapFont::KERNING_MAP);
     for &(first, second, amount) in &parsed.kernings {
         let gptr = *table.add(first as usize);
         if gptr.is_null() {
@@ -412,13 +415,13 @@ unsafe fn materialize(font: usize, path: &str, parsed: &ParsedFnt) {
 
 unsafe fn verify_against_native(font: usize, parsed: &ParsedFnt) -> Result<(), String> {
     if let Some(lh) = parsed.line_height {
-        let actual = *(font.wrapping_add(font::LINE_HEIGHT) as *const i32);
+        let actual = *(font.wrapping_add(BitmapFont::LINE_HEIGHT) as *const i32);
         if actual != lh {
             return Err(format!("lineHeight fast={lh} game={actual}"));
         }
     }
     if let Some(b) = parsed.base {
-        let actual = *(font.wrapping_add(font::BASE) as *const i32);
+        let actual = *(font.wrapping_add(BitmapFont::BASE) as *const i32);
         if actual != b {
             return Err(format!("base fast={b} game={actual}"));
         }
@@ -431,7 +434,7 @@ unsafe fn verify_against_native(font: usize, parsed: &ParsedFnt) -> Result<(), S
         let packed = (u32::from(amount as u16) << 16) | (u32::from(second) << 8) | u32::from(first);
         expected_kernings.insert(key, packed);
     }
-    let table = font.wrapping_add(font::OWN_GLYPHS) as *const *const FontGlyph;
+    let table = font.wrapping_add(BitmapFont::OWN_GLYPHS) as *const *const FontGlyph;
     for (id, expected) in parsed.low_glyphs.iter().enumerate() {
         let actual_ptr = *table.add(id);
         match (expected, actual_ptr.is_null()) {
@@ -453,7 +456,7 @@ unsafe fn verify_against_native(font: usize, parsed: &ParsedFnt) -> Result<(), S
         }
     }
     // Verify the native `std::unordered_map<u32, Kerning>` at `font + 0x920`.
-    let kerning_map = font.wrapping_add(font::KERNING_MAP);
+    let kerning_map = font.wrapping_add(BitmapFont::KERNING_MAP);
     let head = *(kerning_map.wrapping_add(KERNING_MAP_HEAD) as *const usize);
     let native_size = *(kerning_map.wrapping_add(KERNING_MAP_SIZE) as *const usize);
     if native_size != expected_kernings.len() {

@@ -7,7 +7,7 @@
 //! The lookup takes a whole character and moves both indexes over it, leaving
 //! the lead byte in `edx` for the kerning call and the newline test after it.
 use super::text_loops;
-use eu4_harmony_core_native::objects::text::font::OWN_GLYPHS;
+use eu4_harmony_core_native::objects::BitmapFont;
 use eu4_harmony_core_native::points::Point;
 
 const GLYPH: usize = 0x159b91a;
@@ -26,7 +26,7 @@ mid_hook! {
         ctx.set_edx(lead as u32);
         ctx.rbx = ctx.rbx.wrapping_add(len).wrapping_sub(1);
         ctx.set_edi(ctx.edi().wrapping_add(len as u32).wrapping_sub(1));
-        ctx.rcx = ctx.r15 + OWN_GLYPHS;
+        ctx.rcx = ctx.r15 + BitmapFont::OWN_GLYPHS;
         ctx.set_zf(glyph == 0);
         Exit::Done
     }
@@ -34,7 +34,7 @@ mid_hook! {
 
 pub fn points() -> Vec<Point> {
     vec![
-        Point::mid_hook(GLYPH, "0f b6 14 2b 49 8d 8f 20 01 00 00 4c 8b 1c d1 4d 85 db", "text width glyph", &GLYPH_HOOK).uses(&[OWN_GLYPHS]),
+        Point::mid_hook(GLYPH, "0f b6 14 2b 49 8d 8f 20 01 00 00 4c 8b 1c d1 4d 85 db", "text width glyph", &GLYPH_HOOK).uses(&[BitmapFont::OWN_GLYPHS]),
         Point::keep(FOUND, "74 51", "text width null glyph"),
         Point::keep(0x159b999usize, "ff c7 48 ff c3", "text width next byte"),
     ]

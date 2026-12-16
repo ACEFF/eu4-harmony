@@ -52,7 +52,7 @@ use eu4_harmony_core_native::{
     objects::{
         application,
         campaign::{globals, Tag},
-        gui, Achievements, InGameIdler, LoadRequest, World,
+        gui, Achievements, Application, InGameIdler, LoadRequest, World,
     },
     points::{Function, GameFunction, Point},
 };
@@ -100,7 +100,7 @@ const RETURN_EXIT_SAVE_DONE: usize = 0x815cc8;
 /// `(application, extra argument)`: asks for the restart, which starts
 /// `eu4.exe` again at the end of the main loop; only the return calls it.
 const RESTART: usize = 0x14c2500;
-/// `(memory, application::MAIN_MENU_ARGS, application)`: makes the main
+/// `(memory, Application::MAIN_MENU_ARGS, application)`: makes the main
 /// menu, of this size.
 const MAIN_MENU: GameFunction<4> = GameFunction::at(0x10d23c0);
 const MAIN_MENU_SIZE: usize = 0xb48;
@@ -665,7 +665,7 @@ fn take_the_interface_down(m: &Memory, manager: usize) -> eu4_harmony_core_base:
 /// next frame, which lets the idler it leaves go, and reads the continue
 /// information again.
 fn main_menu(m: &Memory, app: usize) -> eu4_harmony_core_base::Result<()> {
-    let (first, second) = (m.ptr(app + application::MAIN_MENU_ARGS.0)?, m.ptr(app + application::MAIN_MENU_ARGS.1)?);
+    let (first, second) = (m.ptr(app + Application::MAIN_MENU_ARGS.0)?, m.ptr(app + Application::MAIN_MENU_ARGS.1)?);
     let memory = eu4_harmony_core_native::game_heap::new(m, MAIN_MENU_SIZE)?;
     if memory == 0 {
         return Err("no memory for the main menu".into());
@@ -675,7 +675,7 @@ fn main_menu(m: &Memory, app: usize) -> eu4_harmony_core_base::Result<()> {
     SWITCH_IDLER.call(m, [app, &mut idler as *mut usize as usize, 0])?;
     RETURNED.store(memory, Ordering::Relaxed);
     // The continue box offers the save the game wrote last, as after a restart.
-    let task = m.ptr(app + application::CONTINUE_TASK)?;
+    let task = m.ptr(app + Application::CONTINUE_TASK)?;
     if task != 0 {
         WAIT_TASK.call(m, [task])?;
     }
