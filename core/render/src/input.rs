@@ -26,6 +26,7 @@ use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_remote::{Code, Error};
 use plan::{Held, Step};
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 pub use eu4_harmony_remote::input::{Button, Direction, Key};
@@ -53,10 +54,18 @@ pub fn points() -> Vec<Point> {
     ]
 }
 
+/// Lock-free mirror of `STATE.cursor.is_some()` so real player mouse messages
+/// (`WM_MOUSEMOVE` at 500–1000 Hz) and per-frame `0x14e5e50` queries never
+/// lock [`STATE`] when no remote-control virtual cursor is active.
+static VIRTUAL_CURSOR_ACTIVE: AtomicBool = AtomicBool::new(false);
+
 fn held_virtual_cursor() -> Option<ClientCursor> {
+    if !eu4_harmony_core_base::is_hidden() && !VIRTUAL_CURSOR_ACTIVE.load(Ordering::Acquire) {
+        return None;
+    }
     // No player's mouse moves a hidden game's cursor: remote control
     // holds it from the start.
-    if eu4_harmony_core_base::is_hidden() && state().cursor.is_none() {
+    if eu4_harmony_core_base::is_hidden() && !VIRTUAL_CURSOR_ACTIVE.load(Ordering::Acquire) {
         hold(None);
     }
     state().cursor
@@ -200,7 +209,7 @@ impl GameCursor {
 /// cursor remote control holds: matches Win32 `WM_MOUSEMOVE` `lParam`
 /// coordinates for L1/L2 input pacing.
 pub fn client_cursor_now() -> Option<ClientCursor> {
-    let cursor = state().cursor;
+    let cursor = if VIRTUAL_CURSOR_ACTIVE.load(Ordering::Acquire) { state().cursor } else { None };
     cursor.or_else(window::client_cursor)
 }
 
@@ -546,6 +555,7 @@ pub fn presenting(size: FrameSize) {
         let mut s = state();
         s.cursor = Some(moved.client);
         s.real_at = moved.desktop;
+        VIRTUAL_CURSOR_ACTIVE.store(true, Ordering::Release);
     }
 }
 
@@ -558,6 +568,7 @@ pub fn hold(at: Option<ClientCursor>) {
     let Some(at) = at.or(s.cursor).or_else(|| window::middle(s.frame)) else { return };
     s.cursor = Some(at);
     s.real_at = window::real_cursor();
+    VIRTUAL_CURSOR_ACTIVE.store(true, Ordering::Release);
 }
 
 /// A session begins: remote control lets go of everything it holds.
@@ -580,10 +591,14 @@ pub fn session_began() {
 /// are kept from the game; the player's mouse moving, or a button or the
 /// wheel, hands the cursor back to the player.
 pub fn real(message: u32) -> bool {
+    if !VIRTUAL_CURSOR_ACTIVE.load(Ordering::Acquire) {
+        return false;
+    }
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
     const WM_MOUSELEAVE: u32 = 0x02a3;
     let mut s = state();
     if s.cursor.is_none() {
+        VIRTUAL_CURSOR_ACTIVE.store(false, Ordering::Release);
         return false;
     }
     match message {
@@ -593,6 +608,7 @@ pub fn real(message: u32) -> bool {
             log!("input: the player's mouse moved over the game; the cursor is the player's again");
             s.cursor = None;
             s.real_at = None;
+            VIRTUAL_CURSOR_ACTIVE.store(false, Ordering::Release);
             false
         }
         _ => false,

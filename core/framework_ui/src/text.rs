@@ -112,6 +112,11 @@ impl UiFont {
         self.scale.set(scale);
     }
 
+    /// Language currently cached for fallback glyph selection.
+    pub fn language(&self) -> Language {
+        self.language.get()
+    }
+
     /// Updates the language used for fallback glyph selection (and the default
     /// UI body face when `custom_body` is absent or uninstalled), clearing the
     /// private glyph cache when the language changes.
