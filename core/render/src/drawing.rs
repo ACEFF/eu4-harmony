@@ -182,7 +182,7 @@ const DRAWING: GameFunction<1> = GameFunction::at(0x8183b0);
 const HEAD: usize = 0x8185e7;
 const HEAD_GOES_ON: usize = 0x8185ee;
 const HEAD_END: usize = 0x818661;
-/// The application, its graphical map, session, and current idler.
+/// The application, session, and current idler.
 use eu4_harmony_core_native::objects::application::globals::APP;
 /// The settings' global, which the head's first instruction reads.
 use eu4_harmony_core_native::objects::application::globals::SETTINGS;
@@ -209,7 +209,6 @@ const CAMERA_LENGTH: usize = 0x831192;
 const CAMERA_LENGTH_TAKEN: usize = 0x83119b;
 const CAMERA_UPDATE: GameFunction<5> = GameFunction::at(0x109bee0);
 const IDLER_FRAME_LENGTH: usize = 0x1658;
-pub(super) const IDLER_CAMERA: usize = 0x1200;
 const IDLER_MAP: usize = 0x11c0;
 const MAP_LENGTH: usize = 0x8188f4;
 const MAP_LENGTH_TAKEN: usize = 0x8188fd;
@@ -1070,7 +1069,7 @@ impl FrameHost for LiveHost<'_> {
         let update = || -> eu4_harmony_core_base::Result<()> {
             let event_list = if suppress_events { NO_EVENTS.as_ptr() as usize } else { idler + IDLER_EVENTS };
             let dt = staged::take_camera_l1_dt(Instant::now());
-            let camera = self.m.ptr(idler + IDLER_CAMERA)?;
+            let camera = self.m.ptr(idler + InGameIdler::CAMERA)?;
             let (a, b) = (self.m.ptr(idler + IDLER_CAMERA_A)?, self.m.ptr(idler + IDLER_CAMERA_B)?);
             let camera_update: unsafe extern "C" fn(usize, usize, usize, usize, f32) -> usize = unsafe { std::mem::transmute(self.m.at(CAMERA_UPDATE.rva())) };
             unsafe { camera_update(camera, a, b, event_list, dt) };

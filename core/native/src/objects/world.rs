@@ -159,7 +159,7 @@ impl InGameIdler {
     pub const APPLICATION: usize = application::idler::APPLICATION;
     /// Vtable offset of the refresh method.
     pub const REFRESH: usize = 0xc8;
-    /// Vtable offset of the method returning the session (`objects::session`).
+    /// Vtable offset of the method returning the session ([`super::GameSession`]).
     pub const SESSION: usize = 0x80;
     /// Vtable offset of `CInGameIdler::ShowEvent`.
     pub const SHOW_EVENT: usize = 0x108;

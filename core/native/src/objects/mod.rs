@@ -179,8 +179,6 @@ pub mod army_rva {
 
 /// Shared native command-writer/token-table RVAs used by parallel saving and commands.
 pub mod commands_rva {
-    pub use super::MemoryStream;
-    pub const STREAM_VTABLE: usize = MemoryStream::VTABLE;
     pub const TOKENS_READY: usize = 0x2357b30;
     pub const TOKENS_LAST: usize = 0x2357b28;
     pub const TOKEN_NAMES: usize = 0x242b888;

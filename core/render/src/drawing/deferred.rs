@@ -180,7 +180,7 @@ pub(super) fn points() -> Vec<Point> {
             InGameIdler::MENU,
             SAVE_DIALOG_GUI,
             SAVE_DIALOG_HIDE,
-            super::IDLER_CAMERA,
+            InGameIdler::CAMERA,
             Camera::LOCKED,
         ]),
         Point::keep(SAVE_POST_SKIP, "48 8d 4d d8 e8 c2 8d ac ff", "post-save cleanup resume"),
@@ -1098,7 +1098,7 @@ pub(super) fn done(m: &Memory) {
                                 let _ = m.call(hide_fn, &[elem]);
                             }
                         }
-                        if let Some(camera) = m.ptr(of + super::IDLER_CAMERA).ok().filter(|&p| p != 0) {
+                        if let Some(camera) = m.ptr(of + InGameIdler::CAMERA).ok().filter(|&p| p != 0) {
                             let _ = m.write(camera + Camera::LOCKED, &[0]);
                         }
                     }

@@ -73,11 +73,11 @@ native_object! {
         /// Embedded `std::unordered_map<u32, Kerning>` keyed by `(first << 16) | second`.
         addr kerning_map @ 0x920,
         /// Line height in texture pixels (`i32`); multiplied by [`Self::SCALE`] for GUI units.
-        line_height: i32 @ 0x960,
+        mut line_height: i32 @ 0x960,
         /// Baseline offset in pixels (`i32`).
-        base: i32 @ 0x964,
+        mut base: i32 @ 0x964,
         /// GUI units per texture pixel (`f32`, `1.0` when created).
-        scale: f32 @ 0x968,
+        mut scale: f32 @ 0x968,
         /// Texture page index in [`TextureManager::ENTRIES`] (`i32`).
         page_index: i32 @ 0x970,
         /// Texture page width and height (`[u32; 2]`).

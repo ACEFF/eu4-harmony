@@ -17,7 +17,7 @@ native_object! {
         /// Sender ID stamped onto posted commands (`i32`).
         sender: i32 @ 0x8c,
         /// Nonzero while a command is executing.
-        executing: bool @ 0x7d4,
+        mut executing: bool @ 0x7d4,
         /// Nonzero when the update must start the session's next stage first in [`Self::RUNNING`].
         starting: bool @ 0x840,
         /// Nonzero while commands are held back (e.g. during a hot join).

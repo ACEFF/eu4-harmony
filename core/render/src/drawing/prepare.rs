@@ -19,9 +19,9 @@
 //!   border meshes across all three camera views. Prepared/L1 draws then skip
 //!   the first steps, skip map-name rebuilds, and run off-screen passes with no
 //!   rebuilds requested.
-use super::{direct1, direct3, is_prepared_draw, APP, IDLER_CAMERA, IDLER_MAP, SETTINGS};
+use super::{direct1, direct3, is_prepared_draw, APP, IDLER_MAP, SETTINGS};
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{Application, Camera, CameraViews, GraphicalMap};
+use eu4_harmony_core_native::objects::{Application, Camera, CameraViews, GraphicalMap, InGameIdler};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -54,14 +54,15 @@ pub(super) fn points() -> Vec<Point> {
         // mov [rsp + 0x30], rax; mov [rsp + 0x28], r10; mov [rsp + 0x20], r11;
         // mov rdx, [r15 + 0x1200]; call PASSES
         Point::keep(PASSES_ASKED_GO_ON, "48 89 44 24 30 4c 89 54 24 28 4c 89 5c 24 20 49 8b 97 00 12 00 00 e8 26 c9 88 00", "the off-screen passes called")
-            .uses(&[IDLER_CAMERA]),
+            .uses(&[InGameIdler::CAMERA]),
         Point::keep(PASSES, "48 89 5c 24 10 48 89 6c 24 18 48 89 74 24 20 57 41 54", "the off-screen passes"),
         Point::mid_hook(PASSES_SUFFIX, "48 8b 3d c4 11 15 01", "the off-screen passes' camera suffix", &PASSES_SUFFIX_HOOK).uses(&[SETTINGS]),
         Point::keep(PASSES_SUFFIX_GO_ON, "80 bf 3b 01 00 00 00", "the off-screen passes' camera suffix goes on"),
         Point::keep(PASSES_SUFFIX_EPILOGUE, "48 8b 5c 24 30 48 8b 74 24 38 48 83 c4 20 5f c3", "the off-screen passes' epilogue"),
         // Camera main view passed to entity system update (0x81586a):
         // mov rcx, [r13 + 0x1200]; lea rax, [rcx + 0x30]
-        Point::keep(0x81586a, "49 8b 8d 00 12 00 00 48 8d 41 30", "the camera's main view for 3D mesh submission").uses(&[IDLER_CAMERA, Camera::MAIN_VIEW]),
+        Point::keep(0x81586a, "49 8b 8d 00 12 00 00 48 8d 41 30", "the camera's main view for 3D mesh submission")
+            .uses(&[InGameIdler::CAMERA, Camera::MAIN_VIEW]),
         // CGraphicalMap::UpdateAmbientObjects (0x10a8180): 16 horizontal buckets at map+0x120 (stride 0x38)
         // and the camera's world-wrap views (+0x248 left, +0x460 right) gated by +0x778 and +0x678/+0x679.
         Point::keep(0x10a8200, "49 8d bc 24 2c 01 00 00 48 89 bd 40 01 00 00 bb 10 00 00 00", "the map's ambient object buckets")
@@ -250,7 +251,7 @@ fn first_steps(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<()> {
     let volume = f32::from_bits(m.u32(settings + MASTER_VOLUME)?);
     let floor = f32::from_bits(m.u32(m.at(VOLUME_FLOOR))?);
     if volume > floor {
-        let (map, camera) = (m.ptr(idler + IDLER_MAP)?, m.ptr(idler + IDLER_CAMERA)?);
+        let (map, camera) = (m.ptr(idler + IDLER_MAP)?, m.ptr(idler + InGameIdler::CAMERA)?);
         unsafe { direct3(m, AMBIENT)(idler + IDLER_SOUND, map, camera) };
     }
     if m.u8(idler + IDLER_COLORS_DUE)? != 0 || m.u8(idler + IDLER_COLORS_ASKED)? != 0 {
@@ -276,7 +277,7 @@ fn first_steps(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<()> {
 /// runs it once without colliding with `Present`.
 fn passes(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<()> {
     let map = m.ptr(m.ptr(m.at(APP))? + Application::MAP)?;
-    let camera = m.ptr(idler + IDLER_CAMERA)?;
+    let camera = m.ptr(idler + InGameIdler::CAMERA)?;
     if map == 0 || camera == 0 {
         return Ok(());
     }
@@ -372,7 +373,7 @@ const MESH_SUBMIT: GameFunction<3> = GameFunction::at(0x15400a0);
 /// `WorldGate` to concurrent/L1 presentation.
 fn keep_map_frame_meshes(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<()> {
     let map = m.ptr(m.ptr(m.at(APP))? + Application::MAP)?;
-    let camera = m.ptr(idler + IDLER_CAMERA)?;
+    let camera = m.ptr(idler + InGameIdler::CAMERA)?;
     if map == 0 || camera == 0 {
         return Ok(());
     }

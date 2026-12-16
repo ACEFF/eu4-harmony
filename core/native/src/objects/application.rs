@@ -49,7 +49,7 @@ native_object! {
     /// The global application singleton (`CEU4Application`, at [`globals::APP`]).
     pub struct Application {
         /// Nonzero when an idler switch is pending on the next frame.
-        mut switch_pending: bool @ 0x48,
+        switch_pending: bool @ 0x48,
         /// First extra argument passed to the main menu constructor at startup.
         main_menu_arg_a: usize @ 0x350,
         /// Second extra argument passed to the main menu constructor at startup.

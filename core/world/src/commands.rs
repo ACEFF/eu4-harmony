@@ -49,7 +49,7 @@ const ID: usize = 0x4c;
 const WRITE_KEY: GameFunction<2> = GameFunction::at(0x1709280);
 /// The token table: whether it is set up, its last index, and its names, one
 /// `std::string` each.
-pub use eu4_harmony_core_native::objects::commands_rva::{STREAM_VTABLE, TOKENS_LAST, TOKENS_READY, TOKEN_NAMES, WRITER_VTABLE};
+pub use eu4_harmony_core_native::objects::commands_rva::{TOKENS_LAST, TOKENS_READY, TOKEN_NAMES, WRITER_VTABLE};
 const STREAM_MODE: usize = 0x171ed90;
 /// Reading, as the local handler's post reads back what it wrote: a text
 /// tokenizer (its base `(tokenizer, stream, owns)`, then its own vtable, whose
@@ -139,8 +139,8 @@ pub fn points() -> Vec<Point> {
             .uses(&[TOKENS_LAST, TOKEN_NAMES]),
         Point::keep(0x14cea2eusize, "80 3d fb 90 e8 00 00", "token table set up").uses(&[TOKENS_READY]),
         Point::keep(0x15804f9usize, "48 8d 3d 58 fe 83 00 48 89 7c 24 50 4c 8d 25 cc f2 83 00", "command stream and writer")
-            .uses(&[STREAM_VTABLE, WRITER_VTABLE]),
-        Point::method(STREAM_VTABLE, 0x18, STREAM_MODE, "memory stream mode"),
+            .uses(&[MemoryStream::VTABLE, WRITER_VTABLE]),
+        Point::method(MemoryStream::VTABLE, 0x18, STREAM_MODE, "memory stream mode"),
         Point::keep(STREAM_MODE, "89 51 10 4c 8b c9 44 89 41 14 66 c7 41 0c 00 00 c7 41 08 01 00 00 00", "memory stream mode").uses(&[
             MemoryStream::MODE,
             MemoryStream::WRITING,
@@ -576,7 +576,7 @@ impl<const N: usize> Object<N> {
 /// the local handler's post makes it, writing to it or reading from it.
 fn memory_stream(m: &Memory, bytes: &mut [usize; 3], writing: bool) -> Object<{ MemoryStream::SIZE }> {
     let mut s = Object::new();
-    s.set(0, &m.at(STREAM_VTABLE).to_le_bytes());
+    s.set(0, &m.at(MemoryStream::VTABLE).to_le_bytes());
     s.set(MemoryStream::LINE, &1u32.to_le_bytes());
     s.set(MemoryStream::MODE, &0u32.to_le_bytes());
     s.set(MemoryStream::WRITING, &(writing as u32).to_le_bytes());

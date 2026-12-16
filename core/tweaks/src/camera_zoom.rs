@@ -81,10 +81,8 @@ const GRAPHICS_VIEWPORT: usize = 0x488;
 /// Map ready flag (`u8`) on `[MAP]`.
 const MAP_READY: usize = 0x30;
 
-/// Camera fields beyond [`Camera`].
-const CAMERA_VIEW: usize = 0x30;
-/// Size of the camera view struct at `camera + 0x30` (up to the first wrap
-/// copy at `camera + 0x248`, copied verbatim by `0x109d330`).
+/// Size of the camera view struct at [`Camera::MAIN_VIEW`] (up to the first wrap
+/// copy at [`Camera::LEFT_WRAP_VIEW`], copied verbatim by `0x109d330`).
 const CAMERA_VIEW_SIZE: usize = 0x218;
 /// Position, look-at and up vectors inside the camera view struct.
 const VIEW_POSITION: usize = 0x180;
@@ -208,7 +206,7 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x109fab9, "c6 87 f4 06 00 00 01", "camera moving flag").uses(&[CAMERA_MOVING]),
         Point::keep(0x109d939, "48 8b 05 78 bb 2a 01", "graphics context for camera zoom").uses(&[GRAPHICS]),
         Point::keep(0x109d95e, "48 8b 88 88 04 00 00", "graphics viewport size").uses(&[GRAPHICS_VIEWPORT]),
-        Point::keep(0x109d992, "48 8d 4b 30", "camera view offset").uses(&[CAMERA_VIEW]),
+        Point::keep(0x109d992, "48 8d 4b 30", "camera view offset").uses(&[Camera::MAIN_VIEW]),
         Point::keep(0x1581987, "4d 8d 8d 98 01 00 00 4d 8d 85 8c 01 00 00 49 8d 95 80 01 00 00", "camera view position, look-at and up offsets").uses(&[
             VIEW_UP,
             VIEW_LOOK_AT,
@@ -417,7 +415,7 @@ fn clamp_goal_frustum(m: &Memory, camera: usize, map: usize) -> bool {
     }
     let mut view = ViewCopy([0u8; CAMERA_VIEW_SIZE]);
     let view_ptr = view.0.as_mut_ptr() as usize;
-    unsafe { COPY_VIEW.get()(view_ptr, camera + CAMERA_VIEW) };
+    unsafe { COPY_VIEW.get()(view_ptr, camera + Camera::MAIN_VIEW) };
     write_vec3(m, view_ptr + VIEW_POSITION, goal_pos);
     write_vec3(m, view_ptr + VIEW_LOOK_AT, goal_look);
     write_vec3(m, view_ptr + VIEW_UP, [0.0, 1.0, 0.0]);
@@ -501,7 +499,7 @@ fn raycast_cursor(m: &Memory, camera: usize, cursor: [i32; 2]) -> Option<[f32; 3
     let ndc = [(2.0 * cursor[0] as f32) / width as f32 - 1.0, 1.0 - (2.0 * cursor[1] as f32) / height as f32, 0.0];
     let mut dir = [0.0f32; 3];
     let mut origin = [0.0f32; 3];
-    unsafe { SCREEN_RAY.get()(camera + CAMERA_VIEW, &ndc, &mut dir, &mut origin) };
+    unsafe { SCREEN_RAY.get()(camera + Camera::MAIN_VIEW, &ndc, &mut dir, &mut origin) };
     ray_plane_hit(origin, dir, MAP_PLANE_Y)
 }
 
