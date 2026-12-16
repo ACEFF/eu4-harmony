@@ -209,19 +209,39 @@ fn renderer_hit(m: &Memory, node: GuiTextRenderer, cursor: GuiCursor, clip_scale
 pub(crate) fn find_at(m: &Memory, scene: Option<GuiScene>, client_cursor: ClientCursor, hit_element: Option<GuiElement>) -> Option<GuiTextBox> {
     if let Some(scene) = scene {
         let scan = || -> eu4_harmony_core_base::Result<Option<GuiTextBox>> {
+            let draw_list = PtrVec::<GuiTextRenderer>::from_addr(scene.draw_list().addr()).expect("non-null draw list");
+            let (begin, end) = draw_list.bounds(m)?;
+            let elem = std::mem::size_of::<usize>();
+            if begin == 0 || end <= begin || !(end - begin).is_multiple_of(elem) {
+                return Ok(None);
+            }
+            let count = (end - begin) / elem;
+            if count > MAX_DRAW_NODES {
+                return Ok(None);
+            }
             let cursor_scale = GuiScale { x: scene.cursor_scale_x(m)?, y: scene.cursor_scale_y(m)? };
             let clip_scale = GuiScale { x: scene.clip_scale_x(m)?, y: scene.clip_scale_y(m)? };
             let cursor = GuiCursor { x: client_cursor.x as f32 * cursor_scale.x, y: client_cursor.y as f32 * cursor_scale.y };
-            let draw_list = PtrVec::<GuiTextRenderer>::from_addr(scene.draw_list().addr()).expect("non-null draw list");
-            let nodes = draw_list.read(m, MAX_DRAW_NODES)?;
-            for &node in nodes.iter().rev() {
-                let owner = node.owner(m)?;
-                if hit_element.is_some() && owner == hit_element {
-                    break;
-                }
+            for idx in (0..count).rev() {
+                let Some(node) = GuiTextRenderer::from_addr(m.ptr(begin + idx * elem)?) else {
+                    continue;
+                };
+                let hit_owner = if hit_element.is_some() {
+                    let owner = node.owner(m)?;
+                    if owner == hit_element {
+                        break;
+                    }
+                    Some(owner)
+                } else {
+                    None
+                };
                 if !node.is_class(m, classes::TEXT_RENDERER)? || !node.truncated(m)? || !node.transparent(m)? {
                     continue;
                 }
+                let owner = match hit_owner {
+                    Some(owner) => owner,
+                    None => node.owner(m)?,
+                };
                 let Some(tb) = owner.and_then(|o| GuiTextBox::from_addr(o.addr())) else {
                     continue;
                 };
@@ -602,6 +622,50 @@ mod tests {
         assert_eq!(direct_hit, GuiTextBox::from_addr(clickable.tb_ptr()));
         let direct_merged = resolve_tooltip(&m, direct_hit.unwrap(), &mut || Some(b"Own details".to_vec())).unwrap();
         assert_eq!(direct_merged, b"\xa7YDirect\xa7!\nOwn details".to_vec());
+    }
+
+    #[test]
+    fn find_at_handles_zero_hit_element_null_nodes_and_malformed_draw_lists() {
+        let m = Memory { base: 0 };
+        let overlay = FakeTextBox::new([20, 60], [170, 18], true, true, b"Truncated");
+        let direct = FakeTextBox::new([10, 10], [80, 18], false, true, b"Direct");
+
+        // With `hit_element == None`, null entries are skipped and the topmost
+        // transparent truncated text box is still found without reading OWNER
+        // on non-text nodes.
+        let non_text = FakeNode::new(0xbeef);
+        let scene = FakeScene::new(vec![0, overlay.renderer_ptr(), non_text.ptr(), 0]);
+        assert_eq!(find_at(&m, GuiScene::from_addr(scene.ptr()), ClientCursor { x: 50, y: 70 }, None), GuiTextBox::from_addr(overlay.tb_ptr()));
+
+        let make_bad_scene = |begin: usize, end: usize| {
+            let mut buf = Box::new([0u8; 0x500]);
+            buf[GuiScene::DRAW_LIST..GuiScene::DRAW_LIST + 8].copy_from_slice(&begin.to_le_bytes());
+            buf[GuiScene::DRAW_LIST + 8..GuiScene::DRAW_LIST + 16].copy_from_slice(&end.to_le_bytes());
+            for off in [GuiScene::CURSOR_SCALE_X, GuiScene::CURSOR_SCALE_Y, GuiScene::CLIP_SCALE_X, GuiScene::CLIP_SCALE_Y] {
+                buf[off..off + 4].copy_from_slice(&1.0f32.to_bits().to_le_bytes());
+            }
+            buf
+        };
+
+        let elem = size_of::<usize>();
+        let anchor = overlay.renderer_ptr();
+        let bad_ranges = [
+            (0usize, 0usize),                               // null begin
+            (anchor, anchor),                               // empty
+            (anchor + elem, anchor),                        // reversed
+            (anchor, anchor + 3),                           // misaligned
+            (anchor, anchor + (MAX_DRAW_NODES + 1) * elem), // oversized
+        ];
+        for (begin, end) in bad_ranges {
+            let bad = make_bad_scene(begin, end);
+            let scene_handle = GuiScene::from_addr(bad.as_ptr() as usize);
+            assert_eq!(find_at(&m, scene_handle, ClientCursor { x: 50, y: 70 }, None), None);
+            // Fallback to a directly hovered truncated text box still works.
+            assert_eq!(
+                find_at(&m, scene_handle, ClientCursor { x: 20, y: 20 }, GuiElement::from_addr(direct.tb_ptr())),
+                GuiTextBox::from_addr(direct.tb_ptr())
+            );
+        }
     }
 
     #[test]
