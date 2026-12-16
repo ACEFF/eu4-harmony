@@ -24,11 +24,8 @@
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::game_heap::DELETE;
 use eu4_harmony_core_native::objects::{
-    campaign::{
-        functions::{PROVINCE_FORT_ZOC, ROUTE_QUERY, UNIT_HAS_MODIFIER},
-        globals::WORLD,
-    },
-    Province, ProvinceGeometry, Unit, World,
+    campaign::functions::{PROVINCE_FORT_ZOC, ROUTE_QUERY, UNIT_HAS_MODIFIER},
+    list, Province, ProvinceGeometry, Unit, World,
 };
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
@@ -44,8 +41,6 @@ const MODIFIER_IGNORE_FORTS: u32 = 0xe0;
 const ROUTE_WALK_START: usize = 0xd4533a;
 const ROUTE_WALK_DONE: usize = 0xd45482;
 const COPY_ROUTE_LIST: usize = 0x1beba0;
-const PROVINCE_ID_OFFSET: usize = 0x20;
-const PROVINCE_GEOMETRY_OFFSET: usize = 0x28;
 
 const SPEED_MOD_CALL: usize = 0x1a6977;
 const SPEED_MOD_DONE: usize = 0x1a698d;
@@ -280,16 +275,20 @@ fn walk_route_history(
 
 unsafe fn route_walk_for_stub(army: usize, current: usize, country_handle: usize, init_r12: usize, init_r13: usize) -> (usize, usize) {
     let m = eu4_harmony_core_native::hooked_memory();
-    let head = unsafe { *((army + Unit::PATH) as *const usize) };
-    let tail = unsafe { *((army + Unit::PATH + 8) as *const usize) };
-    let count = unsafe { *((army + Unit::PATH + 0x10) as *const i32) };
+    let Some(unit) = Unit::from_addr(army) else {
+        return (init_r12, init_r13);
+    };
+    let path_addr = unit.path().addr();
+    let head = unsafe { *((path_addr + list::HEAD) as *const usize) };
+    let tail = unsafe { *((path_addr + list::TAIL) as *const usize) };
+    let count = unsafe { *((path_addr + list::COUNT) as *const i32) };
 
-    let loc = unsafe { *((army + Unit::LOCATION) as *const usize) };
-    let prepend_id = if loc != 0 {
+    let loc = unsafe { unit.location_raw() };
+    let prepend_id = if let Some(loc) = loc {
         let vtable = unsafe { *(army as *const usize) };
         let locked_fn: unsafe extern "C" fn(usize) -> u8 = unsafe { std::mem::transmute(*((vtable + Unit::LOCKED_IN_MOVE_SLOT) as *const usize)) };
         if unsafe { locked_fn(army) } != 0 {
-            let loc_id = unsafe { *((loc + PROVINCE_ID_OFFSET) as *const i32) };
+            let loc_id = unsafe { loc.id_raw() };
             if count == 0 || unsafe { *(head as *const i32) } != loc_id {
                 Some(loc_id)
             } else {
@@ -302,10 +301,7 @@ unsafe fn route_walk_for_stub(army: usize, current: usize, country_handle: usize
         None
     };
 
-    let provinces = unsafe {
-        let world = *(m.at(WORLD) as *const usize);
-        *((world + World::PROVINCES) as *const usize)
-    };
+    let provinces = unsafe { World::current_raw(&m).map_or(0, |w| w.provinces_raw()) };
     type FortZoc = unsafe extern "C" fn(usize, usize) -> usize;
     let fort_zoc: FortZoc = unsafe { std::mem::transmute(m.at(PROVINCE_FORT_ZOC.rva())) };
 
@@ -317,16 +313,17 @@ unsafe fn route_walk_for_stub(army: usize, current: usize, country_handle: usize
         init_r13,
         |node| unsafe { (*(node as *const i32), *((node + 8) as *const usize)) },
         |prov_id| {
-            let prov = (provinces as isize + (prov_id as isize) * (Province::SIZE as isize)) as usize;
-            let geom = unsafe { *((prov + PROVINCE_GEOMETRY_OFFSET) as *const usize) };
-            let land = unsafe { (*((geom + ProvinceGeometry::TERRAIN) as *const u8) & ProvinceGeometry::LAND) != 0 };
-            let clears_zoc = land && unsafe { fort_zoc(prov, country_handle) } == 0;
-            (prov, clears_zoc)
+            let prov_addr = (provinces as isize + (prov_id as isize) * (Province::SIZE as isize)) as usize;
+            let land = Province::from_addr(prov_addr)
+                .and_then(|p| unsafe { p.geometry_raw() })
+                .is_some_and(|g| (unsafe { g.terrain_raw() } & ProvinceGeometry::LAND) != 0);
+            let clears_zoc = land && unsafe { fort_zoc(prov_addr, country_handle) } == 0;
+            (prov_addr, clears_zoc)
         },
     );
 
     if speed::checked(&SPEED_UP) {
-        let (game_r12, game_r13) = unsafe { native_route_walk(army, current, country_handle, init_r12, init_r13, prepend_id) };
+        let (game_r12, game_r13) = unsafe { native_route_walk(unit, current, country_handle, init_r12, init_r13, prepend_id) };
         speed::compared(&SPEED_UP, (r12, r13) == (game_r12, game_r13), || {
             format!("route walk for army {army:#x}: in-place ({r12:#x}, {r13:#x}), game ({game_r12:#x}, {game_r13:#x})")
         });
@@ -337,12 +334,9 @@ unsafe fn route_walk_for_stub(army: usize, current: usize, country_handle: usize
 
 /// Runs the game's original copy-prepend-walk-free route walk for checked-mode
 /// verification.
-unsafe fn native_route_walk(army: usize, current: usize, country_handle: usize, mut r12: usize, mut r13: usize, prepend_id: Option<i32>) -> (usize, usize) {
+unsafe fn native_route_walk(unit: Unit, current: usize, country_handle: usize, mut r12: usize, mut r13: usize, prepend_id: Option<i32>) -> (usize, usize) {
     let m = eu4_harmony_core_native::hooked_memory();
-    let provinces = unsafe {
-        let world = *(m.at(WORLD) as *const usize);
-        *((world + World::PROVINCES) as *const usize)
-    };
+    let provinces = unsafe { World::current_raw(&m).map_or(0, |w| w.provinces_raw()) };
     type FortZoc = unsafe extern "C" fn(usize, usize) -> usize;
     let fort_zoc: FortZoc = unsafe { std::mem::transmute(m.at(PROVINCE_FORT_ZOC.rva())) };
     #[repr(C)]
@@ -355,7 +349,7 @@ unsafe fn native_route_walk(army: usize, current: usize, country_handle: usize, 
     let mut copy = List { head: 0, tail: 0, count: 0, pad: 0 };
     type CopyList = unsafe extern "C" fn(*mut List, usize) -> *mut List;
     let copy_fn: CopyList = unsafe { std::mem::transmute(m.at(COPY_ROUTE_LIST)) };
-    unsafe { copy_fn(&mut copy, army + Unit::PATH) };
+    unsafe { copy_fn(&mut copy, unit.path().addr()) };
 
     let mut prepended = [0u64; 4];
     if let Some(loc_id) = prepend_id {
@@ -381,14 +375,16 @@ unsafe fn native_route_walk(army: usize, current: usize, country_handle: usize, 
     let mut found_prev = false;
     while cur != 0 {
         let prov_id = unsafe { *(cur as *const i32) };
-        let prov = (provinces as isize + (prov_id as isize) * (Province::SIZE as isize)) as usize;
-        if !found_prev && prov != current {
-            r13 = prov;
+        let prov_addr = (provinces as isize + (prov_id as isize) * (Province::SIZE as isize)) as usize;
+        if !found_prev && prov_addr != current {
+            r13 = prov_addr;
             found_prev = true;
         }
-        let geom = unsafe { *((prov + PROVINCE_GEOMETRY_OFFSET) as *const usize) };
-        if unsafe { (*((geom + ProvinceGeometry::TERRAIN) as *const u8) & ProvinceGeometry::LAND) != 0 } && unsafe { fort_zoc(prov, country_handle) } == 0 {
-            r12 = prov;
+        let land = Province::from_addr(prov_addr)
+            .and_then(|p| unsafe { p.geometry_raw() })
+            .is_some_and(|g| (unsafe { g.terrain_raw() } & ProvinceGeometry::LAND) != 0);
+        if land && unsafe { fort_zoc(prov_addr, country_handle) } == 0 {
+            r12 = prov_addr;
             break;
         }
         cur = unsafe { *((cur + 8) as *const usize) };

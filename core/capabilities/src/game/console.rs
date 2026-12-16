@@ -73,12 +73,12 @@ fn run_words(m: &Memory, words: &Words) -> GResult<(bool, Vec<u8>)> {
         return fail(Status::Unavailable, "the game has no game console");
     }
     let mut answer = [0u64; ConsoleResult::SIZE / 8];
-    let at = answer.as_mut_ptr() as usize;
+    let result = ConsoleResult::from_addr(answer.as_mut_ptr() as usize).expect("stack buffer is non-null");
     let vector = words.vector();
-    RUN.call(m, [console, at, vector.as_ptr() as usize]).map_err(|e| format!("the game console failed: {e}"))?;
-    let succeeded = m.u8(at + ConsoleResult::SUCCEEDED)? != 0;
-    let printed = game_string::read(m, at + ConsoleResult::TEXT);
-    game_string::destroy_checked(m, at + ConsoleResult::TEXT)?;
+    RUN.call(m, [console, result.addr(), vector.as_ptr() as usize]).map_err(|e| format!("the game console failed: {e}"))?;
+    let succeeded = result.succeeded(m)?;
+    let printed = result.text().read(m);
+    game_string::destroy_checked(m, result.text().addr())?;
     Ok((succeeded, printed?))
 }
 

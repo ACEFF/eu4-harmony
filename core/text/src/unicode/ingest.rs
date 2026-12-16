@@ -250,26 +250,27 @@ thread_local! {
 /// `CFile` without disturbing line counts, putback state or EOF flags.
 /// Alternate `CMemoryStream` vtable `0x1d92200` is used only for Steam Cloud
 /// saves written by the game itself (no BOM) and is intentionally skipped.
-unsafe fn skip_utf8_bom(stream: usize, mem_vtable: usize, file_vtable: usize) -> bool {
-    if stream == 0 || *((stream + MemoryStream::LAST_CHAR) as *const u16) != 0 {
+unsafe fn skip_utf8_bom(stream: MemoryStream, mem_vtable: usize, file_vtable: usize) -> bool {
+    if stream.last_char_raw() != 0 || stream.putback_raw() != 0 {
         return false;
     }
-    let vtable = *(stream as *const usize);
+    let addr = stream.addr();
+    let vtable = *(addr as *const usize);
     if vtable != mem_vtable && vtable != file_vtable {
         return false;
     }
     let get_pos: StreamPosition = std::mem::transmute(*((vtable + MemoryStream::POSITION_SLOT) as *const usize));
-    if get_pos(stream) != 0 {
+    if get_pos(addr) != 0 {
         return false;
     }
     let read_bytes: StreamReadBytes = std::mem::transmute(*((vtable + MemoryStream::READ_BYTES_SLOT) as *const usize));
     let mut buf = [0u8; 3];
-    if read_bytes(stream, buf.as_mut_ptr(), 3) != 0 && buf == UTF8_BOM {
+    if read_bytes(addr, buf.as_mut_ptr(), 3) != 0 && buf == UTF8_BOM {
         return true;
     }
     let seek: StreamSeek = std::mem::transmute(*((vtable + MemoryStream::SEEK_SLOT) as *const usize));
-    if seek(stream, 0) == 0 {
-        log_once!("unicode: stream seek(0) failed after non-BOM probe on stream {stream:#x}");
+    if seek(addr, 0) == 0 {
+        log_once!("unicode: stream seek(0) failed after non-BOM probe on stream {addr:#x}");
     }
     false
 }
@@ -428,10 +429,12 @@ unsafe fn next_token_with(lexer: usize, original: NextToken, skip_bom: bool) -> 
     // (`guarded`), so inner helpers avoid redundant catch_unwind frames on every token.
     if outer && skip_bom && !peeked {
         let stream = *((lexer + LEXER_STREAM) as *const usize);
-        if stream != 0 && *((stream + MemoryStream::LAST_CHAR) as *const u16) == 0 {
-            let m = eu4_harmony_core_native::hooked_memory();
-            if skip_utf8_bom(stream, m.at(MemoryStream::VTABLE), m.at(MemoryStream::FILE_VTABLE)) {
-                BOM_SKIPPED.fetch_add(1, Ordering::Relaxed);
+        if let Some(stream) = MemoryStream::from_addr(stream) {
+            if stream.last_char_raw() == 0 && stream.putback_raw() == 0 {
+                let m = eu4_harmony_core_native::hooked_memory();
+                if skip_utf8_bom(stream, m.at(MemoryStream::VTABLE), m.at(MemoryStream::FILE_VTABLE)) {
+                    BOM_SKIPPED.fetch_add(1, Ordering::Relaxed);
+                }
             }
         }
     }
@@ -740,47 +743,49 @@ mod tests {
         let make =
             |bytes: &[u8]| FakeStream { vtable: &raw const vtable, line: 1, last_char: 0, putback: 0, _pad: 0, data: bytes.as_ptr(), len: bytes.len(), pos: 0 };
 
+        let handle = |s: &mut FakeStream| MemoryStream::from_addr(&raw mut *s as usize).unwrap();
+
         // Stream with UTF-8 BOM advances to byte 3.
         let mut with_bom = make(b"\xef\xbb\xbfgovernment = monarchy");
-        assert!(unsafe { skip_utf8_bom(&raw mut with_bom as usize, vt_addr, 0) });
+        assert!(unsafe { skip_utf8_bom(handle(&mut with_bom), vt_addr, 0) });
         assert_eq!(with_bom.pos, 3);
         // Second call sees pos != 0 and does not touch the stream.
-        assert!(!unsafe { skip_utf8_bom(&raw mut with_bom as usize, vt_addr, 0) });
+        assert!(!unsafe { skip_utf8_bom(handle(&mut with_bom), vt_addr, 0) });
         assert_eq!(with_bom.pos, 3);
 
         // Stream without BOM rewinds cleanly to 0.
         let mut no_bom = make(b"government = monarchy");
-        assert!(!unsafe { skip_utf8_bom(&raw mut no_bom as usize, vt_addr, 0) });
+        assert!(!unsafe { skip_utf8_bom(handle(&mut no_bom), vt_addr, 0) });
         assert_eq!(no_bom.pos, 0);
 
         // Short (<3 byte) and empty streams rewind cleanly to 0 even after a partial read.
         let mut short = make(b"\xef\xbb");
-        assert!(!unsafe { skip_utf8_bom(&raw mut short as usize, vt_addr, 0) });
+        assert!(!unsafe { skip_utf8_bom(handle(&mut short), vt_addr, 0) });
         assert_eq!(short.pos, 0);
 
         let mut empty = make(b"");
-        assert!(!unsafe { skip_utf8_bom(&raw mut empty as usize, vt_addr, 0) });
+        assert!(!unsafe { skip_utf8_bom(handle(&mut empty), vt_addr, 0) });
         assert_eq!(empty.pos, 0);
 
         // Exact 3-byte BOM-only stream advances to 3.
         let mut bom_only = make(b"\xef\xbb\xbf");
-        assert!(unsafe { skip_utf8_bom(&raw mut bom_only as usize, vt_addr, 0) });
+        assert!(unsafe { skip_utf8_bom(handle(&mut bom_only), vt_addr, 0) });
         assert_eq!(bom_only.pos, 3);
 
         // Non-zero last_char or putback short-circuits without touching stream.
         let mut already_read = make(b"\xef\xbb\xbfabc");
         already_read.last_char = b'x';
-        assert!(!unsafe { skip_utf8_bom(&raw mut already_read as usize, vt_addr, 0) });
+        assert!(!unsafe { skip_utf8_bom(handle(&mut already_read), vt_addr, 0) });
         assert_eq!(already_read.pos, 0);
 
         let mut putback = make(b"\xef\xbb\xbfabc");
         putback.putback = 1;
-        assert!(!unsafe { skip_utf8_bom(&raw mut putback as usize, vt_addr, 0) });
+        assert!(!unsafe { skip_utf8_bom(handle(&mut putback), vt_addr, 0) });
         assert_eq!(putback.pos, 0);
 
         // Unrecognized vtable is ignored without touching position.
         let mut unknown = make(b"\xef\xbb\xbfabc");
-        assert!(!unsafe { skip_utf8_bom(&raw mut unknown as usize, vt_addr + 8, vt_addr + 16) });
+        assert!(!unsafe { skip_utf8_bom(handle(&mut unknown), vt_addr + 8, vt_addr + 16) });
         assert_eq!(unknown.pos, 0);
     }
 

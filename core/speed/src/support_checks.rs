@@ -22,10 +22,10 @@ use eu4_harmony_core_native::game_heap::DELETE;
 use eu4_harmony_core_native::objects::{
     campaign::{
         functions::{ARMY_STRENGTH, MAP_DISTANCE_SQ, ROUTE_QUERY},
-        globals::{COUNTRY_MANAGER, MAP, ROUTE_POLICY, SPECIAL_COUNTRIES, ZERO_STRENGTH_CONST},
+        globals::{MAP, ROUTE_POLICY, SPECIAL_COUNTRIES, ZERO_STRENGTH_CONST},
         tag,
     },
-    Country, CountryManager, RouteOptions, Unit,
+    list, Country, CountryManager, Map, Province, RouteOptions, Unit,
 };
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
@@ -43,16 +43,11 @@ const COUNTRY_WAR_ALLIES: usize = 0x1bc0;
 const COUNTRY_WAR_ENEMIES: usize = 0x1b88;
 const TECH_COMBAT_WIDTH: usize = 0x8c;
 
-const PROVINCE_ID: usize = 0x20;
-const PROVINCE_GEOM: usize = 0x28;
 const PROVINCE_REGION: usize = 0x340;
-const GEOM_TERRAIN_TYPE: usize = 0x30;
 const TERRAIN_PENALTY: usize = 0xd4;
 const GEOM_NEIGHBOR_SET_BEGIN: usize = 0x180;
 const GEOM_NEIGHBOR_SET_END: usize = 0x188;
 
-const MAP_WIDTH: usize = 0x28;
-const MAP_HEIGHT: usize = 0x2c;
 const MAP_LINEAR_DISTANCE: usize = 0x31;
 const MAP_PROVINCE_CENTERS: usize = 0x6c0;
 const MAP_CENTER_STRIDE: usize = 0x230;
@@ -146,10 +141,10 @@ fn decide_bounds(bounds: &Bounds, ctx: &EvalContext, mut roll_factor: impl FnMut
 
 #[derive(Clone, Copy)]
 struct ScanParams {
-    self_army: usize,
-    target_province: usize,
+    self_army: Unit,
+    target_province: Province,
     special: [i32; 3],
-    map: usize,
+    map: Map,
     max_dist: i32,
     half_max: i32,
 }
@@ -169,34 +164,32 @@ struct SupportArgs {
 /// returning `Ok(Some((effective_distance, free_reachable)))` when in range,
 /// `Ok(None)` when ineligible, or `Err(())` when unexpected pointers/IDs
 /// require falling back to the game's function.
-unsafe fn check_unit_eligible(m: &eu4_harmony_core_native::memory::Memory, unit: usize, check_siege: bool, p: &ScanParams) -> Result<Option<(i32, bool)>, ()> {
-    if unit == 0 {
-        return Err(());
-    }
+unsafe fn check_unit_eligible(m: &eu4_harmony_core_native::memory::Memory, unit: Unit, check_siege: bool, p: &ScanParams) -> Result<Option<(i32, bool)>, ()> {
     if unit == p.self_army {
         return Ok(None);
     }
-    let owner = unsafe { *((unit + Unit::OWNER) as *const u64) };
-    let unit_loc = unsafe { *((unit + Unit::LOCATION) as *const usize) };
-    let valid_owner = ((owner >> tag::VALID) as u8 != 0) && ((owner >> tag::KIND) as u8 != tag::REBELS) && {
-        let idx = (owner >> tag::INDEX) as i16 as i32;
+    let u = unit.addr();
+    let owner = unsafe { unit.owner_raw() };
+    let unit_loc = unsafe { unit.location_raw() };
+    let valid_owner = owner.valid() && owner.kind() != tag::REBELS && {
+        let idx = owner.index() as i32;
         idx != p.special[0] && idx != p.special[1] && idx != p.special[2]
     };
-    if !valid_owner && unit_loc != p.target_province {
+    if !valid_owner && unit_loc != Some(p.target_province) {
         return Ok(None);
     }
-    let vtable = unsafe { *(unit as *const usize) };
+    let vtable = unsafe { *(u as *const usize) };
     if vtable == 0 {
         return Err(());
     }
     let is_fleet: unsafe extern "C" fn(usize) -> u8 = unsafe { std::mem::transmute(*((vtable + UNIT_IS_FLEET_SLOT) as *const usize)) };
-    if unsafe { is_fleet(unit) } != 0 {
+    if unsafe { is_fleet(u) } != 0 {
         return Ok(None);
     }
-    if unsafe { *((unit + Unit::RETREATING) as *const u8) } != 0 {
+    if unsafe { unit.retreating().get_raw(0) }.unwrap_or(false) {
         return Ok(None);
     }
-    let task = unsafe { *((unit + Unit::TASK) as *const usize) };
+    let task = unsafe { unit.task_raw() };
     if task == 0 {
         return Err(());
     }
@@ -209,41 +202,41 @@ unsafe fn check_unit_eligible(m: &eu4_harmony_core_native::memory::Memory, unit:
     if matches!(kind, 5 | 11 | 12) {
         return Ok(None);
     }
-    if check_siege && unsafe { *((unit + Unit::SIEGE) as *const usize) } != 0 && unsafe { *((unit + UNIT_SIEGE_ALLOW_FLAG) as *const u8) } == 0 {
+    if check_siege && unsafe { unit.siege_raw() } != 0 && unsafe { *((u + UNIT_SIEGE_ALLOW_FLAG) as *const u8) } == 0 {
         return Ok(None);
     }
 
-    let path_count = unsafe { *((unit + Unit::PATH + 0x10) as *const i32) };
+    let path_addr = unit.path().addr();
+    let path_count = unsafe { *((path_addr + list::COUNT) as *const i32) };
     let eff_prov = if path_count == 0 {
         unit_loc
     } else if path_count > 0 {
-        let tail = unsafe { *((unit + Unit::PATH + 8) as *const usize) };
+        let tail = unsafe { *((path_addr + list::TAIL) as *const usize) };
         if tail == 0 {
             return Err(());
         }
         let dest_id = unsafe { *(tail as *const i32) } as i64;
         type ProvById = unsafe extern "C" fn(usize, i64) -> usize;
         let by_id: ProvById = unsafe { std::mem::transmute(m.at(PROVINCE_BY_ID)) };
-        unsafe { by_id(p.map, dest_id) }
+        Province::from_addr(unsafe { by_id(p.map.addr(), dest_id) })
     } else {
-        0
+        None
     };
-    if eff_prov == 0 {
+    let Some(eff_prov) = eff_prov else {
         return Err(());
-    }
+    };
 
     let mut dist = 0i32;
     if p.target_province != eff_prov {
-        let target_id = unsafe { *((p.target_province + PROVINCE_ID) as *const i32) };
+        let target_id = unsafe { p.target_province.id_raw() };
         if target_id < 0 || target_id > i16::MAX as i32 {
             return Err(());
         }
-        let geom = unsafe { *((eff_prov + PROVINCE_GEOM) as *const usize) };
-        if geom == 0 {
+        let Some(geom) = (unsafe { eff_prov.geometry_raw() }) else {
             return Err(());
-        }
-        let set_begin = unsafe { *((geom + GEOM_NEIGHBOR_SET_BEGIN) as *const usize) };
-        let set_end = unsafe { *((geom + GEOM_NEIGHBOR_SET_END) as *const usize) };
+        };
+        let set_begin = unsafe { *((geom.addr() + GEOM_NEIGHBOR_SET_BEGIN) as *const usize) };
+        let set_end = unsafe { *((geom.addr() + GEOM_NEIGHBOR_SET_END) as *const usize) };
         let len = ((set_end.wrapping_sub(set_begin)) as isize >> 2) as i32;
         let mut adjacent = false;
         if len > 0 && set_begin != 0 {
@@ -262,20 +255,20 @@ unsafe fn check_unit_eligible(m: &eu4_harmony_core_native::memory::Memory, unit:
             }
         }
         if !adjacent {
-            let eff_id = unsafe { *((eff_prov + PROVINCE_ID) as *const i32) };
+            let eff_id = unsafe { eff_prov.id_raw() };
             if eff_id < 0 || eff_id > i16::MAX as i32 {
                 return Err(());
             }
             if eff_id != target_id {
-                let linear = unsafe { *((p.map + MAP_LINEAR_DISTANCE) as *const u8) };
-                let centers = unsafe { *((p.map + MAP_PROVINCE_CENTERS) as *const usize) };
+                let linear = unsafe { *((p.map.addr() + MAP_LINEAR_DISTANCE) as *const u8) };
+                let centers = unsafe { *((p.map.addr() + MAP_PROVINCE_CENTERS) as *const usize) };
                 if centers == 0 {
                     return Err(());
                 }
                 let p_unit = unsafe { *((centers + (eff_id as usize) * MAP_CENTER_STRIDE + MAP_CENTER_POS) as *const u32) };
                 let p_target = unsafe { *((centers + (target_id as usize) * MAP_CENTER_STRIDE + MAP_CENTER_POS) as *const u32) };
-                let map_w = unsafe { *((p.map + MAP_WIDTH) as *const u32) };
-                let map_h = unsafe { *((p.map + MAP_HEIGHT) as *const u32) };
+                let map_w = unsafe { p.map.grid_width_raw() } as u32;
+                let map_h = unsafe { p.map.grid_height_raw() } as u32;
                 type DistSq = unsafe extern "C" fn(*const u32, *const u32, u32, u32, u8) -> i32;
                 let dist_fn: DistSq = unsafe { std::mem::transmute(m.at(MAP_DISTANCE_SQ.rva())) };
                 let raw = unsafe { dist_fn(&p_unit, &p_target, map_w, map_h, linear) };
@@ -294,9 +287,9 @@ unsafe fn check_unit_eligible(m: &eu4_harmony_core_native::memory::Memory, unit:
         return Ok(None);
     }
 
-    let free = if unit_loc != 0 && p.target_province != 0 {
-        let r_unit = unsafe { *((unit_loc + PROVINCE_REGION) as *const usize) };
-        let r_target = unsafe { *((p.target_province + PROVINCE_REGION) as *const usize) };
+    let free = if let Some(unit_loc) = unit_loc {
+        let r_unit = unsafe { *((unit_loc.addr() + PROVINCE_REGION) as *const usize) };
+        let r_target = unsafe { *((p.target_province.addr() + PROVINCE_REGION) as *const usize) };
         if r_unit != 0 && r_target != 0 {
             if r_target == r_unit {
                 true
@@ -324,17 +317,17 @@ unsafe fn check_unit_eligible(m: &eu4_harmony_core_native::memory::Memory, unit:
 
 /// Computes a unit's distance-scaled strength and leader fire+shock pips,
 /// matching `0x106797..0x1068aa`.
-unsafe fn scaled_unit_strength(m: &eu4_harmony_core_native::memory::Memory, unit: usize, dist: i32, p: &ScanParams) -> (i64, i32) {
+unsafe fn scaled_unit_strength(m: &eu4_harmony_core_native::memory::Memory, unit: Unit, dist: i32, p: &ScanParams) -> (i64, i32) {
     let ratio_1000 = if p.max_dist == 0 { -1i32 } else { ((dist as i64 * 1000) / (p.max_dist as i64)) as i32 };
-    let attached = unsafe { *((unit + Unit::ATTACHED_TO) as *const usize) };
+    let attached = unsafe { unit.attached_to_raw() };
     let mut leader_pips = 0i32;
-    let mut strength = if attached != 0 && unsafe { *((attached + Unit::LOCATION) as *const usize) } == unsafe { *((unit + Unit::LOCATION) as *const usize) } {
+    let mut strength = if attached.is_some_and(|a| unsafe { a.location_raw() } == unsafe { unit.location_raw() }) {
         unsafe { *(m.at(ZERO_STRENGTH_CONST) as *const i64) }
     } else {
         let mut out = 0i64;
         type ArmyStr = unsafe extern "C" fn(usize, *mut i64, usize, u8, u8, *mut i32) -> *mut i64;
         let f: ArmyStr = unsafe { std::mem::transmute(m.at(ARMY_STRENGTH.rva())) };
-        unsafe { f(unit, &mut out, p.target_province, 0, 1, &mut leader_pips) };
+        unsafe { f(unit.addr(), &mut out, p.target_province.addr(), 0, 1, &mut leader_pips) };
         out
     };
     if dist > p.half_max {
@@ -385,67 +378,52 @@ fn max_leader_of(base: i32, slice: &[PendingUnit]) -> i32 {
 }
 
 unsafe fn evaluate_support(m: &eu4_harmony_core_native::memory::Memory, args: &SupportArgs) -> Option<bool> {
-    if args.agent == 0 || args.target_province == 0 || args.self_army == 0 || args.strength_ptr.is_null() || args.share_ptr.is_null() {
+    if args.agent == 0 || args.strength_ptr.is_null() || args.share_ptr.is_null() {
         return None;
     }
+    let target_province = Province::from_addr(args.target_province)?;
+    let self_army = Unit::from_addr(args.self_army)?;
     let mut l_min = 0i32;
-    let attached = unsafe { *((args.self_army + Unit::ATTACHED_TO) as *const usize) };
-    if attached == 0 || unsafe { *((attached + Unit::LOCATION) as *const usize) } != unsafe { *((args.self_army + Unit::LOCATION) as *const usize) } {
+    let attached = unsafe { self_army.attached_to_raw() };
+    if !attached.is_some_and(|a| unsafe { a.location_raw() } == unsafe { self_army.location_raw() }) {
         let mut dummy = 0i64;
         type ArmyStr = unsafe extern "C" fn(usize, *mut i64, usize, u8, u8, *mut i32) -> *mut i64;
         let f: ArmyStr = unsafe { std::mem::transmute(m.at(ARMY_STRENGTH.rva())) };
-        unsafe { f(args.self_army, &mut dummy, args.target_province, 0, 1, &mut l_min) };
+        unsafe { f(self_army.addr(), &mut dummy, target_province.addr(), 0, 1, &mut l_min) };
     }
 
-    let country_mgr = unsafe { *(m.at(COUNTRY_MANAGER) as *const usize) };
-    if country_mgr == 0 {
-        return None;
-    }
-    let Some((countries, country_count)) = CountryManager::from_addr(country_mgr).and_then(|cm| unsafe { cm.list_and_count_raw() }) else {
+    let cm = unsafe { CountryManager::current_raw(m) }?;
+    let countries = unsafe { cm.countries_raw() };
+    if countries.is_empty() {
         static REPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         eu4_harmony_core_base::broken_invariant(&REPORTED, "support-checks: unexpected country table; falling back to game");
         return None;
-    };
+    }
     let agent_tag = unsafe { *((args.agent + AGENT_COUNTRY_TAG) as *const u64) };
     let agent_idx = (agent_tag >> tag::INDEX) as i16 as isize;
-    if agent_idx < 0 || (agent_idx as usize) >= country_count {
+    if agent_idx < 0 || (agent_idx as usize) >= countries.len() {
         return None;
     }
-    let agent_country = unsafe { *((countries as isize + agent_idx * 8) as *const usize) };
-    if agent_country == 0 {
-        return None;
-    }
+    let agent_country = countries[agent_idx as usize]?;
 
-    let tech = unsafe { *((agent_country + Country::TECHNOLOGY) as *const usize) };
-    if tech == 0 {
-        return None;
-    }
-    let width_scaled = unsafe { *((tech + TECH_COMBAT_WIDTH) as *const i32) }.wrapping_add(1000).wrapping_mul(20);
+    let tech = unsafe { agent_country.technology_raw() }?;
+    let width_scaled = unsafe { *((tech.addr() + TECH_COMBAT_WIDTH) as *const i32) }.wrapping_add(1000).wrapping_mul(20);
     let width_threshold = width_scaled / 1000;
 
-    let prov_geom = unsafe { *((args.target_province + PROVINCE_GEOM) as *const usize) };
-    if prov_geom == 0 {
-        return None;
-    }
-    let terrain_type = unsafe { *((prov_geom + GEOM_TERRAIN_TYPE) as *const usize) };
-    if terrain_type == 0 {
-        return None;
-    }
-    let neg_terrain = -unsafe { *((terrain_type + TERRAIN_PENALTY) as *const i32) };
+    let prov_geom = unsafe { target_province.geometry_raw() }?;
+    let terrain_type = unsafe { prov_geom.terrain_type_raw() }?;
+    let neg_terrain = -unsafe { *((terrain_type.addr() + TERRAIN_PENALTY) as *const i32) };
 
     let share = unsafe { *args.share_ptr };
     let share_q15 = ((share as i64) << 30) / FIXED_SCALE;
 
     let ctx = EvalContext { only_enemies: args.only_enemies != 0, width_threshold, neg_terrain, share_q15 };
 
-    let map = unsafe { *(m.at(MAP) as *const usize) };
-    if map == 0 {
-        return None;
-    }
+    let map = Map::from_addr(unsafe { *(m.at(MAP) as *const usize) })?;
     let max_dist = unsafe { *(m.at(MAX_SUPPORT_DISTANCE) as *const i32) };
     let scan = ScanParams {
-        self_army: args.self_army,
-        target_province: args.target_province,
+        self_army,
+        target_province,
         special: unsafe {
             [*(m.at(SPECIAL_COUNTRIES[0]) as *const i32), *(m.at(SPECIAL_COUNTRIES[1]) as *const i32), *(m.at(SPECIAL_COUNTRIES[2]) as *const i32)]
         },
@@ -485,22 +463,20 @@ unsafe fn evaluate_support(m: &eu4_harmony_core_native::memory::Memory, args: &S
         scratch.enemies.clear();
 
         // Phase 1a: scan war enemies' units without running route queries yet.
-        let mut enemy_country_node = unsafe { *((agent_country + COUNTRY_WAR_ENEMIES) as *const usize) };
+        let mut enemy_country_node = unsafe { *((agent_country.addr() + COUNTRY_WAR_ENEMIES) as *const usize) };
         while enemy_country_node != 0 {
             let tag_val = unsafe { *(enemy_country_node as *const u64) };
             enemy_country_node = unsafe { *((enemy_country_node + 0x10) as *const usize) };
             let c_idx = (tag_val >> tag::INDEX) as i16 as isize;
-            if c_idx < 0 || (c_idx as usize) >= country_count {
+            if c_idx < 0 || (c_idx as usize) >= countries.len() {
                 return None;
             }
-            let country = unsafe { *((countries as isize + c_idx * 8) as *const usize) };
-            if country == 0 {
-                return None;
-            }
-            let mut unit_node = unsafe { *((country + Country::UNITS) as *const usize) };
+            let country = countries[c_idx as usize]?;
+            let mut unit_node = unsafe { *(country.units().addr() as *const usize) };
             while unit_node != 0 {
-                let unit = unsafe { *(unit_node as *const usize) };
+                let unit_addr = unsafe { *(unit_node as *const usize) };
                 unit_node = unsafe { *((unit_node + 0x10) as *const usize) };
+                let unit = Unit::from_addr(unit_addr)?;
                 let Some((dist, free)) = (unsafe { check_unit_eligible(m, unit, false, &scan) }).ok()? else {
                     continue;
                 };
@@ -508,9 +484,7 @@ unsafe fn evaluate_support(m: &eu4_harmony_core_native::memory::Memory, args: &S
                 if strength < 0 {
                     bounds.monotonic = false;
                 }
-                let reg_begin = unsafe { *((unit + Unit::REGIMENTS) as *const usize) };
-                let reg_end = unsafe { *((unit + Unit::REGIMENTS + 8) as *const usize) };
-                let regiments = ((reg_end.wrapping_sub(reg_begin)) as isize >> 3) as i32;
+                let regiments = unsafe { unit.regiments().raw_bounds() }.map_or(0, |(_, n)| n as i32);
                 if free {
                     bounds.b_min += strength;
                     bounds.b_max += strength;
@@ -522,8 +496,8 @@ unsafe fn evaluate_support(m: &eu4_harmony_core_native::memory::Memory, args: &S
                     bounds.b_max += strength;
                     bounds.e_max = bounds.e_max.max(leader);
                     bounds.regs_max += regiments;
-                    let start_province = unsafe { *((unit + Unit::LOCATION) as *const usize) };
-                    scratch.enemies.push(PendingUnit { unit, start_province, strength, leader, regiments });
+                    let start_province = unsafe { unit.location_raw() }.map_or(0, Province::addr);
+                    scratch.enemies.push(PendingUnit { unit: unit.addr(), start_province, strength, leader, regiments });
                 }
             }
         }
@@ -539,11 +513,12 @@ unsafe fn evaluate_support(m: &eu4_harmony_core_native::memory::Memory, args: &S
 
         // Phase 1b: scan own and allied units without running route queries yet.
         if !ctx.only_enemies {
-            let mut scan_friendly_country = |country: usize| -> Result<(), ()> {
-                let mut unit_node = unsafe { *((country + Country::UNITS) as *const usize) };
+            let mut scan_friendly_country = |country: Country| -> Result<(), ()> {
+                let mut unit_node = unsafe { *(country.units().addr() as *const usize) };
                 while unit_node != 0 {
-                    let unit = unsafe { *(unit_node as *const usize) };
+                    let unit_addr = unsafe { *(unit_node as *const usize) };
                     unit_node = unsafe { *((unit_node + 0x10) as *const usize) };
+                    let unit = Unit::from_addr(unit_addr).ok_or(())?;
                     let Some((dist, free)) = (unsafe { check_unit_eligible(m, unit, true, &scan) })? else {
                         continue;
                     };
@@ -559,25 +534,22 @@ unsafe fn evaluate_support(m: &eu4_harmony_core_native::memory::Memory, args: &S
                     } else {
                         bounds.f_max += strength;
                         bounds.l_max = bounds.l_max.max(leader);
-                        let start_province = unsafe { *((unit + Unit::LOCATION) as *const usize) };
-                        scratch.friends.push(PendingUnit { unit, start_province, strength, leader, regiments: 0 });
+                        let start_province = unsafe { unit.location_raw() }.map_or(0, Province::addr);
+                        scratch.friends.push(PendingUnit { unit: unit.addr(), start_province, strength, leader, regiments: 0 });
                     }
                 }
                 Ok(())
             };
             scan_friendly_country(agent_country).ok()?;
-            let mut ally_node = unsafe { *((agent_country + COUNTRY_WAR_ALLIES) as *const usize) };
+            let mut ally_node = unsafe { *((agent_country.addr() + COUNTRY_WAR_ALLIES) as *const usize) };
             while ally_node != 0 {
                 let tag_val = unsafe { *(ally_node as *const u64) };
                 ally_node = unsafe { *((ally_node + 0x10) as *const usize) };
                 let c_idx = (tag_val >> tag::INDEX) as i16 as isize;
-                if c_idx < 0 || (c_idx as usize) >= country_count {
+                if c_idx < 0 || (c_idx as usize) >= countries.len() {
                     return None;
                 }
-                let ally_country = unsafe { *((countries as isize + c_idx * 8) as *const usize) };
-                if ally_country == 0 {
-                    return None;
-                }
+                let ally_country = countries[c_idx as usize]?;
                 scan_friendly_country(ally_country).ok()?;
             }
         }

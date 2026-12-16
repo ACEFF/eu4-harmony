@@ -32,7 +32,7 @@ use eu4_harmony_core_native::objects::{
         functions::{COUNTRY_ARMY_STRENGTH, STATIC_LOGGER_INIT},
         tag,
     },
-    Country, CountryModifiers, Leader, Regiment, Unit, World,
+    Country, CountryCachedData, Leader, NamedModifier, Province, Technology, Unit, UnitType, World,
 };
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
@@ -48,10 +48,10 @@ const COUNTRY_LOOP_DONE: usize = 0x75b242;
 
 const WORLD_AI_ACTIVE: usize = 0x7484;
 
-const COUNTRY_TAG_KIND: usize = Country::TAG + 6;
 const COUNTRY_HIRED_MERCS: usize = 0x17a0;
 const COUNTRY_HIRED_MERCS_COUNT: usize = 0x17ac;
 const COUNTRY_MAX_MORALE: usize = 0x9878;
+#[cfg(test)]
 const MODIFIERS_STATE: usize = Country::MODIFIERS + 8;
 const MODIFIER_STATE_CALCULATING: i32 = 1;
 
@@ -90,7 +90,7 @@ static LOGGER_READY: AtomicBool = AtomicBool::new(false);
 static POOL: OnceLock<WorkerPool> = OnceLock::new();
 
 thread_local! {
-    static CACHE: RefCell<FastMap<usize, CachedStrength>> = RefCell::new(FastMap::default());
+    static CACHE: RefCell<FastMap<Country, CachedStrength>> = RefCell::new(FastMap::default());
 }
 
 fn pool() -> Option<&'static WorkerPool> {
@@ -120,53 +120,53 @@ fn mix(hash: u64, word: u64) -> u64 {
 /// Computes a fast fingerprint over every per-country field read by `0x93c790`
 /// and its callees (`0xd46800`, `0xae0f00`, `0xae01d0`, `0xae1330`, `0x341820`,
 /// `0x3c77c0`, `0xd40790`).
-unsafe fn fingerprint_country(country: usize, army_vtable: usize) -> Option<u64> {
+unsafe fn fingerprint_country(country: Country, army_vtable: usize) -> Option<u64> {
     // Skip countries whose modifiers are mid-recalculation.
-    let mod_state = unsafe { *((country + MODIFIERS_STATE) as *const i32) };
+    let mods = country.modifiers().modifiers();
+    let mod_state = unsafe { mods.state_raw() };
     if mod_state == MODIFIER_STATE_CALCULATING {
         return None;
     }
 
     let mut h = 0xcbf2_9ce4_8422_2325u64;
     h = mix(h, mod_state as u32 as u64);
-    let max_morale = unsafe { *((country + COUNTRY_MAX_MORALE) as *const i32) };
+    let max_morale = unsafe { *((country.addr() + COUNTRY_MAX_MORALE) as *const i32) };
     h = mix(h, max_morale as u32 as u64);
 
     // Technology fire/shock values (+0x38..+0x5c including tactics at +0x58).
-    let tech = unsafe { *((country + Country::TECHNOLOGY) as *const usize) };
-    h = mix(h, tech as u64);
-    if tech != 0 {
-        let base = (tech + TECH_FIRE_SHOCK_BEGIN) as *const u32;
+    let tech = unsafe { country.technology_raw() };
+    h = mix(h, tech.map_or(0, Technology::addr) as u64);
+    if let Some(tech) = tech {
+        let base = (tech.addr() + TECH_FIRE_SHOCK_BEGIN) as *const u32;
         for i in 0..TECH_WORDS {
             h = mix(h, unsafe { *base.add(i) } as u64);
         }
     }
 
     // Country modifier set at `country + 0x28c8 + 8` (`country + 0x28d0`).
-    let mod_set = country + MODIFIERS_STATE + CountryModifiers::OWN;
-    h = unsafe { ModifierSetView::from_native(mod_set).fingerprint_into(h, mix) };
+    h = unsafe { ModifierSetView::from_native(mods.own().addr()).fingerprint_into(h, mix) };
 
     // Special-unit modifiers array at `country + 0x210` / `+0x21c` (`0xaedf20`).
-    let special_count = unsafe { *((country + Country::SPECIAL_MODS_COUNT) as *const i32) }.max(0) as usize;
-    let special_ptr = unsafe { *((country + Country::SPECIAL_MODS) as *const *const usize) };
+    let special_count = unsafe { country.special_mods_count_raw() }.max(0) as usize;
+    let special_ptr = unsafe { country.special_mods_raw() } as *const usize;
     h = mix(h, special_count as u64);
     if !special_ptr.is_null() && special_count > 0 {
         for i in 0..special_count {
             let entry = unsafe { *special_ptr.add(i) };
             h = mix(h, entry as u64);
-            if entry != 0 {
-                let set = unsafe { *((entry + 0x30) as *const usize) };
-                h = mix(h, set as u64);
-                if set != 0 {
-                    h = unsafe { ModifierSetView::from_native(set).fingerprint_into(h, mix) };
+            if let Some(nm) = NamedModifier::from_addr(entry) {
+                let set = unsafe { nm.set_raw() };
+                h = mix(h, set.map_or(0, |s| s.addr()) as u64);
+                if let Some(set) = set {
+                    h = unsafe { ModifierSetView::from_native(set.addr()).fingerprint_into(h, mix) };
                 }
             }
         }
     }
 
     // Hired mercenary companies array (`country + 0x17a0` / `+0x17ac`, 16-byte entries).
-    let merc_count = unsafe { *((country + COUNTRY_HIRED_MERCS_COUNT) as *const i32) }.max(0) as usize;
-    let merc_ptr = unsafe { *((country + COUNTRY_HIRED_MERCS) as *const *const u64) };
+    let merc_count = unsafe { *((country.addr() + COUNTRY_HIRED_MERCS_COUNT) as *const i32) }.max(0) as usize;
+    let merc_ptr = unsafe { *((country.addr() + COUNTRY_HIRED_MERCS) as *const *const u64) };
     h = mix(h, merc_count as u64);
     if !merc_ptr.is_null() && merc_count > 0 {
         for i in 0..merc_count {
@@ -179,14 +179,14 @@ unsafe fn fingerprint_country(country: usize, army_vtable: usize) -> Option<u64>
     }
 
     // Units linked list (`country + 0xd18`).
-    let mut node = unsafe { *((country + Country::UNITS) as *const usize) };
+    let mut node = unsafe { *(country.units().addr() as *const usize) };
     let mut unit_count = 0u64;
     while node != 0 {
         let u = unsafe { *(node as *const usize) };
         node = unsafe { *((node + 0x10) as *const usize) };
-        if u == 0 {
+        let Some(unit) = Unit::from_addr(u) else {
             continue;
-        }
+        };
         let vtable = unsafe { *(u as *const usize) };
         if vtable == 0 {
             return None;
@@ -202,21 +202,21 @@ unsafe fn fingerprint_country(country: usize, army_vtable: usize) -> Option<u64>
         }
         unit_count += 1;
         h = mix(h, u as u64);
-        h = mix(h, unsafe { *((u + Unit::OWNER) as *const u64) });
-        let leader = unsafe { *((u + Unit::LEADER) as *const usize) };
-        h = mix(h, leader as u64);
-        if leader != 0 {
-            let fire = unsafe { *((leader + Leader::FIRE) as *const i32) } as u32 as u64;
-            let shock = unsafe { *((leader + Leader::SHOCK) as *const i32) } as u32 as u64;
+        h = mix(h, unsafe { unit.owner_raw() }.0);
+        let leader = unsafe { unit.leader_raw() };
+        h = mix(h, leader.map_or(0, Leader::addr) as u64);
+        if let Some(leader) = leader {
+            let fire = unsafe { leader.fire_raw() } as u32 as u64;
+            let shock = unsafe { leader.shock_raw() } as u32 as u64;
             h = mix(h, (fire << 32) | shock);
-            let lmods = unsafe { *((leader + LEADER_MODIFIERS) as *const usize) };
+            let lmods = unsafe { *((leader.addr() + LEADER_MODIFIERS) as *const usize) };
             h = mix(h, lmods as u64);
             if lmods != 0 {
                 h = unsafe { ModifierSetView::from_native(lmods).fingerprint_into(h, mix) };
             }
         }
         h = mix(h, unsafe { *((u + UNIT_MERC_COMPANY) as *const usize) } as u64);
-        h = mix(h, unsafe { *((u + Unit::LOCATION) as *const usize) } as u64);
+        h = mix(h, unsafe { unit.location_raw() }.map_or(0, Province::addr) as u64);
         let rebel = unsafe { *((u + UNIT_REBEL_FACTION) as *const usize) };
         h = mix(h, rebel as u64);
 
@@ -225,19 +225,17 @@ unsafe fn fingerprint_country(country: usize, army_vtable: usize) -> Option<u64>
             h = mix(h, unsafe { *((u + UNIT_MERC_TAG) as *const u64) });
         }
 
-        let reg_begin = unsafe { *((u + Unit::REGIMENTS) as *const usize) };
-        let reg_end = unsafe { *((u + Unit::REGIMENTS + 8) as *const usize) };
-        let reg_count = reg_end.saturating_sub(reg_begin) / 8;
-        h = mix(h, reg_count as u64);
-        let regs = reg_begin as *const usize;
-        for i in 0..reg_count {
-            let r = unsafe { *regs.add(i) };
-            if r == 0 {
+        let reg_vec = unit.regiments();
+        let regs = unsafe { reg_vec.raw_slice() };
+        h = mix(h, regs.len() as u64);
+        for &r_opt in regs {
+            let Some(reg) = r_opt else {
                 continue;
-            }
-            let unit_type = unsafe { *((r + Regiment::TYPE) as *const usize) };
-            let strength = unsafe { *((r + Regiment::STRENGTH) as *const i32) } as u32 as u64;
-            let morale = unsafe { *((r + Regiment::MORALE) as *const i32) } as u32 as u64;
+            };
+            let r = reg.addr();
+            let unit_type = unsafe { reg.type_raw() }.map_or(0, UnitType::addr);
+            let strength = unsafe { reg.strength_raw() } as u32 as u64;
+            let morale = unsafe { reg.morale_raw() } as u32 as u64;
             let drill = unsafe { *((r + REGIMENT_DRILL) as *const i32) } as u32 as u64;
             let special_cat = unsafe { *((r + REGIMENT_SPECIAL_CAT) as *const i32) } as u32 as u64;
             h = mix(h, unit_type as u64);
@@ -250,7 +248,7 @@ unsafe fn fingerprint_country(country: usize, army_vtable: usize) -> Option<u64>
 }
 
 struct Batch {
-    countries: Vec<usize>,
+    countries: Vec<Country>,
     army_vtable: usize,
     mxcsr: u32,
     next: AtomicUsize,
@@ -286,7 +284,7 @@ impl Work for Batch {
                     continue;
                 };
                 let mut sum = 0i64;
-                unsafe { orig(country + Country::MODIFIERS, &mut sum, 0) };
+                unsafe { orig(country.modifiers().addr(), &mut sum, 0) };
                 unsafe {
                     *self.results[i].get() = Some(CachedStrength { fingerprint: fp, value: sum });
                 }
@@ -303,19 +301,22 @@ fn precompute_daily_strengths(world_ptr: usize) {
     ACTIVE.store(false, Ordering::Relaxed);
     CACHE.with(|c| c.borrow_mut().clear());
 
-    if world_ptr == 0 || speed::game_path(&SPEED_UP) {
+    let Some(world) = World::from_addr(world_ptr) else {
+        return;
+    };
+    if speed::game_path(&SPEED_UP) {
         return;
     }
     // `0x2ee280` only calls `0x93c790` when AI is active (`world + 0x7484 != 0`).
-    let ai_active = unsafe { *((world_ptr + WORLD_AI_ACTIVE) as *const u8) };
+    let ai_active = unsafe { *((world.addr() + WORLD_AI_ACTIVE) as *const u8) };
     if ai_active == 0 {
         return;
     }
-    let count = unsafe { *((world_ptr + World::COUNTRIES_COUNT) as *const i32) };
+    let count = unsafe { world.countries_count_raw() };
     if count <= 0 {
         return;
     }
-    let data = unsafe { *((world_ptr + World::COUNTRIES) as *const *const usize) };
+    let data = unsafe { world.countries_raw() } as *const usize;
     if data.is_null() {
         return;
     }
@@ -324,16 +325,15 @@ fn precompute_daily_strengths(world_ptr: usize) {
 
     let mut countries = Vec::with_capacity(count as usize);
     for i in 0..(count as usize) {
-        let c = unsafe { *data.add(i) };
-        if c == 0 {
+        let Some(c) = Country::from_addr(unsafe { *data.add(i) }) else {
             continue;
-        }
+        };
         // `0x2ee280` returns early for rebel/observer tags (`tag_kind == 7`).
-        if unsafe { *((c + COUNTRY_TAG_KIND) as *const u8) } == tag::REBELS {
+        if unsafe { c.tag_raw() }.kind() == tag::REBELS {
             continue;
         }
         // Countries without any units finish `0x93c790` immediately.
-        if unsafe { *((c + Country::UNITS) as *const usize) } == 0 {
+        if unsafe { *(c.units().addr() as *const usize) } == 0 {
             continue;
         }
         countries.push(c);
@@ -384,21 +384,22 @@ unsafe extern "C" fn country_army_strength_hook(cached_data: usize, out: *mut i6
     // reads it, while its caller `0x2ee4e6` does not initialize `r8b`. Do not
     // gate cache hits on `param_3 == 0` (random register garbage would bypass
     // the precomputed cache).
-    if !out.is_null() && ACTIVE.load(Ordering::Relaxed) && eu4_harmony_core_base::thread_id() == MAIN_THREAD_ID.load(Ordering::Relaxed) && cached_data != 0 {
-        let country = unsafe { *(cached_data as *const usize) };
-        let entry = CACHE.with(|c| c.borrow().get(&country).copied());
-        if let Some(cached) = entry {
-            let army_vtable = eu4_harmony_core_native::hooked_memory().at(ARMY_VTABLE);
-            if unsafe { fingerprint_country(country, army_vtable) } == Some(cached.fingerprint) {
-                if speed::checked(&SPEED_UP) {
-                    let mut game_out = 0i64;
-                    unsafe { ORIGINAL_ARMY_STRENGTH.get()(cached_data, &mut game_out, param_3) };
-                    speed::compared(&SPEED_UP, cached.value == game_out, || {
-                        format!("daily army strength for country {country:#x}: cached {}, game {game_out}", cached.value)
-                    });
+    if !out.is_null() && ACTIVE.load(Ordering::Relaxed) && eu4_harmony_core_base::thread_id() == MAIN_THREAD_ID.load(Ordering::Relaxed) {
+        if let Some(country) = CountryCachedData::from_addr(cached_data).and_then(|cd| unsafe { cd.owner_raw() }) {
+            let entry = CACHE.with(|c| c.borrow().get(&country).copied());
+            if let Some(cached) = entry {
+                let army_vtable = eu4_harmony_core_native::hooked_memory().at(ARMY_VTABLE);
+                if unsafe { fingerprint_country(country, army_vtable) } == Some(cached.fingerprint) {
+                    if speed::checked(&SPEED_UP) {
+                        let mut game_out = 0i64;
+                        unsafe { ORIGINAL_ARMY_STRENGTH.get()(cached_data, &mut game_out, param_3) };
+                        speed::compared(&SPEED_UP, cached.value == game_out, || {
+                            format!("daily army strength for country {:#x}: cached {}, game {game_out}", country.addr(), cached.value)
+                        });
+                    }
+                    unsafe { *out = cached.value };
+                    return out;
                 }
-                unsafe { *out = cached.value };
-                return out;
             }
         }
     }
@@ -410,7 +411,7 @@ mid_hook! {
     /// daily countries loop in `0x75b0d0`: precomputes daily army strengths in
     /// parallel across active countries before entering the loop body.
     COUNTRY_LOOP_HOOK(ctx) -> Body = COUNTRY_LOOP_BODY, Done = COUNTRY_LOOP_DONE => {
-        if unsafe { *((ctx.rdi + World::COUNTRIES_COUNT) as *const i32) } <= 0 {
+        if World::from_addr(ctx.rdi).is_none_or(|w| unsafe { w.countries_count_raw() } <= 0) {
             Exit::Done
         } else {
             precompute_daily_strengths(ctx.rdi);
@@ -455,7 +456,8 @@ fn points() -> Vec<Point> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use eu4_harmony_core_native::objects::ModifierSet;
+    use eu4_harmony_core_native::objects::Regiment;
+    use eu4_harmony_core_native::objects::{CountryModifiers, ModifierSet};
 
     #[test]
     fn fingerprint_detects_country_and_regiment_mutations() {
@@ -494,12 +496,13 @@ mod tests {
             *((mod_set + ModifierSet::PAIRS) as *mut usize) = mod_pairs.as_ptr() as usize;
         }
 
-        let base = unsafe { fingerprint_country(country_ptr, army_vtable) }.unwrap();
-        assert_eq!(unsafe { fingerprint_country(country_ptr, army_vtable) }, Some(base));
+        let country = Country::from_addr(country_ptr).unwrap();
+        let base = unsafe { fingerprint_country(country, army_vtable) }.unwrap();
+        assert_eq!(unsafe { fingerprint_country(country, army_vtable) }, Some(base));
 
         // Mutating regiment strength invalidates the fingerprint.
         unsafe { *((reg_ptr + Regiment::STRENGTH) as *mut i32) = 950 };
-        let after_strength = unsafe { fingerprint_country(country_ptr, army_vtable) }.unwrap();
+        let after_strength = unsafe { fingerprint_country(country, army_vtable) }.unwrap();
         assert_ne!(after_strength, base);
 
         // Mutating a modifier invalidates the fingerprint across every mod-4 lane and tail.
@@ -509,10 +512,10 @@ mod tests {
             *((mod_set + ModifierSet::COUNT) as *mut i32) = mod_pairs_tail.len() as i32;
             *((mod_set + ModifierSet::PAIRS) as *mut usize) = mod_pairs_tail.as_ptr() as usize;
         }
-        let base_tail = unsafe { fingerprint_country(country_ptr, army_vtable) }.unwrap();
+        let base_tail = unsafe { fingerprint_country(country, army_vtable) }.unwrap();
         for lane in [0usize, 1, 2, 3, 7, 10] {
             mod_pairs_tail[lane] ^= 1;
-            let changed = unsafe { fingerprint_country(country_ptr, army_vtable) }.unwrap();
+            let changed = unsafe { fingerprint_country(country, army_vtable) }.unwrap();
             assert_ne!(changed, base_tail, "lane {lane} mutation missed");
             mod_pairs_tail[lane] ^= 1;
         }
@@ -522,16 +525,16 @@ mod tests {
             *((mod_set + ModifierSet::PAIRS) as *mut usize) = mod_pairs.as_ptr() as usize;
         }
         unsafe { *mod_pairs.as_mut_ptr().add(3) ^= 0x10 };
-        let after_mod = unsafe { fingerprint_country(country_ptr, army_vtable) }.unwrap();
+        let after_mod = unsafe { fingerprint_country(country, army_vtable) }.unwrap();
         assert_ne!(after_mod, after_strength);
 
         // Mutating tech tactics invalidates the fingerprint.
         unsafe { *tech_buf.as_mut_ptr().add(TECH_TACTICS / 4) = 2500 };
-        let after_tech = unsafe { fingerprint_country(country_ptr, army_vtable) }.unwrap();
+        let after_tech = unsafe { fingerprint_country(country, army_vtable) }.unwrap();
         assert_ne!(after_tech, after_mod);
 
         // Modifier state == CALCULATING returns None.
         unsafe { *((country_ptr + MODIFIERS_STATE) as *mut i32) = MODIFIER_STATE_CALCULATING };
-        assert_eq!(unsafe { fingerprint_country(country_ptr, army_vtable) }, None);
+        assert_eq!(unsafe { fingerprint_country(country, army_vtable) }, None);
     }
 }

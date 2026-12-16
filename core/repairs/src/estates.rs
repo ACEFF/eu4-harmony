@@ -68,8 +68,11 @@ fn world_clearing(m: &Memory) {
 fn modifiers(m: &Memory) -> eu4_harmony_core_base::Result<Vec<usize>> {
     let mut found = Vec::new();
     let mut seen = HashSet::new();
-    for country in eu4_harmony_core_native::containers::countries(m)? {
-        let (begin, end) = (m.ptr(country + Country::ESTATES)?, m.ptr(country + Country::ESTATES + 8)?);
+    for country_addr in eu4_harmony_core_native::containers::countries(m)? {
+        let Some(country) = Country::from_addr(country_addr) else {
+            continue;
+        };
+        let (begin, end) = country.estates().bounds(m)?;
         for estate in (begin..end).step_by(ESTATE_SIZE) {
             if m.ptr(estate)? != m.at(ESTATE) {
                 continue;

@@ -25,18 +25,21 @@ static ORIGINAL_SPRITE_TYPE_UNLOAD: Function<SpriteTypeUnload> = Function::new()
 #[called_by_game]
 unsafe extern "C" fn sprite_type_unloading(kind: usize) {
     let stays = eu4_harmony_core_base::guarded("sprite type unload", || {
+        let Some(sprite) = SpriteType::from_addr(kind) else {
+            return false;
+        };
         let m = eu4_harmony_core_native::hooked_memory();
         let kept = (|| -> eu4_harmony_core_base::Result<u32> {
-            let shown = if m.u8(kind + SpriteType::LAZY)? != 0 { m.u32(kind + SpriteType::SHOWN)? } else { 0 };
+            let shown = if sprite.lazy(&m)? { sprite.shown(&m)? } else { 0 };
             if shown != 0 {
-                m.write(kind + SpriteType::LOADED, &[1])?;
+                sprite.set_loaded(&m, true)?;
             }
             Ok(shown)
         })();
         match kept {
             Ok(0) => false,
             Ok(shown) => {
-                let name = eu4_harmony_core_native::game_string::key(&m, kind + SpriteType::NAME).unwrap_or_default();
+                let name = sprite.name().key(&m).unwrap_or_default();
                 log!("repair: the sprite type {name} stays loaded with its group: {shown} shown sprite(s) show it");
                 true
             }

@@ -5,12 +5,11 @@
 use super::commands::{write, Block};
 use super::units::checks;
 use super::{action, army, modifiers, Caller, Ctx, GResult, Session};
-use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
-use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{list, Country, Leader as NativeLeader, Unit};
-use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_core_native::game_text;
+use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::{Country, Leader as NativeLeader, Unit};
+use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::leaders::args;
 use eu4_harmony_remote::{
     choices::{Amount, Choice, Resource},
@@ -187,43 +186,47 @@ pub fn options(Session { m, ctx, .. }: Session) -> GResult<Vec<LeaderOption>> {
     KINDS.into_iter().map(|kind| option(m, &ctx, kind)).collect()
 }
 
-/// The player's leaders' addresses, in the country's order.
-fn addresses(m: &Memory, ctx: &Ctx) -> GResult<Vec<usize>> {
-    let count = m.i32(ctx.country.addr() + Country::LEADERS + list::COUNT)?;
+/// The player's leaders, in the country's order.
+fn handles(m: &Memory, ctx: &Ctx) -> GResult<Vec<NativeLeader>> {
+    let list = ctx.country.leaders();
+    let count = list.count(m)?;
     if !(0..MOST as i32).contains(&count) {
         return Err(format!("{count} leaders").into());
     }
-    Ok(containers::items(m, ctx.country.addr() + Country::LEADERS, count as usize)?)
+    Ok(list.read(m, count as usize)?)
 }
 
-fn read(m: &Memory, address: usize) -> GResult<Leader> {
-    let kind = m.i32(address + NativeLeader::KIND)?;
+fn read(m: &Memory, leader: NativeLeader) -> GResult<Leader> {
+    let kind = leader.kind(m)?;
     let Some(kind) = KINDS.get(kind as usize).copied() else {
         return Err(format!("a leader of the kind {kind}").into());
     };
-    let unit = m.ptr(address + NativeLeader::UNIT)?;
+    let army = match leader.unit(m)? {
+        None => None,
+        Some(unit) => Some(ArmyId(unit.id(m)?)),
+    };
     Ok(Leader {
-        id: m.u32(address + NativeLeader::NUMBER)?,
-        name: game_string::shown(m, address + NativeLeader::NAME)?,
+        id: leader.number(m)?,
+        name: leader.name().shown(m)?,
         kind,
-        fire: m.i32(address + NativeLeader::FIRE)?,
-        shock: m.i32(address + NativeLeader::SHOCK)?,
-        maneuver: m.i32(address + NativeLeader::MANEUVER)?,
-        siege: m.i32(address + NativeLeader::SIEGE)?,
-        army: if unit == 0 { None } else { Some(ArmyId(m.u64(unit + Unit::ID)?)) },
+        fire: leader.fire(m)?,
+        shock: leader.shock(m)?,
+        maneuver: leader.maneuver(m)?,
+        siege: leader.siege(m)?,
+        army,
     })
 }
 
 /// The player's leaders.
 pub fn list(Session { m, ctx, .. }: Session) -> GResult<Vec<Leader>> {
-    addresses(m, &ctx)?.into_iter().map(|a| read(m, a)).collect()
+    handles(m, &ctx)?.into_iter().map(|leader| read(m, leader)).collect()
 }
 
 /// The player's leader with the number `id`.
-fn find(m: &Memory, ctx: &Ctx, id: u32) -> GResult<usize> {
-    for address in addresses(m, ctx)? {
-        if m.u32(address + NativeLeader::NUMBER)? == id && m.u32(address + NativeLeader::ID)? == NativeLeader::TYPE {
-            return Ok(address);
+fn find(m: &Memory, ctx: &Ctx, id: u32) -> GResult<NativeLeader> {
+    for leader in handles(m, ctx)? {
+        if leader.number(m)? == id && leader.id(m)? == NativeLeader::TYPE {
+            return Ok(leader);
         }
     }
     Err(checks::no_leader(id))
@@ -238,9 +241,9 @@ pub fn recruit(caller: Caller, args::Recruit { kind: word }: args::Recruit) -> G
     if !o.choice.can {
         return Err(action::not_allowed(&format!("recruit a leader of the kind {word}"), &o.choice.reasons));
     }
-    let before = addresses(m, &ctx)?;
+    let before = handles(m, &ctx)?;
     action::post(commands, &create_text(ctx.player.letters(), kind), &format!("recruit a leader of the kind {word}"))?;
-    let Some(new) = addresses(m, &ctx)?.into_iter().find(|a| !before.contains(a)) else {
+    let Some(new) = handles(m, &ctx)?.into_iter().find(|a| !before.contains(a)) else {
         return Err("the game recruited no leader".to_string().into());
     };
     read(m, new)
@@ -255,9 +258,9 @@ pub fn assign(Session { m, ctx, commands, .. }: Session, args::Assign { leader: 
     if naval(kind) == land {
         return Err(checks::wrong_unit(key(kind), land));
     }
-    let (leaves, text) = game_string::written(m, |t| MAY_LEAVE.call(m, [leader, t]))?;
+    let (leaves, text) = game_string::written(m, |t| MAY_LEAVE.call(m, [leader.addr(), t]))?;
     let mut reasons = super::reasons(&text);
-    let (takes, text) = game_string::written(m, |t| MAY_TAKE.call(m, [leader, unit, t]))?;
+    let (takes, text) = game_string::written(m, |t| MAY_TAKE.call(m, [leader.addr(), unit, t]))?;
     reasons.extend(super::reasons(&text));
     if leaves as u8 == 0 || takes as u8 == 0 {
         return Err(action::not_allowed("give this leader to this unit", &reasons));
@@ -270,22 +273,27 @@ pub fn assign(Session { m, ctx, commands, .. }: Session, args::Assign { leader: 
 /// country's; none when it has none (the game's null leader, or one that
 /// leads another unit).
 pub fn leading(m: &Memory, unit: usize) -> GResult<Option<u32>> {
-    let leader = m.ptr(unit + Unit::LEADER)?;
-    if leader == 0 || m.ptr(leader + NativeLeader::UNIT)? != unit {
+    let unit = Unit::from_addr(unit).ok_or_else(|| "null unit".to_string())?;
+    let Some(leader) = unit.leader(m)? else {
+        return Ok(None);
+    };
+    if leader.unit(m)? != Some(unit) {
         return Ok(None);
     }
-    Ok(Some(m.u32(leader + NativeLeader::NUMBER)?))
+    Ok(Some(leader.number(m)?))
 }
 
 /// Takes the leader from one of the player's armies or fleets, as the
 /// panel's remove button does: the command with the empty leader ID.
 pub fn remove(Session { m, ctx, commands, .. }: Session, args::Remove { army: ArmyId(army) }: args::Remove) -> GResult<()> {
-    let unit = army::own(m, &ctx, army)?;
-    let leader = m.ptr(unit + Unit::LEADER)?;
-    if leader != 0 && m.ptr(leader + NativeLeader::UNIT)? == unit {
-        let (leaves, text) = game_string::written(m, |t| MAY_LEAVE.call(m, [leader, t]))?;
-        if leaves as u8 == 0 {
-            return Err(action::not_allowed("take the leader from this unit", &super::reasons(&text)));
+    let unit_addr = army::own(m, &ctx, army)?;
+    let unit = Unit::from_addr(unit_addr).ok_or_else(|| "null unit".to_string())?;
+    if let Some(leader) = unit.leader(m)? {
+        if leader.unit(m)? == Some(unit) {
+            let (leaves, text) = game_string::written(m, |t| MAY_LEAVE.call(m, [leader.addr(), t]))?;
+            if leaves as u8 == 0 {
+                return Err(action::not_allowed("take the leader from this unit", &super::reasons(&text)));
+            }
         }
     }
     action::post(commands, &assign_text(0, army), "take the leader from this unit")?;
@@ -295,7 +303,7 @@ pub fn remove(Session { m, ctx, commands, .. }: Session, args::Remove { army: Ar
 /// Dismisses one of the player's leaders that leads no unit.
 pub fn dismiss(Session { m, ctx, commands, .. }: Session, args::Dismiss { leader: id }: args::Dismiss) -> GResult<()> {
     let leader = find(m, &ctx, id)?;
-    if m.ptr(leader + NativeLeader::UNIT)? != 0 {
+    if leader.unit(m)?.is_some() {
         return Err(checks::leads_a_unit(id));
     }
     action::post(commands, &dismiss_text(ctx.player.letters(), leader_id(id)), "dismiss this leader")?;
@@ -314,8 +322,9 @@ crate::catalogue::bind! {
 
 #[cfg(test)]
 mod tests {
-    use crate::game::As;
     use super::*;
+    use crate::game::As;
+    use eu4_harmony_core_native::objects::list;
 
     #[test]
     fn the_commands_name_the_leader_by_its_number_and_type() {

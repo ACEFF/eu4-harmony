@@ -17,8 +17,9 @@ use super::{army, context_any, fail, orders, world_context, world_context_any, G
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::hooks::Call;
+use eu4_harmony_core_native::layout::NativeObject;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{Battle as NativeBattle, BattleSide, Province, Unit, World as NativeWorld};
+use eu4_harmony_core_native::objects::{Battle as NativeBattle, BattleSide, Province, Unit};
 use eu4_harmony_core_native::points::Point;
 use eu4_harmony_remote::signals::Kind;
 use std::collections::BTreeSet;
@@ -138,7 +139,7 @@ pub fn session_forgotten() {
 }
 
 fn fog_mode(m: &Memory, ctx: &World) -> Result<u8> {
-    ctx.world.read_at(m, NativeWorld::FOG)
+    Ok(u8::from(ctx.world.fog(m)?))
 }
 
 fn fow_before(call: &mut Call) {
@@ -211,13 +212,13 @@ pub fn raise(change: Change) {
     record(change);
 }
 
-/// Own land army at `address`, if it is one.
-fn own_army_id(m: &Memory, address: usize) -> Option<u64> {
+/// Own land army `unit`, if it is one.
+fn own_army_id(m: &Memory, unit: Unit) -> Option<u64> {
     let ctx = context_any(m).ok()?;
-    if !army::is_own_army(m, ctx.player, address).ok()? {
+    if !army::is_own_army(m, ctx.player, unit.addr()).ok()? {
         return None;
     }
-    m.u64(address + Unit::ID).ok()
+    unit.id(m).ok()
 }
 
 /// The own army a move or stop of the game's is for, and its route before
@@ -228,12 +229,13 @@ type Watched = (u64, Option<orders::Path>);
 /// observer's per-call stack state, to see afterwards whether the call
 /// changed it. Non-player moves leave the state slot 0 with zero allocation.
 fn route_before(call: &mut Call) {
-    let (m, army) = (&call.memory(), call.arg(0));
+    let m = &call.memory();
     if orders::own_mutation_thread() == eu4_harmony_core_base::thread_id() || eu4_harmony_core_session::sessions::loading() {
         return;
     }
-    let Some(id) = own_army_id(m, army) else { return };
-    let watched: Watched = (id, orders::read_path(m, army + Unit::PATH).ok());
+    let Some(unit) = Unit::from_addr(call.arg(0)) else { return };
+    let Some(id) = own_army_id(m, unit) else { return };
+    let watched: Watched = (id, orders::read_path(m, unit.path().addr()).ok());
     call.set_state(Box::into_raw(Box::new(watched)) as usize);
 }
 
@@ -248,7 +250,7 @@ fn route_after(call: &mut Call) {
     }
     call.set_state(0);
     let (id, before) = *unsafe { Box::from_raw(ptr) };
-    let after = call.result().and_then(|_| orders::read_path(&call.memory(), call.arg(0) + Unit::PATH).ok());
+    let after = call.result().and_then(|_| Unit::from_addr(call.arg(0))).and_then(|u| orders::read_path(&call.memory(), u.path().addr()).ok());
     if route_changed(before.as_ref(), after.as_ref()) {
         record(Change::Ordered(id));
     }
@@ -308,22 +310,24 @@ fn defeat_before(call: &mut Call) {
     let result = (|| -> Result<Vec<u64>> {
         // With no country to act as, no army is the player's.
         let Some(player) = world_context_any(m).map_err(|e| e.message)?.player.acting() else { return Ok(Vec::new()) };
+        let (Some(battle), Some(winner), Some(loser)) = (NativeBattle::from_addr(a[0]), BattleSide::from_addr(a[1]), BattleSide::from_addr(a[2])) else {
+            return Ok(Vec::new());
+        };
         let index = a[3] & 255;
-        let sides = [NativeBattle::SIDES, NativeBattle::SIDES + 8];
-        if index > 1 || m.u8(a[0] + NativeBattle::SETTLED)? != 0 || m.ptr(a[0] + sides[index])? != a[1] || m.ptr(a[0] + sides[1 - index])? != a[2] {
+        if index > 1 || battle.settled(m)? || battle.sides().get(m, index)? != Some(winner) || battle.sides().get(m, 1 - index)? != Some(loser) {
             return Ok(Vec::new());
         }
-        let count = m.i32(a[2] + BattleSide::COUNT)?;
+        let count = loser.count(m)?;
         if !(0..=1024).contains(&count) {
             return Err("defeated side roster bound".into());
         }
         let mut ids = Vec::new();
-        for army in containers::items(m, a[2] + BattleSide::UNITS, count as usize)? {
-            if !army::is_army(m, army).map_err(|e| e.message)? {
+        for army in loser.units().read(m, count as usize)? {
+            if !army::is_army(m, army.addr()).map_err(|e| e.message)? {
                 return Ok(Vec::new());
             }
-            if Tag(m.u64(army + Unit::OWNER)?) == player {
-                ids.push(m.u64(army + Unit::ID)?);
+            if army.owner(m)? == player {
+                ids.push(army.id(m)?);
             }
         }
         Ok(ids)
@@ -355,29 +359,42 @@ fn results_before(call: &mut Call) {
 /// The battle `combat`, its attacker the winner when `attacker_won`; None
 /// for a siege or a combat already settled.
 fn battle(m: &Memory, combat: usize, attacker_won: bool) -> Result<Option<Battle>> {
-    let kind = m.call(m.vslot(combat, COMBAT_KIND)?, &[combat])? as u32;
-    if !(1..=2).contains(&kind) || m.u8(combat + NativeBattle::SETTLED)? != 0 {
+    let Some(battle) = NativeBattle::from_addr(combat) else {
+        return Ok(None);
+    };
+    let kind = m.call(battle.vslot(m, COMBAT_KIND)?, &[battle.addr()])? as u32;
+    if !(1..=2).contains(&kind) || battle.settled(m)? {
         return Ok(None);
     }
     let player = world_context_any(m).map_err(|e| e.message)?.player.acting();
-    let province = m.ptr(combat + COMBAT_PROVINCE)?;
-    let countries = |side: usize| -> Result<Vec<Tag>> {
-        let (begin, end) = (m.ptr(side + SIDE_COUNTRIES)?, m.ptr(side + SIDE_COUNTRIES + 8)?);
+    let province = Province::from_addr(m.ptr(battle.addr() + COMBAT_PROVINCE)?);
+    let countries = |side: BattleSide| -> Result<Vec<Tag>> {
+        let (begin, end) = (m.ptr(side.addr() + SIDE_COUNTRIES)?, m.ptr(side.addr() + SIDE_COUNTRIES + 8)?);
         let count = containers::span(begin, end, COUNTRY_ENTRY, 64)?;
         (0..count).map(|i| Ok(Tag(m.u64(begin + i * COUNTRY_ENTRY + ENTRY_TAG)?))).collect()
     };
-    let (attacker, defender) = (m.ptr(combat + NativeBattle::SIDES)?, m.ptr(combat + NativeBattle::SIDES + 8)?);
+    let [attacker, defender] = battle.sides().read_array(m)?;
+    let (Some(attacker), Some(defender)) = (attacker, defender) else {
+        return Err("null battle side".into());
+    };
     let (attackers, defenders) = (countries(attacker)?, countries(defender)?);
     let party = attackers.iter().chain(&defenders).any(|t| Some(*t) == player);
-    let seen = party || (province != 0 && !super::geography::hidden(m, province).map_err(|e| e.message)?);
+    let seen = party
+        || match province {
+            Some(p) => !super::geography::hidden(m, p.addr()).map_err(|e| e.message)?,
+            None => false,
+        };
     Ok(Some(Battle {
-        province: if province == 0 { 0 } else { m.u32(province + Province::ID)? },
+        province: match province {
+            Some(p) => p.id(m)? as u32,
+            None => 0,
+        },
         naval: kind == 2,
         attackers,
         defenders,
         attacker_won,
-        attacker_losses: m.i32(attacker + SIDE_LOSSES)? / 1000,
-        defender_losses: m.i32(defender + SIDE_LOSSES)? / 1000,
+        attacker_losses: m.i32(attacker.addr() + SIDE_LOSSES)? / 1000,
+        defender_losses: m.i32(defender.addr() + SIDE_LOSSES)? / 1000,
         seen,
     }))
 }

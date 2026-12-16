@@ -87,9 +87,9 @@ fn culture_order(m: &Memory, culture: usize) -> Option<NameOrder> {
     read().unwrap_or(None)
 }
 
-/// Family-first ordering for the person at `person`.
-fn person_order(m: &Memory, person: usize) -> Option<NameOrder> {
-    let culture = m.ptr(person + Person::CULTURE).ok()?;
+/// Family-first ordering for `person`.
+fn person_order(m: &Memory, person: Person) -> Option<NameOrder> {
+    let culture = person.culture(m).ok()?;
     culture_order(m, culture)
 }
 
@@ -211,17 +211,15 @@ extern "C" fn full_name(person: usize, out: *mut u8) -> *mut u8 {
     eu4_harmony_core_base::guarded("full name", || {
         let reorder = || -> Option<()> {
             let m = eu4_harmony_core_native::memory()?;
-            let dynasty = m.ptr(person + Person::DYNASTY).ok()?;
-            if dynasty == 0 {
-                return None;
-            }
-            let family = game_string::read(m, dynasty + Dynasty::NAME).ok()?;
+            let person = Person::from_addr(person)?;
+            let dynasty = person.dynasty(m).ok()??;
+            let family = dynasty.name().read(m).ok()?;
             if family.is_empty() {
                 return None;
             }
             let marked = game_text::strip_family_first_marker(&family).is_some();
             let order = if marked { None } else { Some(person_order(m, person)?) };
-            let given = game_string::read(m, person + Person::GIVEN_NAME).ok()?;
+            let given = person.given_name().read(m).ok()?;
             let text = unsafe { game_string::text(out) };
             let name = if marked { reordered_marked(text, &given, &family)? } else { reordered(lang::player(), order?, text, &given, &family)? };
             unsafe { game_string::assign(out, &name) };
@@ -261,7 +259,7 @@ fn heir_name(name: *mut u8, suffix: *const u8, len: usize, heir: usize) {
                 return Some(marked);
             }
             let m = eu4_harmony_core_native::memory()?;
-            let order = person_order(m, heir)?;
+            let order = person_order(m, Person::from_addr(heir)?)?;
             reordered(lang::player(), order, &text, given, family)
         })();
         match reordered {

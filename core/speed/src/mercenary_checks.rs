@@ -67,13 +67,15 @@ mid_hook! {
     /// `0x8fcc00`, skipping already-available candidates straight to `0x411ba7`.
     MERC_CHECK_HOOK(ctx) -> CallTrigger = MERC_CALL_TRIGGER, LoopNext = MERC_LOOP_NEXT => {
         let def = unsafe { *(ctx.r13 as *const usize) };
-        let country = unsafe { *(ctx.r12 as *const usize) };
+        let country = Country::from_addr(unsafe { *(ctx.r12 as *const usize) });
         ctx.r15 = def;
-        if country != 0 && unsafe { is_company_available(country, def) } {
-            return Exit::LoopNext;
+        if let Some(c) = country {
+            if unsafe { is_company_available(c.addr(), def) } {
+                return Exit::LoopNext;
+            }
+            ctx.rdx = unsafe { c.tag_raw() }.0 as usize;
         }
         ctx.r8 = 0;
-        ctx.rdx = unsafe { *((country + Country::TAG) as *const usize) };
         ctx.rcx = def;
         Exit::CallTrigger
     }
@@ -108,11 +110,15 @@ mod compare {
     mid_hook! {
         COMPARE_CHECK_HOOK(ctx) -> CallTrigger = MERC_CALL_TRIGGER => {
             let def = unsafe { *(ctx.r13 as *const usize) };
-            let country = unsafe { *(ctx.r12 as *const usize) };
+            let country = Country::from_addr(unsafe { *(ctx.r12 as *const usize) });
             ctx.r15 = def;
-            unsafe { on_candidate_start(country, def) };
+            if let Some(c) = country {
+                unsafe { on_candidate_start(c.addr(), def) };
+                ctx.rdx = unsafe { c.tag_raw() }.0 as usize;
+            } else {
+                PENDING_SKIP.set(None);
+            }
             ctx.r8 = 0;
-            ctx.rdx = unsafe { *((country + Country::TAG) as *const usize) };
             ctx.rcx = def;
             Exit::CallTrigger
         }

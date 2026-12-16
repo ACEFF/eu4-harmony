@@ -148,7 +148,9 @@ mid_hook! {
     /// Replaces the world's clear marking the world as being cleared: marks it,
     /// then dispatches `world_clearing` across [`REPAIRS`].
     WORLD_CLEARING_HOOK(ctx) -> Done = WORLD_CLEARING_DONE => {
-        unsafe { *((ctx.rsi + World::CLEARING) as *mut u8) = 1 };
+        if let Some(world) = World::from_addr(ctx.rsi) {
+            unsafe { world.set_clearing_raw(true) };
+        }
         world_clearing_hook();
         Exit::Done
     }

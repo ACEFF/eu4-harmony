@@ -26,10 +26,10 @@
 //! previous L1/L2/full step so animations and particles progress at uniform
 //! 1.0x wall-clock time without altering `0x14f8180` (`CPdxEntitySystem::Update`),
 //! which still observes the full elapsed range for animation events.
-use super::{on_main, APP};
+use super::on_main;
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{Camera, InGameIdler};
+use eu4_harmony_core_native::objects::{Application, InGameIdler};
 use eu4_harmony_core_native::points::{Function, Point};
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -389,20 +389,15 @@ fn normalized_camera_dir(pos: [f32; 3], look_at: [f32; 3]) -> [f32; 3] {
     }
 }
 
-fn read_vec3(m: &Memory, addr: usize) -> eu4_harmony_core_base::Result<[f32; 3]> {
-    Ok([f32::from_bits(m.u32(addr)?), f32::from_bits(m.u32(addr + 4)?), f32::from_bits(m.u32(addr + 8)?)])
-}
-
 /// Advances 3D skeletal animations and particle effects during an L1 frame on
 /// the OS main thread (holding `PresentationLock`, after L1 camera update and
 /// before `0x8183b0`).
 pub(super) fn advance_l1(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<()> {
     let now = Instant::now();
-    let app = m.ptr(m.at(APP))?;
-    if app == 0 {
+    let Some(app) = Application::current(m)? else {
         return Ok(());
-    }
-    let services = m.ptr(app + APP_SERVICES)?;
+    };
+    let services = m.ptr(app.addr() + APP_SERVICES)?;
     if services == 0 {
         return Ok(());
     }
@@ -495,10 +490,9 @@ fn advance_particles_l1(m: &Memory, idler: usize, services: usize, now: Instant)
             let step_range: unsafe extern "C" fn(*const ParticleStepCtx, *const ParticleRange) = unsafe { std::mem::transmute(m.at(PARTICLE_STEP_RANGE)) };
             unsafe { step_range(&step_ctx, &range) };
 
-            let camera = m.ptr(idler + InGameIdler::CAMERA)?;
-            if camera != 0 {
-                let cam_pos = read_vec3(m, camera + Camera::POSITION)?;
-                let cam_look = read_vec3(m, camera + Camera::LOOK_AT)?;
+            if let Some(camera) = InGameIdler::from_addr(idler).map(|i| i.camera(m)).transpose()?.flatten() {
+                let cam_pos = camera.position().read_array(m)?;
+                let cam_look = camera.look_at().read_array(m)?;
                 let sort_ctx = ParticleSortCtx { part_mgr, cam_pos, cam_dir_norm: normalized_camera_dir(cam_pos, cam_look) };
                 let sort_range: unsafe extern "C" fn(*const ParticleSortCtx, *const ParticleRange) = unsafe { std::mem::transmute(m.at(PARTICLE_SORT_RANGE)) };
                 unsafe { sort_range(&sort_ctx, &range) };

@@ -420,28 +420,28 @@ pub fn in_game_menu_open(m: &eu4_harmony_core_native::memory::Memory) -> bool {
 }
 
 fn in_game_menu_visible(m: &eu4_harmony_core_native::memory::Memory) -> eu4_harmony_core_base::Result<bool> {
-    use eu4_harmony_core_native::objects::{
-        campaign::{classes as campaign_classes, globals},
-        gui::classes as gui_classes,
-        GuiWindow, InGameIdler, SubwindowEntry, World,
+    use eu4_harmony_core_native::objects::{campaign::classes as campaign_classes, gui::classes as gui_classes, World};
+    let Some(world) = World::current(m)? else {
+        return Ok(false);
     };
-    let w = m.ptr(m.at(globals::WORLD))?;
-    let manager = if w == 0 { 0 } else { m.ptr(w + World::MAP_MANAGER)? };
-    if manager == 0 || m.ptr(manager)? != m.at(campaign_classes::MAP_MANAGER) {
+    let Some(manager) = world.map_manager(m)? else {
+        return Ok(false);
+    };
+    if !manager.is_class(m, campaign_classes::MAP_MANAGER)? {
         return Ok(false);
     }
-    let menu = m.ptr(manager + InGameIdler::MENU)?;
-    if menu == 0 || m.ptr(menu)? != m.at(gui_classes::WINDOW) || m.u8(menu + GuiWindow::DEAD)? != 0 || m.u8(menu + GuiWindow::OPEN)? == 0 {
+    let Some(menu) = manager.menu(m)? else {
+        return Ok(false);
+    };
+    if !menu.is_class(m, gui_classes::WINDOW)? || menu.dead(m)? || !menu.open(m)? {
         return Ok(false);
     }
-    let begin = m.ptr(menu + GuiWindow::SUBWINDOWS)?;
-    let end = m.ptr(menu + GuiWindow::SUBWINDOWS_END)?;
-    let count = eu4_harmony_core_native::containers::span(begin, end, SubwindowEntry::SIZE, 64)?;
-    for i in 0..count {
-        let entry = begin + i * SubwindowEntry::SIZE;
-        if eu4_harmony_core_native::game_string::read(m, entry)? == b"menu_panel" {
-            let panel = m.ptr(entry + SubwindowEntry::WINDOW)?;
-            return Ok(panel != 0 && m.ptr(panel)? == m.at(gui_classes::WINDOW) && m.u8(panel + GuiWindow::DEAD)? == 0 && m.u8(panel + GuiWindow::OPEN)? != 0);
+    for entry in menu.subwindows().read(m, 64)? {
+        if entry.name().read(m)? == b"menu_panel" {
+            let Some(panel) = entry.window(m)? else {
+                return Ok(false);
+            };
+            return Ok(panel.is_class(m, gui_classes::WINDOW)? && !panel.dead(m)? && panel.open(m)?);
         }
     }
     Ok(false)

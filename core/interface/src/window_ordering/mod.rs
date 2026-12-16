@@ -7,7 +7,12 @@ mod placement;
 mod registry;
 
 use eu4_harmony_core_base::Result;
-use eu4_harmony_core_native::{hooks::Call, memory::Memory, objects::GuiWindow, points::Point};
+use eu4_harmony_core_native::{
+    hooks::Call,
+    memory::Memory,
+    objects::{GuiManager, GuiScene, GuiWindow},
+    points::Point,
+};
 use eu4_harmony_core_render::input::GameCursor;
 use input::Input;
 use registry::Registry;
@@ -40,7 +45,7 @@ trait SceneOps {
     fn owns_presentation(&self) -> bool;
     fn snapshot(&self, m: &Memory, parent: usize) -> Result<Vec<usize>>;
     fn apply(&mut self, m: &Memory, parent: usize, after: &[usize], movable: &BTreeSet<usize>) -> Result<()>;
-    fn refresh(&mut self, m: &Memory, manager: usize, scene: usize) -> Result<()>;
+    fn refresh(&mut self, m: &Memory, manager: GuiManager, scene: GuiScene) -> Result<()>;
 }
 
 struct LiveScene;
@@ -57,7 +62,7 @@ impl SceneOps for LiveScene {
         placement::apply(m, parent, after, movable)
     }
 
-    fn refresh(&mut self, m: &Memory, manager: usize, scene: usize) -> Result<()> {
+    fn refresh(&mut self, m: &Memory, manager: GuiManager, scene: GuiScene) -> Result<()> {
         native::refresh(m, manager, scene)
     }
 }
@@ -107,7 +112,9 @@ impl Orderer {
         frame: Option<usize>,
         controls: &[(usize, crate::bound_element::Look)],
     ) -> Result<()> {
-        let (floor, nodes) = native::host_nodes(m, root, frame, controls)?;
+        let root_window = GuiWindow::from_addr(root).ok_or("ordering requires a non-null host window")?;
+        let frame_window = frame.map(|f| GuiWindow::from_addr(f).ok_or("ordering requires a non-null frame window")).transpose()?;
+        let (floor, nodes) = native::host_nodes(m, root_window, frame_window, controls)?;
         self.with_registry(|state| {
             state.host(m, host as usize, root)?;
             state.attached(m, root, floor, &nodes)

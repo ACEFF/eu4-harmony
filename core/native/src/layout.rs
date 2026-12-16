@@ -57,6 +57,18 @@ pub unsafe trait NativeObject: Copy + Sized {
     fn from_addr(addr: usize) -> Option<Self>;
     /// Raw address of this native object in `eu4.exe` memory.
     fn addr(self) -> usize;
+
+    /// Reads this object's vtable pointer (`+0x00`) through SEH-guarded [`Memory`].
+    #[inline]
+    fn vtable(self, m: &Memory) -> Result<usize> {
+        m.ptr(self.addr())
+    }
+
+    /// Reads the function pointer at byte offset `slot` in this object's vtable.
+    #[inline]
+    fn vslot(self, m: &Memory, slot: usize) -> Result<usize> {
+        m.vslot(self.addr(), slot)
+    }
 }
 
 /// Marker trait for a [`NativeObject`] whose total inline byte size in
@@ -693,6 +705,13 @@ impl<T: NativeObject> PtrVec<T> {
         m.ptr(end_addr)
     }
 
+    /// Writes `end` pointer through SEH-guarded [`Memory`].
+    #[inline]
+    pub fn set_end(self, m: &Memory, end: usize) -> Result<()> {
+        let end_addr = self.addr().checked_add(8).ok_or_else(|| "PtrVec end address overflow".to_string())?;
+        m.write(end_addr, &end.to_le_bytes())
+    }
+
     /// Reads `(begin, end)` through SEH-guarded [`Memory`].
     #[inline]
     pub fn bounds(self, m: &Memory) -> Result<(usize, usize)> {
@@ -785,6 +804,20 @@ impl<V: NativeValue> ValVec<V> {
     pub fn end(self, m: &Memory) -> Result<usize> {
         let end_addr = self.addr().checked_add(8).ok_or_else(|| "ValVec end address overflow".to_string())?;
         m.ptr(end_addr)
+    }
+
+    /// Writes `end` pointer through SEH-guarded [`Memory`].
+    #[inline]
+    pub fn set_end(self, m: &Memory, end: usize) -> Result<()> {
+        let end_addr = self.addr().checked_add(8).ok_or_else(|| "ValVec end address overflow".to_string())?;
+        m.write(end_addr, &end.to_le_bytes())
+    }
+
+    /// Reads `capacity` pointer (`+0x10`) through SEH-guarded [`Memory`].
+    #[inline]
+    pub fn capacity(self, m: &Memory) -> Result<usize> {
+        let cap_addr = self.addr().checked_add(16).ok_or_else(|| "ValVec capacity address overflow".to_string())?;
+        m.ptr(cap_addr)
     }
 
     /// Reads `(begin, end)` through SEH-guarded [`Memory`].
@@ -1079,6 +1112,31 @@ impl<V: NativeValue, const N: usize> InlineArray<V, N> {
         Some(unsafe { V::read_raw(addr) })
     }
 
+    /// Reads all `N` elements through a single SEH-guarded copy into a fixed-size array.
+    #[inline]
+    pub fn read_array(self, m: &Memory) -> Result<[V; N]> {
+        const { assert!(V::SIZE > 0) };
+        let total = N.checked_mul(V::SIZE).ok_or_else(|| "InlineArray byte length overflow".to_string())?;
+        if total == 0 {
+            // SAFETY: N == 0, `[V; 0]` is zero-sized and trivially inhabited.
+            return Ok(std::array::from_fn(|_| unreachable!()));
+        }
+        let bytes = m.bytes(self.addr(), total)?;
+        let base = bytes.as_ptr() as usize;
+        // SAFETY: `bytes` owns `N * V::SIZE` readable bytes copied from game memory.
+        Ok(std::array::from_fn(|i| unsafe { V::read_raw(base + i * V::SIZE) }))
+    }
+
+    /// Reads all `N` elements directly without SEH overhead.
+    ///
+    /// # Safety
+    /// `self.addr()..self.addr() + N * V::SIZE` must be valid for reads.
+    #[inline(always)]
+    pub unsafe fn read_array_raw(self) -> [V; N] {
+        const { assert!(V::SIZE > 0) };
+        std::array::from_fn(|i| unsafe { V::read_raw(self.addr() + i * V::SIZE) })
+    }
+
     /// Reads all `N` elements through a single SEH-guarded copy.
     #[inline]
     pub fn read_all(self, m: &Memory) -> Result<Vec<V>> {
@@ -1095,6 +1153,28 @@ impl<V: NativeValue, const N: usize> InlineArray<V, N> {
             out.push(unsafe { V::read_raw(base + i * V::SIZE) });
         }
         Ok(out)
+    }
+}
+
+impl<V: NativeWrite, const N: usize> InlineArray<V, N> {
+    /// Writes element `index` through SEH-guarded [`Memory`], rejecting `index >= N`.
+    #[inline]
+    pub fn set(self, m: &Memory, index: usize, value: V) -> Result<()> {
+        const { assert!(V::SIZE > 0) };
+        if index >= N {
+            return Err(format!("inline array index {index} out of bounds (len {N})"));
+        }
+        let addr = index.checked_mul(V::SIZE).and_then(|off| self.addr().checked_add(off)).ok_or_else(|| "InlineArray element address overflow".to_string())?;
+        V::write_mem(m, addr, value)
+    }
+
+    /// Writes all `N` elements through SEH-guarded [`Memory`].
+    #[inline]
+    pub fn write_array(self, m: &Memory, values: [V; N]) -> Result<()> {
+        for (i, value) in values.into_iter().enumerate() {
+            self.set(m, i, value)?;
+        }
+        Ok(())
     }
 }
 
@@ -1235,6 +1315,13 @@ impl NativeString {
     #[inline(always)]
     pub const fn addr(self) -> usize {
         self.0.get()
+    }
+
+    /// Reads the byte length (`_Mysize` at `+0x10`) through SEH-guarded [`Memory`].
+    #[inline]
+    pub fn len(self, m: &Memory) -> Result<usize> {
+        let addr = self.addr().checked_add(game_string::SIZE).ok_or_else(|| "NativeString len address overflow".to_string())?;
+        m.ptr(addr)
     }
 
     /// Reads the raw game-text bytes through SEH-guarded [`Memory`].

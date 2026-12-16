@@ -53,9 +53,10 @@ unsafe fn walk_list(list: usize, from: usize, step: usize, day: usize) {
 
 /// The two walks, in the switch's order.
 unsafe fn walk(top: usize, day: usize) {
+    let Some(king) = AiKing::from_addr(top) else { return };
     let (from, step) = if order() == AgentsOrder::Reversed { (LAST, PREVIOUS) } else { (0, NEXT) };
-    for list in [AiKing::CHILDREN, AiKing::AGENTS] {
-        unsafe { walk_list(top + list, from, step, day) };
+    for list in [king.children_addr(), king.agents_addr()] {
+        unsafe { walk_list(list, from, step, day) };
     }
 }
 

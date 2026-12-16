@@ -20,6 +20,7 @@ use eu4_harmony_core_base::{
 };
 use eu4_harmony_core_native::{
     hooks::Call,
+    layout::NativeObject,
     memory::Memory,
     objects::{
         gui::{classes, functions},
@@ -285,7 +286,8 @@ impl ElementOps for GameHost<'_> {
 
 impl HostNative for GameHost<'_> {
     fn check_window_kill(&self, root: usize) -> Result<()> {
-        if self.0.vslot(root, GuiWindow::KILL)? != self.0.at(native_gui::WINDOW_KILL) {
+        let root = GuiWindow::from_addr(root).ok_or("window has an unexpected kill method")?;
+        if root.vslot(self.0, GuiWindow::KILL)? != self.0.at(native_gui::WINDOW_KILL) {
             return Err("window has an unexpected kill method".into());
         }
         Ok(())
@@ -312,10 +314,11 @@ impl HostNative for GameHost<'_> {
     }
 
     fn frame_open(&self, frame: usize) -> Result<bool> {
-        Ok(self.0.u8(frame + GuiWindow::OPEN)? != 0)
+        GuiWindow::from_addr(frame).ok_or("null button area frame")?.open(self.0)
     }
 
     fn show_frame(&mut self, frame: usize, open: bool) -> Result<()> {
+        let frame = GuiWindow::from_addr(frame).ok_or("null button area frame")?;
         native_gui::show_window(self.0, frame, open)
     }
 
@@ -333,17 +336,17 @@ impl HostNative for GameHost<'_> {
 }
 
 fn bind_one(m: &Memory, root: usize, element: &Element) -> Result<Option<BoundElement>> {
+    let root = GuiWindow::from_addr(root).ok_or_else(|| format!("{} not found in {:?}", element.prefixed, element.window))?;
     let method = match element.kind {
         ElementKind::Button => (GuiWindow::FIND_BUTTON, functions::FIND_BUTTON),
         ElementKind::Text => (GuiWindow::FIND_TEXT, functions::FIND_TEXT),
         ElementKind::Icon => (GuiWindow::FIND_ICON, functions::FIND_ICON),
         ElementKind::Other => return Ok(None),
     };
-    let object = native_gui::lookup(m, root, method, &element.prefixed)?;
-    if object == 0 {
+    let Some(object) = native_gui::lookup(m, root, method, &element.prefixed)? else {
         return Err(format!("{} not found in {:?}", element.prefixed, element.window));
-    }
-    let vt = m.ptr(object)?;
+    };
+    let vt = object.vtable(m)?;
     let expected_vt = match element.kind {
         ElementKind::Button => Some(classes::BUTTON),
         ElementKind::Text => Some(classes::TEXT_BOX),
@@ -357,9 +360,11 @@ fn bind_one(m: &Memory, root: usize, element: &Element) -> Result<Option<BoundEl
         return Err(format!("{} lookup returned another element", element.prefixed));
     }
     let bound = match element.kind {
-        ElementKind::Button => BoundElement::listening(m, object, Look::Button, Hears::Panels).map_err(|e| format!("{} has an {e}", element.prefixed))?,
-        ElementKind::Text => BoundElement::new(object, Look::Text),
-        _ => BoundElement::new(object, Look::Icon),
+        ElementKind::Button => {
+            BoundElement::listening(m, object.addr(), Look::Button, Hears::Panels).map_err(|e| format!("{} has an {e}", element.prefixed))?
+        }
+        ElementKind::Text => BoundElement::new(object.addr(), Look::Text),
+        _ => BoundElement::new(object.addr(), Look::Icon),
     };
     Ok(Some(bound))
 }
@@ -500,15 +505,19 @@ impl Ui {
 /// The frame under the button area of the window at `root`, a subwindow of
 /// it, checked to be a window of the kind the framework knows.
 fn bind_frame(m: &Memory, root: usize) -> Result<usize> {
-    if m.vslot(root, GuiWindow::FIND_WINDOW)? != m.at(functions::FIND_WINDOW) {
+    let root = GuiWindow::from_addr(root).ok_or("null host window")?;
+    if root.vslot(m, GuiWindow::FIND_WINDOW)? != m.at(functions::FIND_WINDOW) {
         return Err("the window's subwindow lookup is not the one the framework knows".into());
     }
-    let frame = native_gui::with_string(m, FRAME.as_bytes(), |name| functions::FIND_WINDOW.call(m, [root, name, 0]))?;
-    if frame == 0 || m.ptr(frame)? != m.at(classes::WINDOW) {
+    let frame = native_gui::with_string(m, FRAME.as_bytes(), |name| functions::FIND_WINDOW.call(m, [root.addr(), name, 0]))?;
+    let Some(frame) = GuiWindow::from_addr(frame) else {
+        return Err("not found".into());
+    };
+    if !frame.is_class(m, classes::WINDOW)? {
         return Err("not found".into());
     }
     native_gui::keep_still(m, frame, FRAME_BACKGROUND)?;
-    Ok(frame)
+    Ok(frame.addr())
 }
 
 fn panel_after(call: &mut Call) {
@@ -516,18 +525,19 @@ fn panel_after(call: &mut Call) {
     if call.faulted() || eu4_harmony_core_base::thread_id() != eu4_harmony_core_base::main_thread() || !super::in_game(&m) {
         return;
     }
-    let panel = call.arg(0);
+    let panel_addr = call.arg(0);
     with_ui(|ui| {
         if ui.fatal.is_some() {
             return;
         }
         let mut native = GameHost(&m);
         let result = (|| -> Result<()> {
-            if m.ptr(panel)? != m.at(classes::ARMY_PANEL) {
+            let panel = ArmyPanel::from_addr(panel_addr).ok_or("unexpected army panel class")?;
+            if !panel.is_class(&m, classes::ARMY_PANEL)? {
                 return Err("unexpected army panel class".into());
             }
-            let root = m.ptr(panel + ArmyPanel::WINDOW)?;
-            ui.bind(&mut native, Host::ArmyPanel, panel, root)?;
+            let root = panel.window(&m)?.map_or(0, GuiWindow::addr);
+            ui.bind(&mut native, Host::ArmyPanel, panel.addr(), root)?;
             ui.apply(&mut native, Host::ArmyPanel)
         })();
         if let Err(e) = result {
@@ -621,17 +631,20 @@ pub enum SelectedArmyPanel {
 
 /// The native army object shown in the open single-army panel, if open.
 pub fn selected_army_ptr(m: &Memory) -> Result<SelectedArmyPanel> {
-    let Some((panel, root)) = with_ui(|ui| ui.bindings.iter().find(|b| b.host == Host::ArmyPanel).map(|b| (b.holder, b.root))) else {
+    let Some((panel_addr, root_addr)) = with_ui(|ui| ui.bindings.iter().find(|b| b.host == Host::ArmyPanel).map(|b| (b.holder, b.root))) else {
         return Ok(SelectedArmyPanel::NotOpen);
     };
-    let ours = m.ptr(panel)? == m.at(classes::ARMY_PANEL) && m.ptr(panel + ArmyPanel::WINDOW)? == root;
-    if !ours || m.ptr(root)? != m.at(classes::WINDOW) || m.ptr(root + GuiWindow::GUI)? != m.at(classes::WINDOW_GUI) {
+    let (Some(panel), Some(root)) = (ArmyPanel::from_addr(panel_addr), GuiWindow::from_addr(root_addr)) else {
+        return Err("army panel changed".to_string());
+    };
+    let ours = panel.is_class(m, classes::ARMY_PANEL)? && panel.window(m)? == Some(root);
+    if !ours || !root.is_class(m, classes::WINDOW)? || m.ptr(root.gui_addr())? != m.at(classes::WINDOW_GUI) {
         return Err("army panel changed".to_string());
     }
-    if m.u8(root + GuiWindow::OPEN)? != 1 {
+    if !root.open(m)? {
         return Ok(SelectedArmyPanel::NotOpen);
     }
-    Ok(SelectedArmyPanel::Open(m.ptr(panel + ArmyPanel::ARMY)?))
+    Ok(SelectedArmyPanel::Open(panel.army(m)?.map_or(0, |a| a.addr())))
 }
 
 #[cfg(test)]

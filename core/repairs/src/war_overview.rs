@@ -38,6 +38,7 @@
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::{
     game_string,
+    layout::NativeObject,
     memory::Memory,
     objects::{campaign::Tag, GuiWindow, Province, ProvinceGeometry},
     points::{Function, GameFunction, Point},
@@ -294,14 +295,14 @@ fn sort_battles(entries: &mut [BattleEntry], column: BattleSortColumn, reverse: 
     entries.sort_by(|a, b| compare_battles(a, b, column, reverse));
 }
 
-fn find_listbox(m: &Memory, parent_window: usize, name: &[u8]) -> eu4_harmony_core_base::Result<usize> {
+fn find_listbox(m: &Memory, parent_window: GuiWindow, name: &[u8]) -> eu4_harmony_core_base::Result<usize> {
     if name.len() > game_string::INLINE {
         return Err("war overview listbox name exceeds inline string capacity".into());
     }
     let mut list_name = game_string::empty();
     unsafe { game_string::set_inline(list_name.as_mut_ptr().cast::<u8>(), name) };
-    let find_list_box = m.vslot(parent_window, GuiWindow::FIND_LIST_BOX)?;
-    let listbox = m.call(find_list_box, &[parent_window, list_name.as_ptr() as usize])?;
+    let find_list_box = parent_window.vslot(m, GuiWindow::FIND_LIST_BOX)?;
+    let listbox = m.call(find_list_box, &[parent_window.addr(), list_name.as_ptr() as usize])?;
     if listbox == 0 {
         return Err("war overview listbox is null".into());
     }
@@ -377,15 +378,9 @@ fn read_battles(m: &Memory, head: usize, column: BattleSortColumn) -> eu4_harmon
             if battle == 0 {
                 return Err("null battle result".into());
             }
-            let prov = m.ptr(battle + BATTLE_RESULT_PROVINCE)?;
-            if prov == 0 {
-                return Err("null battle province".into());
-            }
-            let geom = m.ptr(prov + Province::GEOMETRY)?;
-            if geom == 0 {
-                return Err("null battle province geometry".into());
-            }
-            (m.u8(geom + ProvinceGeometry::TERRAIN)? & ProvinceGeometry::LAND) != 0
+            let prov = Province::from_addr(m.ptr(battle + BATTLE_RESULT_PROVINCE)?).ok_or_else(|| "null battle province".to_string())?;
+            let geom = prov.geometry(m)?.ok_or_else(|| "null battle province geometry".to_string())?;
+            (geom.terrain(m)? & ProvinceGeometry::LAND) != 0
         } else {
             false
         };
@@ -410,10 +405,7 @@ fn read_battles(m: &Memory, head: usize, column: BattleSortColumn) -> eu4_harmon
 
 fn sort_participants_impl(overview: usize, is_us: u8) -> eu4_harmony_core_base::Result<()> {
     let m = eu4_harmony_core_native::hooked_memory();
-    let main_window = m.ptr(overview + OVERVIEW_WINDOW)?;
-    if main_window == 0 {
-        return Err("war overview window is null".into());
-    }
+    let main_window = GuiWindow::from_addr(m.ptr(overview + OVERVIEW_WINDOW)?).ok_or_else(|| "war overview window is null".to_string())?;
 
     let listbox = find_listbox(&m, main_window, if is_us != 0 { b"us" } else { b"them" })?;
     let (raw_col, reverse) = if is_us != 0 {
@@ -439,10 +431,7 @@ fn sort_participants_impl(overview: usize, is_us: u8) -> eu4_harmony_core_base::
 
 fn sort_battles_impl(overview: usize) -> eu4_harmony_core_base::Result<()> {
     let m = eu4_harmony_core_native::hooked_memory();
-    let battles_window = m.ptr(overview + OVERVIEW_BATTLES_WINDOW)?;
-    if battles_window == 0 {
-        return Err("war overview battles window is null".into());
-    }
+    let battles_window = GuiWindow::from_addr(m.ptr(overview + OVERVIEW_BATTLES_WINDOW)?).ok_or_else(|| "war overview battles window is null".to_string())?;
 
     let listbox = find_listbox(&m, battles_window, b"battles")?;
     let raw_col = m.u32(overview + BATTLE_SORT_COLUMN)?;
@@ -894,7 +883,7 @@ mod tests {
     #[test]
     fn find_listbox_rejects_names_longer_than_inline_capacity() {
         let m = Memory { base: 0 };
-        let err = find_listbox(&m, 0x1000, b"listbox_name_over_15_bytes").unwrap_err();
+        let err = find_listbox(&m, GuiWindow::from_addr(0x1000).unwrap(), b"listbox_name_over_15_bytes").unwrap_err();
         assert!(err.contains("inline string capacity"), "{err}");
     }
 }

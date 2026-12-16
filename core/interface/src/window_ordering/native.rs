@@ -28,7 +28,6 @@ const CURRENT_HIT: usize = 0x130;
 pub(super) const ROOT: usize = 0x110;
 const WINDOW_NODE: usize = 0xa30;
 const CHILDREN_SHOWN: usize = 0x178;
-const RETIRED: usize = 0xf4;
 pub(super) const PARENT_SLOT: usize = 0xe8;
 pub(super) const SCROLLBAR_CLASS: usize = 0x1d93748;
 pub(super) const SCROLLBAR_PARENT: usize = 0x1554660;
@@ -43,21 +42,23 @@ pub(super) const SCROLLBAR_CONTAINER: usize = 0x528;
 pub(super) const ATTACHED_NODE: usize = 0x168;
 pub(super) use super::placement::PARENT;
 
-pub(super) fn scene(m: &Memory) -> Result<Option<(usize, usize)>> {
-    let manager = m.ptr(m.at(globals::MANAGER))?;
-    if manager == 0 {
+pub(super) fn scene(m: &Memory) -> Result<Option<(GuiManager, GuiScene)>> {
+    let Some(manager) = GuiManager::current(m)? else {
         return Ok(None);
-    }
-    let scene = m.ptr(manager + GuiManager::SCENE)?;
-    Ok((scene != 0).then_some((manager, scene)))
+    };
+    Ok(manager.scene(m)?.map(|scene| (manager, scene)))
 }
 
-pub(super) fn window_node(m: &Memory, root: usize) -> Result<usize> {
-    if m.ptr(root + GuiWindow::GUI)? != m.at(classes::WINDOW_GUI) {
+pub(super) fn window_node(m: &Memory, root: GuiWindow) -> Result<usize> {
+    let gui = root.gui_addr();
+    if m.ptr(gui)? != m.at(classes::WINDOW_GUI) {
         return Err("ordering requires the ordinary window GUI interface".into());
     }
-    let node = m.ptr(root + WINDOW_NODE)?;
-    if node == 0 || m.ptr(node + GuiTextRenderer::OWNER)? != root + GuiWindow::GUI {
+    let node = m.ptr(root.addr() + WINDOW_NODE)?;
+    let Some(node_obj) = GuiTextRenderer::from_addr(node) else {
+        return Err("window container ownership changed".into());
+    };
+    if node_obj.owner(m)?.map(GuiElement::addr) != Some(gui) {
         return Err("window container ownership changed".into());
     }
     Ok(node)
@@ -65,16 +66,21 @@ pub(super) fn window_node(m: &Memory, root: usize) -> Result<usize> {
 
 /// Only the checked ordinary window GUI interface permits subtracting 0x30.
 pub(super) fn window_of(m: &Memory, node: usize) -> Result<Option<usize>> {
-    let owner = m.ptr(node + GuiTextRenderer::OWNER)?;
-    if owner == 0 || m.ptr(owner)? != m.at(classes::WINDOW_GUI) {
+    let Some(node_obj) = GuiTextRenderer::from_addr(node) else {
+        return Ok(None);
+    };
+    let Some(owner) = node_obj.owner(m)? else {
+        return Ok(None);
+    };
+    if !owner.is_class(m, classes::WINDOW_GUI)? {
         return Ok(None);
     }
-    let root = owner.checked_sub(GuiWindow::GUI).ok_or("invalid window GUI address")?;
-    Ok((window_node(m, root)? == node).then_some(root))
+    let root = owner.addr().checked_sub(GuiWindow::GUI).and_then(GuiWindow::from_addr).ok_or("invalid window GUI address")?;
+    Ok((window_node(m, root)? == node).then_some(root.addr()))
 }
 
-pub(super) fn visible(m: &Memory, root: usize, first_root: usize) -> Result<bool> {
-    if m.u8(root + RETIRED)? != 0 || m.u8(root + GuiWindow::OPEN)? == 0 {
+pub(super) fn visible(m: &Memory, root: GuiWindow, first_root: usize) -> Result<bool> {
+    if root.dead(m)? || !root.open(m)? {
         return Ok(false);
     }
     let node = window_node(m, root)?;
@@ -101,20 +107,23 @@ pub(super) fn visible(m: &Memory, root: usize, first_root: usize) -> Result<bool
     }
 }
 
-pub(super) fn target_node(m: &Memory, scene: usize, gui: usize) -> Result<Option<usize>> {
-    for node in containers::pointers(m, scene + HIT_LIST, 100_000)? {
-        if m.ptr(node + GuiTextRenderer::OWNER)? == gui {
-            return Ok(Some(node));
+pub(super) fn target_node(m: &Memory, scene: GuiScene, gui: usize) -> Result<Option<usize>> {
+    for node in containers::pointers(m, scene.addr() + HIT_LIST, 100_000)? {
+        if let Some(node_obj) = GuiTextRenderer::from_addr(node) {
+            if node_obj.owner(m)?.map(GuiElement::addr) == Some(gui) {
+                return Ok(Some(node));
+            }
         }
     }
     Ok(None)
 }
 
 pub(super) fn press_unhandled(m: &Memory, event: usize) -> Result<bool> {
-    Ok(m.u32(event + MouseInput::DEVICE)? == MouseInput::MOUSE
-        && [MouseInput::PRESSED, MouseInput::DOUBLE].contains(&m.u32(event + MouseInput::KIND)?)
-        && [1, MouseInput::RIGHT].contains(&m.u32(event + MouseInput::BUTTON)?)
-        && m.u16(event + HANDLED)? == 0)
+    let input = MouseInput::from_addr(event).ok_or("null mouse input")?;
+    Ok(input.device(m)? == MouseInput::MOUSE
+        && [MouseInput::PRESSED, MouseInput::DOUBLE].contains(&input.kind(m)?)
+        && [1, MouseInput::RIGHT].contains(&input.button(m)?)
+        && m.u16(input.addr() + HANDLED)? == 0)
 }
 
 pub(super) fn event_handled(m: &Memory, event: usize) -> bool {
@@ -123,8 +132,8 @@ pub(super) fn event_handled(m: &Memory, event: usize) -> bool {
 
 pub(super) fn host_nodes(
     m: &Memory,
-    root: usize,
-    frame: Option<usize>,
+    root: GuiWindow,
+    frame: Option<GuiWindow>,
     controls: &[(usize, crate::bound_element::Look)],
 ) -> Result<(Option<usize>, Vec<usize>)> {
     use crate::bound_element::Look;
@@ -143,8 +152,9 @@ pub(super) fn host_nodes(
                 }
             }
             Look::Text if class == m.at(classes::TEXT_BOX) => {
-                nodes.push(m.ptr(object + GuiTextBox::RENDERER)?);
-                let scrollbar = m.ptr(object + GuiTextBox::SCROLLBAR)?;
+                let tb = GuiTextBox::from_addr(object).ok_or("null text box")?;
+                nodes.push(tb.renderer(m)?.map_or(0, GuiTextRenderer::addr));
+                let scrollbar = tb.scrollbar(m)?;
                 if scrollbar != 0 {
                     let container = scrollbar + SCROLLBAR_CONTAINER;
                     if m.ptr(scrollbar)? != m.at(SCROLLBAR_CLASS)
@@ -165,21 +175,21 @@ pub(super) fn host_nodes(
             _ => return Err(format!("unrecognized attached visual node group: {look:?}, class RVA {:#x}", class.wrapping_sub(m.at(0usize)))),
         }
     }
-    let background = m.ptr(root + GuiWindow::BACKGROUND)?;
-    let floor = if background == 0 {
-        None
-    } else {
-        if m.ptr(background)? != m.at(classes::BACKGROUND) {
-            return Err("unrecognized host background".into());
+    let floor = match root.background(m)? {
+        None => None,
+        Some(background) => {
+            if !background.is_class(m, classes::BACKGROUND)? {
+                return Err("unrecognized host background".into());
+            }
+            Some(m.ptr(background.addr() + ATTACHED_NODE)?)
         }
-        Some(m.ptr(background + ATTACHED_NODE)?)
     };
     Ok((floor, nodes))
 }
 
 pub(super) fn points() -> Vec<Point> {
     vec![
-        Point::keep(0x1547534usize, "c6 81 f4 00 00 00 01", "window retirement flag").uses(&[RETIRED]),
+        Point::keep(0x1547534usize, "c6 81 f4 00 00 00 01", "window retirement flag").uses(&[GuiWindow::DEAD]),
         Point::keep(0x15464b0usize, "49 8b 86 30 0a 00 00 49 8d 4e 30 48 89 88 18 01 00 00", "window container GUI owner")
             .uses(&[WINDOW_NODE, GuiTextRenderer::OWNER]),
         Point::keep(0x1547d0busize, "48 8b 83 30 0a 00 00 c6 80 78 01 00 00 01", "window child traversal gate").uses(&[CHILDREN_SHOWN]),
@@ -276,7 +286,7 @@ fn append_all(m: &Memory, vector: usize, values: &[usize]) -> Result<()> {
 /// Nodes no longer reachable through visibility gates are excluded from both
 /// later mouse and keyboard dispatch. Hidden GUI bytes need not be revisited:
 /// showing them again puts them in this live traversal and clears their state.
-pub(super) fn refresh(m: &Memory, manager: usize, scene: usize) -> Result<()> {
+pub(super) fn refresh(m: &Memory, manager: GuiManager, scene: GuiScene) -> Result<()> {
     rebuild_lists(m, scene, Some(manager))
 }
 
@@ -312,18 +322,18 @@ pub(super) fn prepare_lists_if_cursor_moved(m: &Memory, cursor: GameCursor) -> R
     let Some((_, scene)) = scene(m)? else {
         return Ok(());
     };
-    let scale_x = f32::from_bits(m.u32(scene + GuiScene::CURSOR_SCALE_X)?);
-    let scale_y = f32::from_bits(m.u32(scene + GuiScene::CURSOR_SCALE_Y)?);
+    let scale_x = scene.cursor_scale_x(m)?;
+    let scale_y = scene.cursor_scale_y(m)?;
     let scaled = scale_cursor_to_gui(cursor, scale_x, scale_y);
-    let prev_x = f32::from_bits(m.u32(scene + PREPARED_CURSOR)?);
-    let prev_y = f32::from_bits(m.u32(scene + PREPARED_CURSOR + 4)?);
+    let prev_x = f32::from_bits(m.u32(scene.addr() + PREPARED_CURSOR)?);
+    let prev_y = f32::from_bits(m.u32(scene.addr() + PREPARED_CURSOR + 4)?);
     if scaled[0].to_bits() == prev_x.to_bits() && scaled[1].to_bits() == prev_y.to_bits() {
         return Ok(());
     }
     let mut bytes = [0u8; 8];
     bytes[..4].copy_from_slice(&scaled[0].to_le_bytes());
     bytes[4..].copy_from_slice(&scaled[1].to_le_bytes());
-    m.write(scene + CURSOR, &bytes)?;
+    m.write(scene.addr() + CURSOR, &bytes)?;
     rebuild_lists(m, scene, None)
 }
 
@@ -333,7 +343,7 @@ pub(super) fn hit_list_top_owner(m: &Memory) -> Result<Option<usize>> {
     let Some((_, scene)) = scene(m)? else {
         return Ok(None);
     };
-    top_owner_in_hit_list(m, scene + HIT_LIST)
+    top_owner_in_hit_list(m, scene.addr() + HIT_LIST)
 }
 
 fn validate_draw_list_len(draw_begin: usize, draw_end: usize) -> Result<Option<usize>> {
@@ -353,14 +363,13 @@ fn validate_draw_list_len(draw_begin: usize, draw_end: usize) -> Result<Option<u
 
 fn any_matching_owner(m: &Memory, nodes: &[usize], matches: fn(&Memory, usize) -> bool) -> Result<bool> {
     for &node in nodes.iter().rev() {
-        if node == 0 {
+        let Some(node_obj) = GuiTextRenderer::from_addr(node) else {
             continue;
-        }
-        let owner = m.ptr(node + GuiTextRenderer::OWNER)?;
-        if owner == 0 {
+        };
+        let Some(owner) = node_obj.owner(m)? else {
             continue;
-        }
-        if m.u8(owner + GuiElement::VISIBLE)? != 0 && m.u8(owner + GuiElement::DEAD)? == 0 && matches(m, owner) {
+        };
+        if owner.visible(m)? && !owner.dead(m)? && matches(m, owner.addr()) {
             return Ok(true);
         }
     }
@@ -382,14 +391,13 @@ pub(super) fn hit_list_any_owner_at(m: &Memory, cursor: GameCursor, matches: fn(
     let Some((_, scene)) = scene(m)? else {
         return Ok(false);
     };
-    let draw_begin = m.ptr(scene + GuiScene::DRAW_LIST)?;
-    let draw_end = m.ptr(scene + GuiScene::DRAW_LIST + 8)?;
+    let (draw_begin, draw_end) = scene.draw_list().bounds(m)?;
     let Some(draw_len) = validate_draw_list_len(draw_begin, draw_end)? else {
         return Ok(false);
     };
     let elem = std::mem::size_of::<usize>();
-    let scale_x = f32::from_bits(m.u32(scene + GuiScene::CURSOR_SCALE_X)?);
-    let scale_y = f32::from_bits(m.u32(scene + GuiScene::CURSOR_SCALE_Y)?);
+    let scale_x = scene.cursor_scale_x(m)?;
+    let scale_y = scene.cursor_scale_y(m)?;
     let scaled = scale_cursor_to_gui(cursor, scale_x, scale_y);
     // Pre-size storage to `draw_len` so `0x14dda50` appends at most one entry
     // per draw node without ever invoking native vector growth (`0xcc220`).
@@ -397,7 +405,7 @@ pub(super) fn hit_list_any_owner_at(m: &Memory, cursor: GameCursor, matches: fn(
     let begin = storage.as_mut_ptr() as usize;
     let end_cap = begin + draw_len * elem;
     let mut header = [begin, begin, end_cap];
-    HITS.call(m, [scene, scene + GuiScene::DRAW_LIST, scaled.as_ptr() as usize, header.as_mut_ptr() as usize])?;
+    HITS.call(m, [scene.addr(), scene.draw_list().addr(), scaled.as_ptr() as usize, header.as_mut_ptr() as usize])?;
     let written = header[1];
     if written < begin || written > end_cap || !(written - begin).is_multiple_of(elem) {
         return Err("GUI hit-test wrote out of local buffer bounds".into());
@@ -409,55 +417,52 @@ pub(super) fn hit_list_any_owner_at(m: &Memory, cursor: GameCursor, matches: fn(
 fn top_owner_in_hit_list(m: &Memory, hit_list: usize) -> Result<Option<usize>> {
     let nodes = containers::pointers(m, hit_list, 100_000)?;
     for node in nodes.into_iter().rev() {
-        if node == 0 {
+        let Some(node_obj) = GuiTextRenderer::from_addr(node) else {
             continue;
-        }
-        let owner = m.ptr(node + GuiTextRenderer::OWNER)?;
-        if owner == 0 {
+        };
+        let Some(owner) = node_obj.owner(m)? else {
             continue;
-        }
-        if m.u8(owner + GuiElement::VISIBLE)? != 0 && m.u8(owner + GuiElement::DEAD)? == 0 {
-            return Ok(Some(owner));
+        };
+        if owner.visible(m)? && !owner.dead(m)? {
+            return Ok(Some(owner.addr()));
         }
     }
     Ok(None)
 }
 
-fn rebuild_lists(m: &Memory, scene: usize, manager_for_input_reset: Option<usize>) -> Result<()> {
+fn rebuild_lists(m: &Memory, scene: GuiScene, manager_for_input_reset: Option<GuiManager>) -> Result<()> {
     let saved_count = m.bytes(m.at(COUNT), 4)?;
     let result = (|| {
-        for offset in [GuiScene::DRAW_LIST, HIT_LIST, OWNER_LIST] {
-            clear(m, scene + offset)?;
+        for vector in [scene.draw_list().addr(), scene.addr() + HIT_LIST, scene.addr() + OWNER_LIST] {
+            clear(m, vector)?;
         }
         let identity: [f32; 16] = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.];
-        WALK.call(m, [scene, identity.as_ptr() as usize, scene + ROOT, 0, scene + GuiScene::DRAW_LIST])?;
+        WALK.call(m, [scene.addr(), identity.as_ptr() as usize, scene.addr() + ROOT, 0, scene.draw_list().addr()])?;
         let other_camera = m.u8(m.at(globals::OTHER_CAMERA))? != 0;
-        let nodes =
-            if manager_for_input_reset.is_some() || !other_camera { containers::pointers(m, scene + GuiScene::DRAW_LIST, 100_000)? } else { Vec::new() };
+        let nodes = if manager_for_input_reset.is_some() || !other_camera { scene.draw_list().read(m, 100_000)? } else { Vec::new() };
         if let Some(manager) = manager_for_input_reset {
-            m.write(manager + CURRENT_HIT, &0usize.to_le_bytes())?;
+            m.write(manager.addr() + CURRENT_HIT, &0usize.to_le_bytes())?;
             for &node in &nodes {
-                let owner = m.ptr(node + GuiTextRenderer::OWNER)?;
-                if owner != 0 {
-                    m.write(owner + HIT_STATE, &[0])?;
+                if let Some(owner) = GuiTextRenderer::from_addr(node).map(|n| n.owner(m)).transpose()?.flatten() {
+                    m.write(owner.addr() + HIT_STATE, &[0])?;
                 }
             }
         }
         if !other_camera {
-            m.write(scene + PREPARED_CURSOR, &m.bytes(scene + CURSOR, 8)?)?;
-            HITS.call(m, [scene, scene + GuiScene::DRAW_LIST, scene + CURSOR, scene + HIT_LIST])?;
+            m.write(scene.addr() + PREPARED_CURSOR, &m.bytes(scene.addr() + CURSOR, 8)?)?;
+            HITS.call(m, [scene.addr(), scene.draw_list().addr(), scene.addr() + CURSOR, scene.addr() + HIT_LIST])?;
             let mut owners = Vec::with_capacity(nodes.len());
             for node in nodes {
-                if m.ptr(node + GuiTextRenderer::OWNER)? != 0 {
+                if GuiTextRenderer::from_addr(node).map(|n| n.owner(m)).transpose()?.flatten().is_some() {
                     owners.push(node);
                 }
             }
-            append_all(m, scene + OWNER_LIST, &owners)?;
+            append_all(m, scene.addr() + OWNER_LIST, &owners)?;
         }
         if manager_for_input_reset.is_some() {
             // This destroys candidate wrappers, not their GUI targets. It assigns
             // fresh hit ranks without dispatching another mouse or hover event.
-            QUALIFY.call(m, [scene])?;
+            QUALIFY.call(m, [scene.addr()])?;
         }
         Ok(())
     })();

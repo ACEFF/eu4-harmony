@@ -4,7 +4,6 @@
 //! [`count`] says how many wait, for advancing time too. The evidence is in
 //! docs/game/diplomacy/questions-and-offers.md.
 use super::{map_manager, Ctx, GResult, Session};
-use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{campaign::classes, Event, EventOption, EventWindow, InGameIdler, PendingEvent, RouteOptions};
@@ -101,14 +100,16 @@ fn pending(m: &Memory, ctx: &Ctx) -> GResult<Vec<(u32, Event, i32)>> {
 /// something else answered it; choosing in it then would apply an option
 /// again, so it is left out.
 fn open(m: &Memory, ctx: &Ctx) -> GResult<Vec<Window>> {
-    let manager = map_manager(m, ctx)?;
+    let Some(manager) = InGameIdler::from_addr(map_manager(m, ctx)?) else {
+        return Err("unexpected map manager".to_string().into());
+    };
     let pending = pending(m, ctx)?;
     let mut out = Vec::new();
-    for address in containers::items(m, manager + InGameIdler::POPUPS, MOST)? {
-        let Some(window) = EventWindow::from_addr(address) else {
+    for popup in manager.popups().read(m, MOST)? {
+        let Some(window) = EventWindow::from_addr(popup.addr()) else {
             continue;
         };
-        if m.ptr(address)? != m.at(classes::EVENT_WINDOW) || !window.open(m)? {
+        if !window.is_class(m, classes::EVENT_WINDOW)? || !window.open(m)? {
             continue;
         }
         let id = window.pending(m)? as u32;

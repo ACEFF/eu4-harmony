@@ -24,9 +24,11 @@ const SELECTION_BAR_MADE_AGAIN: usize = 0x1471540;
 static MAP_MODES_WINDOW: InFlight<usize> = InFlight::new();
 
 fn remember_map_modes_window(m: &Memory, panel: usize) -> eu4_harmony_core_base::Result<()> {
-    let window = m.ptr(panel + MapModesPanel::WINDOW)?;
-    if window != 0 {
-        MAP_MODES_WINDOW.push(panel, window);
+    let Some(panel_obj) = MapModesPanel::from_addr(panel) else {
+        return Ok(());
+    };
+    if let Some(window) = panel_obj.window(m)? {
+        MAP_MODES_WINDOW.push(panel, window.addr());
     }
     Ok(())
 }
@@ -44,13 +46,16 @@ fn detach_unit_view_selection_bar(m: &Memory, view: usize) -> eu4_harmony_core_b
 }
 
 fn delete_outliner_entries(m: &Memory, outliner: usize) -> eu4_harmony_core_base::Result<usize> {
-    let view = m.ptr(outliner + Outliner::VIEW)?;
+    let Some(outliner_obj) = Outliner::from_addr(outliner) else {
+        return Ok(0);
+    };
+    let view = outliner_obj.view(m)?;
     if view != 0 {
         m.call(m.vslot(view, Outliner::VIEW_EMPTIED)?, &[view])?;
     }
     let mut deleted = 0;
     for category in 0..Outliner::CATEGORY_COUNT {
-        let entries = outliner + Outliner::CATEGORIES + category * Outliner::CATEGORY_SIZE + Outliner::ENTRIES;
+        let entries = outliner_obj.categories_addr() + category * Outliner::CATEGORY_SIZE + Outliner::ENTRIES;
         let mut node = m.ptr(entries + list::HEAD)?;
         while node != 0 {
             let entry = teardown::take_ptr_field(m, node, list::ITEM)?;

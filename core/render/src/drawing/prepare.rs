@@ -19,9 +19,9 @@
 //!   border meshes across all three camera views. Prepared/L1 draws then skip
 //!   the first steps, skip map-name rebuilds, and run off-screen passes with no
 //!   rebuilds requested.
-use super::{direct1, direct3, is_prepared_draw, APP, IDLER_MAP, SETTINGS};
+use super::{direct1, direct3, is_prepared_draw, IDLER_MAP, SETTINGS};
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{Application, Camera, CameraViews, GraphicalMap, InGameIdler};
+use eu4_harmony_core_native::objects::{Application, Camera, GraphicalMap, InGameIdler};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -247,11 +247,13 @@ pub(super) fn frame(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<(
 
 /// The drawing's first steps, as the drawing does them (`0x8185e7`–`0x81865c`).
 fn first_steps(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<()> {
+    let idler_obj = InGameIdler::from_addr(idler).ok_or_else(|| "null idler".to_string())?;
     let settings = m.ptr(m.at(SETTINGS))?;
     let volume = f32::from_bits(m.u32(settings + MASTER_VOLUME)?);
     let floor = f32::from_bits(m.u32(m.at(VOLUME_FLOOR))?);
     if volume > floor {
-        let (map, camera) = (m.ptr(idler + IDLER_MAP)?, m.ptr(idler + InGameIdler::CAMERA)?);
+        let map = m.ptr(idler + IDLER_MAP)?;
+        let camera = idler_obj.camera(m)?.map_or(0, Camera::addr);
         unsafe { direct3(m, AMBIENT)(idler + IDLER_SOUND, map, camera) };
     }
     if m.u8(idler + IDLER_COLORS_DUE)? != 0 || m.u8(idler + IDLER_COLORS_ASKED)? != 0 {
@@ -259,7 +261,7 @@ fn first_steps(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<()> {
         let at = unsafe { direct1(m, CLOCK)(&mut now as *mut i64 as usize) };
         let now = if at != 0 { m.u64(at)? as i64 } else { now };
         if now >= m.u64(idler + IDLER_COLORS_AT)? as i64 {
-            let map = m.ptr(m.ptr(m.at(APP))? + Application::MAP)?;
+            let map = Application::current(m)?.map(|a| a.map(m)).transpose()?.flatten().map_or(0, GraphicalMap::addr);
             let (mode, arg) = (m.u32(idler + IDLER_MAP_MODE)? as usize, m.u32(idler + IDLER_MAP_MODE_ARG)? as usize);
             unsafe { direct3(m, COLORS)(map, mode, arg) };
             m.write(idler + IDLER_COLORS_DUE, &[0])?;
@@ -276,11 +278,12 @@ fn first_steps(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<()> {
 /// the camera-dependent suffix (`0x12dac1d..0x12dac7a`) so the drawing thread
 /// runs it once without colliding with `Present`.
 fn passes(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<()> {
-    let map = m.ptr(m.ptr(m.at(APP))? + Application::MAP)?;
-    let camera = m.ptr(idler + InGameIdler::CAMERA)?;
-    if map == 0 || camera == 0 {
+    let Some(map) = Application::current(m)?.map(|a| a.map(m)).transpose()?.flatten() else {
         return Ok(());
-    }
+    };
+    let Some(camera) = InGameIdler::from_addr(idler).map(|i| i.camera(m)).transpose()?.flatten() else {
+        return Ok(());
+    };
     let mut asked = false;
     for i in [0usize, 1, 2, 4, 5] {
         if m.u8(idler + IDLER_PASSES + i)? != 0 {
@@ -302,21 +305,23 @@ fn passes(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<()> {
     let byte = |i: usize| (idler + IDLER_PASSES + i) as *mut u8;
     type Passes = unsafe extern "C" fn(usize, usize, *mut u8, *mut u8, *mut u8, *mut u8, *mut u8);
     let run: Passes = unsafe { std::mem::transmute(m.at(PASSES)) };
-    unsafe { run(map, camera, byte(0), byte(1), byte(2), byte(4), byte(5)) };
+    unsafe { run(map.addr(), camera.addr(), byte(0), byte(1), byte(2), byte(4), byte(5)) };
     Ok(())
 }
 
 /// The map's names made again when they are due, as the 3D map's drawing
 /// makes them.
 fn make_names(m: &Memory) -> eu4_harmony_core_base::Result<()> {
-    let map = m.ptr(m.ptr(m.at(APP))? + Application::MAP)?;
-    if map == 0 || m.u8(map + GraphicalMap::NAMES_DUE)? == 0 {
+    let Some(map) = Application::current(m)?.map(|a| a.map(m)).transpose()?.flatten() else {
+        return Ok(());
+    };
+    if !map.names_due(m)? {
         return Ok(());
     }
-    let level = m.u32(map + MAP_NAMES_LEVEL)?;
-    m.write(map + MAP_NAMES_LEVEL, &15u32.to_le_bytes())?;
-    unsafe { direct3(m, MAKE_NAMES)(map, level as usize, 0) };
-    m.write(map + GraphicalMap::NAMES_DUE, &[0])?;
+    let level = m.u32(map.addr() + MAP_NAMES_LEVEL)?;
+    m.write(map.addr() + MAP_NAMES_LEVEL, &15u32.to_le_bytes())?;
+    unsafe { direct3(m, MAKE_NAMES)(map.addr(), level as usize, 0) };
+    map.set_names_due(m, false)?;
     Ok(())
 }
 
@@ -372,13 +377,14 @@ const MESH_SUBMIT: GameFunction<3> = GameFunction::at(0x15400a0);
 /// and submitted to all three camera views (`0..3`) before releasing
 /// `WorldGate` to concurrent/L1 presentation.
 fn keep_map_frame_meshes(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<()> {
-    let map = m.ptr(m.ptr(m.at(APP))? + Application::MAP)?;
-    let camera = m.ptr(idler + InGameIdler::CAMERA)?;
-    if map == 0 || camera == 0 {
+    let Some(map) = Application::current(m)?.map(|a| a.map(m)).transpose()?.flatten() else {
         return Ok(());
-    }
-    pre_spawn_always_visible_ambient(m, map)?;
-    submit_always_visible_ambient_meshes(m, map, camera)
+    };
+    let Some(camera) = InGameIdler::from_addr(idler).map(|i| i.camera(m)).transpose()?.flatten() else {
+        return Ok(());
+    };
+    pre_spawn_always_visible_ambient(m, map.addr())?;
+    submit_always_visible_ambient_meshes(m, map.addr(), camera)
 }
 
 fn within_spawn_limit(max_instances: i32, current_instances: i32) -> bool {
@@ -439,13 +445,13 @@ fn push_ptr_vec(m: &Memory, vec_addr: usize, value: usize) -> eu4_harmony_core_b
     Ok(())
 }
 
-fn submit_always_visible_ambient_meshes(m: &Memory, map: usize, camera: usize) -> eu4_harmony_core_base::Result<()> {
+fn submit_always_visible_ambient_meshes(m: &Memory, map: usize, camera: Camera) -> eu4_harmony_core_base::Result<()> {
     let begin = m.ptr(map + MAP_AMBIENT_INSTANCES)?;
     let end = m.ptr(map + MAP_AMBIENT_INSTANCES + 8)?;
     if begin == 0 || end <= begin || !(end - begin).is_multiple_of(8) {
         return Ok(());
     }
-    let camera_views = CameraViews::read(m, camera)?.mesh_submission_views();
+    let camera_views = camera.views(m)?.mesh_submission_views();
     let mut submitted = [collect_view_meshes(m, 0)?, collect_view_meshes(m, 1)?, collect_view_meshes(m, 2)?];
     let submit_addr = m.at(MESH_SUBMIT.rva());
     let count = (end - begin) / 8;
@@ -518,6 +524,7 @@ fn mesh_list_item_count(begin: usize, end: usize) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use eu4_harmony_core_native::objects::CameraViews;
 
     #[test]
     fn spawn_limit_matches_game_check() {

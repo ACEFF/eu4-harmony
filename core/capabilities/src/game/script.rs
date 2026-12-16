@@ -12,13 +12,14 @@
 use super::{conditions, countries, country, with_state, Country, GResult, Status, Tag, World, WorldSession};
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
+use eu4_harmony_core_native::layout::NativeObject;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{
     campaign::{
         functions::{TRIGGER_EVENT, TRIGGER_EVENT_BYTES},
         globals::WORLD,
     },
-    Event, Person, Province, RouteOptions,
+    Event, NativeString, Person, Province, RouteOptions, StructVec, ValVec,
 };
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::checks::script::{self as checks, Use};
@@ -207,8 +208,8 @@ pub fn fire_event(WorldSession { m, world, .. }: WorldSession, args::FireEvent {
     let (tag, province) = match scope {
         Scope::Country(tag) => (countries::named(m, &world, tag)?, 0),
         Scope::Province(ProvinceId(number)) => {
-            let at = province_address(m, &world, number)?;
-            if !Tag(m.u64(at + Province::OWNER)?).valid() {
+            let prov = province(m, &world, number)?;
+            if !prov.owner(m)?.valid() {
                 return super::fail(Status::NotFound, format!("no one owns province {number}, whose owner an event is for"));
             }
             (Tag(RouteOptions::NO_TAG), number)
@@ -249,7 +250,7 @@ fn flag_set(m: &Memory, world: &World, scope: Scope) -> GResult<Option<usize>> {
     let country_of = |tag| -> GResult<Country> { country(m, world, countries::named(m, world, tag)?) };
     Ok(match scope {
         Scope::Country(tag) => Some(country_of(tag)?.addr() + kept::COUNTRY_FLAGS),
-        Scope::Province(ProvinceId(number)) => Some(province_address(m, world, number)? + kept::PROVINCE_FLAGS),
+        Scope::Province(ProvinceId(number)) => Some(province(m, world, number)?.addr() + kept::PROVINCE_FLAGS),
         Scope::Global(_) => Some(world.world.addr() + kept::GLOBAL_FLAGS),
         Scope::Ruler(tag) => {
             let at = country_of(tag)?;
@@ -264,7 +265,7 @@ fn flag_set(m: &Memory, world: &World, scope: Scope) -> GResult<Option<usize>> {
             let at = country_of(tag)?;
             let ruler = at.ruler(m)?;
             let consort = match ruler {
-                Some(r) if asks(m, r.addr(), kept::IS_CONSORT_REGENT)? => Some(r),
+                Some(r) if asks(m, r, kept::IS_CONSORT_REGENT)? => Some(r),
                 _ => at.consort(m)?,
             };
             present_person(m, consort)?.map(|p| p.addr() + kept::MONARCH_FLAGS)
@@ -275,38 +276,39 @@ fn flag_set(m: &Memory, world: &World, scope: Scope) -> GResult<Option<usize>> {
 /// Returns `Some(monarch)` when it is a real person rather than a placeholder.
 fn present_person(m: &Memory, monarch: Option<Person>) -> GResult<Option<Person>> {
     match monarch {
-        Some(p) if asks(m, p.addr(), kept::IS_PERSON)? => Ok(Some(p)),
+        Some(p) if asks(m, p, Person::PRESENT)? => Ok(Some(p)),
         _ => Ok(None),
     }
 }
 
-/// What the method of `object`'s vtable at `slot` answers, a bool.
-fn asks(m: &Memory, object: usize, slot: usize) -> GResult<bool> {
-    Ok(m.call(m.vslot(object, slot)?, &[object])? & 0xff != 0)
+/// What the method of `person`'s vtable at `slot` answers, a bool.
+fn asks(m: &Memory, person: Person, slot: usize) -> GResult<bool> {
+    Ok(m.call(person.vslot(m, slot)?, &[person.addr()])? & 0xff != 0)
 }
 
 /// The variables `scope` keeps.
 fn variables_of(m: &Memory, world: &World, scope: Scope) -> GResult<usize> {
     match scope {
         Scope::Country(tag) => Ok(country(m, world, countries::named(m, world, tag)?)?.addr() + kept::COUNTRY_VARIABLES),
-        Scope::Province(ProvinceId(number)) => Ok(province_address(m, world, number)? + kept::PROVINCE_VARIABLES),
+        Scope::Province(ProvinceId(number)) => Ok(province(m, world, number)?.addr() + kept::PROVINCE_VARIABLES),
         _ => unreachable!("checked: a variable's scope is a country or a province"),
     }
 }
 
-fn province_address(m: &Memory, world: &World, number: u32) -> GResult<usize> {
+fn province(m: &Memory, world: &World, number: u32) -> GResult<Province> {
     if number == 0 {
         return Err(eu4_harmony_remote::checks::provinces::not_found(0).into());
     }
-    with_state(|s| s.geography.province_address(m, world, number))
+    Province::from_addr(with_state(|s| s.geography.province_address(m, world, number))?).ok_or_else(|| "null province".to_string().into())
 }
 
 /// The id of the flag named `name`, when the game has met the name; the
 /// framework only looks, so that asking for a flag no script names leaves
 /// the game's names as they are.
 fn flag_id(m: &Memory, name: &[u8]) -> GResult<Option<u16>> {
-    for (id, at) in containers::entries(m, m.at(FLAG_NAMES), game_string::OBJECT, MOST)?.into_iter().enumerate() {
-        if game_string::read(m, at)? == name {
+    let names = StructVec::<NativeString>::from_addr(m.at(FLAG_NAMES)).ok_or_else(|| "null flag names".to_string())?;
+    for (id, entry) in names.read(m, MOST)?.into_iter().enumerate() {
+        if entry.read(m)? == name {
             return Ok(u16::try_from(id).ok());
         }
     }
@@ -315,12 +317,12 @@ fn flag_id(m: &Memory, name: &[u8]) -> GResult<Option<u16>> {
 
 /// The day the flag `id` was set in the flag set at `set`, or none.
 fn flag_day(m: &Memory, set: usize, id: u16) -> GResult<Option<i32>> {
-    let ids = containers::entries(m, set + flags::IDS, 2, MOST)?;
-    let days = containers::entries(m, set + flags::DAYS, 4, MOST)?;
-    for (i, at) in ids.into_iter().enumerate() {
-        if m.u16(at)? == id {
+    let ids = ValVec::<u16>::from_addr(set + flags::IDS).ok_or_else(|| "null flag ids".to_string())?.read(m, MOST)?;
+    let days = ValVec::<i32>::from_addr(set + flags::DAYS).ok_or_else(|| "null flag days".to_string())?.read(m, MOST)?;
+    for (i, found) in ids.into_iter().enumerate() {
+        if found == id {
             let day = days.get(i).ok_or_else(|| format!("flag set at {set:#x}: fewer days than ids"))?;
-            return Ok(Some(m.i32(*day)?));
+            return Ok(Some(*day));
         }
     }
     Ok(None)

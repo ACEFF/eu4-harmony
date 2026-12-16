@@ -17,6 +17,7 @@
 use super::parallel;
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_base::Result;
+use eu4_harmony_core_native::layout::{NativeObject, ValVec};
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::MemoryStream;
 use eu4_harmony_core_native::points::{Function, Point};
@@ -65,14 +66,17 @@ type Sum = extern "C" fn(usize, i32) -> u32;
 static ORIGINAL_SUM: Function<Sum> = Function::new();
 
 #[called_by_game]
-extern "C" fn sum(stream: usize, count: i32) -> u32 {
+extern "C" fn sum(stream_addr: usize, count: i32) -> u32 {
+    let Some(stream) = MemoryStream::from_addr(stream_addr) else {
+        return ORIGINAL_SUM.get()(stream_addr, count);
+    };
     let m = eu4_harmony_core_native::hooked_memory();
     let count = match counted(m, stream, count) {
         Ok(count) if count > 0 && count as usize >= FEWEST => count,
-        Ok(_) => return ORIGINAL_SUM.get()(stream, count),
+        Ok(_) => return ORIGINAL_SUM.get()(stream_addr, count),
         Err(e) => {
             log_once!("saves: the save checksum's count failed, falling back to game: {e}");
-            return ORIGINAL_SUM.get()(stream, count);
+            return ORIGINAL_SUM.get()(stream_addr, count);
         }
     };
     eu4_harmony_core_base::guarded("save checksum sum", || match take(m, stream, count) {
@@ -80,59 +84,56 @@ extern "C" fn sum(stream: usize, count: i32) -> u32 {
         // Before anything was done: the memory the stream names is not there.
         Err(e) => {
             log!("saves: the save checksum's sum: {e}");
-            ORIGINAL_SUM.get()(stream, count)
+            ORIGINAL_SUM.get()(stream_addr, count)
         }
     })
 }
 
 /// How many bytes the game's sum takes: `count`, or for -1 what the buffer
 /// keeps and the growing part holds.
-fn counted(m: Memory, stream: usize, count: i32) -> Result<i32> {
+fn counted(m: Memory, stream: MemoryStream, count: i32) -> Result<i32> {
     if count != -1 {
         return Ok(count);
     }
-    Ok(m.i32(stream + MemoryStream::KEPT)?.wrapping_add(growing_len(m, stream)?))
+    Ok(stream.kept(&m)?.wrapping_add(growing_len(m, stream)?))
 }
 
 /// The growing part's length, as the game takes it: the low halves of its
 /// end and start.
-fn growing_len(m: Memory, stream: usize) -> Result<i32> {
-    match m.ptr(stream + MemoryStream::GROWING)? {
-        0 => Ok(0),
-        growing => Ok(m.i32(growing + 8)?.wrapping_sub(m.i32(growing)?)),
+fn growing_len(m: Memory, stream: MemoryStream) -> Result<i32> {
+    match ValVec::<u8>::from_addr(stream.growing(&m)?) {
+        None => Ok(0),
+        Some(vec) => Ok((vec.end(&m)? as i32).wrapping_sub(vec.begin(&m)? as i32)),
     }
 }
 
 /// What the game's sum does, the bytes summed in parts by the pool.
-fn take(m: Memory, stream: usize, mut count: i32) -> Result<SaveSum> {
-    let to_start = m.vslot(stream, TO_START)?;
-    m.call(to_start, &[stream])?;
+fn take(m: Memory, stream: MemoryStream, mut count: i32) -> Result<SaveSum> {
+    let to_start = stream.vslot(&m, TO_START)?;
+    m.call(to_start, &[stream.addr()])?;
     let mut sums = SaveSum { a: 0, b: 0 };
-    let kept = m.i32(stream + MemoryStream::KEPT)?;
+    let kept = stream.kept(&m)?;
     if kept > 0 {
         let len = kept.min(count);
         if len > 0 {
-            sums = summed_by_pool(sums, unsafe { std::slice::from_raw_parts(m.ptr(stream + MemoryStream::BUFFER)? as *const u8, len as usize) });
-            add_at(stream, len);
+            sums = summed_by_pool(sums, unsafe { std::slice::from_raw_parts(stream.buffer(&m)? as *const u8, len as usize) });
+            add_at(m, stream, len)?;
         }
         count -= len;
     }
-    let growing = m.ptr(stream + MemoryStream::GROWING)?;
-    if growing != 0 {
+    if let Some(growing) = ValVec::<u8>::from_addr(stream.growing(&m)?) {
         let len = growing_len(m, stream)?.min(count);
         if len > 0 {
-            sums = summed_by_pool(sums, unsafe { std::slice::from_raw_parts(m.ptr(growing)? as *const u8, len as usize) });
-            add_at(stream, len);
+            sums = summed_by_pool(sums, unsafe { std::slice::from_raw_parts(growing.begin(&m)? as *const u8, len as usize) });
+            add_at(m, stream, len)?;
         }
     }
     Ok(sums)
 }
 
-fn add_at(stream: usize, len: i32) {
-    unsafe {
-        let at = (stream + MemoryStream::AT) as *mut i32;
-        *at = (*at).wrapping_add(len);
-    }
+fn add_at(m: Memory, stream: MemoryStream, len: i32) -> Result<()> {
+    let next = stream.at(&m)?.wrapping_add(len);
+    stream.set_at(&m, next)
 }
 
 pub use eu4_harmony_core_native::save_sum::{serial, step, SaveSum};

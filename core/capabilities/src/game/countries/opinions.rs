@@ -5,7 +5,7 @@ use super as countries;
 use super::super::{country, geography, thousandths, Country, GResult, Tag, WorldSession};
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{CountryDiplomacy, OpinionModifier};
+use eu4_harmony_core_native::objects::{CountryDiplomacy, OpinionModifier, PtrCArray};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_core_native::game_text;
 use eu4_harmony_remote::{
@@ -107,24 +107,27 @@ fn stance(session: WorldSession, c: Country, from: Tag, to: Tag) -> GResult<Stan
 /// keeps them by the country at the record's [`Country::RELATION_OTHER`], as
 /// the record's writer in saves finds them.
 fn held(m: &Memory, record: usize, key: &str) -> GResult<i32> {
-    let diplomacy = m.ptr(record)?;
+    let diplomacy = CountryDiplomacy::from_addr(m.ptr(record)?).ok_or_else(|| "null country diplomacy".to_string())?;
     let other = Tag(m.u64(record + Country::RELATION_OTHER)?);
-    let items = m.i32(diplomacy + CountryDiplomacy::OPINIONS_ITEMS)?;
+    let items = diplomacy.opinions_items(m)?;
     if !(0..=32767).contains(&items) {
         return Err(format!("{items} countries' opinion modifiers").into());
     }
     if other.index() < 0 || other.index() as i32 >= items {
         return Ok(0);
     }
-    let item = m.ptr(diplomacy + CountryDiplomacy::OPINIONS)? + other.index() as usize * CountryDiplomacy::OPINIONS_SIZE;
-    let count = m.i32(item + CountryDiplomacy::OPINIONS_COUNT)?;
+    let bucket_addr = diplomacy.opinions(m)? + other.index() as usize * CountryDiplomacy::OPINIONS_SIZE;
+    let bucket = PtrCArray::<OpinionModifier>::from_addr(bucket_addr).ok_or_else(|| "null opinion modifier bucket".to_string())?;
+    let count = bucket.count(m)?;
     if !(0..=MOST).contains(&count) {
         return Err(format!("{count} opinion modifiers toward one country").into());
     }
-    let list = if count > 0 { m.ptr(item + CountryDiplomacy::OPINIONS_LIST)? } else { 0 };
+    if count == 0 {
+        return Ok(0);
+    }
     let mut sum = 0i32;
-    for i in 0..count as usize {
-        let Some(modifier) = OpinionModifier::from_addr(m.ptr(list + i * 8)?) else {
+    for slot in bucket.slots(m, MOST as usize)? {
+        let Some(modifier) = slot else {
             return Err("null opinion modifier".to_string().into());
         };
         if game_string::key(m, modifier.r#type(m)? + OpinionModifier::TYPE_KEY)? == key {

@@ -8,11 +8,12 @@ use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     game_string,
     hooks::Call,
+    layout::NativeObject,
     memory::Memory,
     objects::{
         campaign::tag,
         gui::{classes, functions, window_gui},
-        list, GuiButton, GuiCallback, GuiElement, GuiSignal, GuiWindow, MouseInput,
+        GuiButton, GuiCallback, GuiElement, GuiSignal, GuiTextBox, GuiWindow, MouseInput, NativeString,
     },
     points::{GameFunction, Point},
 };
@@ -70,26 +71,26 @@ pub(super) fn modifiers() -> u32 {
 /// game calls back through, which must outlive the subscription, and what
 /// the button reported before.
 pub(super) struct Subscription {
-    pub object: usize,
-    signal: usize,
+    pub object: GuiButton,
+    signal: GuiSignal,
     pub wrapper: Callback,
     linked: bool,
-    old_right_click: u8,
-    old_double_click: u8,
+    old_right_click: bool,
+    old_double_click: bool,
 }
 
 impl Subscription {
-    /// A listener for the button `object`'s clicks, after checking its
+    /// A listener for the button `button`'s clicks, after checking its
     /// signal is the one the framework knows: `left` and `right` are called
     /// with the wrapper's address and the button. Not yet subscribed.
-    pub(super) fn new(m: &Memory, object: usize, left: usize, right: usize) -> Result<Self> {
-        let signal = object + GuiButton::SIGNAL;
-        if m.ptr(signal)? != m.at(classes::SIGNAL)
-            || m.ptr(signal + GuiSignal::AFTER_LISTENERS)? != 0
-            || m.vslot(signal, GuiSignal::SUBSCRIBE)? != m.at(SUBSCRIBE)
-            || m.vslot(signal, GuiSignal::UNSUBSCRIBE)? != m.at(functions::UNSUBSCRIBE)
-            || m.vslot(object, GuiButton::SET_RIGHT_CLICK)? != m.at(SET_RIGHT_CLICK)
-            || m.vslot(object, GuiButton::SET_DOUBLE_CLICK)? != m.at(SET_DOUBLE_CLICK)
+    pub(super) fn new(m: &Memory, button: GuiButton, left: usize, right: usize) -> Result<Self> {
+        let signal = button.signal();
+        if !signal.is_class(m, classes::SIGNAL)?
+            || signal.after_listeners(m)? != 0
+            || signal.vslot(m, GuiSignal::SUBSCRIBE)? != m.at(SUBSCRIBE)
+            || signal.vslot(m, GuiSignal::UNSUBSCRIBE)? != m.at(functions::UNSUBSCRIBE)
+            || button.vslot(m, GuiButton::SET_RIGHT_CLICK)? != m.at(SET_RIGHT_CLICK)
+            || button.vslot(m, GuiButton::SET_DOUBLE_CLICK)? != m.at(SET_DOUBLE_CLICK)
         {
             return Err("unexpected click signal".into());
         }
@@ -101,14 +102,7 @@ impl Subscription {
         // double click, unlike the click function the army panel's own
         // callbacks use.
         wrapper[GuiCallback::CLICKED / 8] = left;
-        Ok(Self {
-            object,
-            signal,
-            wrapper,
-            linked: false,
-            old_right_click: m.u8(object + GuiButton::RIGHT_CLICK)?,
-            old_double_click: m.u8(object + GuiButton::DOUBLE_CLICK)?,
-        })
+        Ok(Self { object: button, signal, wrapper, linked: false, old_right_click: button.right_click(m)?, old_double_click: button.double_click(m)? })
     }
 
     /// The context the game calls `left` and `right` with.
@@ -123,7 +117,15 @@ impl Subscription {
 
     #[cfg(test)]
     pub(super) fn for_test(object: usize) -> Self {
-        Self { object, signal: 0, wrapper: Box::new([0; GuiCallback::SIZE / 8]), linked: false, old_right_click: 0, old_double_click: 0 }
+        let button = GuiButton::from_addr(object).unwrap_or_else(|| GuiButton::from_addr(1).expect("non-zero"));
+        Self {
+            object: button,
+            signal: button.signal(),
+            wrapper: Box::new([0; GuiCallback::SIZE / 8]),
+            linked: false,
+            old_right_click: false,
+            old_double_click: false,
+        }
     }
 
     #[cfg(test)]
@@ -132,41 +134,42 @@ impl Subscription {
     }
 
     pub(super) fn subscribed(&self, m: &Memory) -> Result<bool> {
-        Ok(eu4_harmony_core_native::containers::items(m, self.signal + GuiSignal::LISTENERS, 512)?.contains(&self.context()))
+        let context = self.context();
+        Ok(self.signal.listeners().read(m, 512)?.iter().any(|cb| cb.addr() == context))
     }
 
     /// Subscribes it, and has the button report right and double clicks.
     pub(super) fn link(&mut self, m: &Memory) -> Result<()> {
         self.linked = true;
-        SUBSCRIBE.call(m, [self.signal, self.context()])?;
+        SUBSCRIBE.call(m, [self.signal.addr(), self.context()])?;
         if !self.subscribed(m)? {
             return Err("subscription did not register".into());
         }
-        SET_RIGHT_CLICK.call(m, [self.object, 1])?;
-        SET_DOUBLE_CLICK.call(m, [self.object, 1])?;
+        SET_RIGHT_CLICK.call(m, [self.object.addr(), 1])?;
+        SET_DOUBLE_CLICK.call(m, [self.object.addr(), 1])?;
         let mut taking = TAKING_RIGHT.lock().unwrap_or_else(|e| e.into_inner());
-        if !taking.contains(&self.object) {
-            taking.push(self.object);
+        if !taking.contains(&self.object.addr()) {
+            taking.push(self.object.addr());
         }
         Ok(())
     }
 
     /// Unsubscribes it while the button is still alive.
     pub(super) fn unlink(&mut self, m: &Memory) -> Result<()> {
-        drop_taking_right(self.object);
+        drop_taking_right(self.object.addr());
         if !self.linked {
             return Ok(());
         }
-        if m.ptr(self.signal)? != m.at(classes::SIGNAL) || m.u8(self.signal + GuiSignal::LISTENERS + list::CHANGING)? != 0 {
+        if !self.signal.is_class(m, classes::SIGNAL)? || self.signal.listeners().changing(m)? {
             return Err("cannot unsubscribe from a changed or dispatching signal".to_string());
         }
-        functions::UNSUBSCRIBE.call(m, [self.signal, self.context()])?;
+        functions::UNSUBSCRIBE.call(m, [self.signal.addr(), self.context()])?;
         if self.subscribed(m)? {
             return Err("observer still subscribed after unsubscribe".into());
         }
         self.linked = false;
-        SET_RIGHT_CLICK.call(m, [self.object, self.old_right_click as usize])?;
-        SET_DOUBLE_CLICK.call(m, [self.object, self.old_double_click as usize])?;
+        SET_RIGHT_CLICK.call(m, [self.object.addr(), usize::from(self.old_right_click)])?;
+        SET_DOUBLE_CLICK.call(m, [self.object.addr(), usize::from(self.old_double_click)])?;
         Ok(())
     }
 }
@@ -183,52 +186,53 @@ pub(super) fn with_string<T>(m: &Memory, text: &[u8], f: impl FnOnce(usize) -> R
     result
 }
 
-/// The element of `name` in the window at `root`, through its method at
+/// The element of `name` in the window `root`, through its method at
 /// `offset`, which must be `function`.
-pub(super) fn lookup(m: &Memory, root: usize, (offset, function): (usize, GameFunction<2>), name: &str) -> Result<usize> {
-    if m.vslot(root, offset)? != m.at(function) {
+pub(super) fn lookup(m: &Memory, root: GuiWindow, (offset, function): (usize, GameFunction<2>), name: &str) -> Result<Option<GuiElement>> {
+    if root.vslot(m, offset)? != m.at(function) {
         return Err("window has an unexpected lookup method".into());
     }
     let c = format!("{name}\0");
-    function.call(m, [root, c.as_ptr() as usize])
+    Ok(GuiElement::from_addr(function.call(m, [root.addr(), c.as_ptr() as usize])?))
 }
 
 /// Name an element reports, through the getter shared by all GUI element classes.
-pub(super) fn element_name(m: &Memory, object: usize) -> Result<Vec<u8>> {
-    if m.vslot(object, GuiElement::NAME)? != m.at(functions::ELEMENT_NAME) {
+pub(super) fn element_name(m: &Memory, object: GuiElement) -> Result<Vec<u8>> {
+    if object.vslot(m, GuiElement::NAME)? != m.at(functions::ELEMENT_NAME) {
         return Err("element has an unexpected name getter".into());
     }
-    game_string::read(m, functions::ELEMENT_NAME.call(m, [object])?)
+    let ptr = functions::ELEMENT_NAME.call(m, [object.addr()])?;
+    NativeString::from_addr(ptr).ok_or_else(|| format!("invalid game string at {ptr:#x}"))?.read(m)
 }
 
 /// Shows or hides a native window root through its GUI interface vtable.
-pub(super) fn show_window(m: &Memory, root: usize, show: bool) -> Result<()> {
-    let gui = root + GuiWindow::GUI;
+pub(super) fn show_window(m: &Memory, root: GuiWindow, show: bool) -> Result<()> {
+    let gui = GuiElement::from_addr(root.gui_addr()).ok_or("invalid window GUI interface")?;
     let (slot, function) = if show { (window_gui::SHOW, functions::WINDOW_SHOW) } else { (window_gui::HIDE, functions::WINDOW_HIDE) };
-    let at = m.vslot(gui, slot)?;
+    let at = gui.vslot(m, slot)?;
     if at != m.at(function) {
         return Err("a window's show or hide is not the one the framework knows".into());
     }
-    m.call(at, &[gui]).map(|_| ())
+    m.call(at, &[gui.addr()]).map(|_| ())
 }
 
-/// Disables the background of the window at `window`, the button `name`,
+/// Disables the background of the window `window`, the button `name`,
 /// which a window's background has to be: it still takes the clicks on it,
 /// so that they do not reach the map, but it cannot be pressed or dragged.
 /// The fixed background sprite keeps the disabled state's original colors
 /// (docs/game/interface/extension-windows.md, "A press on a window's background").
-pub(super) fn keep_still(m: &Memory, window: usize, name: &str) -> Result<()> {
-    let background = m.ptr(window + GuiWindow::BACKGROUND)?;
-    if background == 0 {
+pub(super) fn keep_still(m: &Memory, window: GuiWindow, name: &str) -> Result<()> {
+    let Some(background) = window.background(m)? else {
         return Err("the window has no background".into());
-    }
-    if m.ptr(background)? != m.at(classes::BACKGROUND) || element_name(m, background)? != name.as_bytes() {
+    };
+    let element = GuiElement::from_addr(background.addr()).expect("non-null background");
+    if !background.is_class(m, classes::BACKGROUND)? || element_name(m, element)? != name.as_bytes() {
         return Err(format!("the window's background is not its {name}"));
     }
-    if m.vslot(background, GuiElement::ENABLE)? != m.at(SET_ENABLED) {
+    if background.vslot(m, GuiElement::ENABLE)? != m.at(SET_ENABLED) {
         return Err("button enable method changed".into());
     }
-    SET_ENABLED.call(m, [background, 0]).map(|_| ())
+    SET_ENABLED.call(m, [background.addr(), 0]).map(|_| ())
 }
 
 /// Builds a game string holding `bytes` with the game's allocator and moves
@@ -236,20 +240,20 @@ pub(super) fn keep_still(m: &Memory, window: usize, name: &str) -> Result<()> {
 /// leaves it empty (docs/game/interface/interface-bindings.md, "The setter"); it is
 /// still the framework's, and destroyed as every `std::string` is, which
 /// holds whatever the setter leaves in it.
-pub(super) fn write_text(m: &Memory, object: usize, bytes: &[u8]) -> Result<()> {
+pub(super) fn write_text(m: &Memory, object: GuiTextBox, bytes: &[u8]) -> Result<()> {
     let mut string = game_string::empty();
     let at = string.as_mut_ptr() as usize;
     if !bytes.is_empty() {
         game_string::append_checked(m, at, bytes)?;
     }
-    let set = TEXT_SET.call(m, [object, at, 0]);
+    let set = TEXT_SET.call(m, [object.addr(), at, 0]);
     game_string::destroy_checked(m, at)?;
     set.map(|_| ())
 }
 
 /// Gives a flag its country, which must be one of the game's: the game takes
 /// the tag's index into its countries unchecked. Nothing for none.
-pub(super) fn set_country(m: &Memory, object: usize, letters: &str) -> Result<()> {
+pub(super) fn set_country(m: &Memory, object: GuiButton, letters: &str) -> Result<()> {
     if letters.is_empty() {
         return Ok(());
     }
@@ -259,12 +263,12 @@ pub(super) fn set_country(m: &Memory, object: usize, letters: &str) -> Result<()
     let index = (raw >> tag::INDEX) as u16 as i16;
     let argument: [u64; 2] = [raw, 1];
     for (slot, function) in [(GuiButton::SET_COUNTRY, functions::SET_COUNTRY.rva()), (GuiElement::INDEX, functions::SET_INDEX.rva())] {
-        if m.vslot(object, slot)? != m.at(function) {
+        if object.vslot(m, slot)? != m.at(function) {
             return Err("a flag's method is not the one the framework knows".into());
         }
     }
-    functions::SET_COUNTRY.call(m, [object, argument.as_ptr() as usize])?;
-    functions::SET_INDEX.call(m, [object, index as i32 as u32 as usize])?;
+    functions::SET_COUNTRY.call(m, [object.addr(), argument.as_ptr() as usize])?;
+    functions::SET_INDEX.call(m, [object.addr(), index as i32 as u32 as usize])?;
     Ok(())
 }
 
@@ -275,19 +279,16 @@ pub(super) fn set_country(m: &Memory, object: usize, letters: &str) -> Result<()
 /// On the framework's buttons it is made a press, whose release is then a
 /// right click as the first's was.
 fn button_input(call: &mut Call) {
-    let (button, input) = (call.arg(0), call.arg(1));
+    let (button, input_addr) = (call.arg(0), call.arg(1));
     let Ok(taking) = TAKING_RIGHT.try_lock() else { return };
     if !taking.contains(&button) {
         return;
     }
     drop(taking);
     let m = call.memory();
-    let field = |at: usize| m.u32(input + at).ok();
-    if field(MouseInput::KIND) == Some(MouseInput::DOUBLE)
-        && field(MouseInput::BUTTON) == Some(MouseInput::RIGHT)
-        && field(MouseInput::DEVICE) == Some(MouseInput::MOUSE)
-    {
-        if let Err(e) = m.write(input + MouseInput::KIND, &MouseInput::PRESSED.to_le_bytes()) {
+    let Some(input) = MouseInput::from_addr(input_addr) else { return };
+    if input.kind(&m).ok() == Some(MouseInput::DOUBLE) && input.button(&m).ok() == Some(MouseInput::RIGHT) && input.device(&m).ok() == Some(MouseInput::MOUSE) {
+        if let Err(e) = input.set_kind(&m, MouseInput::PRESSED) {
             log!("ui: a quick second right click stays a double click: {e}");
         }
     }
@@ -324,6 +325,7 @@ pub(super) fn points() -> Vec<Point> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use eu4_harmony_core_native::objects::list;
     use eu4_harmony_core_native::test_image::{Image, Object};
     use std::cell::Cell;
 
@@ -383,7 +385,7 @@ mod tests {
             .u8(GuiButton::RIGHT_CLICK, 0)
             .u8(GuiButton::DOUBLE_CLICK, 1);
 
-        let mut sub = Subscription::new(m, btn.at(), 0x1111, 0x2222).unwrap();
+        let mut sub = Subscription::new(m, GuiButton::from_addr(btn.at()).unwrap(), 0x1111, 0x2222).unwrap();
         sub.link(m).unwrap();
         assert!(sub.linked() && sub.subscribed(m).unwrap());
         assert!(TAKING_RIGHT.lock().unwrap().contains(&btn.at()));

@@ -10,13 +10,17 @@
 //! - [`tag_idx`] / [`tag_valid`], [`subject_relation_type`],
 //!   [`province_has_core`], [`read_hist_vec_sig`], [`read_hist_tree_sig`], and
 //!   [`modifier_transforms_absent`].
+use eu4_harmony_core_native::layout::NativeValue;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{campaign::tag, Country, CountryDiplomacy, ModifierType, Province};
+use eu4_harmony_core_native::objects::{
+    campaign::{tag, Tag},
+    Country, CountryDiplomacy, HistoryEntry, ModifierType, Province, PtrVec, SubjectRelation,
+};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 
-pub(crate) const SUBJECT_TYPE_OBJ: usize = 0x40;
+pub(crate) const SUBJECT_TYPE_OBJ: usize = SubjectRelation::TYPE;
 pub(crate) const MODIFIER_TRANSFORM_OFFSET: usize = 0x40;
 pub(crate) const HIST_NODE_CHILD_HEAD: usize = 0x20;
 const HIST_NODE_CHILD_TAIL: usize = 0x28;
@@ -106,11 +110,6 @@ pub(crate) fn tag_idx(t: u64) -> i16 {
     (t >> tag::INDEX) as i16
 }
 
-#[inline]
-pub(crate) fn tag_valid(t: u64) -> bool {
-    ((t >> tag::VALID) as u8) != 0
-}
-
 #[derive(Default)]
 struct RelationIdentityCache {
     epoch: WorldEpoch,
@@ -196,32 +195,26 @@ pub(crate) unsafe fn verify_or_cache_identity_relations(
 /// returning `None` if `country` has no subject relation with that slot.
 #[inline]
 pub(crate) unsafe fn subject_relation_type(country: usize, rel_idx: usize) -> Option<usize> {
-    let rel_begin = unsafe { *((country + Country::RELATIONS) as *const usize) };
-    let rel_end = unsafe { *((country + Country::RELATIONS + 8) as *const usize) };
+    let c = Country::from_addr(country)?;
+    let rel_begin = unsafe { c.relations_raw() };
+    let rel_end = unsafe { *((c.addr() + Country::RELATIONS + 8) as *const usize) };
     let rel_count = rel_end.saturating_sub(rel_begin) / Country::RELATION_SIZE;
     if rel_begin == 0 || rel_idx >= rel_count {
         return None;
     }
     let rel = rel_begin + rel_idx * Country::RELATION_SIZE;
-    let diplo_obj = unsafe { *(rel as *const usize) };
-    if diplo_obj == 0 {
-        return None;
-    }
+    let diplo = CountryDiplomacy::from_addr(unsafe { *(rel as *const usize) })?;
     let target_kind = tag_idx(unsafe { *((rel + Country::RELATION_OTHER) as *const u64) }) as i32;
-    let pairs_ptr = unsafe { *((diplo_obj + CountryDiplomacy::SUBJECTS) as *const *const i32) };
-    let pairs_count = unsafe { *((diplo_obj + CountryDiplomacy::SUBJECT_COUNT) as *const i32) };
+    let pairs_ptr = unsafe { diplo.subjects_raw() } as *const i32;
+    let pairs_count = unsafe { diplo.subject_count_raw() };
     if pairs_ptr.is_null() || pairs_count <= 0 {
         return None;
     }
     for i in 0..(pairs_count as usize) {
         let entry = unsafe { pairs_ptr.add(i * 4) };
         if unsafe { *entry } == target_kind {
-            let obj = unsafe { *((entry as usize + 8) as *const usize) };
-            if obj == 0 {
-                return None;
-            }
-            let stype = unsafe { *((obj + SUBJECT_TYPE_OBJ) as *const usize) };
-            return (stype != 0).then_some(stype);
+            let rel_obj = SubjectRelation::from_addr(unsafe { *((entry as usize + CountryDiplomacy::SUBJECT_RELATION) as *const usize) })?;
+            return unsafe { rel_obj.type_raw() }.map(|st| st.addr());
         }
     }
     None
@@ -231,16 +224,16 @@ pub(crate) unsafe fn subject_relation_type(country: usize, rel_idx: usize) -> Op
 /// `country_idx`, guarding against null or empty ranges.
 #[inline]
 pub(crate) unsafe fn province_has_core(prov: usize, country_idx: i16) -> bool {
-    let mut cur = unsafe { *((prov + Province::CORES) as *const *const u64) };
-    let end = unsafe { *((prov + Province::CORES + 8) as *const *const u64) };
-    if cur.is_null() {
+    let Some(p) = Province::from_addr(prov) else {
         return false;
-    }
-    while cur < end {
-        if tag_idx(unsafe { *cur }) == country_idx {
+    };
+    let Some((begin, count)) = (unsafe { p.cores().raw_bounds() }) else {
+        return false;
+    };
+    for i in 0..count {
+        if unsafe { Tag::read_raw(begin + i * Tag::SIZE) }.index() == country_idx {
             return true;
         }
-        cur = unsafe { cur.add(1) };
     }
     false
 }
@@ -256,16 +249,13 @@ pub(crate) struct HistVecSig {
 }
 
 #[inline]
-pub(crate) unsafe fn read_hist_vec_sig(begin_addr: usize, end_addr: usize) -> HistVecSig {
-    let begin = unsafe { *(begin_addr as *const usize) };
-    let end = unsafe { *(end_addr as *const usize) };
+pub(crate) unsafe fn read_hist_vec_sig(vec: PtrVec<HistoryEntry>) -> HistVecSig {
+    let begin = unsafe { *(vec.addr() as *const usize) };
+    let end = unsafe { *((vec.addr() + 8) as *const usize) };
     if begin != 0 && end.saturating_sub(begin) >= 8 {
         let last_ptr = unsafe { *((end - 8) as *const usize) };
-        let (last_date, last_tag) = if last_ptr != 0 {
-            (unsafe { *((last_ptr + Province::HISTORY_ENTRY_DATE) as *const i32) }, unsafe { *((last_ptr + Province::HISTORY_ENTRY_TAG) as *const u64) })
-        } else {
-            (0, 0)
-        };
+        let (last_date, last_tag) =
+            if let Some(entry) = HistoryEntry::from_addr(last_ptr) { (unsafe { entry.date_raw() }, unsafe { entry.tag_raw() }.0) } else { (0, 0) };
         HistVecSig { begin, end, last_ptr, last_date, last_tag }
     } else {
         HistVecSig { begin, end, last_ptr: 0, last_date: 0, last_tag: 0 }
@@ -396,7 +386,7 @@ mod tests {
     fn history_signatures_capture_vec_tail_and_tree_tail_children() {
         let entry = Object::new(Province::HISTORY_ENTRY_TAG + 8).i32(Province::HISTORY_ENTRY_DATE, 12345).u64(Province::HISTORY_ENTRY_TAG, make_tag(3, true));
         let holder = Object::new(0x20).vector(0, &[entry.at() as u64]);
-        let vec_sig = unsafe { read_hist_vec_sig(holder.at(), holder.at() + 8) };
+        let vec_sig = unsafe { read_hist_vec_sig(PtrVec::from_addr(holder.at()).unwrap()) };
         assert_eq!(vec_sig.last_ptr, entry.at());
         assert_eq!(vec_sig.last_date, 12345);
         assert_eq!(tag_idx(vec_sig.last_tag), 3);

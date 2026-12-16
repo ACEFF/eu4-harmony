@@ -8,7 +8,7 @@
 use super::tooltip_state::{self, with_handoff, Content, Handoff};
 use super::truncated_text::{self, ClientCursor};
 use eu4_harmony_core_base::Result;
-use eu4_harmony_core_native::{game_string, hooks::Call, memory::Memory, points::Point};
+use eu4_harmony_core_native::{game_string, hooks::Call, memory::Memory, objects::NativeString, points::Point};
 pub use tooltip_state::{clear, discard_late, draw_late};
 
 const PRESENT: usize = 0x1415390;
@@ -75,13 +75,14 @@ fn content_before(call: &mut Call) {
         Some(Content::Managed { target, truncated_text_box }) => {
             let managed = crate::windows::managed_tooltip(target).or_else(|| crate::ui::managed_tooltip(target)).or_else(|| super::multiplayer_tooltip(target));
             if managed.is_none() {
-                let mut read_main = || match game_string::read(&m, aggregate) {
-                    Ok(text) => Some(text),
-                    Err(e) => {
-                        log_once!("tooltip merge: failed to read native main string: {e}");
-                        None
-                    }
-                };
+                let mut read_main =
+                    || match NativeString::from_addr(aggregate).ok_or_else(|| format!("invalid game string at {aggregate:#x}")).and_then(|s| s.read(&m)) {
+                        Ok(text) => Some(text),
+                        Err(e) => {
+                            log_once!("tooltip merge: failed to read native main string: {e}");
+                            None
+                        }
+                    };
                 if let Some(merged) = super::edit_box_tooltip(&m, target, &mut read_main)
                     .or_else(|| truncated_text_box.and_then(|tb| truncated_text::resolve_tooltip(&m, tb, &mut read_main)))
                 {

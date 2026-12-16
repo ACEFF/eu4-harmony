@@ -5,7 +5,7 @@
 use super::LettingGo;
 use eu4_harmony_core_native::{
     hooks::Call,
-    objects::{gui::classes as gui_classes, GuiElement, GuiTextBox},
+    objects::{gui::classes as gui_classes, GuiElement, GuiElementAnimation, GuiTextBox},
     points::{GameFunction, Point},
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -40,11 +40,13 @@ fn since_reset() -> String {
 fn text_box_going(call: &mut Call) {
     LettingGo::begin("text box's animation");
     let m = call.memory();
-    let boxed = call.arg(0);
+    let Some(boxed) = GuiTextBox::from_addr(call.arg(0)) else {
+        return;
+    };
     let owned = (|| {
-        let animation = m.ptr(boxed + GuiTextBox::ANIMATION)?;
+        let animation = boxed.animation(&m)?;
         if animation != 0 {
-            OWN_ANIMATION.call(&m, [boxed, animation])?;
+            OWN_ANIMATION.call(&m, [boxed.addr(), animation])?;
             TEXT_BOX_ANIMATIONS.fetch_add(1, Ordering::Relaxed);
         }
         eu4_harmony_core_base::Result::Ok(())
@@ -79,7 +81,7 @@ pub(super) fn points() -> Vec<Point> {
             "48 8b 17 80 7c 13 08 00 74 16 48 8b 0c 13 48 85 c9 74 0d 48 8b 01 ba 01 00 00 00 ff 10",
             "element deletes its owned animations",
         )
-        .uses(&[GuiElement::ANIMATION_OWNED]),
+        .uses(&[GuiElementAnimation::OWNED]),
         Point::keep(0x152a036usize, "48 89 9e 10 02 00 00", "text box's animation made").uses(&[GuiTextBox::ANIMATION]),
     ]
 }

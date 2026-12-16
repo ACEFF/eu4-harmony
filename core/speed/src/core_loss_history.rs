@@ -27,11 +27,8 @@
 //! Checked mode (`speed::checked`) runs the original history scans on cache
 //! hits and verifies both `(last_lost_date, last_core_date)` outputs match
 //! bit-for-bit.
-use crate::campaign_cache::{read_hist_tree_sig, read_hist_vec_sig, tag_idx, FastMap, HistTreeSig, HistVecSig, WorldEpoch};
-use eu4_harmony_core_native::objects::{
-    campaign::globals::{COUNTRY_MANAGER, WORLD},
-    Country, CountryManager, Province,
-};
+use crate::campaign_cache::{read_hist_tree_sig, read_hist_vec_sig, FastMap, HistTreeSig, HistVecSig, WorldEpoch};
+use eu4_harmony_core_native::objects::{campaign::globals::COUNTRY_MANAGER, Country, CountryManager, CountryTable, Province, World};
 use eu4_harmony_core_native::points::Point;
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
 use std::cell::RefCell;
@@ -102,11 +99,11 @@ thread_local! {
 }
 
 #[inline]
-unsafe fn read_prov_hist_sig(prov: usize) -> ProvHistSig {
+unsafe fn read_prov_hist_sig(prov: Province) -> ProvHistSig {
     ProvHistSig {
-        owner_hist: unsafe { read_hist_vec_sig(prov + Province::OWNER_HISTORY, prov + PROV_OWNER_HIST_E) },
-        core_hist: unsafe { read_hist_vec_sig(prov + Province::CORE_HISTORY, prov + PROV_CORE_HIST_E) },
-        tree: unsafe { read_hist_tree_sig(prov + PROV_TREE_HEAD) },
+        owner_hist: unsafe { read_hist_vec_sig(prov.owner_history()) },
+        core_hist: unsafe { read_hist_vec_sig(prov.core_history()) },
+        tree: unsafe { read_hist_tree_sig(prov.addr() + PROV_TREE_HEAD) },
     }
 }
 
@@ -115,18 +112,17 @@ unsafe fn read_prov_hist_sig(prov: usize) -> ProvHistSig {
 /// (writing `last_lost_date` into `*out_lost`), or `0` to let the game run its
 /// own scans and record the result at `0x303114`.
 unsafe fn lookup_core_history(country: usize, prov: usize, out_lost: *mut i32) -> u64 {
-    if country == 0 || prov == 0 {
+    let (Some(country), Some(prov)) = (Country::from_addr(country), Province::from_addr(prov)) else {
         CACHE.with(|c| c.borrow_mut().pending = None);
         return 0;
-    }
+    };
     let m = eu4_harmony_core_native::hooked_memory();
-    let world = unsafe { *(m.at(WORLD) as *const usize) };
-    if world == 0 {
+    let Some(world) = (unsafe { World::current_raw(&m) }) else {
         CACHE.with(|c| c.borrow_mut().pending = None);
         return 0;
-    }
-    let cidx = tag_idx(unsafe { *((country + Country::TAG) as *const u64) });
-    let prov_id = unsafe { *((prov + Province::ID) as *const i32) };
+    };
+    let cidx = unsafe { country.tag_raw() }.index();
+    let prov_id = unsafe { prov.id_raw() };
     let key = (cidx, prov_id);
     let sig = unsafe { read_prov_hist_sig(prov) };
     let world_gen = super::world_generation();
@@ -134,7 +130,7 @@ unsafe fn lookup_core_history(country: usize, prov: usize, out_lost: *mut i32) -
 
     CACHE.with(|cell| {
         let mut cache = cell.borrow_mut();
-        cache.sync(world_gen, world);
+        cache.sync(world_gen, world.addr());
         if let Some(hit) = cache.entries.get(&key).copied().filter(|e| e.sig == sig) {
             if !checked {
                 cache.pending = None;
@@ -143,10 +139,11 @@ unsafe fn lookup_core_history(country: usize, prov: usize, out_lost: *mut i32) -
                 }
                 return (1u64 << 32) | (hit.last_core_date as u32 as u64);
             }
-            cache.pending = Some(PendingStore { key, sig, world_gen, world_ptr: world, checked_expected: Some((hit.last_lost_date, hit.last_core_date)) });
+            cache.pending =
+                Some(PendingStore { key, sig, world_gen, world_ptr: world.addr(), checked_expected: Some((hit.last_lost_date, hit.last_core_date)) });
             return 0;
         }
-        cache.pending = Some(PendingStore { key, sig, world_gen, world_ptr: world, checked_expected: None });
+        cache.pending = Some(PendingStore { key, sig, world_gen, world_ptr: world.addr(), checked_expected: None });
         0
     })
 }
@@ -178,18 +175,21 @@ mid_hook! {
         // and returns `(1 << 32) | (last_core_date as u32)` (`0` on miss).
         let out_lost = ctx.frame_addr(-0x7c) as *mut i32;
         let res = unsafe { lookup_core_history(ctx.r12, ctx.r13, out_lost) };
-        ctx.r10 = unsafe { *((ctx.r12 + Country::TAG) as *const usize) };
+        ctx.r10 = Country::from_addr(ctx.r12).map_or(0, |c| unsafe { c.tag_raw() }.0 as usize);
         if res != 0 {
             ctx.set_ebx(res as u32);
             let m = eu4_harmony_core_native::hooked_memory();
-            let mgr = unsafe { *(m.at(COUNTRY_MANAGER) as *const usize) };
-            ctx.rax = mgr;
-            ctx.rdx = unsafe { *((mgr + CountryManager::LIST) as *const usize) };
+            let mgr = unsafe { CountryManager::current_raw(&m) };
+            ctx.rax = mgr.map_or(0, CountryManager::addr);
+            ctx.rdx = mgr.and_then(|cm| unsafe { cm.list_raw() }).map_or(0, CountryTable::addr);
             Exit::AfterEnd
         } else {
             unsafe { *(ctx.frame_addr(0x1a0) as *mut u32) = 0x29c77f8 };
-            ctx.rcx = unsafe { *((ctx.r13 + PROV_OWNER_HIST_E) as *const usize) };
-            ctx.rdx = unsafe { *((ctx.r13 + Province::OWNER_HISTORY) as *const usize) };
+            if let Some(prov) = Province::from_addr(ctx.r13) {
+                let oh = prov.owner_history().addr();
+                ctx.rcx = unsafe { *((oh + 8) as *const usize) };
+                ctx.rdx = unsafe { *(oh as *const usize) };
+            }
             Exit::Fallback
         }
     }
@@ -199,11 +199,11 @@ mid_hook! {
     HIST_SCAN_END_HOOK(ctx) -> Done = HIST_SCAN_AFTER_END => {
         let last_lost_date = unsafe { *(ctx.frame_addr(-0x7c) as *const i32) };
         unsafe { record_core_history(last_lost_date, ctx.ebx() as i32) };
-        ctx.r10 = unsafe { *((ctx.r12 + Country::TAG) as *const usize) };
+        ctx.r10 = Country::from_addr(ctx.r12).map_or(0, |c| unsafe { c.tag_raw() }.0 as usize);
         let m = eu4_harmony_core_native::hooked_memory();
-        let mgr = unsafe { *(m.at(COUNTRY_MANAGER) as *const usize) };
-        ctx.rax = mgr;
-        ctx.rdx = unsafe { *((mgr + CountryManager::LIST) as *const usize) };
+        let mgr = unsafe { CountryManager::current_raw(&m) };
+        ctx.rax = mgr.map_or(0, CountryManager::addr);
+        ctx.rdx = mgr.and_then(|cm| unsafe { cm.list_raw() }).map_or(0, CountryTable::addr);
         Exit::Done
     }
 }
@@ -284,12 +284,13 @@ mod tests {
             *((prov_base + PROV_TREE_HEAD + 0x10) as *mut u32) = 1;
         }
 
-        let s1 = unsafe { read_prov_hist_sig(prov_base) };
+        let prov_handle = Province::from_addr(prov_base).unwrap();
+        let s1 = unsafe { read_prov_hist_sig(prov_handle) };
         assert_eq!(s1.owner_hist.last_date, 50_000_000);
         assert_eq!(s1.tree.tail_child_count, 2);
 
         unsafe { *((tail_node_base + TREE_NODE_CHILDREN_HEAD + 0x10) as *mut u32) = 3 };
-        let s2 = unsafe { read_prov_hist_sig(prov_base) };
+        let s2 = unsafe { read_prov_hist_sig(prov_handle) };
         assert_ne!(s1, s2);
     }
 }

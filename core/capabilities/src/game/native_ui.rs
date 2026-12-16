@@ -4,11 +4,11 @@
 //! directly without modifying UI state.
 use super::{map_manager, GResult, WorldSession};
 use eu4_harmony_core_native::{
-    game_string,
+    layout::NativeObject,
     memory::Memory,
     objects::{
         gui::{classes, functions},
-        GuiEditBox, GuiElement, GuiWindow, InGameIdler, SubwindowEntry,
+        GuiEditBox, GuiElement, GuiWindow, InGameIdler, NativeString, SubwindowEntry,
     },
     points::Point,
 };
@@ -32,59 +32,55 @@ crate::catalogue::bind! {
     Window => window;
 }
 
-fn find_root_window(m: &Memory, idler: usize, target: &str) -> eu4_harmony_core_base::Result<Option<usize>> {
-    let mut node = m.ptr(idler + InGameIdler::WINDOWS)?;
-    for _ in 0..MAX_WINDOWS {
-        if node == 0 {
-            break;
-        }
-        let next = m.ptr(node + 0x10)?;
-        let pending_remove = m.u8(node + 0x18)? != 0;
-        if !pending_remove {
-            let win = m.ptr(node)?;
-            if win != 0 && m.ptr(win)? == m.at(classes::WINDOW) {
-                let gui = win + GuiWindow::GUI;
-                if m.ptr(gui)? == m.at(classes::WINDOW_GUI) && m.vslot(gui, GuiElement::NAME)? == m.at(functions::WINDOW_NAME) {
-                    let name_ptr = functions::WINDOW_NAME.call(m, [gui])?;
-                    if name_ptr != 0 && game_string::read(m, name_ptr)? == target.as_bytes() {
-                        return Ok(Some(win));
+fn find_root_window(m: &Memory, idler: InGameIdler, target: &str) -> eu4_harmony_core_base::Result<Option<GuiWindow>> {
+    for win in idler.windows().read(m, MAX_WINDOWS)? {
+        if win.is_class(m, classes::WINDOW)? {
+            if let Some(gui) = GuiElement::from_addr(win.gui_addr()) {
+                if gui.is_class(m, classes::WINDOW_GUI)? && gui.vslot(m, GuiElement::NAME)? == m.at(functions::WINDOW_NAME) {
+                    if let Some(name) = NativeString::from_addr(functions::WINDOW_NAME.call(m, [gui.addr()])?) {
+                        if name.read(m)? == target.as_bytes() {
+                            return Ok(Some(win));
+                        }
                     }
                 }
             }
         }
-        node = next;
     }
     Ok(None)
 }
 
-fn find_subwindow(m: &Memory, root: usize, target: &str) -> eu4_harmony_core_base::Result<Option<usize>> {
-    let begin = m.ptr(root + GuiWindow::SUBWINDOWS)?;
-    let end = m.ptr(root + GuiWindow::SUBWINDOWS_END)?;
-    if begin == 0 || end < begin || (end - begin) % SubwindowEntry::SIZE != 0 {
+fn find_subwindow(m: &Memory, root: GuiWindow, target: &str) -> eu4_harmony_core_base::Result<Option<GuiWindow>> {
+    let (begin, end) = root.subwindows().bounds(m)?;
+    if begin == 0 || end < begin || !(end - begin).is_multiple_of(SubwindowEntry::SIZE) {
         return Ok(None);
     }
     let count = ((end - begin) / SubwindowEntry::SIZE).min(MAX_SUBWINDOWS);
     for i in 0..count {
-        let entry = begin + i * SubwindowEntry::SIZE;
-        if game_string::read(m, entry)? == target.as_bytes() {
-            let sub = m.ptr(entry + SubwindowEntry::WINDOW)?;
-            if sub != 0 && m.ptr(sub)? == m.at(classes::WINDOW) {
-                return Ok(Some(sub));
+        let Some(entry) = SubwindowEntry::from_addr(begin + i * SubwindowEntry::SIZE) else {
+            continue;
+        };
+        if entry.name().read(m)? == target.as_bytes() {
+            if let Some(sub) = entry.window(m)? {
+                if sub.is_class(m, classes::WINDOW)? {
+                    return Ok(Some(sub));
+                }
             }
         }
     }
     Ok(None)
 }
 
-fn matches_element_name(m: &Memory, elem: usize, target: &str) -> eu4_harmony_core_base::Result<bool> {
-    if m.vslot(elem, GuiElement::NAME)? != m.at(functions::ELEMENT_NAME) {
+fn matches_element_name(m: &Memory, elem: GuiElement, target: &str) -> eu4_harmony_core_base::Result<bool> {
+    if elem.vslot(m, GuiElement::NAME)? != m.at(functions::ELEMENT_NAME) {
         return Ok(false);
     }
-    let name_ptr = functions::ELEMENT_NAME.call(m, [elem])?;
-    Ok(name_ptr != 0 && game_string::read(m, name_ptr)? == target.as_bytes())
+    let Some(name) = NativeString::from_addr(functions::ELEMENT_NAME.call(m, [elem.addr()])?) else {
+        return Ok(false);
+    };
+    Ok(name.read(m)? == target.as_bytes())
 }
 
-fn inspect_control(m: &Memory, win: usize, name: &str) -> eu4_harmony_core_base::Result<NativeControlState> {
+fn inspect_control(m: &Memory, win: GuiWindow, name: &str) -> eu4_harmony_core_base::Result<NativeControlState> {
     let Ok(c_name) = CString::new(name) else {
         return Ok(NativeControlState { name: name.into(), kind: "missing".into(), visible: false, dead: false, focused: None });
     };
@@ -95,13 +91,12 @@ fn inspect_control(m: &Memory, win: usize, name: &str) -> eu4_harmony_core_base:
         ("icon", GuiWindow::FIND_ICON, None),
     ];
     for (kind, slot, expected_class) in probes {
-        let find = m.vslot(win, slot)?;
-        let elem = m.call(find, &[win, c_name.as_ptr() as usize])?;
-        if elem == 0 {
+        let find = win.vslot(m, slot)?;
+        let Some(elem) = GuiElement::from_addr(m.call(find, &[win.addr(), c_name.as_ptr() as usize])?) else {
             continue;
-        }
+        };
         if let Some(class) = expected_class {
-            if m.ptr(elem)? != m.at(class) {
+            if !elem.is_class(m, class)? {
                 continue;
             }
         }
@@ -110,9 +105,16 @@ fn inspect_control(m: &Memory, win: usize, name: &str) -> eu4_harmony_core_base:
         if !matches_element_name(m, elem, name)? {
             continue;
         }
-        let visible = m.u8(elem + GuiElement::VISIBLE)? != 0;
-        let dead = m.u8(elem + GuiElement::DEAD)? != 0;
-        let focused = if kind == "edit_box" { Some(m.u8(elem + GuiEditBox::FOCUSED)? != 0) } else { None };
+        let visible = elem.visible(m)?;
+        let dead = elem.dead(m)?;
+        let focused = if kind == "edit_box" {
+            match GuiEditBox::from_addr(elem.addr()) {
+                Some(edit) => Some(edit.focused(m)?),
+                None => None,
+            }
+        } else {
+            None
+        };
         return Ok(NativeControlState { name: name.into(), kind: kind.into(), visible, dead, focused });
     }
     Ok(NativeControlState { name: name.into(), kind: "missing".into(), visible: false, dead: false, focused: None })
@@ -120,7 +122,9 @@ fn inspect_control(m: &Memory, win: usize, name: &str) -> eu4_harmony_core_base:
 
 /// Inspects a live native window (or subwindow) and optional named child controls.
 pub fn window(WorldSession { m, world, .. }: WorldSession, args::Window { window, subwindow, controls }: args::Window) -> GResult<NativeWindowState> {
-    let idler = map_manager(m, &world)?;
+    let Some(idler) = InGameIdler::from_addr(map_manager(m, &world)?) else {
+        return Err("unexpected map manager".to_string().into());
+    };
     let Some(root) = find_root_window(m, idler, &window)? else {
         return Ok(NativeWindowState { found: false, open: false, dead: false, controls: Vec::new() });
     };
@@ -131,8 +135,8 @@ pub fn window(WorldSession { m, world, .. }: WorldSession, args::Window { window
         },
         None => root,
     };
-    let open = m.u8(target + GuiWindow::OPEN)? != 0;
-    let dead = m.u8(target + GuiWindow::DEAD)? != 0;
+    let open = target.open(m)?;
+    let dead = target.dead(m)?;
     let mut out = Vec::new();
     if let Some(list) = controls {
         for raw in list.split(',') {

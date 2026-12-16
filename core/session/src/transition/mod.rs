@@ -19,9 +19,9 @@ use eu4_harmony_core_native::{
     game_string,
     memory::Memory,
     objects::{
-        campaign::{classes as campaign_classes, globals, Tag},
+        campaign::{classes as campaign_classes, Tag},
         gui::classes as gui_classes,
-        Achievements, Application, Country, CountryManager, GameSetup, InGameIdler, MainMenu, World,
+        Achievements, CountryManager, GameSetup, InGameIdler, MainMenu, NativeString, World,
     },
     points::{GameFunction, Point},
 };
@@ -130,7 +130,7 @@ pub fn place(m: &Memory) -> Place {
 
 /// Whether a game is being started from the main menu `frontend`.
 pub fn starting(m: &Memory, frontend: usize) -> bool {
-    COURSE.starting(&mut InGame { frontend, ..InGame::new(m) })
+    COURSE.starting(&mut InGame { frontend: MainMenu::from_addr(frontend), ..InGame::new(m) })
 }
 
 /// Whether an in-game load is already pending or running.
@@ -197,62 +197,72 @@ pub fn main_menu_frame(m: &Memory, frontend: usize) {
         }
         return;
     }
-    COURSE.main_menu_frame(&mut InGame { frontend, ..InGame::new(m) });
+    COURSE.main_menu_frame(&mut InGame { frontend: MainMenu::from_addr(frontend), ..InGame::new(m) });
 }
 
 /// The main menu at this safe point, on its first page, with nothing starting.
 pub fn first_page(m: &Memory) -> GResult<usize> {
-    let At::MainMenu(frontend) = sessions::at() else {
+    let At::MainMenu(frontend_addr) = sessions::at() else {
         return fail(Status::Unavailable, "only in the main menu");
     };
-    if m.ptr(frontend)? != m.at(gui_classes::MAIN_MENU) {
+    let Some(frontend) = MainMenu::from_addr(frontend_addr) else {
+        return Err("unexpected main menu object".to_string().into());
+    };
+    if !frontend.is_class(m, gui_classes::MAIN_MENU)? {
         return Err("unexpected main menu object".to_string().into());
     }
-    if starting(m, frontend) {
+    if starting(m, frontend.addr()) {
         return fail(Status::Unavailable, "a game is already being started");
     }
-    if m.u32(frontend + MainMenu::PAGE)? != MainMenu::FIRST_PAGE {
+    if frontend.page(m)? != MainMenu::FIRST_PAGE {
         return fail(Status::Unavailable, "only from the main menu's first page");
     }
-    Ok(frontend)
+    Ok(frontend.addr())
+}
+
+/// The live world handle, when there is one.
+pub(super) fn world_handle(m: &Memory) -> Result<World> {
+    World::current(m)?.ok_or_else(|| "no world".into())
 }
 
 /// The world, when there is one.
 pub fn world_now(m: &Memory) -> Result<usize> {
-    let world = m.ptr(m.at(globals::WORLD))?;
-    if world == 0 {
-        return Err("no world".into());
-    }
-    Ok(world)
+    Ok(world_handle(m)?.addr())
 }
 
 /// The session's map manager, checked by its class; None outside a game.
-pub(super) fn map_manager(m: &Memory) -> Result<Option<usize>> {
-    let world = m.ptr(m.at(globals::WORLD))?;
-    let manager = if world == 0 { 0 } else { m.ptr(world + World::MAP_MANAGER)? };
-    Ok((manager != 0 && m.ptr(manager)? == m.at(campaign_classes::MAP_MANAGER)).then_some(manager))
+pub(super) fn map_manager(m: &Memory) -> Result<Option<InGameIdler>> {
+    let Some(world) = World::current(m)? else {
+        return Ok(None);
+    };
+    let Some(manager) = world.map_manager(m)? else {
+        return Ok(None);
+    };
+    Ok(manager.is_class(m, campaign_classes::MAP_MANAGER)?.then_some(manager))
 }
 
 /// The country whose tag is `letters`, among the countries the world has.
 pub fn find_country(m: &Memory, letters: [u8; 3]) -> GResult<Tag> {
-    let manager = m.ptr(m.at(globals::COUNTRY_MANAGER))?;
-    if manager == 0 {
+    let Some(manager) = CountryManager::current(m)? else {
         return fail(Status::NotReady, "no countries yet");
-    }
-    let list = m.ptr(manager + CountryManager::LIST)?;
-    let count = m.i32(manager + CountryManager::COUNT)?;
+    };
+    let count = manager.count(m)?;
     if !(0..=32767).contains(&count) {
         return Err("country array bound".to_string().into());
     }
-    for index in 0..count as usize {
-        let country = m.ptr(list + index * 8)?;
-        if country == 0 {
-            continue;
-        }
-        let tag = Tag(m.u64(country + Country::TAG)?);
-        let player = tag.normal() || (letters == save_file::OBSERVER && tag.valid() && tag.kind() == World::OBSERVE);
-        if player && tag.letters() == letters && tag.index() as usize == index {
-            return Ok(tag);
+    if count > 0 {
+        let Some(list) = manager.list(m)? else {
+            return Err("no country table".to_string().into());
+        };
+        for index in 0..count as usize {
+            let Some(country) = list.get(m, index)? else {
+                continue;
+            };
+            let tag = country.tag(m)?;
+            let player = tag.normal() || (letters == save_file::OBSERVER && tag.valid() && tag.kind() == World::OBSERVE);
+            if player && tag.letters() == letters && tag.index() as usize == index {
+                return Ok(tag);
+            }
         }
     }
     Err(eu4_harmony_remote::checks::countries::not_found(&String::from_utf8_lossy(&letters)).into())
@@ -260,7 +270,7 @@ pub fn find_country(m: &Memory, letters: [u8; 3]) -> GResult<Tag> {
 
 struct InGame<'a> {
     m: &'a Memory,
-    frontend: usize,
+    frontend: Option<MainMenu>,
     request: usize,
     app: usize,
     argument: usize,
@@ -268,24 +278,28 @@ struct InGame<'a> {
 
 impl<'a> InGame<'a> {
     fn new(m: &'a Memory) -> Self {
-        Self { m, frontend: 0, request: 0, app: 0, argument: 0 }
+        Self { m, frontend: None, request: 0, app: 0, argument: 0 }
     }
 
     fn at(m: &'a Memory, at: At) -> Self {
-        Self { frontend: if let At::MainMenu(frontend) = at { frontend } else { 0 }, ..Self::new(m) }
+        Self { frontend: if let At::MainMenu(frontend) = at { MainMenu::from_addr(frontend) } else { None }, ..Self::new(m) }
     }
 }
 
 impl course::Game for InGame<'_> {
     fn steps(&mut self) -> std::result::Result<Steps, String> {
-        steps(self.m, self.frontend)
+        let frontend = self.frontend.ok_or("unexpected main menu object")?;
+        steps(self.m, frontend)
     }
 
     fn first_page(&mut self) -> std::result::Result<(), String> {
-        let (m, frontend) = (self.m, self.frontend);
-        if m.ptr(frontend).ok() != Some(m.at(gui_classes::MAIN_MENU)) {
+        let m = self.m;
+        let Some(frontend) = self.frontend else {
+            return Err("unexpected main menu object".into());
+        };
+        if !frontend.is_class(m, gui_classes::MAIN_MENU).unwrap_or(false) {
             Err("unexpected main menu object".into())
-        } else if m.u32(frontend + MainMenu::PAGE).ok() != Some(MainMenu::FIRST_PAGE) {
+        } else if frontend.page(m).ok() != Some(MainMenu::FIRST_PAGE) {
             Err("the main menu left its first page before the game could take it up".into())
         } else {
             Ok(())
@@ -294,19 +308,23 @@ impl course::Game for InGame<'_> {
 
     fn carry_out(&mut self, action: &Action) -> std::result::Result<(), String> {
         match action {
-            Action::Load(path, player) => load_now(self.m, self.frontend, path, *player),
-            Action::Start(letters) => start_now(self.m, self.frontend, *letters),
+            Action::Load(path, player) => load_now(self.m, self.frontend.ok_or("unexpected main menu object")?, path, *player),
+            Action::Start(letters) => start_now(self.m, self.frontend.ok_or("unexpected main menu object")?, *letters),
             Action::LoadInGame(_) => Err("an in-game load runs only in a session".into()),
         }
     }
 
     fn back_to_first_page(&mut self) {
-        back_to_first_page(self.m, self.frontend);
+        if let Some(frontend) = self.frontend {
+            back_to_first_page(self.m, frontend);
+        }
     }
 
     fn not_continuing(&mut self) {
-        if let Err(e) = self.m.write(self.frontend + MainMenu::CONTINUING, &[0]) {
-            log!("transition: cannot clear main menu continuing flag: {e}");
+        if let Some(frontend) = self.frontend {
+            if let Err(e) = frontend.set_continuing(self.m, false) {
+                log!("transition: cannot clear main menu continuing flag: {e}");
+            }
         }
     }
 
@@ -386,40 +404,46 @@ fn reads() -> Reads {
     Reads { loads: sessions::loads(), reading: sessions::loading(), last_read: sessions::last_load_read() }
 }
 
-fn steps(m: &Memory, frontend: usize) -> Result<Steps> {
-    if m.ptr(frontend)? != m.at(gui_classes::MAIN_MENU) {
+fn steps(m: &Memory, frontend: MainMenu) -> Result<Steps> {
+    if !frontend.is_class(m, gui_classes::MAIN_MENU)? {
         return Err("unexpected main menu object".into());
     }
-    let page = m.u32(frontend + MainMenu::PAGE)?;
-    let application = m.ptr(frontend + MainMenu::APPLICATION)?;
-    let world = m.ptr(m.at(globals::WORLD))?;
+    let page = frontend.page(m)?;
+    let switching = match frontend.application(m)? {
+        Some(app) => app.switch_pending(m)?,
+        None => false,
+    };
+    let idler = match World::current(m)? {
+        Some(world) => world.map_manager(m)?.map(InGameIdler::addr) == Some(frontend.addr()),
+        None => false,
+    };
     Ok(Steps {
         loads: sessions::loads(),
         page,
-        started: page == MainMenu::SETUP_PAGE && setup(m, frontend).and_then(|setup| m.u8(setup + GameSetup::STARTED)).is_ok_and(|b| b != 0),
-        accepted: m.u8(frontend + MainMenu::LAUNCH_ACCEPTED)? != 0,
-        launch: m.u8(frontend + MainMenu::LAUNCH)? != 0,
-        switching: application != 0 && m.u8(application + Application::SWITCH_PENDING)? != 0,
-        idler: world != 0 && m.ptr(world + World::MAP_MANAGER)? == frontend,
+        started: page == MainMenu::SETUP_PAGE && setup(m, frontend).and_then(|setup| setup.started(m)).unwrap_or(false),
+        accepted: frontend.launch_accepted(m)?,
+        launch: frontend.launch(m)?,
+        switching,
+        idler,
     })
 }
 
-fn back_to_first_page(m: &Memory, frontend: usize) {
-    if let Err(e) = m.write(frontend + MainMenu::CONTINUING, &[0]) {
+fn back_to_first_page(m: &Memory, frontend: MainMenu) {
+    if let Err(e) = frontend.set_continuing(m, false) {
         log!("transition: rollback cannot clear continuing flag: {e}");
     }
-    match m.u8(frontend + MainMenu::LAUNCH) {
-        Ok(0) => {
-            if let Err(e) = m.write(frontend + MainMenu::LAUNCH_ACCEPTED, &[0]) {
+    match frontend.launch(m) {
+        Ok(false) => {
+            if let Err(e) = frontend.set_launch_accepted(m, false) {
                 log!("transition: rollback cannot clear launch_accepted flag: {e}");
             }
         }
-        Ok(_) => {}
+        Ok(true) => {}
         Err(e) => log!("transition: rollback cannot read launch flag: {e}"),
     }
-    match m.u32(frontend + MainMenu::PAGE) {
+    match frontend.page(m) {
         Ok(page) if page == MainMenu::SETUP_PAGE => {
-            if let Err(e) = SHOW_PAGE.call(m, [frontend, MainMenu::FIRST_PAGE as usize, 1]) {
+            if let Err(e) = SHOW_PAGE.call(m, [frontend.addr(), MainMenu::FIRST_PAGE as usize, 1]) {
                 log!("transition: rollback cannot return main menu to first page: {e}");
             }
         }
@@ -428,28 +452,29 @@ fn back_to_first_page(m: &Memory, frontend: usize) {
     }
 }
 
-fn setup(m: &Memory, frontend: usize) -> Result<usize> {
-    if m.u32(frontend + MainMenu::PAGE)? != MainMenu::SETUP_PAGE {
+fn setup(m: &Memory, frontend: MainMenu) -> Result<GameSetup> {
+    if frontend.page(m)? != MainMenu::SETUP_PAGE {
         return Err("the main menu did not enter the single player setup".into());
     }
-    let interface = m.ptr(m.ptr(frontend + MainMenu::PAGES)? + MainMenu::SETUP_PAGE as usize * 8)?;
-    let page = interface.checked_sub(GameSetup::INTERFACE).filter(|_| interface != 0).ok_or("no single player setup")?;
-    if m.ptr(page)? != m.at(GameSetup::CLASS) || m.ptr(interface)? != m.at(GameSetup::INTERFACE_CLASS) || m.ptr(page + GameSetup::MAIN_MENU)? != frontend {
+    let interface = m.ptr(frontend.pages(m)? + MainMenu::SETUP_PAGE as usize * 8)?;
+    let page = interface.checked_sub(GameSetup::INTERFACE).filter(|_| interface != 0).and_then(GameSetup::from_addr).ok_or("no single player setup")?;
+    if !page.is_class(m, GameSetup::CLASS)? || m.ptr(interface)? != m.at(GameSetup::INTERFACE_CLASS) || page.main_menu(m)? != Some(frontend) {
         return Err("unexpected single player setup".into());
     }
     Ok(page)
 }
 
-fn start_now(m: &Memory, frontend: usize, letters: [u8; 3]) -> Result<()> {
-    m.write(world_now(m)? + World::MULTIPLAYER, &0i32.to_le_bytes())?;
-    m.write(frontend + MainMenu::CONTINUING, &[0])?;
+fn start_now(m: &Memory, frontend: MainMenu, letters: [u8; 3]) -> Result<()> {
+    let world = world_handle(m)?;
+    world.set_multiplayer(m, 0)?;
+    frontend.set_continuing(m, false)?;
     if letters == save_file::OBSERVER {
         return observe_now(m, frontend);
     }
-    let start_tag = m.at(GameSetup::START_TAG);
+    let start_tag = NativeString::from_addr(m.at(GameSetup::START_TAG)).ok_or("null START_TAG")?;
     set_text(m, start_tag, &letters)?;
-    let shown = SHOW_PAGE.call(m, [frontend, MainMenu::SETUP_PAGE as usize, 0]);
-    let left = game_string::read(m, start_tag);
+    let shown = SHOW_PAGE.call(m, [frontend.addr(), MainMenu::SETUP_PAGE as usize, 0]);
+    let left = start_tag.read(m);
     if left.as_ref().map_or(true, |text| !text.is_empty()) {
         if let Err(e) = set_text(m, start_tag, b"") {
             log!("transition: failed to clear leftover START_TAG: {e}");
@@ -460,81 +485,79 @@ fn start_now(m: &Memory, frontend: usize, letters: [u8; 3]) -> Result<()> {
     if !left?.is_empty() {
         return Err("the single player setup did not take the country".into());
     }
-    if m.u8(page + GameSetup::STARTED)? == 0 {
+    if !page.started(m)? {
         return Err("the single player setup did not start the game".into());
     }
     Ok(())
 }
 
-fn observe_now(m: &Memory, frontend: usize) -> Result<()> {
-    let start_tag = m.at(GameSetup::START_TAG);
-    if !game_string::read(m, start_tag)?.is_empty() {
+fn observe_now(m: &Memory, frontend: MainMenu) -> Result<()> {
+    let start_tag = NativeString::from_addr(m.at(GameSetup::START_TAG)).ok_or("null START_TAG")?;
+    if !start_tag.read(m)?.is_empty() {
         set_text(m, start_tag, b"")?;
     }
-    SHOW_PAGE.call(m, [frontend, MainMenu::SETUP_PAGE as usize, 0])?;
+    SHOW_PAGE.call(m, [frontend.addr(), MainMenu::SETUP_PAGE as usize, 0])?;
     let page = setup(m, frontend)?;
-    let world = world_now(m)?;
+    let world = world_handle(m)?;
     let none = u64::from_le_bytes(*b"---\0\0\0\0\0");
-    let observer = KIND_TAG.call(m, [world, &none as *const u64 as usize, World::OBSERVE as usize])?;
+    let observer = KIND_TAG.call(m, [world.addr(), &none as *const u64 as usize, World::OBSERVE as usize])?;
     let observer = Tag(m.u64(observer)?);
     if observer.kind() != World::OBSERVE || !observer.valid() {
         return Err(format!("the game gave {:#x} for the observer's tag", observer.0));
     }
-    SELECT.call(m, [page, &observer.0 as *const u64 as usize, 0])?;
-    START.call(m, [page])?;
-    if m.u8(page + GameSetup::STARTED)? == 0 {
+    SELECT.call(m, [page.addr(), &observer.0 as *const u64 as usize, 0])?;
+    START.call(m, [page.addr()])?;
+    if !page.started(m)? {
         return Err("the single player setup did not start the game".into());
     }
     Ok(())
 }
 
-fn load_now(m: &Memory, frontend: usize, path: &str, player: Tag) -> Result<()> {
+fn load_now(m: &Memory, frontend: MainMenu, path: &str, player: Tag) -> Result<()> {
     // Wait for any background compression before `CHOOSE_SAVE` (`0x1132ca0`)
     // opens the save file via PhysFS.
     crate::saves::wait_background_save();
-    let world = world_now(m)?;
-    m.write(world + World::MULTIPLAYER, &0i32.to_le_bytes())?;
-    m.write(world + World::SETUP, &1i32.to_le_bytes())?;
-    m.write(frontend + MainMenu::CONTINUING, &[1])?;
-    SHOW_PAGE.call(m, [frontend, MainMenu::SETUP_PAGE as usize, 0])?;
+    let world = world_handle(m)?;
+    world.set_multiplayer(m, 0)?;
+    world.set_setup(m, 1)?;
+    frontend.set_continuing(m, true)?;
+    SHOW_PAGE.call(m, [frontend.addr(), MainMenu::SETUP_PAGE as usize, 0])?;
     let page = setup(m, frontend)?;
-    m.write(page + GameSetup::SAVE_INDEX, &(-1i32).to_le_bytes())?;
-    set_text(m, page + GameSetup::SAVE_PATH, path.as_bytes())?;
-    m.write(page + GameSetup::CLOUD_SAVE, &[0])?;
-    m.write(page + GameSetup::SAVE_PLAYER, &player.0.to_le_bytes())?;
+    page.set_save_index(m, -1)?;
+    set_text(m, page.save_path(), path.as_bytes())?;
+    page.set_cloud_save(m, false)?;
+    page.set_save_player(m, player)?;
     // Match vanilla `0x1130bb0` (`0x1130c4d`): update `achievements+0x80` to the
     // save's expected player tag (or `---` for observer) so a stale tag from
     // `continue_game.json` on the main menu cannot disable achievements.
-    if let Ok(achievements_ptr) = m.ptr(m.at(globals::ACHIEVEMENTS)) {
-        if achievements_ptr != 0 {
-            let expected = if player.normal() { player.0 } else { Achievements::EMPTY_PLAYER_TAG };
-            m.write(achievements_ptr + Achievements::PLAYER_TAG, &expected.to_le_bytes())?;
-        }
+    if let Ok(Some(achievements)) = Achievements::current(m) {
+        let expected = if player.normal() { player } else { Tag(Achievements::EMPTY_PLAYER_TAG) };
+        achievements.set_player_tag(m, expected)?;
     }
-    CHOOSE_SAVE.call(m, [page])?;
+    CHOOSE_SAVE.call(m, [page.addr()])?;
     let chosen = |why: String| format!("{why}; the game still reads the save into the main menu's world, which starts no game");
-    SET_PLAYER.call(m, [world, player.0 as usize]).map_err(chosen)?;
-    CONTINUE.call(m, [page, 1]).map_err(chosen)?;
-    if m.u8(page + GameSetup::STARTED).map_err(chosen)? == 0 {
+    SET_PLAYER.call(m, [world.addr(), player.0 as usize]).map_err(chosen)?;
+    CONTINUE.call(m, [page.addr(), 1]).map_err(chosen)?;
+    if !page.started(m).map_err(chosen)? {
         return Err(chosen("the single player setup did not start the game".into()));
     }
     Ok(())
 }
 
-fn set_text(m: &Memory, string: usize, text: &[u8]) -> Result<()> {
-    game_string::read(m, string)?;
-    unsafe { game_string::truncate(string as *mut u8, 0) };
+fn set_text(m: &Memory, string: NativeString, text: &[u8]) -> Result<()> {
+    string.read(m)?;
+    unsafe { game_string::truncate(string.addr() as *mut u8, 0) };
     if text.is_empty() {
         return Ok(());
     }
-    game_string::append_checked(m, string, text)
+    game_string::append_checked(m, string.addr(), text)
 }
 
 fn ask_return(m: &Memory) -> GResult<()> {
     let Some(manager) = map_manager(m)? else {
         return fail(Status::NotInGame, "no game is going on");
     };
-    m.write(manager + InGameIdler::RETURN, &[1])?;
+    manager.set_return(m, true)?;
     Ok(())
 }
 

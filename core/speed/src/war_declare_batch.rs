@@ -572,7 +572,7 @@ unsafe extern "C" fn call_ally_execute(action: usize) {
     eu4_harmony_core_base::guarded("war declare batch call ally execute", || {
         // Only the accept branch (`action+0x34 == 2`) adds war participants
         // and calls `0x363f40` / `0x3648b0` / `0xd8f790`.
-        let is_accept = action != 0 && ((action + DiplomaticAction::STATE) as *const i32).read() == DiplomaticAction::ACCEPTED;
+        let is_accept = DiplomaticAction::from_addr(action).is_some_and(|a| unsafe { a.state_raw() } == DiplomaticAction::ACCEPTED);
         let _guard = is_accept.then(|| BatchGuard::enter(false));
         ORIGINAL_CALL_ALLY_EXECUTE.get()(action);
     });

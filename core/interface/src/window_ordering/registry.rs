@@ -164,9 +164,10 @@ impl Registry {
         let mut ordered: Vec<_> = seen.iter().collect();
         ordered.sort_by_key(|item| item.appearance);
         for item in ordered {
-            let node = native::window_node(m, item.root)?;
+            let root = GuiWindow::from_addr(item.root).ok_or("ordering requires a non-null window")?;
+            let node = native::window_node(m, root)?;
             let parent = m.ptr(node + native::PARENT)?;
-            if parent != scene + native::ROOT {
+            if parent != scene.addr() + native::ROOT {
                 return Err("an independent window changed its native scope".into());
             }
             self.scopes.entry(parent).or_insert(Scope { floor: None, host: None });
@@ -199,7 +200,7 @@ impl Registry {
                 entry.token = Some(token);
                 self.nodes.insert(node, key);
             }
-            let shown = native::visible(m, item.root, scene + native::ROOT)?;
+            let shown = native::visible(m, root, scene.addr() + native::ROOT)?;
             if self.entries[&key].appearance != item.appearance {
                 self.course.visible(key, false)?;
                 self.entries.get_mut(&key).expect("owned entry").appearance = item.appearance;
@@ -213,7 +214,8 @@ impl Registry {
     /// It participates at top level only while an owned window needs that scope.
     pub fn host(&mut self, m: &Memory, identity: usize, root: usize) -> Result<()> {
         self.host_roots.insert(identity, root);
-        let node = native::window_node(m, root)?;
+        let window = GuiWindow::from_addr(root).ok_or("ordering requires a non-null host window")?;
+        let node = native::window_node(m, window)?;
         let parent = m.ptr(node + native::PARENT)?;
         if !self.scopes.contains_key(&parent) {
             return Ok(());
@@ -245,7 +247,7 @@ impl Registry {
         } else {
             let key = match self.nodes.get(&node).copied() {
                 Some(key) => key,
-                None => self.add(parent, Role::Original, Some(root), vec![node], native::visible(m, root, scene + native::ROOT)?)?,
+                None => self.add(parent, Role::Original, Some(root), vec![node], native::visible(m, window, scene.addr() + native::ROOT)?)?,
             };
             self.hosts.insert(identity, key);
         }
@@ -255,7 +257,8 @@ impl Registry {
     /// Register a complete attached group. The caller supplies all visual
     /// nodes, including a button's optional second node, in native order.
     pub fn attached(&mut self, m: &Memory, host: usize, floor: Option<usize>, nodes: &[usize]) -> Result<()> {
-        let parent = native::window_node(m, host)?;
+        let host_window = GuiWindow::from_addr(host).ok_or("ordering requires a non-null host window")?;
+        let parent = native::window_node(m, host_window)?;
         self.retire_scope(parent);
         if nodes.is_empty() {
             return Ok(());
@@ -324,14 +327,17 @@ impl Registry {
         if self.backdrop_roots.contains_key(&root) {
             return Ok(());
         }
-        if m.ptr(root + GuiWindow::GUI)? != m.at(classes::WINDOW_GUI) {
+        let Some(window) = GuiWindow::from_addr(root) else {
+            return Ok(());
+        };
+        if m.ptr(window.gui_addr())? != m.at(classes::WINDOW_GUI) {
             return Ok(());
         }
         let Some((_, scene)) = native::scene(m)? else {
             return Ok(());
         };
-        let node = native::window_node(m, root)?;
-        if m.ptr(node + native::PARENT)? != scene + native::ROOT {
+        let node = native::window_node(m, window)?;
+        if m.ptr(node + native::PARENT)? != scene.addr() + native::ROOT {
             return Ok(());
         }
         if let Some(&key) = self.nodes.get(&node) {
@@ -375,7 +381,7 @@ impl Registry {
                 continue;
             }
             let root = if self.backdrop_nodes.contains(&node) { None } else { native::window_of(m, node)? };
-            let shown = root.map(|root| native::visible(m, root, first_root)).transpose()?.unwrap_or(false);
+            let shown = root.and_then(GuiWindow::from_addr).map(|w| native::visible(m, w, first_root)).transpose()?.unwrap_or(false);
             let key = self.add(parent, Role::Original, root, vec![node], shown)?;
             if let Some(root) = root {
                 for (&identity, &host_root) in &self.host_roots {
@@ -401,18 +407,21 @@ impl Registry {
         if self.scopes.is_empty() || self.backdrop_roots.contains_key(&root) {
             return Ok(());
         }
+        let Some(window) = GuiWindow::from_addr(root) else {
+            return Ok(());
+        };
         // Derived windows also enter the shared display methods. Only an
         // ordinary GUI interface permits adopting its container into a scope.
-        if m.ptr(root + GuiWindow::GUI)? != m.at(classes::WINDOW_GUI) {
+        if m.ptr(window.gui_addr())? != m.at(classes::WINDOW_GUI) {
             return Ok(());
         }
-        let node = native::window_node(m, root)?;
+        let node = native::window_node(m, window)?;
         let parent = m.ptr(node + native::PARENT)?;
         if self.scopes.contains_key(&parent) && !self.nodes.contains_key(&node) {
             let Some((_, scene)) = native::scene(m)? else {
                 return Ok(());
             };
-            self.adopt(m, parent, scene + native::ROOT)?;
+            self.adopt(m, parent, scene.addr() + native::ROOT)?;
         }
         Ok(())
     }
@@ -430,8 +439,8 @@ impl Registry {
             if entry.role == Role::Owned && self.held != 0 {
                 continue;
             }
-            if let Some(root) = entry.root {
-                self.dirty |= self.course.visible(key, native::visible(m, root, scene + native::ROOT)?)?;
+            if let Some(root) = entry.root.and_then(GuiWindow::from_addr) {
+                self.dirty |= self.course.visible(key, native::visible(m, root, scene.addr() + native::ROOT)?)?;
             }
         }
         Ok(())
@@ -457,7 +466,7 @@ impl Registry {
                     return Ok(entry.token);
                 }
             }
-            if node == scene + native::ROOT {
+            if node == scene.addr() + native::ROOT {
                 return Ok(None);
             }
             node = m.ptr(node + native::PARENT)?;
@@ -482,7 +491,7 @@ impl Registry {
         };
         let mut changes = Vec::new();
         for parent in self.scopes.keys().copied().collect::<Vec<_>>() {
-            let full = self.adopt(m, parent, scene + native::ROOT)?;
+            let full = self.adopt(m, parent, scene.addr() + native::ROOT)?;
             let mut keys = BTreeSet::new();
             let tokens = full
                 .iter()

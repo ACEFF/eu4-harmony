@@ -26,7 +26,7 @@
 //! `0x93ae10` + `0x939ef0` pair, and lets `0x327dc0` continue through its own
 //! early-return checks.
 use super::modifier_set::ModifierSetView;
-use eu4_harmony_core_native::objects::{campaign::functions::MODIFIERS_DESTRUCTOR, Country, CountryModifiers, ModifierSet};
+use eu4_harmony_core_native::objects::{campaign::functions::MODIFIERS_DESTRUCTOR, Country, CountryCachedData, CountryModifiers, ModifierSet};
 use eu4_harmony_core_native::points::Point;
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -48,6 +48,7 @@ const MODIFIERS_INIT: usize = 0x939ef0;
 const CACHED_DATA_MODS: usize = 8;
 /// Fields inside `CCountryModifiers` (`country + 0x28c8`).
 const MODS_MAIN_BY_MODIFIER: usize = CountryModifiers::OWN + ModifierSet::BY_MODIFIER;
+#[cfg(test)]
 const MODS_MAIN_ADDED: usize = CountryModifiers::OWN + ModifierSet::ADDED;
 const MODS_OWNER: usize = 0x6df0;
 
@@ -66,37 +67,37 @@ unsafe fn vec_is_empty(vec_addr: usize) -> bool {
 /// deferred sets waiting in the modifier-leak repair).
 #[inline]
 unsafe fn is_fresh_empty(mods: usize, owner: usize) -> bool {
-    if mods == 0 {
+    let Some(mods) = CountryModifiers::from_addr(mods) else {
         return false;
-    }
-    let state = unsafe { *((mods + CountryModifiers::STATE) as *const u32) };
-    let cur_owner = unsafe { *((mods + MODS_OWNER) as *const usize) };
-    let by_mod = unsafe { *((mods + MODS_MAIN_BY_MODIFIER) as *const u8) };
+    };
+    let state = unsafe { mods.state_raw() };
+    let cur_owner = unsafe { *((mods.addr() + MODS_OWNER) as *const usize) };
+    let by_mod = unsafe { mods.own().by_modifier_raw() };
     state == 0
         && cur_owner == owner
-        && by_mod == 1
-        && unsafe { vec_is_empty(mods + CountryModifiers::COPIES) }
-        && unsafe { vec_is_empty(mods + MODS_MAIN_ADDED) }
-        && !CountryModifiers::has_waiting(mods)
+        && by_mod
+        && unsafe { vec_is_empty(mods.copies().addr()) }
+        && unsafe { vec_is_empty(mods.own().added().addr()) }
+        && !CountryModifiers::has_waiting(mods.addr())
 }
 
 #[inline]
-unsafe fn call_dtor_and_init(mods: usize, owner: usize) {
+unsafe fn call_dtor_and_init(mods: CountryModifiers, owner: usize) {
     type DtorFn = unsafe extern "C" fn(usize);
     type InitFn = unsafe extern "C" fn(usize, usize);
     let m = eu4_harmony_core_native::hooked_memory();
     let dtor: DtorFn = unsafe { std::mem::transmute(m.at(MODIFIERS_DESTRUCTOR.rva())) };
     let init: InitFn = unsafe { std::mem::transmute(MODIFIERS_INIT_AT.load(Ordering::Acquire)) };
     unsafe {
-        dtor(mods);
-        init(mods, owner);
+        dtor(mods.addr());
+        init(mods.addr(), owner);
     }
 }
 
 /// Checks whether the main `CModifierSet` and legitimacy sub-sets in a freshly
 /// initialized `CCountryModifiers` contain only zero values / empty entries.
-unsafe fn main_modifier_values_all_zero(mods: usize) -> bool {
-    let view = unsafe { ModifierSetView::from_native(mods + CountryModifiers::OWN) };
+unsafe fn main_modifier_values_all_zero(mods: CountryModifiers) -> bool {
+    let view = unsafe { ModifierSetView::from_native(mods.own().addr()) };
     if !view.by_modifier() {
         return view.count() == 0;
     }
@@ -108,25 +109,25 @@ unsafe fn main_modifier_values_all_zero(mods: usize) -> bool {
             return false;
         }
     }
-    let leg1 = unsafe { ModifierSetView::from_native(mods + CountryModifiers::LEGITIMACY_EFFECTS) };
-    let leg2 = unsafe { ModifierSetView::from_native(mods + CountryModifiers::LEGITIMACY_EFFECTS_SECOND) };
+    let leg1 = unsafe { ModifierSetView::from_native(mods.legitimacy_effects().addr()) };
+    let leg2 = unsafe { ModifierSetView::from_native(mods.legitimacy_effects_second().addr()) };
     leg1.count() == 0 && leg2.count() == 0
 }
 
 /// Called from `0x327f7f` inside `0x327dc0`. Skips the teardown/init pair when
 /// `CCountryModifiers` is already fresh-empty, then returns to `0x327f9b` so
 /// the game's own early-return checks execute unmodified.
-unsafe fn on_calc_mod_reset(country: usize) {
-    let cached_data = country + Country::MODIFIERS;
-    let mods = cached_data + CACHED_DATA_MODS;
-    let owner = unsafe { *(cached_data as *const usize) };
-    if unsafe { is_fresh_empty(mods, owner) } {
+unsafe fn on_calc_mod_reset(country: Country) {
+    let cached_data = country.modifiers();
+    let mods = cached_data.modifiers();
+    let owner = unsafe { cached_data.owner_raw() }.map_or(0, Country::addr);
+    if unsafe { is_fresh_empty(mods.addr(), owner) } {
         if speed::checked(&SPEED_UP) {
             let zero_before = unsafe { main_modifier_values_all_zero(mods) };
             unsafe { call_dtor_and_init(mods, owner) };
-            let still_fresh = unsafe { is_fresh_empty(mods, owner) && main_modifier_values_all_zero(mods) };
+            let still_fresh = unsafe { is_fresh_empty(mods.addr(), owner) && main_modifier_values_all_zero(mods) };
             speed::compared(&SPEED_UP, zero_before && still_fresh, || {
-                format!("country-modifier-reset (0x327dc0 skip): country={country:#x} zero_before={zero_before} still_fresh={still_fresh}")
+                format!("country-modifier-reset (0x327dc0 skip): country={:#x} zero_before={zero_before} still_fresh={still_fresh}", country.addr())
             });
         }
         return;
@@ -136,16 +137,16 @@ unsafe fn on_calc_mod_reset(country: usize) {
 
 /// Called from `0x93d146` inside `0x93d130`. Skips the duplicate teardown when
 /// `0x327dc0` already reset `mods` to fresh-empty state.
-unsafe fn on_rebuild_reset(cached_data: usize) {
-    let mods = cached_data + CACHED_DATA_MODS;
-    let owner = unsafe { *(cached_data as *const usize) };
-    if unsafe { is_fresh_empty(mods, owner) } {
+unsafe fn on_rebuild_reset(cached_data: CountryCachedData) {
+    let mods = cached_data.modifiers();
+    let owner = unsafe { cached_data.owner_raw() }.map_or(0, Country::addr);
+    if unsafe { is_fresh_empty(mods.addr(), owner) } {
         if speed::checked(&SPEED_UP) {
             let zero_before = unsafe { main_modifier_values_all_zero(mods) };
             unsafe { call_dtor_and_init(mods, owner) };
-            let still_fresh = unsafe { is_fresh_empty(mods, owner) && main_modifier_values_all_zero(mods) };
+            let still_fresh = unsafe { is_fresh_empty(mods.addr(), owner) && main_modifier_values_all_zero(mods) };
             speed::compared(&SPEED_UP, zero_before && still_fresh, || {
-                format!("country-modifier-reset (0x93d130 dedup): cached={cached_data:#x} zero_before={zero_before} still_fresh={still_fresh}")
+                format!("country-modifier-reset (0x93d130 dedup): cached={:#x} zero_before={zero_before} still_fresh={still_fresh}", cached_data.addr())
             });
         }
         return;
@@ -156,8 +157,10 @@ unsafe fn on_rebuild_reset(cached_data: usize) {
 mid_hook! {
     CALC_MOD_RESET_HOOK(ctx) -> Done = CALC_MOD_AFTER_RESET => {
         // `0x327f9b` and later instructions expect `r15 = rsi + 0x28c0`.
-        ctx.r15 = ctx.rsi + Country::MODIFIERS;
-        unsafe { on_calc_mod_reset(ctx.rsi) };
+        if let Some(country) = Country::from_addr(ctx.rsi) {
+            ctx.r15 = country.modifiers().addr();
+            unsafe { on_calc_mod_reset(country) };
+        }
         Exit::Done
     }
 }
@@ -165,9 +168,11 @@ mid_hook! {
 mid_hook! {
     REBUILD_RESET_HOOK(ctx) -> Done = REBUILD_AFTER_RESET => {
         // `0x93d160` and later instructions expect `r15 = rcx + 8` and `rsi = rcx`.
-        ctx.r15 = ctx.rcx + CACHED_DATA_MODS;
-        ctx.rsi = ctx.rcx;
-        unsafe { on_rebuild_reset(ctx.rcx) };
+        if let Some(cached) = CountryCachedData::from_addr(ctx.rcx) {
+            ctx.r15 = cached.modifiers().addr();
+            ctx.rsi = cached.addr();
+            unsafe { on_rebuild_reset(cached) };
+        }
         Exit::Done
     }
 }

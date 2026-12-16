@@ -150,7 +150,10 @@ fn seen(session: Session) -> GResult<Option<BTreeSet<usize>>> {
     let eyes = session.eyes();
     let mut seen = BTreeSet::new();
     for address in with_state(|s| s.geography.addresses(session.m, &session.ctx))? {
-        let node = session.m.ptr(address + Province::TRADE_NODE)?;
+        let Some(prov) = Province::from_addr(address) else {
+            continue;
+        };
+        let node = prov.trade_node(session.m)?;
         if node != 0 && !geography::undiscovered(session.m, eyes, address)? {
             seen.insert(session.m.ptr(node + DEFINITION)?);
         }

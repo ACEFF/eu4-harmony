@@ -47,14 +47,14 @@ use eu4_harmony_core_native::objects::{
     campaign::{
         classes::MAP_MANAGER,
         functions::{DO_AUTOSAVE as DO_AUTOSAVE_RVA, DO_AUTOSAVE_BYTES, IS_PAUSED as PAUSE_QUERY, MAP_MANAGER_FRAME as INGAME_FRAME},
-        globals::{RANDOM_FORBIDDEN, WORLD},
+        globals::RANDOM_FORBIDDEN,
     },
     gui::{
         classes::EDIT_BOX_LISTENER,
         functions::SETUP_RENDER_STATE,
         globals::{MANAGER as GUI_MANAGER, OTHER_CAMERA, SCALE as GRAPHICS_GLOBAL},
     },
-    GuiEditBox, GuiManager, GuiScene, InGameIdler, World,
+    Application, Camera, GuiEditBox, GuiManager, GuiScene, InGameIdler, World,
 };
 use eu4_harmony_core_native::points::{Function, GameFunction, Point};
 use eu4_harmony_core_native::speed_up::SpeedUp;
@@ -179,8 +179,6 @@ const DRAWING: GameFunction<1> = GameFunction::at(0x8183b0);
 const HEAD: usize = 0x8185e7;
 const HEAD_GOES_ON: usize = 0x8185ee;
 const HEAD_END: usize = 0x818661;
-/// The application, session, and current idler.
-use eu4_harmony_core_native::objects::application::globals::APP;
 /// The settings' global, which the head's first instruction reads.
 use eu4_harmony_core_native::objects::application::globals::SETTINGS;
 const APP_IDLER: usize = 0x40;
@@ -415,12 +413,13 @@ mid_hook! {
             unsafe { std::mem::transmute(eu4_harmony_core_native::hooked_memory().at(SETUP_RENDER_STATE.rva())) };
         ctx.rcx = ctx.r14;
         unsafe { setup(ctx.r14) };
-        if reuse_gui_lists(ctx.r14) {
-            ctx.rdi = ctx.r14.wrapping_add(GuiScene::DRAW_LIST);
-            Exit::Draw
-        } else {
-            Exit::Walk
+        if let Some(scene) = GuiScene::from_addr(ctx.r14) {
+            if reuse_gui_lists(scene.addr()) {
+                ctx.rdi = scene.draw_list().addr();
+                return Exit::Draw;
+            }
         }
+        Exit::Walk
     }
 }
 
@@ -695,7 +694,7 @@ fn run_session_update_on_sim(m: &Memory, job: SimJob) {
     let saved_rand = m.u8(rand_flag_at).unwrap_or(1);
     let _ = m.write(rand_flag_at, &[0]);
 
-    let world = m.ptr(m.at(WORLD)).unwrap_or(0);
+    let world = World::current(m).ok().flatten().map_or(0, World::addr);
     let callback = if world != 0 { m.at(SESSION_COMMAND_CALLBACK) } else { 0 };
     let _ = m.write(session + SESSION_CALLBACK_CTX, &world.to_le_bytes());
     let _ = m.write(session + SESSION_CALLBACK_FN, &callback.to_le_bytes());
@@ -704,7 +703,7 @@ fn run_session_update_on_sim(m: &Memory, job: SimJob) {
         ORIGINAL_SESSION_UPDATE.get()(session);
     }
 
-    if m.ptr(m.at(WORLD)).unwrap_or(0) != 0 {
+    if World::current(m).ok().flatten().is_some() {
         let zero = 0usize.to_le_bytes();
         let _ = m.write(session + SESSION_CALLBACK_CTX, &zero);
         let _ = m.write(session + SESSION_CALLBACK_FN, &zero);
@@ -744,16 +743,16 @@ unsafe extern "C" fn autosave_check_hook(idler: usize) {
 }
 
 fn should_offload_local_autosave(m: &Memory, idler: usize) -> bool {
+    let Some(idler_obj) = InGameIdler::from_addr(idler) else {
+        return false;
+    };
     if single_player_session(m, idler).is_none() || is_game_paused(m, idler) {
         return false;
     }
-    let Ok(app) = m.ptr(idler + eu4_harmony_core_native::objects::application::idler::APPLICATION) else {
+    let Ok(Some(app)) = idler_obj.application(m) else {
         return false;
     };
-    if app == 0 {
-        return false;
-    }
-    let Ok(session) = m.ptr(app + APP_SESSION) else {
+    let Ok(session) = m.ptr(app.addr() + APP_SESSION) else {
         return false;
     };
     if session == 0 {
@@ -770,15 +769,11 @@ fn should_offload_local_autosave(m: &Memory, idler: usize) -> bool {
     if m.u8(m.at(OTHER_CAMERA)).unwrap_or(1) != 0 {
         return false;
     }
-    let Ok(world) = m.ptr(m.at(WORLD)) else {
+    let Ok(Some(world)) = World::current(m) else {
         return false;
     };
-    if world == 0 {
-        return false;
-    }
-    let ironman = m.u8(world + World::IRONMAN).unwrap_or(0) != 0;
-    if ironman {
-        m.u8(world + World::CLOUD_IRONMAN).is_ok_and(|b| b == 0)
+    if world.ironman(m).unwrap_or(false) {
+        world.cloud_ironman(m).is_ok_and(|cloud| !cloud)
     } else {
         m.ptr(m.at(SETTINGS)).and_then(|s| if s == 0 { Ok(1) } else { m.u8(s + SETTINGS_CLOUD_AUTOSAVE) }).is_ok_and(|b| b == 0)
     }
@@ -839,24 +834,25 @@ pub fn set_log_renderer_fallbacks(enabled: bool) {
 /// Checks whether the current session is single-player with the native local
 /// command handler (`0x1d96178`), returning `(app, session)`.
 fn live_single_player_session(m: &Memory, idler: usize) -> Option<(usize, usize)> {
-    let world = m.ptr(m.at(WORLD)).ok().filter(|&w| w != 0)?;
-    if m.i32(world + World::MULTIPLAYER).ok()? != 0 {
+    let world = World::current(m).ok()??;
+    if world.multiplayer(m).ok()? != 0 {
         return None;
     }
-    let app = m.ptr(m.at(APP)).ok().filter(|&a| a != 0)?;
-    if [APP_QUITS, APP_PUMP_QUITS, APP_MINIMIZED].iter().any(|&at| m.u8(app + at).is_ok_and(|b| b != 0)) {
+    let app = Application::current(m).ok()??;
+    if [APP_QUITS, APP_PUMP_QUITS, APP_MINIMIZED].iter().any(|&at| m.u8(app.addr() + at).is_ok_and(|b| b != 0)) {
         return None;
     }
-    if m.u8(idler + InGameIdler::RETURN).is_ok_and(|b| b != 0) {
+    let idler_obj = InGameIdler::from_addr(idler)?;
+    if idler_obj.r#return(m).is_ok_and(|r| r) {
         return None;
     }
-    let session = m.ptr(app + APP_SESSION).ok().filter(|&s| s != 0)?;
+    let session = m.ptr(app.addr() + APP_SESSION).ok().filter(|&s| s != 0)?;
     let handler = m.ptr(session + SESSION_HANDLER).ok().filter(|&h| h != 0)?;
     let vtable = m.ptr(handler).ok()?;
     if vtable != m.at(LOCAL_HANDLER_VTABLE) {
         return None;
     }
-    Some((app, session))
+    Some((app.addr(), session))
 }
 
 /// Checks whether the current single-player session may offload simulation work
@@ -872,14 +868,11 @@ fn single_player_session(m: &Memory, idler: usize) -> Option<(usize, usize)> {
 /// Whether the single-player session is currently paused (player pause or
 /// pausing popup).
 fn is_game_paused(m: &Memory, idler: usize) -> bool {
-    let Ok(pause_ptr) = m.ptr(idler + InGameIdler::PAUSE) else {
+    let Ok(Some(pause)) = InGameIdler::from_addr(idler).map(|i| i.pause(m)).transpose().map(Option::flatten) else {
         return true;
     };
-    if pause_ptr == 0 {
-        return true;
-    }
     let query: unsafe extern "C" fn(usize) -> u8 = unsafe { std::mem::transmute(m.at(PAUSE_QUERY.rva())) };
-    unsafe { query(pause_ptr) != 0 }
+    unsafe { query(pause.addr()) != 0 }
 }
 
 /// Lock-free read of the local command handler's `tbb::concurrent_queue` and
@@ -995,7 +988,7 @@ impl FrameHost for LiveHost<'_> {
     }
 
     fn current_idler(&self) -> usize {
-        self.m.ptr(self.m.at(APP)).and_then(|app| self.m.ptr(app + APP_IDLER)).unwrap_or(0)
+        Application::current(self.m).ok().flatten().and_then(|app| self.m.ptr(app.addr() + APP_IDLER).ok()).unwrap_or(0)
     }
 
     fn crossing_held_back(&self) -> Option<usize> {
@@ -1024,7 +1017,8 @@ impl FrameHost for LiveHost<'_> {
             let hold_b = self.m.ptr(idler + IDLER_HOLDS_CAMERA_2)?;
             let holds = (hold_a != 0 && self.m.u8(hold_a + 0x18)? != 0) || (hold_b != 0 && self.m.u8(hold_b + 0xc8)? != 0);
             let other = self.m.u8(self.m.at(OTHER_CAMERA))? != 0;
-            let focus = self.m.u8(self.m.ptr(self.m.at(APP))? + APP_FOCUS)? != 0;
+            let app = Application::current(self.m)?.ok_or_else(|| "no application".to_string())?;
+            let focus = self.m.u8(app.addr() + APP_FOCUS)? != 0;
             if holds || other || !focus {
                 return Ok(L1CameraState { camera_blocked: true, gui_blocks_wheel: false, edit_box_focused: false, has_wheel: false, has_arrow: false });
             }
@@ -1065,7 +1059,8 @@ impl FrameHost for LiveHost<'_> {
         let update = || -> eu4_harmony_core_base::Result<()> {
             let event_list = if suppress_events { NO_EVENTS.as_ptr() as usize } else { idler + IDLER_EVENTS };
             let dt = staged::take_camera_l1_dt(Instant::now());
-            let camera = self.m.ptr(idler + InGameIdler::CAMERA)?;
+            let idler_obj = InGameIdler::from_addr(idler).ok_or_else(|| "null idler".to_string())?;
+            let camera = idler_obj.camera(self.m)?.map_or(0, Camera::addr);
             let (a, b) = (self.m.ptr(idler + IDLER_CAMERA_A)?, self.m.ptr(idler + IDLER_CAMERA_B)?);
             let camera_update: unsafe extern "C" fn(usize, usize, usize, usize, f32) -> usize = unsafe { std::mem::transmute(self.m.at(CAMERA_UPDATE.rva())) };
             unsafe { camera_update(camera, a, b, event_list, dt) };
@@ -1106,7 +1101,7 @@ impl FrameHost for LiveHost<'_> {
     }
 
     fn world_ptr(&self) -> usize {
-        self.m.ptr(self.m.at(WORLD)).unwrap_or(0)
+        World::current(self.m).ok().flatten().map_or(0, World::addr)
     }
 
     fn single_player_session(&self, idler: usize) -> Option<(usize, usize)> {
@@ -1136,27 +1131,28 @@ impl FrameHost for LiveHost<'_> {
     fn enter_mid_day_flags(&mut self, world: usize) -> MidDayYieldState {
         let rand_at = self.m.at(RANDOM_FORBIDDEN);
         let saved_rand = self.m.u8(rand_at).unwrap_or(1);
-        let saved_daily = if world != 0 { self.m.u8(world + World::DAILY_UPDATE).unwrap_or(0) } else { 0 };
+        let world_obj = World::from_addr(world);
+        let saved_daily = world_obj.and_then(|w| w.daily_update(self.m).ok()).map_or(0, u8::from);
         let _ = self.m.write(rand_at, &[1]);
-        if world != 0 {
-            let _ = self.m.write(world + World::DAILY_UPDATE, &[1]);
-            let _ = self.m.write(world + WORLD_IN_MID_DAY, &[1]);
+        if let Some(w) = world_obj {
+            let _ = w.set_daily_update(self.m, true);
+            let _ = self.m.write(w.addr() + WORLD_IN_MID_DAY, &[1]);
         }
         MidDayYieldState { world, saved_rand, saved_daily }
     }
 
     fn restore_mid_day_flags_for_resume(&mut self, state: MidDayYieldState) {
-        if state.world != 0 {
-            let _ = self.m.write(state.world + World::DAILY_UPDATE, &[state.saved_daily]);
-            let _ = self.m.write(state.world + WORLD_IN_MID_DAY, &[0]);
+        if let Some(w) = World::from_addr(state.world) {
+            let _ = w.set_daily_update(self.m, state.saved_daily != 0);
+            let _ = self.m.write(w.addr() + WORLD_IN_MID_DAY, &[0]);
         }
         let _ = self.m.write(self.m.at(RANDOM_FORBIDDEN), &[state.saved_rand]);
     }
 
     fn restore_mid_day_flags_for_quiesce(&mut self, state: MidDayYieldState) {
-        if state.world != 0 {
-            let _ = self.m.write(state.world + World::DAILY_UPDATE, &[state.saved_daily]);
-            let _ = self.m.write(state.world + WORLD_IN_MID_DAY, &[0]);
+        if let Some(w) = World::from_addr(state.world) {
+            let _ = w.set_daily_update(self.m, state.saved_daily != 0);
+            let _ = self.m.write(w.addr() + WORLD_IN_MID_DAY, &[0]);
         }
         let _ = self.m.write(self.m.at(RANDOM_FORBIDDEN), &[0]);
     }
@@ -1244,13 +1240,13 @@ fn same_live_world(m: &Memory, idler: usize, world_before: usize, frame_quiesced
     if frame_quiesced || world_before == 0 {
         return false;
     }
-    if m.ptr(m.at(WORLD)).ok() != Some(world_before) {
+    if World::current(m).ok().flatten().map(World::addr) != Some(world_before) {
         return false;
     }
-    if m.u8(idler + InGameIdler::RETURN).is_ok_and(|b| b != 0) {
+    if InGameIdler::from_addr(idler).is_some_and(|i| i.r#return(m).is_ok_and(|r| r)) {
         return false;
     }
-    m.ptr(m.at(APP)).ok().is_some_and(|app| app != 0 && [APP_QUITS, APP_PUMP_QUITS].iter().all(|&at| m.u8(app + at).is_ok_and(|b| b == 0)))
+    Application::current(m).ok().flatten().is_some_and(|app| [APP_QUITS, APP_PUMP_QUITS].iter().all(|&at| m.u8(app.addr() + at).is_ok_and(|b| b == 0)))
 }
 
 /// Runs `0x8183b0(idler)` on the OS main thread with `HEAD` and `PASSES`
@@ -1344,9 +1340,11 @@ fn refresh_gui_hits_for_wheel(m: &Memory, idler: usize) {
 /// visible owner in the freshly prepared `HIT_LIST`) intercepts mouse-wheel
 /// scrolling (so wheel input scrolls a panel/list rather than zooming the map).
 fn gui_blocks_wheel(m: &Memory) -> bool {
-    let hovered_blocks = m
-        .ptr(m.at(GUI_MANAGER))
-        .and_then(|gui| if gui == 0 { Ok(0) } else { m.ptr(gui + GUI_HOVERED) })
+    let hovered_blocks = GuiManager::current(m)
+        .and_then(|gui| match gui {
+            Some(g) => m.ptr(g.addr() + GUI_HOVERED),
+            None => Ok(0),
+        })
         .and_then(|elem| if elem == 0 { Ok(false) } else { Ok(m.u8(elem + GUI_ELEMENT_ALLOWS_WHEEL)? == 0) })
         .unwrap_or(false);
     if hovered_blocks {
@@ -1383,15 +1381,17 @@ fn gui_blocks_wheel_at_live_cursor(m: &Memory) -> bool {
 /// Whether a GUI edit box currently holds keyboard focus (`[GUI_MANAGER + 0x210]`).
 fn gui_edit_box_focused(m: &Memory) -> bool {
     let focused = || -> eu4_harmony_core_base::Result<bool> {
-        let gui = m.ptr(m.at(GUI_MANAGER))?;
-        if gui == 0 {
+        let Some(gui) = GuiManager::current(m)? else {
             return Ok(false);
-        }
-        let listener = m.ptr(gui + GuiManager::FOCUSED_LISTENER)?;
+        };
+        let listener = gui.focused_listener(m)?;
         if listener == 0 || m.ptr(listener)? != m.at(EDIT_BOX_LISTENER) {
             return Ok(false);
         }
-        Ok(m.u8(listener - GuiEditBox::LISTENER + GuiEditBox::FOCUSED)? != 0)
+        let Some(edit_box) = listener.checked_sub(GuiEditBox::LISTENER).and_then(GuiEditBox::from_addr) else {
+            return Ok(false);
+        };
+        edit_box.focused(m)
     };
     focused().unwrap_or(false)
 }
@@ -1577,26 +1577,26 @@ pub fn guarded_crossing_ranges() -> &'static [(u32, u32)] {
 /// player. Keeps a low `frame_rate_limit` from sleeping past a faster custom
 /// game speed.
 fn next_unpaused_day_due(m: &Memory, app: usize, now: Instant) -> Option<Instant> {
-    let idler = m.ptr(app + APP_IDLER).ok().filter(|&p| p != 0)?;
-    let world = m.ptr(m.at(WORLD)).ok().filter(|&w| w != 0)?;
-    if m.u8(world + World::CLEARING).ok()? != 0 {
+    let idler = InGameIdler::from_addr(m.ptr(app + APP_IDLER).ok()?)?;
+    let world = World::current(m).ok()??;
+    if world.clearing(m).ok()? {
         return None;
     }
-    if m.ptr(world + World::MAP_MANAGER).ok()? != idler || m.ptr(idler).ok()? != m.at(MAP_MANAGER) {
+    if world.map_manager(m).ok()? != Some(idler) || !idler.is_class(m, MAP_MANAGER).ok()? {
         return None;
     }
-    let _ = live_single_player_session(m, idler)?;
-    if is_game_paused(m, idler) {
+    let _ = live_single_player_session(m, idler.addr())?;
+    if is_game_paused(m, idler.addr()) {
         return None;
     }
-    let speed_idx = m.i32(world + World::SPEED).ok()?;
+    let speed_idx = world.speed(m).ok()?;
     let speeds = eu4_harmony_core_base::settings::current_game_speeds();
     let speed = speeds.get(speed_idx.clamp(0, 4) as usize).copied()?;
     let threshold = match speed.rate() {
         Some(rate) if rate.is_finite() && rate > 0.0 => 1.0 / rate,
         _ => return Some(now),
     };
-    let accum = f32::from_bits(m.u32(world + World::DAY_ACCUMULATOR).ok()?);
+    let accum = world.day_accumulator(m).ok()?;
     let remaining = if accum.is_finite() { (threshold - accum).clamp(0.0, threshold) } else { threshold };
     // Add 1 ms slack so EU4's f32 frame delta reliably crosses `threshold` on
     // wake; any tiny overshoot carries over via `tweaks::game_speed`.

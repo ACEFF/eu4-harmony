@@ -127,13 +127,13 @@ unsafe extern "C" fn refresh(country: usize, label: usize) {
 /// test switch `game-ends-dependencies` its refreshes are the game's, and
 /// with the heap census's quarantine on, what the walk frees is kept and
 /// filled, so that a walk reading the freed list fails there at once.
-fn walk_begins(subject: usize) {
+fn walk_begins(subject: Country) {
     LettingGo::begin("subject relation's end");
     let listed = listed(subject);
     if game_ends_dependencies() {
         log!("repair: off (game-ends-dependencies): a subject relation's end walks {}'s list ({listed}) as the game does", tag(subject));
     } else {
-        WALKS.with(|walks| walks.borrow_mut().begin(subject, listed));
+        WALKS.with(|walks| walks.borrow_mut().begin(subject.addr(), listed));
     }
 }
 
@@ -146,7 +146,7 @@ fn walk_ended() {
     let Some(walk) = WALKS.with(|walks| walks.borrow_mut().end()) else { return };
     log!(
         "repair: a subject relation's end walked {}'s list ({}){}",
-        tag(walk.subject),
+        Country::from_addr(walk.subject).map_or_else(|| "?".into(), tag),
         walk.listed,
         if walk.waiting != 0 { "; its refresh waited for the walk's end" } else { "" }
     );
@@ -156,19 +156,19 @@ fn walk_ended() {
 }
 
 /// A country's tag, from its three letters.
-fn tag(country: usize) -> String {
+fn tag(country: Country) -> String {
     let m = eu4_harmony_core_native::hooked_memory();
-    match m.u64(country + Country::TAG) {
-        Ok(tag) => String::from_utf8_lossy(&tag.to_le_bytes()[..3]).into_owned(),
+    match country.tag(&m) {
+        Ok(tag) => String::from_utf8_lossy(&tag.0.to_le_bytes()[..3]).into_owned(),
         Err(_) => "?".into(),
     }
 }
 
 /// The tags in a country's `support_independence` list, the first 32.
-fn listed(country: usize) -> String {
+fn listed(country: Country) -> String {
     let m = eu4_harmony_core_native::hooked_memory();
     let mut tags = Vec::new();
-    let mut node = m.ptr(country + Country::SUPPORT_INDEPENDENCE).unwrap_or(0);
+    let mut node = country.support_independence().head(&m).unwrap_or(0);
     while node != 0 && tags.len() < 32 {
         let Ok(tag) = m.u64(node) else { break };
         tags.push(String::from_utf8_lossy(&tag.to_le_bytes()[..3]).into_owned());
@@ -187,12 +187,16 @@ mid_hook! {
     /// Replaces the start of the walk: the list's first node, and the walk
     /// marked when there is one.
     WALK_HOOK(ctx) -> Empty = PAST_WALK, First = WALK_FIRST => {
-        let head = unsafe { *((ctx.rsi + Country::SUPPORT_INDEPENDENCE) as *const usize) };
+        let Some(subject) = Country::from_addr(ctx.rsi) else {
+            ctx.rbx = 0;
+            return Exit::Empty;
+        };
+        let head = unsafe { *(subject.support_independence().addr() as *const usize) };
         ctx.rbx = head;
         if head == 0 {
             return Exit::Empty;
         }
-        walk_begins(ctx.rsi);
+        walk_begins(subject);
         Exit::First
     }
 }

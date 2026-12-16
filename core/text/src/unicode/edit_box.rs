@@ -25,6 +25,7 @@ use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::game_text;
 use eu4_harmony_core_native::hooks::Call;
+use eu4_harmony_core_native::layout::NativeObject;
 use eu4_harmony_core_native::objects::{
     gui::functions::{EDITOR_SELECT_LEFT, EDITOR_SELECT_RIGHT},
     GuiEditor,
@@ -142,64 +143,69 @@ pub fn remove_in(text: &mut [u8], forbidden: &[u8]) -> usize {
 
 // The hooks, on the game's editor.
 
-/// The editor's text.
-unsafe fn text<'a>(inner: usize) -> &'a [u8] {
-    game_string::text((inner + GuiEditor::TEXT) as *const u8)
-}
-
 /// The caret's line and byte column.
-unsafe fn caret(inner: usize) -> (usize, usize) {
-    (*((inner + GuiEditor::LINE) as *const u16) as usize, *((inner + GuiEditor::COLUMN) as *const u16) as usize)
+unsafe fn caret(editor: GuiEditor) -> (usize, usize) {
+    (editor.line_raw() as usize, editor.column_raw() as usize)
 }
 
 /// Where a line and column are in the text, as the editor counts (it never
 /// goes past the end of the text).
-fn index_of(inner: usize, line: usize, column: usize) -> eu4_harmony_core_base::Result<usize> {
+fn index_of(editor: GuiEditor, line: usize, column: usize) -> eu4_harmony_core_base::Result<usize> {
     let m = eu4_harmony_core_native::hooked_memory();
-    LINE_COL_TO_INDEX.call(&m, [inner, line, column]).map(|i| i as u32 as usize)
+    LINE_COL_TO_INDEX.call(&m, [editor.addr(), line, column]).map(|i| i as u32 as usize)
 }
 
-fn erase(inner: usize, at: usize, count: usize) -> eu4_harmony_core_base::Result<()> {
+fn erase(editor: GuiEditor, at: usize, count: usize) -> eu4_harmony_core_base::Result<()> {
     let m = eu4_harmony_core_native::hooked_memory();
     for _ in 0..count {
-        ERASE_AT.call(&m, [inner, at])?;
+        ERASE_AT.call(&m, [editor.addr(), at])?;
     }
     Ok(())
 }
 
 /// The column Left moves to from a column that is not 0.
-fn left_column(inner: usize) -> u32 {
-    let (line, column) = unsafe { caret(inner) };
-    let line_start = index_of(inner, line, 0).unwrap_or_else(|e| eu4_harmony_core_base::fatal(&format!("edit box left: {e}")));
-    left_column_in(unsafe { text(inner) }, line_start, column) as u32
+fn left_column(editor: GuiEditor) -> u32 {
+    let (line, column) = unsafe { caret(editor) };
+    let line_start = index_of(editor, line, 0).unwrap_or_else(|e| eu4_harmony_core_base::fatal(&format!("edit box left: {e}")));
+    let text = editor.text();
+    left_column_in(unsafe { text.raw_bytes() }, line_start, column) as u32
 }
 
 /// The index Right moves to from `index`.
-fn right_index(inner: usize, index: u32) -> u32 {
-    right_index_in(unsafe { text(inner) }, index as usize) as u32
+fn right_index(editor: GuiEditor, index: u32) -> u32 {
+    let text = editor.text();
+    right_index_in(unsafe { text.raw_bytes() }, index as usize) as u32
 }
 
 /// Before Backspace erases the byte before `index` and calls Left: erases
 /// the rest of the character that byte ends and moves the caret back by as
 /// many bytes. Returns where the game's own erase then goes.
-fn backspace_prepare(inner: usize, index: u32) -> u32 {
-    let span = backspace_in(unsafe { text(inner) }, index as usize);
+fn backspace_prepare(editor: GuiEditor, index: u32) -> u32 {
+    let span = {
+        let text = editor.text();
+        backspace_in(unsafe { text.raw_bytes() }, index as usize)
+    };
     if span.len > 1 {
-        if let Err(e) = erase(inner, span.start, span.len - 1) {
+        if let Err(e) = erase(editor, span.start, span.len - 1) {
             eu4_harmony_core_base::fatal(&format!("edit box backspace: {e}"));
         }
-        let column = unsafe { &mut *((inner + GuiEditor::COLUMN) as *mut u16) };
-        *column = column.saturating_sub(span.len as u16 - 1);
+        unsafe {
+            let column = editor.column_raw();
+            editor.set_column_raw(column.saturating_sub(span.len as u16 - 1));
+        }
     }
     span.start as u32
 }
 
 /// Before Delete erases the byte at `index`: erases the rest of the
 /// character it starts. Returns `index`.
-fn delete_prepare(inner: usize, index: u32) -> u32 {
-    let len = delete_in(unsafe { text(inner) }, index as usize);
+fn delete_prepare(editor: GuiEditor, index: u32) -> u32 {
+    let len = {
+        let text = editor.text();
+        delete_in(unsafe { text.raw_bytes() }, index as usize)
+    };
     if len > 1 {
-        if let Err(e) = erase(inner, index as usize + 1, len - 1) {
+        if let Err(e) = erase(editor, index as usize + 1, len - 1) {
             eu4_harmony_core_base::fatal(&format!("edit box delete: {e}"));
         }
     }
@@ -219,16 +225,21 @@ fn snap_caret(call: &mut Call) {
     if call.faulted() {
         return;
     }
-    let inner = call.arg(0);
+    let Some(editor) = GuiEditor::from_addr(call.arg(0)) else {
+        return;
+    };
     let result = (|| -> eu4_harmony_core_base::Result<()> {
-        let (line, column) = unsafe { caret(inner) };
-        let at = index_of(inner, line, column)?;
-        let start = game_text::floor_boundary(unsafe { text(inner) }, at);
+        let (line, column) = unsafe { caret(editor) };
+        let at = index_of(editor, line, column)?;
+        let start = {
+            let text = editor.text();
+            game_text::floor_boundary(unsafe { text.raw_bytes() }, at)
+        };
         if start != at {
             let m = call.memory();
-            SET_CARET.call(&m, [inner, start])?;
+            SET_CARET.call(&m, [editor.addr(), start])?;
             // The editor's own "caret moved" method, as Up and Down end.
-            m.call(m.vslot(inner, GuiEditor::CARET_MOVED)?, &[inner])?;
+            m.call(editor.vslot(&m, GuiEditor::CARET_MOVED)?, &[editor.addr()])?;
         }
         Ok(())
     })();
@@ -311,14 +322,18 @@ mid_hook! {
     /// dec ax; mov [rcx+0x54], ax`.
     LEFT_HOOK(ctx) -> AtLineStart = LEFT_LINE_START, Done = LEFT_MOVED => {
         ctx.rdi = ctx.rcx;
-        let col = unsafe { *((ctx.rcx + GuiEditor::COLUMN) as *const u16) };
+        let Some(editor) = GuiEditor::from_addr(ctx.rcx) else {
+            ctx.set_eax(0);
+            return Exit::AtLineStart;
+        };
+        let col = unsafe { editor.column_raw() };
         ctx.set_eax(col as u32);
         if col == 0 {
             Exit::AtLineStart
         } else {
-            let next = left_column(ctx.rdi);
+            let next = left_column(editor);
             ctx.set_eax(next);
-            unsafe { *((ctx.rdi + GuiEditor::COLUMN) as *mut u16) = next as u16 };
+            unsafe { editor.set_column_raw(next as u16) };
             Exit::Done
         }
     }
@@ -353,7 +368,9 @@ mid_hook! {
 mid_hook! {
     /// Replaces `mov rcx, rdi; lea edx, [rax+1]` before SetCaretFromIndex.
     RIGHT_HOOK(ctx) -> Done = RIGHT_SET => {
-        ctx.set_edx(right_index(ctx.rdi, ctx.eax()));
+        if let Some(editor) = GuiEditor::from_addr(ctx.rdi) {
+            ctx.set_edx(right_index(editor, ctx.eax()));
+        }
         ctx.rcx = ctx.rdi;
         Exit::Done
     }
@@ -362,7 +379,9 @@ mid_hook! {
 mid_hook! {
     /// Replaces `mov rcx, rdi; lea edx, [rax-1]` before EraseAt.
     BACKSPACE_HOOK(ctx) -> Done = BACKSPACE_ERASE => {
-        ctx.set_edx(backspace_prepare(ctx.rdi, ctx.eax()));
+        if let Some(editor) = GuiEditor::from_addr(ctx.rdi) {
+            ctx.set_edx(backspace_prepare(editor, ctx.eax()));
+        }
         ctx.rcx = ctx.rdi;
         Exit::Done
     }
@@ -371,7 +390,9 @@ mid_hook! {
 mid_hook! {
     /// Replaces `mov edx, eax; mov rcx, rbx` before EraseAt.
     DELETE_HOOK(ctx) -> Done = DELETE_ERASE => {
-        ctx.set_edx(delete_prepare(ctx.rbx, ctx.eax()));
+        if let Some(editor) = GuiEditor::from_addr(ctx.rbx) {
+            ctx.set_edx(delete_prepare(editor, ctx.eax()));
+        }
         ctx.rcx = ctx.rbx;
         Exit::Done
     }
@@ -383,9 +404,11 @@ mid_hook! {
     CLICK_HOOK(ctx) -> Done = CLICK_DONE => {
         let col = line_column(ctx.rdi as *const u8, ctx.esi());
         ctx.set_esi(col);
-        unsafe {
-            *((ctx.r15 + GuiEditor::LINE) as *mut u16) = ctx.rax as u16;
-            *((ctx.r15 + GuiEditor::COLUMN) as *mut u16) = col as u16;
+        if let Some(editor) = GuiEditor::from_addr(ctx.r15) {
+            unsafe {
+                editor.set_line_raw(ctx.rax as u16);
+                editor.set_column_raw(col as u16);
+            }
         }
         Exit::Done
     }

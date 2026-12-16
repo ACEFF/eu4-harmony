@@ -244,21 +244,23 @@ pub(super) fn follow_cursor(m: &Memory, idler: usize) -> eu4_harmony_core_base::
         return Ok(false);
     }
     let graphics_of: unsafe extern "C" fn(usize) -> usize = unsafe { std::mem::transmute(m.ptr(m.ptr(manager)? + MANAGER_GRAPHICS)?) };
-    let graphics = unsafe { graphics_of(manager) };
-    if graphics == 0 {
+    let Some(graphics) = GuiScene::from_addr(unsafe { graphics_of(manager) }) else {
         return Ok(false);
-    }
-    let to_gui = [f32::from_bits(m.u32(graphics + GuiScene::CURSOR_SCALE_X)?), f32::from_bits(m.u32(graphics + GuiScene::CURSOR_SCALE_Y)?)];
-    let screen = GuiSize([m.u32(graphics + GuiScene::SIZE)? as i32, m.u32(graphics + GuiScene::SIZE + 4)? as i32]);
-    let window = m.ptr(placed.tooltips + TOOLTIPS_WINDOW)?;
-    if window == 0 || m.u8(window + GuiElement::DEAD)? != 0 {
+    };
+    let to_gui = [graphics.cursor_scale_x(m)?, graphics.cursor_scale_y(m)?];
+    let screen = GuiSize(graphics.size().read_array(m)?);
+    let Some(window) = GuiElement::from_addr(m.ptr(placed.tooltips + TOOLTIPS_WINDOW)?) else {
+        *placing = None;
+        return Ok(false);
+    };
+    if window.dead(m)? {
         *placing = None;
         return Ok(false);
     }
-    if m.u8(window + GuiElement::VISIBLE)? == 0 {
+    if !window.visible(m)? {
         return Ok(false);
     }
-    let gui = m.ptr(window + WINDOW_GUI)?;
+    let gui = m.ptr(window.addr() + WINDOW_GUI)?;
     if gui == 0 {
         return Ok(false);
     }
@@ -274,8 +276,8 @@ pub(super) fn follow_cursor(m: &Memory, idler: usize) -> eu4_harmony_core_base::
     let place_xy = place.xy();
     let mut out = 0u64;
     let oriented: unsafe extern "C" fn(*mut u64, u32, usize, *const [i32; 2]) -> *const u64 = unsafe { std::mem::transmute(m.at(ORIENTED)) };
-    let window_place = unsafe { *oriented(&mut out, m.u32(window + WINDOW_ORIENTATION)?, window + WINDOW_ANCHOR, &place_xy) };
-    m.write(window + WINDOW_PLACE, &window_place.to_le_bytes())?;
+    let window_place = unsafe { *oriented(&mut out, m.u32(window.addr() + WINDOW_ORIENTATION)?, window.addr() + WINDOW_ANCHOR, &place_xy) };
+    m.write(window.addr() + WINDOW_PLACE, &window_place.to_le_bytes())?;
     let pair = [window_place as u32 as i32, (window_place >> 32) as u32 as i32];
     let set_place: unsafe extern "C" fn(usize, *const [i32; 2]) -> usize = unsafe { std::mem::transmute(m.ptr(m.ptr(gui)? + GUI_SET_PLACE)?) };
     unsafe { set_place(gui, &pair) };

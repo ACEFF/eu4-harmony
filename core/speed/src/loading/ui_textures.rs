@@ -385,9 +385,9 @@ unsafe fn collect_unloaded_ui_textures_from_db(db: usize) -> Vec<(String, String
         while node != 0 {
             let obj = unsafe { *(node as *const usize) };
             node = unsafe { *((node + 8) as *const usize) };
-            if obj == 0 {
+            let Some(sprite) = SpriteType::from_addr(obj) else {
                 continue;
-            }
+            };
             let vtable = unsafe { *(obj as *const usize) };
             if vtable == 0 || unsafe { *((vtable + SpriteType::UNLOAD) as *const usize) } != sprite_unload_addr {
                 continue;
@@ -395,8 +395,8 @@ unsafe fn collect_unloaded_ui_textures_from_db(db: usize) -> Vec<(String, String
             if unsafe { *((obj + GRAPHIC_OBJ_GROUP) as *const i32) } == GRAPHIC_MAIN_MENU_GROUP {
                 continue;
             }
-            let loaded = unsafe { *((obj + SpriteType::LOADED) as *const u8) } != 0;
-            let is_lazy = unsafe { *((obj + SpriteType::LAZY) as *const u8) } != 0;
+            let loaded = unsafe { sprite.loaded_raw() };
+            let is_lazy = unsafe { sprite.lazy_raw() };
             // Group-0 lazy sprites already have `LOADED == 1` after startup while
             // their texture ID stays `-1` until first UI draw; preload their
             // top-level `gfx/interface/` files while skipping deep rarely-shown
@@ -408,7 +408,7 @@ unsafe fn collect_unloaded_ui_textures_from_db(db: usize) -> Vec<(String, String
             let dst = if is_lazy { &mut lazy } else { &mut eager };
 
             // Primary texturefile (`+0x70`), loaded when `TEXTURE == -1`.
-            if unsafe { *((obj + SpriteType::TEXTURE) as *const i32) } < 0 {
+            if unsafe { sprite.texture_raw() } < 0 {
                 unsafe { push_if_interface(obj + SPRITE_PRIMARY_TEX, top_level_only, &mut seen, dst) };
             }
             // Optional masking texture (`+0x1e8`).

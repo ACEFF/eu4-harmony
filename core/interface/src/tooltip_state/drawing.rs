@@ -53,14 +53,16 @@ fn current() -> Current {
 }
 
 fn ready(m: &Memory, display: &Display) -> Result<bool> {
-    Ok(display.node != 0
-        && m.ptr(display.owner + OWNER_HOLDER)? == display.holder
-        && m.ptr(display.holder + HOLDER_NODE)? == display.node
-        && m.u8(display.holder + GuiElement::VISIBLE)? != 0
-        && m.u8(display.holder + GuiElement::DEAD)? == 0
-        && m.ptr(display.node)? == m.at(NODE_CLASS)
-        && m.u8(display.node + NODE_DIRTY)? == 0
-        && m.ptr(display.node + TextTexture::TEXTURE)? != 0)
+    let Some(node) = TextTexture::from_addr(display.node) else {
+        return Ok(false);
+    };
+    if m.ptr(display.owner + OWNER_HOLDER)? != display.holder || m.ptr(display.holder + HOLDER_NODE)? != display.node {
+        return Ok(false);
+    }
+    let Some(holder) = GuiElement::from_addr(display.holder) else {
+        return Ok(false);
+    };
+    Ok(holder.visible(m)? && !holder.dead(m)? && node.is_class(m, NODE_CLASS)? && m.u8(display.node + NODE_DIRTY)? == 0 && node.texture(m)? != 0)
 }
 
 fn without_node(m: &Memory, header: usize, node: usize) -> Result<Option<Filter>> {

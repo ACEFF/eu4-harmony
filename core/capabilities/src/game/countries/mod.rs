@@ -5,6 +5,7 @@ mod opinions;
 use super::{commands, country, geography, modifiers, thousandths, Country as NativeCountry, GResult, InWorld, Session, Tag, WorldSession};
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
+use eu4_harmony_core_native::layout::NativeObject;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{
     campaign::classes,
@@ -257,10 +258,10 @@ pub fn get(session: WorldSession, args::Get { country: asked }: args::Get) -> GR
     let letters = |tag: Tag| CountryTag(tag.letters());
     let mut relations = Vec::new();
     let mut add = |kind: RelationKind, country: Tag, subject_type: Option<String>| relations.push(Relation { kind, country: letters(country), subject_type });
-    for ally in checked(m, &ctx, list_tags(m, c.addr() + NativeCountry::ALLIES)?)? {
+    for ally in checked(m, &ctx, c.allies().read(m, MOST)?)? {
         add(RelationKind::Ally, ally, None);
     }
-    for subject in checked(m, &ctx, vector_tags(m, c.addr() + NativeCountry::SUBJECTS)?)? {
+    for subject in checked(m, &ctx, c.subjects().read(m, MOST)?)? {
         match subject_of(m, country(m, &ctx, subject)?)? {
             Some((overlord, key)) if overlord == tag => add(RelationKind::Subject, subject, Some(key)),
             _ => return Err(format!("{:#x} is no subject of {:#x}", subject.0, tag.0).into()),
@@ -382,16 +383,16 @@ fn legitimacy_of(m: &Memory, c: NativeCountry, effects: bool) -> GResult<Option<
 /// set made for it, and a republic's second; nothing for a legitimacy, horde
 /// unity or devotion at its middle, which adds none.
 fn legitimacy_effects(m: &Memory, c: NativeCountry, kind: LegitimacyKind, value: i32) -> GResult<Vec<ModifierValue>> {
+    let mods = CountryModifiers::from_addr(modifiers::of_country(m, c.addr())?).ok_or_else(|| "null country modifiers".to_string())?;
     let sets = match kind {
-        LegitimacyKind::RepublicanTradition => vec![CountryModifiers::LEGITIMACY_EFFECTS, CountryModifiers::LEGITIMACY_EFFECTS_SECOND],
-        LegitimacyKind::Meritocracy => vec![CountryModifiers::LEGITIMACY_EFFECTS],
+        LegitimacyKind::RepublicanTradition => vec![mods.legitimacy_effects(), mods.legitimacy_effects_second()],
+        LegitimacyKind::Meritocracy => vec![mods.legitimacy_effects()],
         _ if i64::from(value) * 10 / 1000 == 500 => Vec::new(),
-        _ => vec![CountryModifiers::LEGITIMACY_EFFECTS],
+        _ => vec![mods.legitimacy_effects()],
     };
-    let own = modifiers::of_country(m, c.addr())?;
     let mut out: Vec<ModifierValue> = Vec::new();
     for set in sets {
-        for effect in modifiers::named(m, own + set)? {
+        for effect in modifiers::named(m, set.addr())? {
             match out.iter_mut().find(|e| e.modifier == effect.modifier) {
                 Some(same) => same.value += effect.value,
                 None => out.push(effect),
@@ -407,11 +408,11 @@ fn person_of(m: &Memory, p: Option<NativePerson>) -> GResult<Option<Person>> {
     let Some(p) = p else {
         return Ok(None);
     };
-    if m.call(m.vslot(p.addr(), NativePerson::PRESENT)?, &[p.addr()])? & 0xff == 0 {
+    if m.call(p.vslot(m, NativePerson::PRESENT)?, &[p.addr()])? & 0xff == 0 {
         return Ok(None);
     }
     let dynasty = if let Some(dynasty) = p.dynasty(m)? {
-        if m.call(m.vslot(dynasty.addr(), Dynasty::VALID)?, &[dynasty.addr()])? & 0xff != 0 {
+        if m.call(dynasty.vslot(m, Dynasty::VALID)?, &[dynasty.addr()])? & 0xff != 0 {
             let raw = dynasty.name().shown(m)?;
             Some(raw.strip_prefix('¿').map_or(raw.as_str(), |s| s.trim_end_matches(' ')).to_string())
         } else {
@@ -511,9 +512,10 @@ fn loans_of(m: &Memory, ctx: &impl InWorld, c: NativeCountry) -> GResult<Vec<Loa
 /// The rebel faction of `kind` against the country, the first when there are
 /// more.
 pub(crate) fn rebel_faction(m: &Memory, c: usize, kind: &str) -> GResult<Option<usize>> {
+    let c = NativeCountry::from_addr(c).ok_or_else(|| "null country".to_string())?;
     for faction in factions(m, c)? {
         if faction_kind(m, faction)? == kind {
-            return Ok(Some(faction));
+            return Ok(Some(faction.addr()));
         }
     }
     Ok(None)
@@ -521,33 +523,34 @@ pub(crate) fn rebel_faction(m: &Memory, c: usize, kind: &str) -> GResult<Option<
 
 /// The rebel factions against the country.
 fn rebels_of(m: &Memory, c: NativeCountry) -> GResult<Vec<Rebels>> {
-    factions(m, c.addr())?
+    factions(m, c)?
         .into_iter()
-        .map(|faction| {
-            let f = RebelFaction::from_addr(faction).ok_or_else(|| "a rebel faction that is none".to_string())?;
-            Ok(Rebels { kind: faction_kind(m, faction)?, name: f.name().shown(m)?, progress: thousandths(f.progress(m)?) })
-        })
+        .map(|f| Ok(Rebels { kind: faction_kind(m, f)?, name: f.name().shown(m)?, progress: thousandths(f.progress(m)?) }))
         .collect()
 }
 
 /// The rebel factions against the country at `c`: their objects.
 pub(crate) fn rebel_factions(m: &Memory, c: usize) -> GResult<Vec<usize>> {
-    factions(m, c)
+    let c = NativeCountry::from_addr(c).ok_or_else(|| "null country".to_string())?;
+    Ok(factions(m, c)?.into_iter().map(RebelFaction::addr).collect())
 }
 
 /// A rebel faction's rebel type, by its key.
 pub(crate) fn rebel_kind(m: &Memory, faction: usize) -> GResult<String> {
-    faction_kind(m, faction)
+    let f = RebelFaction::from_addr(faction).ok_or_else(|| "a rebel faction that is none".to_string())?;
+    faction_kind(m, f)
 }
 
 /// The country's rebel factions' objects.
-fn factions(m: &Memory, c: usize) -> GResult<Vec<usize>> {
-    let begin = m.ptr(c + NativeCountry::REBEL_FACTIONS)?;
-    let count = containers::span(begin, m.ptr(c + NativeCountry::REBEL_FACTIONS + 8)?, 8, MOST)?;
-    (0..count)
-        .map(|i| {
-            let faction = m.ptr(begin + i * 8)?;
-            if faction == 0 || m.ptr(faction)? != m.at(classes::REBEL_FACTION) {
+fn factions(m: &Memory, c: NativeCountry) -> GResult<Vec<RebelFaction>> {
+    c.rebel_factions()
+        .slots(m, MOST)?
+        .into_iter()
+        .map(|slot| {
+            let Some(faction) = slot else {
+                return Err("a rebel faction that is none".to_string().into());
+            };
+            if !faction.is_class(m, classes::REBEL_FACTION)? {
                 return Err("a rebel faction that is none".to_string().into());
             }
             Ok(faction)
@@ -556,8 +559,7 @@ fn factions(m: &Memory, c: usize) -> GResult<Vec<usize>> {
 }
 
 /// A rebel faction's kind, its type's key.
-fn faction_kind(m: &Memory, faction: usize) -> GResult<String> {
-    let f = RebelFaction::from_addr(faction).ok_or_else(|| "a rebel faction that is none".to_string())?;
+fn faction_kind(m: &Memory, f: RebelFaction) -> GResult<String> {
     Ok(game_text::to_utf8(&game_string::read(m, f.r#type(m)? + RebelFaction::TYPE_KEY)?))
 }
 
@@ -606,10 +608,10 @@ fn subject_of(m: &Memory, country: NativeCountry) -> GResult<Option<(Tag, String
         return Err(format!("{:#x} is no overlord's tag", overlord.0).into());
     }
     let record = country.relations(m)? + overlord.index() as usize * NativeCountry::RELATION_SIZE;
-    let diplomacy = m.ptr(record)?;
+    let diplomacy = CountryDiplomacy::from_addr(m.ptr(record)?).ok_or_else(|| "null country diplomacy".to_string())?;
     let other = Tag(m.u64(record + NativeCountry::RELATION_OTHER)?).index() as i32;
-    let items = m.ptr(diplomacy + CountryDiplomacy::SUBJECTS)?;
-    let count = m.i32(diplomacy + CountryDiplomacy::SUBJECT_COUNT)?;
+    let items = diplomacy.subjects(m)?;
+    let count = diplomacy.subject_count(m)?;
     if !(0..=MOST as i32).contains(&count) {
         return Err("subject relation array bound".to_string().into());
     }
@@ -642,19 +644,6 @@ fn checked(m: &Memory, ctx: &impl InWorld, tags: Vec<Tag>) -> GResult<Vec<Tag>> 
     Ok(tags)
 }
 
-/// The tags in a vector (begin, end) of tags at `vector`.
-fn vector_tags(m: &Memory, vector: usize) -> GResult<Vec<Tag>> {
-    let begin = m.ptr(vector)?;
-    let count = containers::span(begin, m.ptr(vector + 8)?, 8, MOST)?;
-    let bytes = if count == 0 { Vec::new() } else { m.bytes(begin, count * 8)? };
-    Ok(bytes.chunks_exact(8).map(|b| Tag(u64::from_le_bytes(b.try_into().unwrap()))).collect())
-}
-
-/// The tags in a [`list`] of tags at `at`.
-fn list_tags(m: &Memory, at: usize) -> GResult<Vec<Tag>> {
-    Ok(containers::nodes(m, at, MOST)?.into_iter().map(|node| Tag(node.item as u64)).collect())
-}
-
 fn rival_tags(m: &Memory, country: NativeCountry) -> GResult<Vec<Tag>> {
     chain(m, country.rivals(m)?, NativeCountry::RIVAL_TAG, NativeCountry::RIVAL_NEXT)
 }
@@ -678,12 +667,11 @@ pub(super) fn wars_of(m: &Memory, ctx: &impl InWorld, country: Tag) -> GResult<V
     }
     let mut out = Vec::new();
     for i in 0..count as usize {
-        let w = m.ptr(data + i * 8)?;
-        let Some((attackers, defenders)) = sides(m, w) else { continue };
+        let Some(war) = NativeWar::from_addr(m.ptr(data + i * 8)?) else { continue };
+        let Some((attackers, defenders)) = war_sides(m, war) else { continue };
         if !attackers.iter().chain(&defenders).any(|t| t.valid() && t.index() == country.index()) {
             continue;
         }
-        let Some(war) = NativeWar::from_addr(w) else { continue };
         let name = war.name().shown(m)?;
         out.push(War { name, attackers: checked(m, ctx, attackers)?, defenders: checked(m, ctx, defenders)? });
     }
@@ -693,7 +681,10 @@ pub(super) fn wars_of(m: &Memory, ctx: &impl InWorld, country: Tag) -> GResult<V
 /// The tags of a war's attackers and defenders, not yet checked; None when
 /// `war` is no war or its sides cannot be read.
 pub(super) fn sides(m: &Memory, war: usize) -> Option<(Vec<Tag>, Vec<Tag>)> {
-    let war = NativeWar::from_addr(war)?;
+    war_sides(m, NativeWar::from_addr(war)?)
+}
+
+fn war_sides(m: &Memory, war: NativeWar) -> Option<(Vec<Tag>, Vec<Tag>)> {
     match war.vtable(m) {
         Ok(vtable) if vtable == m.at(classes::WAR) => {}
         Ok(_) => return None,
@@ -724,7 +715,7 @@ pub fn current_governing_capacity(
     _: args::GoverningCapacity,
 ) -> GResult<eu4_harmony_remote::countries::CurrentGoverningCapacity> {
     Ok(eu4_harmony_remote::countries::CurrentGoverningCapacity {
-        used: super::areas::total_used(m, ctx.country.addr())?,
+        used: super::areas::total_used(m, ctx.country)?,
         max: maximum_governing_capacity(m, ctx.country)?,
     })
 }

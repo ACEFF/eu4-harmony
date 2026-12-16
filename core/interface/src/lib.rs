@@ -15,8 +15,8 @@ pub mod windows;
 
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
-    game_string,
     hooks::Call,
+    layout::NativeObject,
     memory::Memory,
     objects::{
         gui::{classes, functions},
@@ -116,10 +116,11 @@ pub(crate) fn resolve_shield_country(m: &Memory, named: Option<&str>) -> Result<
 /// Whether the main menu shows its first page ([`MainMenu::PAGE`];
 /// `0x10daf60` switches pages).
 fn main_menu_page(m: &Memory, frontend: usize) -> Result<bool> {
-    if m.ptr(frontend)? != m.at(classes::MAIN_MENU) {
+    let menu = MainMenu::from_addr(frontend).ok_or("unexpected main menu object")?;
+    if !menu.is_class(m, classes::MAIN_MENU)? {
         return Err("unexpected main menu object".into());
     }
-    Ok(m.u32(frontend + MainMenu::PAGE)? == 0)
+    Ok(menu.page(m)? == MainMenu::FIRST_PAGE)
 }
 
 /// The native main-menu multiplayer button while page 0 is alive, kept disabled
@@ -141,47 +142,54 @@ pub(crate) fn multiplayer_tooltip(target: usize) -> Option<Vec<u8>> {
 /// disables it so the game's per-frame Steam/dialog refresh (`0x10eff90`,
 /// `0x10f0860`) cannot re-enable it.
 fn disable_multiplayer_button(m: &Memory, frontend: usize) -> Result<()> {
-    let pages = m.ptr(frontend + MainMenu::PAGES)?;
+    let menu = MainMenu::from_addr(frontend).ok_or("unexpected main menu object")?;
+    let pages = menu.pages(m)?;
     if pages == 0 {
         return Err("main menu has no pages array".into());
     }
-    let page0 = m.ptr(pages)?;
-    if page0 == 0 || m.ptr(page0)? != m.at(classes::MAIN_MENU_FIRST_PAGE) {
+    let page0 = MainMenuFirstPage::from_addr(m.ptr(pages)?).ok_or("unexpected main menu first page object")?;
+    if !page0.is_class(m, classes::MAIN_MENU_FIRST_PAGE)? {
         return Err("unexpected main menu first page object".into());
     }
-    let mainmenu = m.ptr(page0 + MainMenuFirstPage::WINDOW)?;
-    if mainmenu == 0 || m.ptr(mainmenu)? != m.at(classes::WINDOW) {
+    let mainmenu = page0.window(m)?.ok_or("unexpected main menu root window")?;
+    if !mainmenu.is_class(m, classes::WINDOW)? {
         return Err("unexpected main menu root window".into());
     }
-    let begin = m.ptr(mainmenu + GuiWindow::SUBWINDOWS)?;
-    let end = m.ptr(mainmenu + GuiWindow::SUBWINDOWS_END)?;
+    let (begin, end) = mainmenu.subwindows().bounds(m)?;
     if begin == 0 || end < begin || !(end - begin).is_multiple_of(SubwindowEntry::SIZE) {
         return Err("unexpected main menu subwindows vector".into());
     }
     let count = ((end - begin) / SubwindowEntry::SIZE).min(64);
-    let mut panel = 0usize;
+    let mut panel: Option<GuiWindow> = None;
     for i in 0..count {
-        let entry = begin + i * SubwindowEntry::SIZE;
-        if game_string::read(m, entry).is_ok_and(|name| name == b"mainmenu_panel_bottom") {
-            panel = m.ptr(entry + SubwindowEntry::WINDOW)?;
+        let Some(entry) = SubwindowEntry::from_addr(begin + i * SubwindowEntry::SIZE) else {
+            continue;
+        };
+        if entry.name().read(m).is_ok_and(|name| name == b"mainmenu_panel_bottom") {
+            panel = entry.window(m)?;
             break;
         }
     }
-    if panel == 0 || m.ptr(panel)? != m.at(classes::WINDOW) {
+    let Some(panel) = panel else {
+        return Err("mainmenu_panel_bottom subwindow not found".into());
+    };
+    if !panel.is_class(m, classes::WINDOW)? {
         return Err("mainmenu_panel_bottom subwindow not found".into());
     }
-    let button = native_gui::lookup(m, panel, (GuiWindow::FIND_BUTTON, functions::FIND_BUTTON), "multi_player_button")?;
-    if button == 0 || m.ptr(button)? != m.at(classes::BUTTON) {
+    let Some(button) = native_gui::lookup(m, panel, (GuiWindow::FIND_BUTTON, functions::FIND_BUTTON), "multi_player_button")? else {
+        return Err("multi_player_button not found".into());
+    };
+    if !button.is_class(m, classes::BUTTON)? {
         return Err("multi_player_button not found".into());
     }
     if native_gui::element_name(m, button)? != b"multi_player_button" {
         return Err("multi_player_button lookup returned another element".into());
     }
-    if m.vslot(button, GuiElement::ENABLE)? != m.at(native_gui::SET_ENABLED) {
+    if button.vslot(m, GuiElement::ENABLE)? != m.at(native_gui::SET_ENABLED) {
         return Err("multi_player_button enable method changed".into());
     }
-    native_gui::SET_ENABLED.call(m, [button, 0])?;
-    MULTIPLAYER_BUTTON.store(button, Ordering::Relaxed);
+    native_gui::SET_ENABLED.call(m, [button.addr(), 0])?;
+    MULTIPLAYER_BUTTON.store(button.addr(), Ordering::Relaxed);
     Ok(())
 }
 

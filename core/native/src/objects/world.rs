@@ -4,10 +4,11 @@ use crate::{
     layout::{self, NativeString, PtrCArray, PtrList, PtrVec, StructVec, ValVec},
     memory::Memory,
     objects::{
-        application,
+        application::{self, Application},
         camera::Camera,
         campaign::{globals, Tag},
         country::Country,
+        gui::{GuiDialog, GuiWindow, MessageIconHolder},
         province::Province,
     },
     points::{GameFunction, Point},
@@ -71,7 +72,7 @@ native_object! {
     /// One of the menubar's message windows.
     pub struct MessageWindow {
         /// Owned popup window pointer.
-        popup: usize @ 0x130,
+        mut popup: Option<GuiWindow> @ 0x130,
         /// Nonzero once closed.
         mut closing: bool @ 0x1d0,
     }
@@ -91,7 +92,7 @@ native_object! {
     /// The map modes panel (at `InGameIdler + 0x2448`).
     pub struct MapModesPanel {
         /// Backing GUI window pointer.
-        window: usize @ 0x08,
+        window: Option<GuiWindow> @ 0x08,
     }
 }
 
@@ -101,7 +102,7 @@ native_object! {
         /// Owning in-game map manager (`CInGameIdler*`).
         map_manager: Option<InGameIdler> @ 0x08,
         /// `multi_unitpanel` selection bar window pointer.
-        selection_bar: usize @ 0x200,
+        selection_bar: Option<GuiWindow> @ 0x200,
     }
 }
 
@@ -129,34 +130,34 @@ native_object! {
         mode: i32 @ 0x2c,
         /// Previous map mode (`i32`).
         previous_mode: i32 @ 0x30,
-        /// Open popup windows (`list` of window pointers).
-        addr popups @ 0x78,
-        /// Per-frame active GUI windows (`list` of `CWindow*`).
-        addr windows @ 0x90,
-        /// Open diplomatic dialogs (`list` of dialog pointers).
-        addr open_dialogs @ 0x370,
+        /// Open popup windows (`list` of `GuiWindow*`).
+        sub popups: PtrList<GuiWindow> @ 0x78,
+        /// Per-frame active GUI windows (`list` of `GuiWindow*`).
+        sub windows: PtrList<GuiWindow> @ 0x90,
+        /// The application pointer, as every idler keeps it.
+        application: Option<Application> @ application::idler::APPLICATION,
+        /// Open diplomatic dialogs (`list` of `GuiDialog*`).
+        sub open_dialogs: PtrList<GuiDialog> @ 0x370,
         /// Pause state pointer (`PauseState*`).
         pause: Option<PauseState> @ 0x418,
         /// Menubar message windows (`list` of `MessageWindow*`).
         sub message_windows: PtrList<MessageWindow> @ 0x4b8,
         /// Minimap window pointer.
-        minimap: usize @ 0x10e0,
+        minimap: Option<GuiWindow> @ 0x10e0,
         /// Panel button strip (`floating_buttons` window pointer).
-        panel_buttons: usize @ 0x1198,
+        panel_buttons: Option<GuiWindow> @ 0x1198,
         /// Active map camera (`CCamera*`).
         camera: Option<Camera> @ 0x1200,
         /// Nonzero when returning to the main menu on the next frame.
-        r#return: bool @ 0x12e9,
+        mut r#return: bool @ 0x12e9,
         /// Top-level in-game menu container window pointer.
-        menu: usize @ 0x12f0,
+        menu: Option<GuiWindow> @ 0x12f0,
         /// Diplomatic message icon holder ([`super::MessageIconHolder`]).
-        message_icon_holder: usize @ 0x1400,
+        message_icon_holder: Option<MessageIconHolder> @ 0x1400,
     }
 }
 
 impl InGameIdler {
-    /// The application, as every idler keeps it.
-    pub const APPLICATION: usize = application::idler::APPLICATION;
     /// Vtable offset of the refresh method.
     pub const REFRESH: usize = 0xc8;
     /// Vtable offset of the method returning the session ([`super::GameSession`]).
@@ -185,13 +186,13 @@ native_object! {
     /// The campaign's achievements manager (`globals::ACHIEVEMENTS`).
     pub struct Achievements {
         /// Nonzero when the startup game checksum matches vanilla (`u8`).
-        vanilla_game_checksum: bool @ 0x02,
+        mut vanilla_game_checksum: bool @ 0x02,
         /// Achievements still earnable in this campaign (`std::vector<i16>`).
         sub when_possible: ValVec<i16> @ 0x38,
         /// Completed achievements (`std::vector<i16>`).
         sub completed: ValVec<i16> @ 0x50,
         /// Expected player tag for achievement eligibility (`Tag`).
-        player_tag: Tag @ 0x80,
+        mut player_tag: Tag @ 0x80,
         /// Achievements saved while ineligible (`std::vector<i16>`).
         sub when_not: ValVec<i16> @ 0x88,
     }
@@ -361,7 +362,7 @@ native_object! {
         /// Nonzero once the player chose to play past [`globals::END_DATE`].
         mut play_on: bool @ 0x1dd8,
         /// Frame-time accumulator (`f32` seconds since last posted `DailyTick`).
-        day_accumulator: f32 @ 0x1df8,
+        mut day_accumulator: f32 @ 0x1df8,
         /// The in-game map manager / idler (`CInGameIdler*`).
         map_manager: Option<InGameIdler> @ 0x1e00,
         /// Current game speed (`0` for speed 1 .. `4` for speed 5).
@@ -397,7 +398,7 @@ native_object! {
         /// Great projects manager.
         great_projects: Option<GreatProjects> @ 0x25b0,
         /// `0` in single player (`i32`).
-        multiplayer: i32 @ 0x747c,
+        mut multiplayer: i32 @ 0x747c,
         /// Nonzero when ironman saves to Steam Cloud rather than local disk.
         mut cloud_ironman: bool @ 0x7481,
         /// Nonzero while `CWorld::Clear` (`0x74a260`) is clearing the world.

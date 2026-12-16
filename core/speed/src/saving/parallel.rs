@@ -36,6 +36,7 @@
 use crate::pool::{Work, WorkerPool};
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_base::Result;
+use eu4_harmony_core_native::layout::{NativeObject, NativeString, ValVec};
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{
     commands_rva::{TOKENS_LAST, TOKENS_READY, TOKEN_NAMES, WRITER_VTABLE},
@@ -336,7 +337,7 @@ mid_hook! {
             Exit::Done
         } else {
             ctx.set_edi(ctx.r13d());
-            ctx.rax = unsafe { *((ctx.r14 + World::PROVINCE_SLOTS_END) as *const usize) };
+            ctx.rax = unsafe { World::from_addr(ctx.r14).map_or(0, |w| w.province_slots_end_raw()) };
             Exit::Game
         }
     }
@@ -394,13 +395,14 @@ impl Work for Ahead {
 /// Puts runs' bytes into the stream at the places given, in order, and after
 /// them what the stream held from each place on: the stream as if each
 /// loop's bytes had been written where it began.
-fn splice(m: Memory, stream: usize, inserts: &[(u32, Vec<Vec<u8>>)]) -> Result<()> {
+fn splice(m: Memory, stream_addr: usize, inserts: &[(u32, Vec<Vec<u8>>)]) -> Result<()> {
     let Some(&(first, _)) = inserts.first() else { return Ok(()) };
-    let end = position(m, stream)?;
+    let stream = MemoryStream::from_addr(stream_addr).ok_or_else(|| "the stream is null".to_string())?;
+    let end = position(m, stream_addr)?;
     if inserts.windows(2).any(|w| w[1].0 < w[0].0) || inserts.last().is_some_and(|(at, _)| *at > end) {
         return Err("the places to put the loops' bytes are out of order".into());
     }
-    let tail = read(m, stream, first, end)?;
+    let tail = read(m, stream_addr, first, end)?;
     let mut pieces: Vec<&[u8]> = Vec::new();
     let mut from = first;
     for (at, runs) in inserts {
@@ -410,10 +412,10 @@ fn splice(m: Memory, stream: usize, inserts: &[(u32, Vec<Vec<u8>>)]) -> Result<(
     }
     pieces.push(&tail[(from - first) as usize..]);
     // The stream writes over what it holds from where it stands.
-    unsafe { *((stream + MemoryStream::AT) as *mut u32) = first };
-    write_pieces(m, stream, &pieces)?;
+    stream.set_at(&m, first as i32)?;
+    write_pieces(m, stream_addr, &pieces)?;
     let expected = end as usize + inserts.iter().flat_map(|(_, runs)| runs).map(Vec::len).sum::<usize>();
-    match position(m, stream)? as usize {
+    match position(m, stream_addr)? as usize {
         at if at == expected => Ok(()),
         at => Err(format!("the stream stands at {at}, not {expected}")),
     }
@@ -421,31 +423,32 @@ fn splice(m: Memory, stream: usize, inserts: &[(u32, Vec<Vec<u8>>)]) -> Result<(
 
 /// Where a memory stream stands: how many bytes were written into it.
 fn position(m: Memory, stream: usize) -> Result<u32> {
-    m.u32(stream + MemoryStream::AT)
+    let stream = MemoryStream::from_addr(stream).ok_or_else(|| "the stream is null".to_string())?;
+    Ok(stream.at(&m)? as u32)
 }
 
 /// The bytes a memory stream holds from `from` to `to`: in its buffer up to
 /// its capacity, and past that in its growing part.
 fn read(m: Memory, stream: usize, from: u32, to: u32) -> Result<Vec<u8>> {
+    let stream = MemoryStream::from_addr(stream).ok_or_else(|| "the stream is null".to_string())?;
     let (from, to) = (from as usize, to as usize);
-    let capacity = m.u32(stream + MemoryStream::CAPACITY)? as usize;
+    let capacity = stream.capacity(&m)? as u32 as usize;
     let mut out = Vec::with_capacity(to.saturating_sub(from));
     let fixed = to.min(capacity);
     if from < fixed {
-        let buffer = m.ptr(stream + MemoryStream::BUFFER)?;
-        if buffer == 0 || (m.u32(stream + MemoryStream::KEPT)? as usize) < fixed {
+        let buffer = stream.buffer(&m)?;
+        if buffer == 0 || (stream.kept(&m)? as u32 as usize) < fixed {
             return Err("the stream's buffer does not hold what was written".into());
         }
         out.extend(m.bytes(buffer + from, fixed - from)?);
     }
     if to > capacity {
-        let growing = m.ptr(stream + MemoryStream::GROWING)?;
-        if growing == 0 {
+        let Some(growing) = ValVec::<u8>::from_addr(stream.growing(&m)?) else {
             return Err("the stream holds more than its buffer and has no growing part".into());
-        }
+        };
         let (start, stop) = (from.max(capacity) - capacity, to - capacity);
-        let begin = m.ptr(growing)?;
-        if stop > m.ptr(growing + 8)? - begin {
+        let begin = growing.begin(&m)?;
+        if stop > growing.end(&m)? - begin {
             return Err("the stream's growing part does not hold what was written".into());
         }
         out.extend(m.bytes(begin + start, stop - start)?);
@@ -493,21 +496,22 @@ impl Writing {
             return Err("the writer is not the save's".into());
         }
         let stream = m.ptr(writer + WRITER_STREAM)?;
+        let stream_obj = MemoryStream::from_addr(stream).ok_or_else(|| "the writer's stream is not a memory stream".to_string())?;
         // By the vtable's write, which a point checks.
-        let vtable = m.ptr(stream)?;
+        let vtable = stream_obj.vtable(&m)?;
         if !MEMORY_STREAM.iter().any(|&v| vtable + MemoryStream::WRITE_SLOT == m.at(v + MemoryStream::WRITE_SLOT)) {
             return Err("the writer's stream is not a memory stream".into());
         }
+        let world_obj = World::from_addr(world).ok_or_else(|| "the world is null".to_string())?;
         let items = match which {
             Loop::Provinces => {
-                let count =
-                    ((m.u64(world + World::PROVINCE_SLOTS_END)?.wrapping_sub(m.u64(world + World::PROVINCE_SLOTS_BEGIN)?) as i64 >> 3) as i32).max(0) as usize;
-                let array = m.ptr(world + World::PROVINCES)?;
+                let count = ((world_obj.province_slots_end(&m)?.wrapping_sub(world_obj.province_slots_begin(&m)?) as i64 >> 3) as i32).max(0) as usize;
+                let array = world_obj.provinces(&m)?;
                 (0..count).map(|i| array + i * Province::SIZE).collect::<Vec<_>>()
             }
             Loop::Countries => {
-                let count = (m.call(m.vslot(world, COUNTRY_COUNT)?, &[world])? as i32).max(0) as usize;
-                let array = m.ptr(world + World::ALL_COUNTRIES_BEGIN)?;
+                let count = (m.call(world_obj.vslot(&m, COUNTRY_COUNT)?, &[world])? as i32).max(0) as usize;
+                let array = world_obj.all_countries_begin(&m)?;
                 (0..count).map(|i| m.ptr(array + i * 8)).collect::<Result<Vec<_>>>()?
             }
         };
@@ -622,7 +626,8 @@ impl Writing {
     fn write_item(&self, m: Memory, writer: usize, item: usize) -> Result<()> {
         match self.which {
             Loop::Provinces => {
-                let id = m.i32(item + Province::ID)?;
+                let prov = Province::from_addr(item).ok_or_else(|| "province item is null".to_string())?;
+                let id = prov.id(&m)?;
                 if id == 0 {
                     return Ok(());
                 }
@@ -630,10 +635,11 @@ impl Writing {
                 WRITE_TOKEN.call(&m, [writer, &key as *const _ as usize])?;
                 let equals = GameToken::from_bytes(EQUALS, &self.equals);
                 WRITE_TOKEN.call(&m, [writer, &equals as *const _ as usize])?;
-                m.call(m.vslot(item, WRITE_ITSELF)?, &[item, writer])?;
+                m.call(prov.vslot(&m, WRITE_ITSELF)?, &[item, writer])?;
             }
             Loop::Countries => {
-                let tag = m.u64(item + Country::TAG)?;
+                let country = Country::from_addr(item).ok_or_else(|| "country item is null".to_string())?;
+                let tag = country.tag(&m)?.0;
                 let mut key = Object::<0x20>([0; 0x20]);
                 TAG_STRING.call(&m, [key.address(), &tag as *const u64 as usize])?;
                 let written = WRITE_COUNTRY.call(&m, [writer, key.address(), item]);
@@ -686,9 +692,9 @@ impl<const N: usize> Object<N> {
 
 /// The bytes of a `std::string` of the game's, with its NUL.
 fn std_string(m: Memory, at: usize) -> Result<Vec<u8>> {
-    let len = m.u64(at + 0x10)? as usize;
-    let data = if m.u64(at + 0x18)? >= 0x10 { m.ptr(at)? } else { at };
-    m.bytes(data, len + 1)
+    let mut bytes = NativeString::from_addr(at).ok_or_else(|| "null std::string".to_string())?.read(&m)?;
+    bytes.push(0);
+    Ok(bytes)
 }
 
 fn mxcsr() -> u32 {

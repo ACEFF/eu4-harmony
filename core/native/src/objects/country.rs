@@ -36,13 +36,13 @@ native_object! {
     /// The global religions database (`globals::RELIGIONS`).
     pub struct ReligionDatabase {
         /// Current Empire religion (`CReligion*`).
-        hre: Option<Religion> @ 0x60,
+        mut hre: Option<Religion> @ 0x60,
         /// Current Empire heretic religion (`CReligion*`).
-        hre_heretic: Option<Religion> @ 0x68,
+        mut hre_heretic: Option<Religion> @ 0x68,
         /// Initial Empire religion from game definitions (`CReligion*`).
-        original_hre: Option<Religion> @ 0x70,
+        mut original_hre: Option<Religion> @ 0x70,
         /// Initial Empire heretic religion from game definitions (`CReligion*`).
-        original_hre_heretic: Option<Religion> @ 0x78,
+        mut original_hre_heretic: Option<Religion> @ 0x78,
     }
 }
 
@@ -167,7 +167,7 @@ native_object! {
     /// A mercenary company.
     pub struct MercenaryCompany {
         /// Owned leader pointer (`CLeader*`, null leader, or null).
-        leader: Option<Leader> @ 0x48,
+        mut leader: Option<Leader> @ 0x48,
     }
 }
 
@@ -251,11 +251,11 @@ native_object! {
     pub struct RouteOptions (size = 0x48) {
         /// Single-hop flag byte (`u8`); multi-flag callers may also initialize
         /// `+0x09` alongside it via `0x0101u16`.
-        one_hop: u8 @ 0x08,
+        mut one_hop: u8 @ 0x08,
         /// Maximum step limit (`i32`, `-1` for unlimited).
-        limit: i32 @ 0x0c,
+        mut limit: i32 @ 0x0c,
         /// Country tag whose access rules apply (`Tag`).
-        tag: Tag @ 0x14,
+        mut tag: Tag @ 0x14,
     }
 }
 

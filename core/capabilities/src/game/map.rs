@@ -5,11 +5,9 @@
 use crate::game::{self, fail, Caller, GResult, Session, Status};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::hooks::Call;
+use eu4_harmony_core_native::layout::NativeObject;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{
-    campaign::{classes, globals},
-    InGameIdler, Map, Province,
-};
+use eu4_harmony_core_native::objects::{campaign::classes, InGameIdler, Map, Province};
 use eu4_harmony_core_native::points::Point;
 use std::{cell::RefCell, collections::BTreeMap, sync::Mutex};
 
@@ -100,7 +98,7 @@ impl Coloring {
 struct State {
     coloring: Coloring,
     /// (manager, mode) to restore
-    saved: Option<(usize, i32)>,
+    saved: Option<(InGameIdler, i32)>,
     ticket: Option<Ticket>,
 }
 
@@ -162,11 +160,12 @@ fn secondary_after(call: &mut Call) {
         if fill.option != call.arg(1) as u32 || fill.data.checked_add(fill.capacity * 4) != Some(call.arg(0)) {
             return Err("secondary buffer does not follow the fill buffer".into());
         }
-        let map = m.ptr(m.at(globals::MAP))?;
-        let first = m.ptr(map + Map::PROVINCES)?;
-        let end = m.ptr(map + Map::PROVINCES + 8)?;
+        let Some(map) = Map::current(m)? else {
+            return Err("province vector exceeds color capacity".into());
+        };
+        let (first, end) = map.provinces().bounds(m)?;
         let bytes = end.checked_sub(first).ok_or("reversed province vector")?;
-        if first == 0 || bytes % Province::SIZE != 0 || bytes / Province::SIZE > fill.capacity {
+        if first == 0 || !bytes.is_multiple_of(Province::SIZE) || bytes / Province::SIZE > fill.capacity {
             return Err("province vector exceeds color capacity".into());
         }
         if let Some(t) = s.ticket.as_mut() {
@@ -179,7 +178,12 @@ fn secondary_after(call: &mut Call) {
         }
         let count = bytes / Province::SIZE;
         for (&id, color) in &s.coloring.colors {
-            if id as usize >= count || m.i32(first + id as usize * Province::SIZE + Province::ID)? != id as i32 {
+            let province = (id as usize)
+                .lt(&count)
+                .then(|| Province::at_index(first, id as usize))
+                .flatten()
+                .ok_or_else(|| format!("province {id} not in the color vector"))?;
+            if province.id(m)? != id as i32 {
                 return Err(format!("province {id} not in the color vector"));
             }
             m.write(call.arg(0) + id as usize * 4, color)?;
@@ -219,21 +223,23 @@ pub fn points() -> Vec<Point> {
     ]
 }
 
-fn manager(m: &Memory, ctx: &game::Ctx) -> GResult<usize> {
-    let object = game::map_manager(m, ctx)?;
-    if m.vslot(object, InGameIdler::REFRESH)? != m.at(REFRESH) {
+fn manager(m: &Memory, ctx: &game::Ctx) -> GResult<InGameIdler> {
+    let Some(object) = InGameIdler::from_addr(game::map_manager(m, ctx)?) else {
+        return Err("unexpected map manager".to_string().into());
+    };
+    if object.vslot(m, InGameIdler::REFRESH)? != m.at(REFRESH) {
         return Err("unexpected map manager".to_string().into());
     }
     Ok(object)
 }
 
 /// Switches the map mode and confirms the hooks saw the full color pass.
-fn refresh(m: &Memory, manager: usize, mode: i32, require_color: bool) -> GResult<()> {
+fn refresh(m: &Memory, manager: InGameIdler, mode: i32, require_color: bool) -> GResult<()> {
     with_state(|s| s.ticket = Some(Ticket { mode, ..Default::default() }));
-    let call = REFRESH.call(m, [manager, mode as usize, 0, 1]);
+    let call = REFRESH.call(m, [manager.addr(), mode as usize, 0, 1]);
     let ticket = with_state(|s| s.ticket.take()).unwrap_or_default();
     call?;
-    if m.i32(manager + InGameIdler::MODE)? != mode || !ticket.validated || !ticket.rendered || (require_color && !ticket.applied) || ticket.error.is_some() {
+    if manager.mode(m)? != mode || !ticket.validated || !ticket.rendered || (require_color && !ticket.applied) || ticket.error.is_some() {
         return Err(format!(
             "map refresh not confirmed: validated={} rendered={} applied={} error={:?}",
             ticket.validated, ticket.rendered, ticket.applied, ticket.error
@@ -278,7 +284,7 @@ fn paint_extension(m: &Memory, ctx: &game::Ctx, extension: usize, colors: &[MapC
                 return Err("map manager changed during coloring".to_string().into());
             }
         } else {
-            let mode = m.i32(manager + InGameIdler::MODE)?;
+            let mode = manager.mode(m)?;
             if !is_known_mode(mode) {
                 return Err(format!("unexpected map mode {mode}").into());
             }
@@ -341,7 +347,7 @@ pub fn reset_session() {
             return;
         }
     };
-    let current_mode = match m.i32(current + InGameIdler::MODE) {
+    let current_mode = match current.mode(m) {
         Ok(mode) => mode,
         Err(e) => {
             log!("map: cannot read current map mode after session change: {e}");
@@ -379,11 +385,12 @@ pub fn release(extension: usize) {
 /// terrain (`0x5d05ce`). When an extension is temporarily painting the map in
 /// unrest mode, returns the player's saved mode instead.
 pub fn mode_before_load(m: &Memory, manager: usize) -> Option<i32> {
-    if manager == 0 || m.vslot(manager, InGameIdler::REFRESH).ok() != Some(m.at(REFRESH)) {
+    let manager = InGameIdler::from_addr(manager)?;
+    if manager.vslot(m, InGameIdler::REFRESH).ok() != Some(m.at(REFRESH)) {
         return None;
     }
-    let current = m.i32(manager + InGameIdler::MODE).ok()?;
-    let previous = m.i32(manager + InGameIdler::PREVIOUS_MODE).ok().unwrap_or(POLITICAL_MODE);
+    let current = manager.mode(m).ok()?;
+    let previous = manager.previous_mode(m).ok().unwrap_or(POLITICAL_MODE);
     let painted_saved = with_state(|s| s.saved.filter(|&(old, _)| old == manager).map(|(_, mode)| mode));
     Some(choose_restored_mode(current, previous, painted_saved))
 }
@@ -393,10 +400,13 @@ pub fn mode_before_load(m: &Memory, manager: usize) -> Option<i32> {
 /// a full refresh so map names, province colors, and rebuilt map mode button
 /// highlights all match.
 pub fn restore_after_load(m: &Memory, manager: usize, mode: i32) {
-    if !is_restorable_mode(mode) || manager == 0 || m.vslot(manager, InGameIdler::REFRESH).ok() != Some(m.at(REFRESH)) {
+    let Some(manager) = InGameIdler::from_addr(manager) else {
+        return;
+    };
+    if !is_restorable_mode(mode) || manager.vslot(m, InGameIdler::REFRESH).ok() != Some(m.at(REFRESH)) {
         return;
     }
-    match REFRESH.call(m, [manager, mode as usize, 0, 1]) {
+    match REFRESH.call(m, [manager.addr(), mode as usize, 0, 1]) {
         Ok(_) => log!("map: restored map mode {mode} after in-game load"),
         Err(e) => log!("map: restoring map mode {mode} after in-game load failed: {e}"),
     }

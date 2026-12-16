@@ -39,16 +39,18 @@ fn mask_resizing(call: &mut Call) {
     if call.caller() != m.at(MASK_RESIZED) {
         return;
     }
-    let (mask, bits) = (call.arg(0), call.arg(1));
+    let Some(mask) = TransparencyMask::from_addr(call.arg(0)) else { return };
+    let bits = call.arg(1);
     let let_go = (|| {
-        let (begin, capacity) = (m.ptr(mask + TransparencyMask::WORDS)?, m.ptr(mask + TransparencyMask::CAPACITY)?);
+        let begin = mask.words().begin(&m)?;
+        let capacity = mask.words().capacity(&m)?;
         let needed = bits.div_ceil(32) * 4;
         if begin == 0 || capacity <= begin + needed {
             return Ok(0);
         }
         let _letting_go = LettingGo::new("transparency mask");
-        VECTOR_U32_DTOR.call(&m, [mask + TransparencyMask::WORDS])?;
-        m.write_in_process(mask + TransparencyMask::BITS, &0usize.to_le_bytes())?;
+        VECTOR_U32_DTOR.call(&m, [mask.words().addr()])?;
+        mask.set_bits(&m, 0)?;
         eu4_harmony_core_base::Result::Ok(capacity - begin)
     })();
     match let_go {

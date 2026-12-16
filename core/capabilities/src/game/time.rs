@@ -62,10 +62,13 @@ pub fn time(WorldSession { m, world: ctx, .. }: WorldSession) -> GResult<Time> {
     }
     let pause = if !paused(m, &ctx)? {
         Pause::Running
-    } else if m.u8(pause_state_of(m, &ctx)? + PauseState::PLAYER_PAUSED)? != 0 {
-        Pause::Player
     } else {
-        Pause::Window
+        let state = PauseState::from_addr(pause_state_of(m, &ctx)?).ok_or_else(|| "null pause state".to_string())?;
+        if state.player_paused(m)? {
+            Pause::Player
+        } else {
+            Pause::Window
+        }
     };
     Ok(Time { session: eu4_harmony_core_session::sessions::number(), date: ctx.date, speed: index as u32 + 1, pause, over: over(m, &ctx)? })
 }
@@ -114,9 +117,9 @@ fn over(m: &Memory, ctx: &World) -> GResult<Option<i32>> {
 /// the game console's observe, or the game letting time run with no country
 /// to play.
 fn lets_time_run(m: &Memory, ctx: &World) -> GResult<bool> {
-    let in_view = ctx.world.read_at::<u8>(m, NativeWorld::PLAYER_KIND)? == NativeWorld::OBSERVE && ctx.world.read_at::<u8>(m, NativeWorld::IN_VIEW_VALID)? != 0;
-    let last = if in_view { ctx.world.read_at::<u8>(m, NativeWorld::IN_VIEW_VALID)? } else { ctx.world.read_at::<u8>(m, NativeWorld::PLAYER + 7)? };
-    Ok(last != 0 || ctx.world.observer_runs_time(m)?)
+    let player = ctx.world.player(m)?;
+    let has_country = (player.kind() == NativeWorld::OBSERVE && ctx.world.in_view(m)?.valid()) || player.valid();
+    Ok(has_country || ctx.world.observer_runs_time(m)?)
 }
 
 /// Sets the game speed, 1 (slowest) to 5 (fastest), as the player's speed

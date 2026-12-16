@@ -9,10 +9,11 @@ use crate::{
 use eu4_harmony_core_base::{pdx, Result};
 use eu4_harmony_core_native::{
     game_text,
+    layout::NativeObject,
     memory::Memory,
     objects::{
         gui::{classes, functions},
-        GuiElement, GuiWindow, InGameIdler,
+        GuiButton, GuiElement, GuiTextBox, GuiWindow, InGameIdler,
     },
 };
 use eu4_harmony_lua::windows::ResolvedEntry;
@@ -191,79 +192,104 @@ impl ElementOps for GameStrip<'_> {
 
 impl StripNative for GameStrip<'_> {
     fn strip(&mut self, idler: usize) -> Result<Option<usize>> {
-        let strip = self.m.ptr(idler + InGameIdler::PANEL_BUTTONS)?;
-        if strip == 0 || self.m.ptr(strip)? != self.m.at(classes::WINDOW) {
+        let Some(idler) = InGameIdler::from_addr(idler) else {
+            return Ok(None);
+        };
+        let Some(strip) = idler.panel_buttons(self.m)? else {
+            return Ok(None);
+        };
+        if !strip.is_class(self.m, classes::WINDOW)? {
             return Ok(None);
         }
-        Ok(Some(strip))
+        Ok(Some(strip.addr()))
     }
 
     fn vanilla_shown(&mut self, strip: usize, index: usize) -> Result<bool> {
-        let button = native_gui::lookup(self.m, strip, (GuiWindow::FIND_BUTTON, functions::FIND_BUTTON), &format!("f_button_{index}"))?;
-        Ok(button != 0 && self.m.u8(button + GuiElement::VISIBLE)? != 0)
+        let Some(strip) = GuiWindow::from_addr(strip) else {
+            return Ok(false);
+        };
+        let Some(button) = native_gui::lookup(self.m, strip, (GuiWindow::FIND_BUTTON, functions::FIND_BUTTON), &format!("f_button_{index}"))? else {
+            return Ok(false);
+        };
+        button.visible(self.m)
     }
 
     fn vanilla_button_placed(&mut self, strip: usize, index: usize) -> Result<Option<(i32, i32)>> {
-        let button = native_gui::lookup(self.m, strip, (GuiWindow::FIND_BUTTON, functions::FIND_BUTTON), &format!("f_button_{index}"))?;
-        if button == 0 || self.m.ptr(button)? != self.m.at(classes::BUTTON) {
+        let Some(strip) = GuiWindow::from_addr(strip) else {
+            return Ok(None);
+        };
+        let Some(button) = native_gui::lookup(self.m, strip, (GuiWindow::FIND_BUTTON, functions::FIND_BUTTON), &format!("f_button_{index}"))? else {
+            return Ok(None);
+        };
+        if !button.is_class(self.m, classes::BUTTON)? {
             return Ok(None);
         }
         let mut resolved = 0u64;
-        functions::PLACED.call(self.m, [button, &mut resolved as *mut u64 as usize])?;
+        functions::PLACED.call(self.m, [button.addr(), &mut resolved as *mut u64 as usize])?;
         Ok(Some(super::unpack(resolved)))
     }
 
     fn find_entry(&mut self, strip: usize, button_name: &str, background_name: &str) -> Result<Option<(usize, usize, usize)>> {
-        let button = native_gui::lookup(self.m, strip, (GuiWindow::FIND_BUTTON, functions::FIND_BUTTON), button_name)?;
-        if button == 0 || native_gui::element_name(self.m, button)? != button_name.as_bytes() || self.m.ptr(button)? != self.m.at(classes::BUTTON) {
+        let Some(strip) = GuiWindow::from_addr(strip) else {
+            return Ok(None);
+        };
+        let Some(button) = native_gui::lookup(self.m, strip, (GuiWindow::FIND_BUTTON, functions::FIND_BUTTON), button_name)? else {
+            return Ok(None);
+        };
+        if native_gui::element_name(self.m, button)? != button_name.as_bytes() || !button.is_class(self.m, classes::BUTTON)? {
             return Ok(None);
         }
         let background = native_gui::lookup(self.m, strip, (GuiWindow::FIND_ICON, functions::FIND_ICON), background_name)?;
         let number_name = format!("{button_name}_number");
-        let number = native_gui::lookup(self.m, strip, (GuiWindow::FIND_TEXT, functions::FIND_TEXT), &number_name)?;
-        if number == 0 || self.m.ptr(number)? != self.m.at(classes::TEXT_BOX) || native_gui::element_name(self.m, number)? != number_name.as_bytes() {
+        let Some(number) = native_gui::lookup(self.m, strip, (GuiWindow::FIND_TEXT, functions::FIND_TEXT), &number_name)? else {
+            return Err(format!("the entry {button_name} has no independent number"));
+        };
+        if !number.is_class(self.m, classes::TEXT_BOX)? || native_gui::element_name(self.m, number)? != number_name.as_bytes() {
             return Err(format!("the entry {button_name} has no independent number"));
         }
-        Ok(Some((button, background, number)))
+        Ok(Some((button.addr(), background.map_or(0, GuiElement::addr), number.addr())))
     }
 
     fn show_number(&mut self, number: usize, previous: &mut Option<String>, text: String, at: (i32, i32)) -> Result<()> {
+        let number = GuiTextBox::from_addr(number).ok_or("null entry number")?;
+        let element = GuiElement::from_addr(number.addr()).expect("non-null entry number");
         let visible = !text.is_empty();
         if previous.as_ref() != Some(&text) {
             native_gui::write_text(self.m, number, &game_text::from_str(&text))?;
             *previous = Some(text);
         }
-        if (self.m.u8(number + GuiElement::VISIBLE)? != 0) != visible {
+        if element.visible(self.m)? != visible {
             let (slot, function) = if visible { (GuiElement::SHOW, TEXT_SHOW) } else { (GuiElement::HIDE, TEXT_HIDE) };
-            if self.m.vslot(number, slot)? != self.m.at(function.rva()) {
+            if element.vslot(self.m, slot)? != self.m.at(function.rva()) {
                 return Err("entry number visibility method changed".into());
             }
-            function.call(self.m, [number])?;
+            function.call(self.m, [number.addr()])?;
         }
         if visible {
-            if self.m.vslot(number, TEXT_PLACE_SLOT)? != self.m.at(TEXT_PLACE.rva()) {
+            if element.vslot(self.m, TEXT_PLACE_SLOT)? != self.m.at(TEXT_PLACE.rva()) {
                 return Err("entry number position method changed".into());
             }
             let position = [at.0, at.1];
-            TEXT_PLACE.call(self.m, [number, position.as_ptr() as usize])?;
+            TEXT_PLACE.call(self.m, [number.addr(), position.as_ptr() as usize])?;
         }
         Ok(())
     }
 
     fn place(&mut self, button: usize, background: usize, at: (i32, i32), background_offset: (i32, i32)) -> Result<(i32, i32)> {
-        if self.m.vslot(button, GuiElement::PLACE)? != self.m.at(functions::BUTTON_PLACE.rva()) {
+        let button = GuiButton::from_addr(button).ok_or("null entry button")?;
+        if button.vslot(self.m, GuiElement::PLACE)? != self.m.at(functions::BUTTON_PLACE.rva()) {
             return Err("entry button position method changed".into());
         }
-        functions::BUTTON_PLACE.call(self.m, [button, super::pack(at)])?;
+        functions::BUTTON_PLACE.call(self.m, [button.addr(), super::pack(at)])?;
         let mut resolved = 0u64;
-        functions::PLACED.call(self.m, [button, &mut resolved as *mut u64 as usize])?;
+        functions::PLACED.call(self.m, [button.addr(), &mut resolved as *mut u64 as usize])?;
         let (x, y) = super::unpack(resolved);
-        if background != 0 {
-            let place = self.m.vslot(background, GuiElement::PLACE)?;
+        if let Some(bg) = GuiElement::from_addr(background) {
+            let place = bg.vslot(self.m, GuiElement::PLACE)?;
             if !functions::ICON_PLACES.iter().any(|&k| self.m.at(k) == place) {
                 return Err("entry background position method changed".into());
             }
-            self.m.call(place, &[background, super::pack((x + background_offset.0, y + background_offset.1))])?;
+            self.m.call(place, &[bg.addr(), super::pack((x + background_offset.0, y + background_offset.1))])?;
         }
         Ok((x, y))
     }

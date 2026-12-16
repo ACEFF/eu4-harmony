@@ -16,8 +16,9 @@ use super::native_gui::{self, Callback, Subscription};
 use eu4_harmony_core_base::{called_by_game, Result};
 use eu4_harmony_core_native::{
     game_text,
+    layout::NativeObject,
     memory::Memory,
-    objects::{gui::functions, GuiElement, GuiListBox},
+    objects::{gui::functions, GuiButton, GuiElement, GuiListBox, GuiTextBox},
 };
 use eu4_harmony_lua::Property;
 use std::collections::BTreeMap;
@@ -141,11 +142,12 @@ pub fn take_clicks(hears: Hears) -> Vec<Clicked> {
 /// A listener on the button `object`'s clicks, which hears them into the
 /// queue of `hears`; not yet subscribed.
 fn listener(m: &Memory, object: usize, hears: Hears) -> Result<Subscription> {
+    let button = GuiButton::from_addr(object).ok_or("unexpected click signal")?;
     let (left, right) = match hears {
         Hears::Panels => (left_click::<0> as *const () as usize, right_click::<0> as *const () as usize),
         Hears::Windows => (left_click::<1> as *const () as usize, right_click::<1> as *const () as usize),
     };
-    Subscription::new(m, object, left, right)
+    Subscription::new(m, button, left, right)
 }
 
 /// A game element the framework has bound.
@@ -220,7 +222,7 @@ impl BoundElement {
 
     /// Whether it is shown now, as the game has it.
     pub fn visible(&self, m: &Memory) -> Result<bool> {
-        Ok(m.u8(self.native_object() + GuiElement::VISIBLE)? != 0)
+        self.native_element()?.visible(m)
     }
 
     pub fn wanted_visible(&self) -> bool {
@@ -273,7 +275,8 @@ impl BoundElement {
             Look::Text => {
                 if let Some(text) = want.text_box() {
                     if self.applied.text.as_ref() != Some(&text) {
-                        native_gui::write_text(m, self.object, &text)?;
+                        let text_box = GuiTextBox::from_addr(self.object).ok_or("null text box")?;
+                        native_gui::write_text(m, text_box, &text)?;
                         self.applied.text = Some(text);
                     }
                 }
@@ -285,7 +288,8 @@ impl BoundElement {
             Look::Button | Look::Flag | Look::Icon => {
                 if let Some(tag) = want.country.as_ref().filter(|_| self.look == Look::Flag) {
                     if self.applied.country.as_ref() != Some(tag) {
-                        native_gui::set_country(m, self.object, tag)?;
+                        let flag = GuiButton::from_addr(self.object).ok_or("null flag button")?;
+                        native_gui::set_country(m, flag, tag)?;
                         self.applied.country = Some(tag.clone());
                     }
                 }
@@ -324,18 +328,22 @@ impl BoundElement {
         }
     }
 
-    fn native_object(&self) -> usize {
-        self.object + if self.look == Look::List { GuiListBox::ELEMENT } else { 0 }
+    fn native_element(&self) -> Result<GuiElement> {
+        let addr = match self.look {
+            Look::List => GuiListBox::from_addr(self.object).ok_or("null list box")?.element_addr(),
+            _ => self.object,
+        };
+        GuiElement::from_addr(addr).ok_or_else(|| "null GUI element".into())
     }
 
     /// Calls its method in `slot` with `args`, when it is one of `known`.
     fn call(&self, m: &Memory, slot: usize, known: &[usize], args: &[usize]) -> Result<()> {
-        let object = self.native_object();
-        let at = m.vslot(object, slot)?;
+        let element = self.native_element()?;
+        let at = element.vslot(m, slot)?;
         if !known.iter().any(|&k| m.at(k) == at) {
             return Err(format!("an element's method at {slot:#x} is not one the framework knows"));
         }
-        let mut all = vec![object];
+        let mut all = vec![element.addr()];
         all.extend_from_slice(args);
         m.call(at, &all).map(|_| ())
     }

@@ -18,9 +18,9 @@ native_object! {
         /// Added modifier sets (`std::vector<CModifierSet*>`).
         sub added: PtrVec<ModifierSet> @ 0x38,
         /// Backing array of `(id: i32, value: i32)` pairs.
-        pairs: usize @ 0x58,
+        mut pairs: usize @ 0x58,
         /// Number of active entries in [`Self::PAIRS`] (`i32`).
-        count: i32 @ 0x64,
+        mut count: i32 @ 0x64,
         /// Named modifier set key (`std::string`).
         sub name: NativeString @ 0x158,
     }

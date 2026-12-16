@@ -97,16 +97,19 @@ fn on_parse_exit(call: &mut Call) {
         return;
     }
     let m = call.memory();
-    let Ok(mgr) = m.ptr(m.at(COUNTRY_MANAGER)) else { return };
-    let Some((arr, count)) = CountryManager::from_addr(mgr).and_then(|cm| unsafe { cm.list_and_count_raw() }) else { return };
+    let Ok(Some(cm)) = CountryManager::current(&m) else { return };
+    let Ok(count) = cm.count(&m) else { return };
+    if count <= 0 {
+        return;
+    }
+    let Ok(Some(table)) = cm.list(&m) else { return };
     let recalc = RECALC_SLOTS_FN.get();
     for idx in dirty {
-        if idx < 0 || (idx as usize) >= count {
+        if idx < 0 || i32::from(idx) >= count {
             continue;
         }
-        let Ok(country) = m.ptr(arr + (idx as usize) * 8) else { continue };
-        if country != 0 {
-            unsafe { recalc(country + Country::MODIFIERS) };
+        if let Ok(Some(country)) = table.get(&m, idx as usize) {
+            unsafe { recalc(country.modifiers().addr()) };
         }
     }
 }

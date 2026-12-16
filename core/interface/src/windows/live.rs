@@ -34,11 +34,12 @@ use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     game_text,
     hooks::Call,
+    layout::NativeObject,
     memory::Memory,
     objects::{
         campaign,
         gui::{classes, functions},
-        GuiElement, GuiListBox, GuiManager, GuiScene, GuiWindow, World,
+        GuiElement, GuiListBox, GuiManager, GuiWindow, InGameIdler, World,
     },
     points::{GameFunction, Point},
 };
@@ -239,22 +240,20 @@ fn unpack(place: u64) -> (i32, i32) {
     (place as u32 as i32, (place >> 32) as u32 as i32)
 }
 
-fn idler(m: &Memory) -> Result<usize> {
-    let world = m.ptr(m.at(campaign::globals::WORLD))?;
-    if world == 0 {
-        return Err("no world".into());
-    }
-    let idler = m.ptr(world + World::MAP_MANAGER)?;
-    if idler == 0 || m.ptr(idler)? != m.at(campaign::classes::MAP_MANAGER) {
+fn idler(m: &Memory) -> Result<InGameIdler> {
+    let world = World::current(m)?.ok_or("no world")?;
+    let idler = world.map_manager(m)?.ok_or("no map manager")?;
+    if !idler.is_class(m, campaign::classes::MAP_MANAGER)? {
         return Err("no map manager".into());
     }
     Ok(idler)
 }
 
 /// The screen's size in GUI units.
-fn screen(m: &Memory, mgr: usize) -> Result<(i32, i32)> {
-    let scene = m.ptr(mgr + GuiManager::SCENE)?;
-    Ok((m.i32(scene + GuiScene::SIZE)?, m.i32(scene + GuiScene::SIZE + 4)?))
+fn screen(m: &Memory, mgr: GuiManager) -> Result<(i32, i32)> {
+    let scene = mgr.scene(m)?.ok_or("missing GUI scene")?;
+    let [w, h] = scene.size().read_array(m)?;
+    Ok((w, h))
 }
 
 /// Where a window of `size` stands on a screen of `screen`.
@@ -266,49 +265,53 @@ fn place(window: &Window, (sw, sh): (i32, i32)) -> (i32, i32) {
 }
 
 /// Reads the definitions file `path`, served with `text`, into the game.
-fn read_definitions(m: &Memory, mgr: usize, path: &str, text: String) -> Result<()> {
+fn read_definitions(m: &Memory, mgr: GuiManager, path: &str, text: String) -> Result<()> {
     log!("windows: reading {} bytes of definitions from {path}", text.len());
     eu4_harmony_core_native::physfs::serve(path, game_text::from_str(&text));
-    native_gui::with_string(m, path.as_bytes(), |p| functions::READ_DEFINITIONS.call(m, [mgr, p]).map(|_| ()))
+    native_gui::with_string(m, path.as_bytes(), |p| functions::READ_DEFINITIONS.call(m, [mgr.addr(), p]).map(|_| ()))
 }
 
 /// A window built from the definition `name`, hidden; checked to be one.
-fn create(m: &Memory, mgr: usize, name: &str) -> Result<usize> {
-    let root = native_gui::with_string(m, name.as_bytes(), |n| functions::CREATE_WINDOW.call(m, [mgr, n]))?;
-    if root == 0 {
+fn create(m: &Memory, mgr: GuiManager, name: &str) -> Result<GuiWindow> {
+    let root = native_gui::with_string(m, name.as_bytes(), |n| functions::CREATE_WINDOW.call(m, [mgr.addr(), n]))?;
+    let Some(root) = GuiWindow::from_addr(root) else {
         return Err(format!("the game built no window {name}"));
-    }
-    if m.ptr(root)? != m.at(classes::WINDOW) || m.vslot(root, GuiWindow::KILL)? != m.at(native_gui::WINDOW_KILL) {
+    };
+    if !root.is_class(m, classes::WINDOW)? || root.vslot(m, GuiWindow::KILL)? != m.at(native_gui::WINDOW_KILL) {
         return Err(format!("{name} is not a window of the kind the framework knows"));
     }
     Ok(root)
 }
 
-fn set_position(m: &Memory, root: usize, at: (i32, i32)) -> Result<()> {
-    functions::SET_POSITION.call(m, [root, pack(at)]).map(|_| ())
+fn set_position(m: &Memory, root: GuiWindow, at: (i32, i32)) -> Result<()> {
+    functions::SET_POSITION.call(m, [root.addr(), pack(at)]).map(|_| ())
 }
 
 /// The element `name` of the window `root`, of the kind `kind` looks it up
 /// by; checked to be the one of that name.
-fn find(m: &Memory, root: usize, kind: Option<&Kind>, name: &str) -> Result<usize> {
-    let object = match kind {
-        Some(Kind::List { .. }) => {
-            if m.vslot(root, GuiWindow::FIND_LIST_BOX)? != m.at(functions::FIND_LIST_BOX) {
-                return Err("a window's list box lookup is not the one the framework knows".into());
-            }
-            native_gui::with_string(m, name.as_bytes(), |n| functions::FIND_LIST_BOX.call(m, [root, n]))?
+fn find(m: &Memory, root: GuiWindow, kind: Option<&Kind>, name: &str) -> Result<usize> {
+    if matches!(kind, Some(Kind::List { .. })) {
+        if root.vslot(m, GuiWindow::FIND_LIST_BOX)? != m.at(functions::FIND_LIST_BOX) {
+            return Err("a window's list box lookup is not the one the framework knows".into());
         }
-        Some(Kind::Text { .. }) => native_gui::lookup(m, root, (GuiWindow::FIND_TEXT, functions::FIND_TEXT), name)?,
-        Some(Kind::Icon { .. } | Kind::Progress { .. }) => native_gui::lookup(m, root, (GuiWindow::FIND_ICON, functions::FIND_ICON), name)?,
-        _ => native_gui::lookup(m, root, (GuiWindow::FIND_BUTTON, functions::FIND_BUTTON), name)?,
-    };
-    if object == 0 {
-        return Err(format!("{name} not found"));
+        let object = native_gui::with_string(m, name.as_bytes(), |n| functions::FIND_LIST_BOX.call(m, [root.addr(), n]))?;
+        if object == 0 {
+            return Err(format!("{name} not found"));
+        }
+        return Ok(object);
     }
-    if !matches!(kind, Some(Kind::List { .. })) && native_gui::element_name(m, object)? != name.as_bytes() {
+    let method = match kind {
+        Some(Kind::Text { .. }) => (GuiWindow::FIND_TEXT, functions::FIND_TEXT),
+        Some(Kind::Icon { .. } | Kind::Progress { .. }) => (GuiWindow::FIND_ICON, functions::FIND_ICON),
+        _ => (GuiWindow::FIND_BUTTON, functions::FIND_BUTTON),
+    };
+    let Some(object) = native_gui::lookup(m, root, method, name)? else {
+        return Err(format!("{name} not found"));
+    };
+    if native_gui::element_name(m, object)? != name.as_bytes() {
         return Err(format!("the lookup of {name} found another element"));
     }
-    Ok(object)
+    Ok(object.addr())
 }
 
 /// How a game widget of `kind` is set.
@@ -376,7 +379,7 @@ fn wants(last_read: Option<u64>) -> Wants {
 fn sync_pending_entries(m: &Memory, live: &mut Live, pending_entries: &[entries::EntrySpec]) {
     if !pending_entries.is_empty() {
         match idler(m) {
-            Ok(idler) => entries::sync(m, live, idler, pending_entries),
+            Ok(idler) => entries::sync(m, live, idler.addr(), pending_entries),
             Err(e) => {
                 STRIP_DIRTY.store(true, Ordering::Release);
                 log_once!("windows: cannot resolve idler for deferred strip sync: {e}");
@@ -455,7 +458,7 @@ fn player_letters(m: &Memory) -> Option<String> {
 fn open_diplomacy(m: &Memory, number: u32, side: usize) -> Result<()> {
     let named = with(|all| all.wanted.open_popup(number).map(|p| p.popup.shields[side].clone())).flatten();
     let Some(tag) = super::super::resolve_shield_country(m, named.as_deref())? else { return Ok(()) };
-    OPEN_DIPLOMACY.call(m, [idler(m)?, tag as usize])?;
+    OPEN_DIPLOMACY.call(m, [idler(m)?.addr(), tag as usize])?;
     Ok(())
 }
 

@@ -35,9 +35,8 @@ use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_base::settings::{ZoomCenter, DEFAULT_ZOOM_SMOOTHING, DEFAULT_ZOOM_STEP, ZOOM_SMOOTHING_BOUNDS, ZOOM_STEP_BOUNDS};
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::application::globals::SETTINGS;
-use eu4_harmony_core_native::objects::campaign::globals::MAP;
 use eu4_harmony_core_native::objects::gui::globals::SCALE as GRAPHICS;
-use eu4_harmony_core_native::objects::{Camera, Map};
+use eu4_harmony_core_native::objects::{Camera, GuiScale, Map};
 use eu4_harmony_core_native::points::{Function, Point};
 use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 use std::sync::Mutex;
@@ -227,7 +226,7 @@ struct Anchor {
 /// Tracks active wheel-zoom smoothing and cursor anchoring for one camera.
 #[derive(Default)]
 struct ZoomState {
-    camera: usize,
+    camera: Option<Camera>,
     zoom_active: bool,
     last_goal: [f32; 3],
     anchor: Option<Anchor>,
@@ -239,9 +238,9 @@ impl ZoomState {
         self.anchor = None;
     }
 
-    fn matches_goal(&self, camera: usize, goal: [f32; 3]) -> bool {
+    fn matches_goal(&self, camera: Camera, goal: [f32; 3]) -> bool {
         self.zoom_active
-            && self.camera == camera
+            && self.camera == Some(camera)
             && (goal[0] - self.last_goal[0]).abs() <= GOAL_MATCH_TOLERANCE
             && (goal[1] - self.last_goal[1]).abs() <= GOAL_MATCH_TOLERANCE
             && (goal[2] - self.last_goal[2]).abs() <= GOAL_MATCH_TOLERANCE
@@ -249,7 +248,7 @@ impl ZoomState {
 
     /// Reuses the cached zoom world anchor when the camera's goal has not
     /// been moved externally and the cursor stayed on the same spot.
-    fn cached_anchor(&self, camera: usize, goal: [f32; 3], cursor: [i32; 2]) -> Option<[f32; 3]> {
+    fn cached_anchor(&self, camera: Camera, goal: [f32; 3], cursor: [i32; 2]) -> Option<[f32; 3]> {
         if !self.matches_goal(camera, goal) {
             return None;
         }
@@ -258,8 +257,8 @@ impl ZoomState {
         steady.then_some(anchor.world_pt)
     }
 
-    fn record_zoom(&mut self, camera: usize, goal: [f32; 3], anchor: Option<Anchor>) {
-        self.camera = camera;
+    fn record_zoom(&mut self, camera: Camera, goal: [f32; 3], anchor: Option<Anchor>) {
+        self.camera = Some(camera);
         self.zoom_active = true;
         self.last_goal = goal;
         self.anchor = anchor;
@@ -267,11 +266,11 @@ impl ZoomState {
 
     /// Whether the upcoming glide belongs to our active wheel zoom. Clears
     /// the zoom state if another move changed `goal`.
-    fn check_glide(&mut self, camera: usize, goal: [f32; 3]) -> bool {
+    fn check_glide(&mut self, camera: Camera, goal: [f32; 3]) -> bool {
         if self.matches_goal(camera, goal) {
             true
         } else {
-            if self.camera == camera {
+            if self.camera == Some(camera) {
                 self.clear();
             }
             false
@@ -283,8 +282,8 @@ impl ZoomState {
     /// (`0x109e040`) applied by the glide, invalidates the cached anchor if
     /// either moved the goal laterally, and clears `zoom_active` once the
     /// camera settles.
-    fn after_glide(&mut self, camera: usize, dt: f32, moving: bool, goal: [f32; 3]) {
-        if !self.zoom_active || self.camera != camera {
+    fn after_glide(&mut self, camera: Camera, dt: f32, moving: bool, goal: [f32; 3]) {
+        if !self.zoom_active || self.camera != Some(camera) {
             return;
         }
         if dt > 0.0 && !moving {
@@ -298,7 +297,7 @@ impl ZoomState {
     }
 }
 
-static STATE: Mutex<ZoomState> = Mutex::new(ZoomState { camera: 0, zoom_active: false, last_goal: [0.0; 3], anchor: None });
+static STATE: Mutex<ZoomState> = Mutex::new(ZoomState { camera: None, zoom_active: false, last_goal: [0.0; 3], anchor: None });
 
 fn state() -> std::sync::MutexGuard<'static, ZoomState> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
@@ -404,18 +403,18 @@ struct ViewCopy([u8; CAMERA_VIEW_SIZE]);
 /// Evaluates `0x109dc30`'s north/south frustum bounds at the camera's goal
 /// pose on a stack copy of `camera + 0x30`, shifting `goal_pos` and
 /// `goal_look_at` in `z` if needed. Returns `true` when the goal was clamped.
-fn clamp_goal_frustum(m: &Memory, camera: usize, map: usize) -> bool {
-    let Some(mut goal_pos) = read_vec3(m, camera + Camera::GOAL_POSITION) else { return false };
-    let Some(mut goal_look) = read_vec3(m, camera + Camera::GOAL_LOOK_AT) else { return false };
-    let Ok(min_h) = m.i32(camera + Camera::MIN_HEIGHT) else { return false };
-    let Ok(max_h) = m.i32(camera + Camera::MAX_HEIGHT) else { return false };
-    let Ok(map_h) = m.i32(map + Map::GRID_HEIGHT) else { return false };
+fn clamp_goal_frustum(m: &Memory, camera: Camera, map: Map) -> bool {
+    let Ok(mut goal_pos) = camera.goal_position().read_array(m) else { return false };
+    let Ok(mut goal_look) = camera.goal_look_at().read_array(m) else { return false };
+    let Ok(min_h) = camera.min_height(m) else { return false };
+    let Ok(max_h) = camera.max_height(m) else { return false };
+    let Ok(map_h) = map.grid_height(m) else { return false };
     if map_h <= 0 {
         return false;
     }
     let mut view = ViewCopy([0u8; CAMERA_VIEW_SIZE]);
     let view_ptr = view.0.as_mut_ptr() as usize;
-    unsafe { COPY_VIEW.get()(view_ptr, camera + Camera::MAIN_VIEW) };
+    unsafe { COPY_VIEW.get()(view_ptr, camera.main_view_addr()) };
     write_vec3(m, view_ptr + VIEW_POSITION, goal_pos);
     write_vec3(m, view_ptr + VIEW_LOOK_AT, goal_look);
     write_vec3(m, view_ptr + VIEW_UP, [0.0, 1.0, 0.0]);
@@ -436,14 +435,10 @@ fn clamp_goal_frustum(m: &Memory, camera: usize, map: usize) -> bool {
     }
     goal_pos[2] += dz;
     goal_look[2] += dz;
-    write_vec3(m, camera + Camera::GOAL_POSITION, goal_pos);
-    write_vec3(m, camera + Camera::GOAL_LOOK_AT, goal_look);
-    unsafe { CLAMP_ON_MAP.get()(camera) };
+    let _ = camera.goal_position().write_array(m, goal_pos);
+    let _ = camera.goal_look_at().write_array(m, goal_look);
+    unsafe { CLAMP_ON_MAP.get()(camera.addr()) };
     true
-}
-
-fn read_vec3(m: &Memory, at: usize) -> Option<[f32; 3]> {
-    Some([f32::from_bits(m.u32(at).ok()?), f32::from_bits(m.u32(at + 4).ok()?), f32::from_bits(m.u32(at + 8).ok()?)])
 }
 
 fn write_vec3(m: &Memory, at: usize, v: [f32; 3]) {
@@ -460,12 +455,9 @@ fn write_vec3(m: &Memory, at: usize, v: [f32; 3]) {
 const MAX_FOCUS_SHIFT: f32 = 20_000.0;
 
 fn viewport_ready(m: &Memory) -> bool {
-    let Ok(graphics) = m.ptr(m.at(GRAPHICS)) else { return false };
-    if graphics == 0 {
-        return false;
-    }
-    let Ok(width) = m.i32(graphics + GRAPHICS_VIEWPORT) else { return false };
-    let Ok(height) = m.i32(graphics + GRAPHICS_VIEWPORT + 4) else { return false };
+    let Ok(Some(graphics)) = GuiScale::current(m) else { return false };
+    let Ok(width) = m.i32(graphics.addr() + GRAPHICS_VIEWPORT) else { return false };
+    let Ok(height) = m.i32(graphics.addr() + GRAPHICS_VIEWPORT + 4) else { return false };
     width > 0 && height > 0
 }
 
@@ -486,38 +478,37 @@ fn focus_result_valid(before: [f32; 3], after: [f32; 3], new_height: f32, max_h:
     shift.is_finite() && shift <= MAX_FOCUS_SHIFT
 }
 
-fn raycast_cursor(m: &Memory, camera: usize, cursor: [i32; 2]) -> Option<[f32; 3]> {
-    let graphics = m.ptr(m.at(GRAPHICS)).ok()?;
-    if graphics == 0 {
-        return None;
-    }
-    let width = m.i32(graphics + GRAPHICS_VIEWPORT).ok()?;
-    let height = m.i32(graphics + GRAPHICS_VIEWPORT + 4).ok()?;
+fn raycast_cursor(m: &Memory, camera: Camera, cursor: [i32; 2]) -> Option<[f32; 3]> {
+    let graphics = GuiScale::current(m).ok()??;
+    let width = m.i32(graphics.addr() + GRAPHICS_VIEWPORT).ok()?;
+    let height = m.i32(graphics.addr() + GRAPHICS_VIEWPORT + 4).ok()?;
     if width <= 0 || height <= 0 {
         return None;
     }
     let ndc = [(2.0 * cursor[0] as f32) / width as f32 - 1.0, 1.0 - (2.0 * cursor[1] as f32) / height as f32, 0.0];
     let mut dir = [0.0f32; 3];
     let mut origin = [0.0f32; 3];
-    unsafe { SCREEN_RAY.get()(camera + Camera::MAIN_VIEW, &ndc, &mut dir, &mut origin) };
+    unsafe { SCREEN_RAY.get()(camera.main_view_addr(), &ndc, &mut dir, &mut origin) };
     ray_plane_hit(origin, dir, MAP_PLANE_Y)
 }
 
 #[called_by_game]
 unsafe extern "C" fn wheel_zoom(camera: usize, notches: f32, cursor: *const [i32; 2]) {
     eu4_harmony_core_base::guarded("camera wheel zoom", || {
-        if camera == 0 || cursor.is_null() || !notches.is_finite() || notches == 0.0 {
+        let Some(camera) = Camera::from_addr(camera) else { return };
+        if cursor.is_null() || !notches.is_finite() || notches == 0.0 {
             return;
         }
         let m = eu4_harmony_core_native::hooked_memory();
-        let map = match m.ptr(m.at(MAP)) {
-            Ok(map) => map,
+        let map = match Map::current(&m) {
+            Ok(Some(map)) => map,
+            Ok(None) => return,
             Err(e) => {
                 log_once!("camera-zoom: cannot read MAP pointer: {e}");
                 return;
             }
         };
-        if map == 0 || m.u8(map + MAP_READY).unwrap_or(0) == 0 {
+        if m.u8(map.addr() + MAP_READY).unwrap_or(0) == 0 {
             return;
         }
         let settings = match m.ptr(m.at(SETTINGS)) {
@@ -530,11 +521,11 @@ unsafe extern "C" fn wheel_zoom(camera: usize, notches: f32, cursor: *const [i32
         if settings == 0 {
             return;
         }
-        let Some(goal_pos) = read_vec3(&m, camera + Camera::GOAL_POSITION) else {
+        let Ok(goal_pos) = camera.goal_position().read_array(&m) else {
             log_once!("camera-zoom: cannot read camera GOAL_POSITION");
             return;
         };
-        let max_h_i32 = match m.i32(camera + Camera::MAX_HEIGHT) {
+        let max_h_i32 = match camera.max_height(&m) {
             Ok(v) => v,
             Err(e) => {
                 log_once!("camera-zoom: cannot read camera MAX_HEIGHT: {e}");
@@ -544,7 +535,7 @@ unsafe extern "C" fn wheel_zoom(camera: usize, notches: f32, cursor: *const [i32
         let zoom_speed = m.u32(settings + SETTINGS_ZOOM_SPEED).map(f32::from_bits).unwrap_or(50.0);
         let camera_tilt = m.u32(settings + SETTINGS_CAMERA_TILT).map(f32::from_bits).unwrap_or(100.0);
 
-        let min_h = unsafe { MIN_GROUND_HEIGHT.get()(camera, &goal_pos, map) };
+        let min_h = unsafe { MIN_GROUND_HEIGHT.get()(camera.addr(), &goal_pos, map.addr()) };
         let new_height = target_height(goal_pos[1], notches, zoom_speed, zoom_step_ratio(current_step()), min_h, max_h_i32 as f32);
         if (new_height - goal_pos[1]).abs() < 1e-4 {
             return;
@@ -560,8 +551,8 @@ unsafe extern "C" fn wheel_zoom(camera: usize, notches: f32, cursor: *const [i32
             };
             if let Some(world_pt) = world_pt {
                 let cursor_f32 = [cursor_px[0] as f32, cursor_px[1] as f32];
-                unsafe { FOCUS_AT_CURSOR.get()(camera, &world_pt, &cursor_f32, new_height, 0) };
-                if read_vec3(&m, camera + Camera::GOAL_POSITION).is_some_and(|after| focus_result_valid(goal_pos, after, new_height, max_h_i32 as f32)) {
+                unsafe { FOCUS_AT_CURSOR.get()(camera.addr(), &world_pt, &cursor_f32, new_height, 0) };
+                if camera.goal_position().read_array(&m).is_ok_and(|after| focus_result_valid(goal_pos, after, new_height, max_h_i32 as f32)) {
                     used_anchor = Some(Anchor { cursor: cursor_px, world_pt });
                 } else {
                     log_once!("camera-zoom: cursor-centered focus produced invalid goal; falling back to vertical zoom");
@@ -572,9 +563,9 @@ unsafe extern "C" fn wheel_zoom(camera: usize, notches: f32, cursor: *const [i32
         if used_anchor.is_none() {
             let next_pos = [goal_pos[0], new_height, goal_pos[2]];
             let next_look = [goal_pos[0], 0.0, goal_pos[2] + camera_tilt * CAMERA_TILT_SCALE];
-            write_vec3(&m, camera + Camera::GOAL_POSITION, next_pos);
-            write_vec3(&m, camera + Camera::GOAL_LOOK_AT, next_look);
-            unsafe { CLAMP_ON_MAP.get()(camera) };
+            let _ = camera.goal_position().write_array(&m, next_pos);
+            let _ = camera.goal_look_at().write_array(&m, next_look);
+            unsafe { CLAMP_ON_MAP.get()(camera.addr()) };
         }
 
         if clamp_goal_frustum(&m, camera, map) {
@@ -584,18 +575,19 @@ unsafe extern "C" fn wheel_zoom(camera: usize, notches: f32, cursor: *const [i32
         // Entering the nation-selection lobby leaves `+0x774` slowly ramping from
         // the main-menu flyover speed (~0.1) back toward 1.0 at 0.1/s. Once the
         // player zooms, restore full responsiveness immediately.
-        if m.u32(camera + CAMERA_SPEED_MULT).map(f32::from_bits).is_ok_and(|mult| mult < 1.0) {
-            let _ = m.write(camera + CAMERA_SPEED_MULT, &1.0f32.to_le_bytes());
+        if m.u32(camera.addr() + CAMERA_SPEED_MULT).map(f32::from_bits).is_ok_and(|mult| mult < 1.0) {
+            let _ = m.write(camera.addr() + CAMERA_SPEED_MULT, &1.0f32.to_le_bytes());
         }
 
-        if let Some(clamped_goal) = read_vec3(&m, camera + Camera::GOAL_POSITION) {
+        if let Ok(clamped_goal) = camera.goal_position().read_array(&m) {
             state().record_zoom(camera, clamped_goal, used_anchor);
         }
     });
 }
 
 fn prepare_glide_dt(camera: usize, dt: f32) -> f32 {
-    if camera == 0 || !dt.is_finite() || dt <= 0.0 {
+    let Some(camera) = Camera::from_addr(camera) else { return dt };
+    if !dt.is_finite() || dt <= 0.0 {
         return dt;
     }
     let m = eu4_harmony_core_native::hooked_memory();
@@ -603,22 +595,20 @@ fn prepare_glide_dt(camera: usize, dt: f32) -> f32 {
     if settings == 0 {
         return dt;
     }
-    let Some(goal) = read_vec3(&m, camera + Camera::GOAL_POSITION) else { return dt };
+    let Ok(goal) = camera.goal_position().read_array(&m) else { return dt };
     let zoom_active = state().check_glide(camera, goal);
     let camera_speed = m.u32(settings + SETTINGS_CAMERA_SPEED).map(f32::from_bits).unwrap_or(50.0);
-    let speed_mult = m.u32(camera + CAMERA_SPEED_MULT).map(f32::from_bits).unwrap_or(1.0);
+    let speed_mult = m.u32(camera.addr() + CAMERA_SPEED_MULT).map(f32::from_bits).unwrap_or(1.0);
     let k_vanilla = (100.0 - camera_speed) * speed_mult * VANILLA_GLIDE_SCALE;
     let k_desired = if zoom_active { zoom_glide_rate(current_smoothing()) } else { k_vanilla };
     effective_glide_dt(dt, k_vanilla, k_desired)
 }
 
 fn finish_glide(camera: usize, dt: f32) {
-    if camera == 0 {
-        return;
-    }
+    let Some(camera) = Camera::from_addr(camera) else { return };
     let m = eu4_harmony_core_native::hooked_memory();
-    let moving = m.u8(camera + CAMERA_MOVING).unwrap_or(0) != 0;
-    if let Some(goal) = read_vec3(&m, camera + Camera::GOAL_POSITION) {
+    let moving = m.u8(camera.addr() + CAMERA_MOVING).unwrap_or(0) != 0;
+    if let Ok(goal) = camera.goal_position().read_array(&m) {
         state().after_glide(camera, dt, moving, goal);
     }
 }
@@ -705,7 +695,7 @@ mod tests {
     #[test]
     fn zoom_state_reuses_steady_anchor_and_clears_on_move_or_settle() {
         let mut s = ZoomState::default();
-        let cam = 0x1000;
+        let cam = Camera::from_addr(0x1000).unwrap();
         let goal = [500.0, 800.0, 600.0];
         let anchor = Anchor { cursor: [960, 540], world_pt: [500.0, 19.0, 630.0] };
         s.record_zoom(cam, goal, Some(anchor));

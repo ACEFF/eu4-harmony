@@ -57,7 +57,7 @@ pub fn points() -> Vec<Point> {
 }
 
 struct Province {
-    address: usize,
+    handle: NativeProvince,
     owner: Tag,
 }
 
@@ -66,7 +66,8 @@ fn province(m: &Memory, ctx: &Ctx, id: u32) -> GResult<Province> {
         return Err(eu4_harmony_remote::checks::provinces::not_found(0).into());
     }
     let address = with_state(|s| s.geography.province_address(m, ctx, id))?;
-    Ok(Province { address, owner: Tag(m.u64(address + NativeProvince::OWNER)?) })
+    let handle = NativeProvince::from_addr(address).ok_or_else(|| eu4_harmony_remote::checks::provinces::not_found(id))?;
+    Ok(Province { handle, owner: handle.owner(m)? })
 }
 
 /// What the province view offers the player in province `id`; in the
@@ -76,7 +77,8 @@ fn province(m: &Memory, ctx: &Ctx, id: u32) -> GResult<Province> {
 pub fn options(session: Session, args::Options { province: ProvinceId(id) }: args::Options) -> GResult<MissionaryOptions> {
     let Session { m, ctx, .. } = session;
     let address = session.readable_province(id)?;
-    let p = Province { address, owner: Tag(m.u64(address + NativeProvince::OWNER)?) };
+    let handle = NativeProvince::from_addr(address).ok_or_else(|| eu4_harmony_remote::checks::provinces::not_found(id))?;
+    let p = Province { handle, owner: handle.owner(m)? };
     let (working, progress, send, recall) = read(m, &ctx, &p)?;
     let owner = Some(p.owner).filter(|t| t.valid());
     let progress = progress.filter(|_| working || session.sees_inside(owner));
@@ -86,13 +88,13 @@ pub fn options(session: Session, args::Options { province: ProvinceId(id) }: arg
 /// Whether the player's missionary works there, the conversion's progress,
 /// and the send and recall choices.
 fn read(m: &Memory, ctx: &Ctx, p: &Province) -> GResult<(bool, Option<f64>, Choice, Choice)> {
-    let construction = CONSTRUCTION.call(m, [p.address])?;
+    let construction = CONSTRUCTION.call(m, [p.handle.addr()])?;
     let working = construction != 0 && m.u64(construction + SENDER)? == ctx.player.0;
-    let progress = (construction != 0).then(|| m.i32(p.address + NativeProvince::MISSIONARY_PROGRESS).map(|v| v as f64 / 1000.0)).transpose()?;
-    let (_, text) = game_string::written(m, |out| WHY_NOT.call(m, [ctx.country.addr(), out, p.address]))?;
+    let progress = (construction != 0).then(|| p.handle.missionary_progress(m).map(|v| v as f64 / 1000.0)).transpose()?;
+    let (_, text) = game_string::written(m, |out| WHY_NOT.call(m, [ctx.country.addr(), out, p.handle.addr()]))?;
     let reasons = envoys::lines(&text);
-    let may = MAY_SEND.call(m, [ctx.country.addr(), p.address])? as u8 != 0;
-    let cost = vec![Amount::new(Resource::Missionary, 1.0), Amount::new(Resource::MonthlyDucats, monthly_upkeep(m, ctx, p.address)?)];
+    let may = MAY_SEND.call(m, [ctx.country.addr(), p.handle.addr()])? as u8 != 0;
+    let cost = vec![Amount::new(Resource::Missionary, 1.0), Amount::new(Resource::MonthlyDucats, monthly_upkeep(m, ctx, p.handle)?)];
     let send = if construction == 0 && may && reasons.is_empty() { Choice::can(cost) } else { Choice::cannot(reasons, cost) };
     let recall = if working { Choice::can(Vec::new()) } else { Choice::cannot(Vec::new(), Vec::new()) };
     Ok((working, progress, send, recall))
@@ -100,9 +102,9 @@ fn read(m: &Memory, ctx: &Ctx, p: &Province) -> GResult<(bool, Option<f64>, Choi
 
 /// The upkeep a month of a missionary the player sends to the province, in
 /// ducats, as the send missionary tooltip shows it.
-fn monthly_upkeep(m: &Memory, ctx: &Ctx, province: usize) -> GResult<f64> {
+fn monthly_upkeep(m: &Memory, ctx: &Ctx, province: NativeProvince) -> GResult<f64> {
     let mut yearly = 0i32;
-    UPKEEP.call(m, [ctx.country.addr(), &mut yearly as *mut i32 as usize, province])?;
+    UPKEEP.call(m, [ctx.country.addr(), &mut yearly as *mut i32 as usize, province.addr()])?;
     let factor = ctx.country.read_at::<i32>(m, UPKEEP_FACTOR)? as i64;
     Ok((yearly as i64 * factor / 1000) as f64 / 1000.0 / 12.0)
 }

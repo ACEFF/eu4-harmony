@@ -49,18 +49,20 @@ pub fn session_ended() {
 
 fn day_begins(call: &mut Call) {
     if performance::active() {
-        match call.memory().i32(call.arg(0) + eu4_harmony_core_native::objects::World::DATE) {
-            Ok(date) => performance::day_begins(date),
-            Err(_) => performance::interruption("day date unavailable"),
+        let m = call.memory();
+        match eu4_harmony_core_native::objects::World::from_addr(call.arg(0)).and_then(|w| w.date(&m).ok()) {
+            Some(date) => performance::day_begins(date),
+            None => performance::interruption("day date unavailable"),
         }
     }
 }
 
 fn day_ends(call: &mut Call) {
     if performance::active() {
-        match call.memory().i32(call.arg(0) + eu4_harmony_core_native::objects::World::DATE) {
-            Ok(date) => performance::day_ends(date, call.faulted()),
-            Err(_) => performance::interruption("day date unavailable"),
+        let m = call.memory();
+        match eu4_harmony_core_native::objects::World::from_addr(call.arg(0)).and_then(|w| w.date(&m).ok()) {
+            Some(date) => performance::day_ends(date, call.faulted()),
+            None => performance::interruption("day date unavailable"),
         }
     }
 }

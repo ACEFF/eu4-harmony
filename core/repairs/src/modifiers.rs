@@ -5,6 +5,7 @@ use super::teardown::InFlight;
 use super::LettingGo;
 use eu4_harmony_core_native::{
     hooks::Call,
+    layout::NativeObject,
     memory::Memory,
     objects::{
         campaign::{classes, functions::MODIFIERS_DESTRUCTOR},
@@ -78,13 +79,16 @@ impl Tracker {
 
     fn on_gone(&self, m: &Memory, modifiers: usize) {
         let sets = self.left.take_or_default(modifiers);
-        for set in sets {
+        for set_addr in sets {
             let deleted = (|| {
-                if m.ptr(set)? != m.at(classes::MODIFIER_SET) {
-                    return Err(format!("{set:#x} is not a set of modifiers"));
+                let Some(set) = ModifierSet::from_addr(set_addr) else {
+                    return Err(format!("{set_addr:#x} is not a set of modifiers"));
+                };
+                if !set.is_class(m, classes::MODIFIER_SET)? {
+                    return Err(format!("{set_addr:#x} is not a set of modifiers"));
                 }
                 let _letting_go = LettingGo::new("set of modifiers");
-                m.call(m.vslot(set, 0)?, &[set, 1])
+                m.call(set.vslot(m, 0)?, &[set.addr(), 1])
             })();
             match deleted {
                 Ok(_) => {
@@ -113,7 +117,10 @@ impl Tracker {
             CountryModifiers::mark_waiting(modifiers);
             self.waiting.extend(modifiers, lost);
         }
-        let moved = m.ptr(other + CountryModifiers::COPIES).and_then(|begin| m.write_in_process(other + CountryModifiers::COPIES + 8, &begin.to_le_bytes()));
+        let moved = CountryModifiers::from_addr(other).ok_or_else(|| "null source modifiers".to_string()).and_then(|src| {
+            let copies = src.copies();
+            copies.begin(m).and_then(|begin| copies.set_end(m, begin))
+        });
         if let Err(e) = moved {
             log!("repair: the sets of modifiers copied were not moved: {e}");
         }
@@ -130,7 +137,10 @@ fn since_reset() -> String {
 
 /// The sets a country's modifiers copied, which nothing else points to.
 fn modifier_copies(m: &Memory, modifiers: usize) -> eu4_harmony_core_base::Result<Vec<usize>> {
-    let (begin, end) = (m.ptr(modifiers + CountryModifiers::COPIES)?, m.ptr(modifiers + CountryModifiers::COPIES + 8)?);
+    let Some(mods) = CountryModifiers::from_addr(modifiers) else {
+        return Ok(Vec::new());
+    };
+    let (begin, end) = mods.copies().bounds(m)?;
     let mut sets = Vec::new();
     if end > begin {
         for at in (begin..end).step_by(8) {
@@ -175,8 +185,8 @@ fn modifiers_copied(call: &mut Call) {
 /// heap census is enabled, of what the repair takes the game to do.
 fn check_listed(m: &Memory, modifiers: usize, lost: &[usize]) {
     let listed = (|| {
-        let added = modifiers + CountryModifiers::OWN + ModifierSet::ADDED;
-        let (begin, end) = (m.ptr(added)?, m.ptr(added + 8)?);
+        let mods = CountryModifiers::from_addr(modifiers).ok_or_else(|| "null CountryModifiers".to_string())?;
+        let (begin, end) = mods.own().added().bounds(m)?;
         let mut sets = Vec::new();
         if end > begin {
             for at in (begin..end).step_by(8) {

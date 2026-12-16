@@ -33,11 +33,11 @@ struct Detail {
 }
 
 impl Detail {
-    /// Of the unit at `unit`; its maintenance only `with_maintenance`.
-    fn of(m: &Memory, unit: usize, with_maintenance: bool) -> GResult<Self> {
+    /// Of `unit`; its maintenance only `with_maintenance`.
+    fn of(m: &Memory, unit: Unit, with_maintenance: bool) -> GResult<Self> {
         let mut units = remote::Units::default();
         let (mut strength, mut max_strength) = (0i32, 0i32);
-        for r in army::regiments_of(m, unit)? {
+        for r in army::regiments_of(m, unit.addr())? {
             use army::UnitKind as K;
             let count = match r.kind {
                 K::Infantry => &mut units.infantry,
@@ -52,15 +52,15 @@ impl Detail {
             strength = strength.saturating_add(r.strength);
             max_strength = max_strength.saturating_add(r.max_strength);
         }
-        let (morale, max_morale) = army::morale(m, unit)?;
+        let (morale, max_morale) = army::morale(m, unit.addr())?;
         Ok(Self {
             units,
             strength,
             max_strength,
             morale,
             max_morale,
-            leader: super::leaders::leading(m, unit)?,
-            maintenance: if with_maintenance { Some(army::maintenance(m, unit)?) } else { None },
+            leader: super::leaders::leading(m, unit.addr())?,
+            maintenance: if with_maintenance { Some(army::maintenance(m, unit.addr())?) } else { None },
         })
     }
 }
@@ -105,11 +105,11 @@ fn shown(a: &Army, detail: Detail, route: Vec<ProvinceId>, source: RouteSource) 
 }
 
 /// An own army with its route, as `caller` sees it.
-fn own(m: &Memory, caller: Caller, address: usize, id: u64) -> GResult<remote::Army> {
-    let army = army::record(m, &super::special_countries(m)?, address)?;
-    let route = orders::read_path(m, address + Unit::PATH)?.ids.into_iter().map(ProvinceId).collect();
-    let source = with_state(|s| s.orders.route_source(m, address, id, caller))?;
-    Ok(shown(&army, Detail::of(m, address, true)?, route, source))
+fn own(m: &Memory, caller: Caller, unit: Unit, id: u64) -> GResult<remote::Army> {
+    let army = army::record(m, &super::special_countries(m)?, unit.addr())?;
+    let route = orders::read_path(m, unit.path().addr())?.ids.into_iter().map(ProvinceId).collect();
+    let source = with_state(|s| s.orders.route_source(m, unit.addr(), id, caller))?;
+    Ok(shown(&army, Detail::of(m, unit, true)?, route, source))
 }
 
 /// One of the player's armies or fleets, with its route.
@@ -117,7 +117,8 @@ pub fn get(Session { m, ctx, caller, .. }: Session, args::Get { army: ArmyId(id)
     let Some((_, address, _)) = army::roster(m, &ctx)?.into_iter().find(|(i, _, _)| *i == id) else {
         return Err(checks::not_own(id).into());
     };
-    own(m, caller, address, id)
+    let unit = Unit::from_addr(address).ok_or_else(|| "null unit".to_string())?;
+    own(m, caller, unit, id)
 }
 
 /// The regiments of one of the player's armies, or a fleet's ships.
@@ -140,7 +141,13 @@ pub fn regiments(Session { m, ctx, .. }: Session, args::Regiments { army: ArmyId
 
 /// All the player's armies and fleets, each with its route.
 pub fn list(Session { m, ctx, caller, .. }: Session) -> GResult<Vec<remote::Army>> {
-    army::roster(m, &ctx)?.into_iter().map(|(id, address, _)| own(m, caller, address, id)).collect()
+    army::roster(m, &ctx)?
+        .into_iter()
+        .map(|(id, address, _)| {
+            let unit = Unit::from_addr(address).ok_or_else(|| "null unit".to_string())?;
+            own(m, caller, unit, id)
+        })
+        .collect()
 }
 
 /// Land armies in a province: in the player's view those the player can see,
@@ -157,7 +164,10 @@ pub fn in_province(session: Session, args::At { province: ProvinceId(province) }
     };
     army::in_province(m, &ctx, address, view)?
         .into_iter()
-        .map(|(a, unit)| Ok(shown(&seen(a), Detail::of(m, unit, session.sees_inside(Some(a.owner)))?, Vec::new(), RouteSource::None)))
+        .map(|(a, unit_addr)| {
+            let unit = Unit::from_addr(unit_addr).ok_or_else(|| "null unit".to_string())?;
+            Ok(shown(&seen(a), Detail::of(m, unit, session.sees_inside(Some(a.owner)))?, Vec::new(), RouteSource::None))
+        })
         .collect()
 }
 
@@ -237,7 +247,8 @@ pub fn selected(Session { m, ctx, .. }: Session) -> GResult<u64> {
     if !super::army::is_own_army(m, ctx.player, army)? {
         return Err(eu4_harmony_remote::checks::armies::none_selected().into());
     }
-    Ok(m.u64(army + Unit::ID)?)
+    let unit = Unit::from_addr(army).ok_or_else(eu4_harmony_remote::checks::armies::none_selected)?;
+    Ok(unit.id(m)?)
 }
 
 /// The group's dependency points: none of its own.

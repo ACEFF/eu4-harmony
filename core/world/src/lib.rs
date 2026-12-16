@@ -223,18 +223,25 @@ pub fn special_countries(m: &Memory) -> GResult<[i32; 3]> {
 }
 
 /// The map manager's pause state, checked by its owner.
-pub fn pause_state_of(m: &Memory, ctx: &impl InWorld) -> GResult<usize> {
-    let manager = map_manager(m, ctx)?;
-    let state = m.ptr(manager + InGameIdler::PAUSE)?;
-    if m.ptr(state + PauseState::MANAGER)? != manager {
+fn pause_state_handle(m: &Memory, ctx: &impl InWorld) -> GResult<PauseState> {
+    let manager = map_manager_handle(m, ctx)?;
+    let Some(state) = manager.pause(m)? else {
+        return Err("unexpected pause owner".to_string().into());
+    };
+    if state.manager(m)? != Some(manager) {
         return Err("unexpected pause owner".to_string().into());
     }
     Ok(state)
 }
 
+/// The map manager's pause state, checked by its owner.
+pub fn pause_state_of(m: &Memory, ctx: &impl InWorld) -> GResult<usize> {
+    Ok(pause_state_handle(m, ctx)?.addr())
+}
+
 /// Whether the game is paused (the map manager's pause owner says so).
 pub fn paused(m: &Memory, ctx: &impl InWorld) -> GResult<bool> {
-    Ok(IS_PAUSED.call(m, [pause_state_of(m, ctx)?])? as u8 != 0)
+    Ok(IS_PAUSED.call(m, [pause_state_handle(m, ctx)?.addr()])? as u8 != 0)
 }
 
 /// `(pause state)`: the toggle the game console's `gamespeed` uses. When
@@ -255,15 +262,15 @@ pub fn toggle_pause(m: &Memory, state: usize) -> GResult<()> {
 /// it toggles twice: the windows are let go (they stay open, as when the
 /// player resumes), and the player's pause holds the game.
 pub fn pause_game(m: &Memory, ctx: &impl InWorld) -> GResult<()> {
-    let state = pause_state_of(m, ctx)?;
-    if m.u8(state + PauseState::PLAYER_PAUSED)? != 0 {
+    let state = pause_state_handle(m, ctx)?;
+    if state.player_paused(m)? {
         return Ok(());
     }
     if paused(m, ctx)? {
-        toggle_pause(m, state)?;
+        toggle_pause(m, state.addr())?;
     }
-    toggle_pause(m, state)?;
-    if m.u8(state + PauseState::PLAYER_PAUSED)? == 0 || !paused(m, ctx)? {
+    toggle_pause(m, state.addr())?;
+    if !state.player_paused(m)? || !paused(m, ctx)? {
         return fail(Status::Rejected, "the game does not pause");
     }
     Ok(())
@@ -286,23 +293,31 @@ pub fn is_still(m: &Memory) -> bool {
     paused(m, &world).unwrap_or(false) && !busy
 }
 
-/// The world's map manager, checked by its class.
-pub fn map_manager(m: &Memory, ctx: &impl InWorld) -> GResult<usize> {
+/// The world's map manager handle, checked by its class.
+fn map_manager_handle(m: &Memory, ctx: &impl InWorld) -> GResult<InGameIdler> {
     let Some(manager) = ctx.world().map_manager(m)? else {
         return Err("unexpected map manager".to_string().into());
     };
     if !manager.is_class(m, campaign::classes::MAP_MANAGER)? {
         return Err("unexpected map manager".to_string().into());
     }
-    Ok(manager.addr())
+    Ok(manager)
+}
+
+/// The world's map manager, checked by its class.
+pub fn map_manager(m: &Memory, ctx: &impl InWorld) -> GResult<usize> {
+    Ok(map_manager_handle(m, ctx)?.addr())
 }
 
 /// The game's session, which takes the player's commands, as the player's
 /// buttons find it: the map manager's method answers it
 /// ([`GameSession`]).
-pub fn command_session(m: &Memory, ctx: &impl InWorld) -> GResult<usize> {
-    let session = GameSession::OF_MAP_MANAGER.call(m, [map_manager(m, ctx)?])?;
-    if session == 0 || m.ptr(session)? != m.at(GameSession::CLASS) {
+pub fn command_session(m: &Memory, ctx: &impl InWorld) -> GResult<GameSession> {
+    let raw = GameSession::OF_MAP_MANAGER.call(m, [map_manager_handle(m, ctx)?.addr()])?;
+    let Some(session) = GameSession::from_addr(raw) else {
+        return Err("the map manager has no session".to_string().into());
+    };
+    if !session.is_class(m, GameSession::CLASS)? {
         return Err("the map manager has no session".to_string().into());
     }
     Ok(session)
@@ -331,9 +346,10 @@ impl ProvinceArray {
 
 /// First province and count, cross-checked between the map and `world`.
 pub fn province_array(m: &Memory, world: NativeWorld) -> GResult<ProvinceArray> {
-    let the_map = m.ptr(m.at(globals::MAP))?;
-    let first = m.ptr(the_map + Map::PROVINCES)?;
-    let end = m.ptr(the_map + Map::PROVINCES + 8)?;
+    let Some(the_map) = Map::current(m)? else {
+        return Err("no map".to_string().into());
+    };
+    let (first, end) = the_map.provinces().bounds(m)?;
     let count = containers::span(first, end, Province::SIZE, MAX_PROVINCES)?;
     if count == 0 || world.provinces(m)? != first {
         return Err("world and map province arrays differ".to_string().into());

@@ -14,10 +14,10 @@
 //! the hit element, never peeking through an occluding dialog or panel.
 
 use eu4_harmony_core_native::{
-    containers, game_string, game_text,
+    game_string, game_text,
     hooks::Call,
     memory::Memory,
-    objects::{gui::classes, GuiElement, GuiScene, GuiTextBox, GuiTextRenderer},
+    objects::{gui::classes, GuiElement, GuiScene, GuiTextBox, GuiTextRenderer, NativeString},
     points::{GameFunction, Point},
 };
 
@@ -159,47 +159,41 @@ fn merge_tooltip(full_text: &[u8], existing_main: &[u8]) -> Option<Vec<u8>> {
 /// Returns whether `text_box` is a live, visible, non-scrolling `CTextBox`
 /// whose renderer is `expected_renderer` (when `Some`) and currently marked
 /// truncated (`GuiTextRenderer::TRUNCATED != 0`).
-fn is_truncated_text_box(m: &Memory, text_box: usize, expected_renderer: Option<usize>) -> bool {
+fn is_truncated_text_box(m: &Memory, text_box: GuiTextBox, expected_renderer: Option<GuiTextRenderer>) -> bool {
     let check = || -> eu4_harmony_core_base::Result<bool> {
-        if text_box == 0
-            || m.ptr(text_box)? != m.at(classes::TEXT_BOX)
-            || m.u8(text_box + GuiElement::VISIBLE)? == 0
-            || m.u8(text_box + GuiElement::DEAD)? != 0
-            || m.ptr(text_box + GuiTextBox::SCROLLBAR)? != 0
-        {
+        let element = GuiElement::from_addr(text_box.addr()).expect("non-null text box");
+        if !text_box.is_class(m, classes::TEXT_BOX)? || !element.visible(m)? || element.dead(m)? || text_box.scrollbar(m)? != 0 {
             return Ok(false);
         }
-        let renderer = m.ptr(text_box + GuiTextBox::RENDERER)?;
-        if renderer == 0 || expected_renderer.is_some_and(|want| want != renderer) || m.ptr(renderer)? != m.at(classes::TEXT_RENDERER) {
+        let Some(renderer) = text_box.renderer(m)? else {
+            return Ok(false);
+        };
+        if expected_renderer.is_some_and(|want| want != renderer) || !renderer.is_class(m, classes::TEXT_RENDERER)? {
             return Ok(false);
         }
-        Ok(m.u8(renderer + GuiTextRenderer::TRUNCATED)? != 0)
+        renderer.truncated(m)
     };
     check().unwrap_or(false)
 }
 
-/// Checks whether a `TEXT_RENDERER` node at `node` is hit by `cursor` (respecting
+/// Checks whether a `TEXT_RENDERER` node is hit by `cursor` (respecting
 /// any active scissor clip rectangle).
-fn renderer_hit(m: &Memory, node: usize, cursor: GuiCursor, clip_scale: GuiScale) -> bool {
+fn renderer_hit(m: &Memory, node: GuiTextRenderer, cursor: GuiCursor, clip_scale: GuiScale) -> bool {
     let check = || -> eu4_harmony_core_base::Result<bool> {
-        if m.u8(node + GuiTextRenderer::CLIP_ENABLED)? != 0 {
-            let clip = ClipRect {
-                left: m.u16(node + GuiTextRenderer::CLIP_RECT)? as i16,
-                top: m.u16(node + GuiTextRenderer::CLIP_RECT + 2)? as i16,
-                right: m.u16(node + GuiTextRenderer::CLIP_RECT + 4)? as i16,
-                bottom: m.u16(node + GuiTextRenderer::CLIP_RECT + 6)? as i16,
-            };
+        if node.clip_enabled(m)? {
+            let [left, top, right, bottom] = node.clip_rect().read_array(m)?;
+            let clip = ClipRect { left, top, right, bottom };
             if !clip_contains(clip, cursor, clip_scale) {
                 return Ok(false);
             }
         }
-        let orientation = m.u32(node + GuiTextRenderer::ORIENTATION)?;
-        let pos = [m.i32(node + GuiTextRenderer::POS)?, m.i32(node + GuiTextRenderer::POS + 4)?];
-        let parent = [m.i32(node + GuiTextRenderer::PARENT_SIZE)?, m.i32(node + GuiTextRenderer::PARENT_SIZE + 4)?];
-        let width = m.i32(node + GuiTextRenderer::WIDTH)?;
-        let height = m.i32(node + GuiTextRenderer::HEIGHT)?;
-        let world_tx = f32::from_bits(m.u32(node + GuiTextRenderer::WORLD_TX)?);
-        let world_ty = f32::from_bits(m.u32(node + GuiTextRenderer::WORLD_TY)?);
+        let orientation = node.orientation(m)?;
+        let pos = node.pos().read_array(m)?;
+        let parent = node.parent_size().read_array(m)?;
+        let width = node.width(m)?;
+        let height = node.height(m)?;
+        let world_tx = node.world_tx(m)?;
+        let world_ty = node.world_ty(m)?;
         let Some(bounds) = resolve_bounds(orientation, parent, pos, world_tx, world_ty, width, height) else {
             return Ok(false);
         };
@@ -212,28 +206,29 @@ fn renderer_hit(m: &Memory, node: usize, cursor: GuiCursor, clip_scale: GuiScale
 /// first checking `alwaystransparent = yes` text boxes drawn above `hit_element`
 /// in `GuiScene::DRAW_LIST`, then falling back to `hit_element` itself.
 pub(crate) fn find_at(m: &Memory, scene_ptr: usize, client_cursor: ClientCursor, hit_element: usize) -> Option<usize> {
-    if scene_ptr != 0 {
+    if let Some(scene) = GuiScene::from_addr(scene_ptr) {
         let scan = || -> eu4_harmony_core_base::Result<Option<usize>> {
-            let cursor_scale =
-                GuiScale { x: f32::from_bits(m.u32(scene_ptr + GuiScene::CURSOR_SCALE_X)?), y: f32::from_bits(m.u32(scene_ptr + GuiScene::CURSOR_SCALE_Y)?) };
-            let clip_scale =
-                GuiScale { x: f32::from_bits(m.u32(scene_ptr + GuiScene::CLIP_SCALE_X)?), y: f32::from_bits(m.u32(scene_ptr + GuiScene::CLIP_SCALE_Y)?) };
+            let cursor_scale = GuiScale { x: scene.cursor_scale_x(m)?, y: scene.cursor_scale_y(m)? };
+            let clip_scale = GuiScale { x: scene.clip_scale_x(m)?, y: scene.clip_scale_y(m)? };
             let cursor = GuiCursor { x: client_cursor.x as f32 * cursor_scale.x, y: client_cursor.y as f32 * cursor_scale.y };
-            let text_renderer_class = m.at(classes::TEXT_RENDERER);
-            let nodes = containers::pointers(m, scene_ptr + GuiScene::DRAW_LIST, MAX_DRAW_NODES)?;
-            for &node in nodes.iter().rev() {
-                if node == 0 {
+            let hit = GuiElement::from_addr(hit_element);
+            let nodes = scene.draw_list().read(m, MAX_DRAW_NODES)?;
+            for &node_addr in nodes.iter().rev() {
+                let Some(node) = GuiTextRenderer::from_addr(node_addr) else {
                     continue;
-                }
-                let owner = m.ptr(node + GuiTextRenderer::OWNER)?;
-                if hit_element != 0 && owner == hit_element {
+                };
+                let owner = node.owner(m)?;
+                if hit.is_some() && owner == hit {
                     break;
                 }
-                if m.ptr(node)? != text_renderer_class || m.u8(node + GuiTextRenderer::TRUNCATED)? == 0 || m.u8(node + GuiTextRenderer::TRANSPARENT)? == 0 {
+                if !node.is_class(m, classes::TEXT_RENDERER)? || !node.truncated(m)? || !node.transparent(m)? {
                     continue;
                 }
-                if is_truncated_text_box(m, owner, Some(node)) && renderer_hit(m, node, cursor, clip_scale) {
-                    return Ok(Some(owner));
+                let Some(tb) = owner.and_then(|o| GuiTextBox::from_addr(o.addr())) else {
+                    continue;
+                };
+                if is_truncated_text_box(m, tb, Some(node)) && renderer_hit(m, node, cursor, clip_scale) {
+                    return Ok(Some(tb.addr()));
                 }
             }
             Ok(None)
@@ -242,8 +237,10 @@ pub(crate) fn find_at(m: &Memory, scene_ptr: usize, client_cursor: ClientCursor,
             return Some(found);
         }
     }
-    if hit_element != 0 && is_truncated_text_box(m, hit_element, None) {
-        return Some(hit_element);
+    if let Some(tb) = GuiTextBox::from_addr(hit_element) {
+        if is_truncated_text_box(m, tb, None) {
+            return Some(hit_element);
+        }
     }
     None
 }
@@ -253,10 +250,11 @@ pub(crate) fn find_at(m: &Memory, scene_ptr: usize, client_cursor: ClientCursor,
 /// text box is no longer truncated, the native main tooltip cannot be read, or
 /// no change is needed.
 pub(crate) fn resolve_tooltip(m: &Memory, text_box: usize, existing: &mut dyn FnMut() -> Option<Vec<u8>>) -> Option<Vec<u8>> {
-    if !is_truncated_text_box(m, text_box, None) {
+    let tb = GuiTextBox::from_addr(text_box)?;
+    if !is_truncated_text_box(m, tb, None) {
         return None;
     }
-    let full = game_string::read(m, text_box + GuiTextBox::TEXT).ok()?;
+    let full = tb.text().read(m).ok()?;
     let trimmed = mergeable_text(&full)?;
     let existing_main = existing()?;
     game_text::merge_tooltip(trimmed, &existing_main)
@@ -311,14 +309,15 @@ fn set_text_after(call: &mut Call) {
     if call.caller() != m.at(COMPANY_LEADER_SKILL_SET_TEXT_RETURN) {
         return;
     }
-    let renderer = call.arg(0);
-    let text_ptr = call.arg(1);
-    let resize_height = call.arg(2);
-    if renderer == 0 || text_ptr == 0 {
+    let Some(renderer) = GuiTextRenderer::from_addr(call.arg(0)) else {
         return;
-    }
-    let truncated = match m.u8(renderer + GuiTextRenderer::TRUNCATED) {
-        Ok(v) => v != 0,
+    };
+    let Some(text) = NativeString::from_addr(call.arg(1)) else {
+        return;
+    };
+    let resize_height = call.arg(2);
+    let truncated = match renderer.truncated(&m) {
+        Ok(v) => v,
         Err(e) => {
             log_once!("mercenary leader skill: cannot read truncation flag: {e}");
             return;
@@ -327,7 +326,7 @@ fn set_text_after(call: &mut Call) {
     if !truncated {
         return;
     }
-    let full = match game_string::read(&m, text_ptr) {
+    let full = match text.read(&m) {
         Ok(s) => s,
         Err(e) => {
             log_once!("mercenary leader skill: cannot read skill text: {e}");
@@ -345,7 +344,7 @@ fn set_text_after(call: &mut Call) {
     }
     // Nested call's return address lies in Harmony rather than 0x12358dc,
     // so set_text_after exits immediately without recursing.
-    let result = SET_TEXT_RENDERER.call(&m, [renderer, temp_ptr, resize_height]);
+    let result = SET_TEXT_RENDERER.call(&m, [renderer.addr(), temp_ptr, resize_height]);
     if let Err(e) = game_string::destroy_checked(&m, temp_ptr) {
         log_once!("mercenary leader skill: cannot free compact string: {e}");
     }

@@ -41,11 +41,12 @@ pub fn points() -> Vec<Point> {
     ]
 }
 
-fn province(m: &Memory, ctx: &Ctx, id: u32) -> GResult<usize> {
+fn province(m: &Memory, ctx: &Ctx, id: u32) -> GResult<Province> {
     if id == 0 {
         return Err(eu4_harmony_remote::checks::provinces::not_found(0).into());
     }
-    with_state(|s| s.geography.province_address(m, ctx, id))
+    let addr = with_state(|s| s.geography.province_address(m, ctx, id))?;
+    Province::from_addr(addr).ok_or_else(|| "null province".to_string().into())
 }
 
 /// The center of trade in province `id`, and what the province view offers
@@ -55,8 +56,8 @@ pub fn options(Session { m, ctx, .. }: Session, args::Options { province: Provin
 }
 
 /// The options, and the level now.
-fn read(m: &Memory, ctx: &Ctx, province: usize, id: u32) -> GResult<(CenterOfTradeOptions, u32)> {
-    let center = m.ptr(province + Province::CENTER_OF_TRADE)?;
+fn read(m: &Memory, ctx: &Ctx, province: Province, id: u32) -> GResult<(CenterOfTradeOptions, u32)> {
+    let center = province.center_of_trade(m)?;
     if center == 0 {
         let none = Choice::cannot(Vec::new(), Vec::new());
         return Ok((CenterOfTradeOptions { province: ProvinceId(id), level: 0, upgrade: none.clone(), downgrade: none }, 0));

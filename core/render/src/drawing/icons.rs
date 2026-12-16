@@ -7,7 +7,7 @@
 //! active views, parking behind-camera icons off-screen.
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::gui::globals::SCALE as GRAPHICS;
-use eu4_harmony_core_native::objects::{CameraViews, InGameIdler};
+use eu4_harmony_core_native::objects::{GuiScale, GuiScene, GuiWindow, InGameIdler};
 use eu4_harmony_core_native::points::Point;
 use std::sync::Mutex;
 
@@ -201,14 +201,15 @@ pub(super) fn follow_camera(m: &Memory, idler: usize) -> eu4_harmony_core_base::
     }
     let f32_at = |at: usize| m.u32(at).map(f32::from_bits);
     let (half, minus_half) = (f32_at(m.at(HALF))?, f32_at(m.at(MINUS_HALF))?);
-    let size = m.u64(m.ptr(m.at(GRAPHICS))? + SCREEN_SIZE)?;
-    let (width, height) = (size as u32 as i32 as f32, (size >> 32) as u32 as i32 as f32);
+    let graphics = GuiScale::current(m)?.ok_or_else(|| "null graphics object".to_string())?;
+    let scene = GuiScene::from_addr(graphics.addr()).ok_or_else(|| "null graphics object".to_string())?;
+    let [w, h] = scene.size().read_array(m)?;
+    let (width, height) = (w as f32, h as f32);
 
-    let camera = m.ptr(idler + InGameIdler::CAMERA)?;
     let mut camera_view_addrs = [0usize; 3];
     let mut active_views = Vec::with_capacity(3);
-    if camera != 0 {
-        let views = CameraViews::read(m, camera)?;
+    if let Some(camera) = InGameIdler::from_addr(idler).map(|i| i.camera(m)).transpose()?.flatten() {
+        let views = camera.views(m)?;
         camera_view_addrs = views.all_addrs();
         let (addrs, count) = views.active_addrs();
         for &view_addr in &addrs[..count] {
@@ -239,10 +240,13 @@ pub(super) fn follow_camera(m: &Memory, idler: usize) -> eu4_harmony_core_base::
         if put == icon.last_put {
             continue;
         }
-        if icon.window == 0 || m.u8(icon.window + ICON_DEAD)? != 0 {
+        let Some(window) = GuiWindow::from_addr(icon.window) else {
+            continue;
+        };
+        if window.dead(m)? {
             continue;
         }
-        let vtable = m.ptr(icon.window)?;
+        let vtable = window.vtable(m)?;
         if vtable == 0 {
             continue;
         }

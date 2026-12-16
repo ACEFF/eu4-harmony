@@ -5,7 +5,7 @@
 //! docs/game/diplomacy/questions-and-offers.md).
 use super::{campaign::Tag, Province};
 use crate::{
-    layout::{NativeString, PtrVec, StructVec, ValVec},
+    layout::{NativeObject, NativeString, PtrVec, StructVec, ValVec},
     memory::Memory,
     points::Point,
 };
@@ -106,6 +106,34 @@ impl DiplomaticAction {
 
     /// Allocation size of an alliance action (`classes::ALLIANCE`).
     pub const ALLIANCE_SIZE: usize = 0x40;
+
+    /// Calls [`Self::KIND`] to read the save token of this action's kind.
+    #[inline]
+    pub fn kind_token(self, m: &Memory) -> Result<u32> {
+        Ok(m.call(self.vslot(m, Self::KIND)?, &[self.addr()])? as u32)
+    }
+
+    /// Calls [`Self::NEEDS_ANSWER`] to ask whether this action expects a recipient reply.
+    #[inline]
+    pub fn needs_answer(self, m: &Memory) -> Result<bool> {
+        Ok(m.call(self.vslot(m, Self::NEEDS_ANSWER)?, &[self.addr()])? as u8 != 0)
+    }
+
+    /// Calls [`Self::DESTROY`] with `flags` (`1` frees the action).
+    #[inline]
+    pub fn destroy(self, m: &Memory, flags: usize) -> Result<()> {
+        let d = self.vslot(m, Self::DESTROY)?;
+        m.call(d, &[self.addr(), flags])?;
+        Ok(())
+    }
+
+    /// Calls [`Self::MAKE_COMMAND`] and returns the constructed command handle.
+    #[inline]
+    pub fn make_command(self, m: &Memory) -> Result<Option<DiplomaticCommand>> {
+        let mut command = 0usize;
+        m.call(self.vslot(m, Self::MAKE_COMMAND)?, &[self.addr(), &mut command as *mut usize as usize])?;
+        Ok(DiplomaticCommand::from_addr(command))
+    }
 }
 
 native_object! {
@@ -320,6 +348,18 @@ impl PeaceTerm {
     #[inline]
     pub fn scripted(self, m: &Memory) -> Result<Option<ScriptedTreaty>> {
         Ok(ScriptedTreaty::from_addr(m.ptr(self.checked_payload_addr()?)?))
+    }
+
+    /// Calls [`Self::TOKEN`] to read this term's save token.
+    #[inline]
+    pub fn token(self, m: &Memory) -> Result<u32> {
+        Ok(m.call(self.vslot(m, Self::TOKEN)?, &[self.addr()])? as u32)
+    }
+
+    /// Calls [`Self::COST`] to compute whole war-score points for `treaty`.
+    #[inline]
+    pub fn war_score_cost(self, m: &Memory, treaty: PeaceTreaty) -> Result<i32> {
+        Ok(m.call(self.vslot(m, Self::COST)?, &[self.addr(), treaty.addr(), 1])? as i32)
     }
 }
 

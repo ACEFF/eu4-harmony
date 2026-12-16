@@ -26,6 +26,7 @@
 use super::panels::PROVINCE_VIEW;
 use eu4_harmony_core_native::{
     hooks::Call,
+    layout::NativeObject,
     memory::Memory,
     objects::{gui::classes, GuiEditBox, GuiElement, GuiWindow},
     points::{GameFunction, Point},
@@ -85,25 +86,31 @@ fn decide_action(state_open: bool, top_section_open: bool, visible: bool) -> Vis
     }
 }
 
-fn sync_control(m: &Memory, top_section: usize, control: &HeaderControl, state_open: bool, top_open: bool) -> eu4_harmony_core_base::Result<()> {
-    let find = m.vslot(top_section, control.find_slot)?;
-    let elem = m.call(find, &[top_section, control.name.as_ptr() as usize])?;
-    if elem == 0 || m.ptr(elem)? != m.at(control.expected_class) {
+fn sync_control(m: &Memory, top_section: GuiWindow, control: &HeaderControl, state_open: bool, top_open: bool) -> eu4_harmony_core_base::Result<()> {
+    let find = top_section.vslot(m, control.find_slot)?;
+    let Some(elem) = GuiElement::from_addr(m.call(find, &[top_section.addr(), control.name.as_ptr() as usize])?) else {
+        return Ok(());
+    };
+    if !elem.is_class(m, control.expected_class)? {
         return Ok(());
     }
-    let visible = m.u8(elem + GuiElement::VISIBLE)? != 0;
+    let visible = elem.visible(m)?;
     match decide_action(state_open, top_open, visible) {
         VisibilityAction::Hide => {
-            if control.is_edit_box && m.u8(elem + GuiEditBox::FOCUSED)? != 0 {
-                let blur = m.vslot(elem, GuiEditBox::BLUR)?;
-                m.call(blur, &[elem])?;
+            if control.is_edit_box {
+                if let Some(edit_box) = GuiEditBox::from_addr(elem.addr()) {
+                    if edit_box.focused(m)? {
+                        let blur = edit_box.vslot(m, GuiEditBox::BLUR)?;
+                        m.call(blur, &[edit_box.addr()])?;
+                    }
+                }
             }
-            let hide = m.vslot(elem, GuiElement::HIDE)?;
-            m.call(hide, &[elem])?;
+            let hide = elem.vslot(m, GuiElement::HIDE)?;
+            m.call(hide, &[elem.addr()])?;
         }
         VisibilityAction::Show => {
-            let show = m.vslot(elem, GuiElement::SHOW)?;
-            m.call(show, &[elem])?;
+            let show = elem.vslot(m, GuiElement::SHOW)?;
+            m.call(show, &[elem.addr()])?;
         }
         VisibilityAction::None => {}
     }
@@ -114,11 +121,13 @@ fn sync_header_text(m: &Memory, view: usize, state_open: bool) -> eu4_harmony_co
     if view == 0 || m.ptr(view)? != m.at(PROVINCE_VIEW) {
         return Ok(());
     }
-    let top_section = m.ptr(view + TOP_SECTION_WINDOW)?;
-    if top_section == 0 || m.ptr(top_section)? != m.at(classes::WINDOW) {
+    let Some(top_section) = GuiWindow::from_addr(m.ptr(view + TOP_SECTION_WINDOW)?) else {
+        return Ok(());
+    };
+    if !top_section.is_class(m, classes::WINDOW)? {
         return Ok(());
     }
-    let top_open = m.u8(top_section + GuiWindow::OPEN)? != 0;
+    let top_open = top_section.open(m)?;
     for control in &HEADER_CONTROLS {
         sync_control(m, top_section, control, state_open, top_open)?;
     }
@@ -155,15 +164,19 @@ fn province_view_updated(call: &mut Call) {
         if view == 0 || m.ptr(view)? != m.at(PROVINCE_VIEW) {
             return Ok(());
         }
-        let province_window = m.ptr(view + PROVINCE_WINDOW)?;
-        if province_window == 0 || m.ptr(province_window)? != m.at(classes::WINDOW) || m.u8(province_window + GuiWindow::OPEN)? == 0 {
+        let Some(province_window) = GuiWindow::from_addr(m.ptr(view + PROVINCE_WINDOW)?) else {
+            return Ok(());
+        };
+        if !province_window.is_class(&m, classes::WINDOW)? || !province_window.open(&m)? {
             return Ok(());
         }
-        let state_window = GET_STATE_WINDOW.call(&m, [view])?;
-        if state_window == 0 || m.ptr(state_window)? != m.at(classes::WINDOW) {
+        let Some(state_window) = GuiWindow::from_addr(GET_STATE_WINDOW.call(&m, [view])?) else {
+            return Ok(());
+        };
+        if !state_window.is_class(&m, classes::WINDOW)? {
             return Ok(());
         }
-        let state_open = m.u8(state_window + GuiWindow::OPEN)? != 0;
+        let state_open = state_window.open(&m)?;
         sync_header_text(&m, view, state_open)
     })();
     if let Err(e) = res {

@@ -29,7 +29,7 @@
 //! decay timer verification, and full identity-map verification).
 use crate::campaign_cache::{tag_idx, verify_or_cache_identity_relations, WorldEpoch};
 use eu4_harmony_core_base::called_by_game;
-use eu4_harmony_core_native::objects::{campaign::globals::WORLD, Country, World};
+use eu4_harmony_core_native::objects::{campaign::globals::WORLD, Country, CountryDiplomacy, World};
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -93,7 +93,7 @@ unsafe extern "C" fn update_diplo_actions_hook(diplo: usize) {
     }
 
     let m = eu4_harmony_core_native::hooked_memory();
-    let world = unsafe { *(m.at(WORLD) as *const usize) };
+    let world = unsafe { World::current_raw(&m) }.map_or(0, World::addr);
     let world_gen = super::world_generation();
     let checked = speed::checked(&SPEED_UP);
 
@@ -180,22 +180,25 @@ fn truce_needs_update(flags45: u8, win: TruceDateWindow, reason44: impl FnOnce()
 }
 
 unsafe fn scan_relations_from(country: usize, start_i: i32) -> i64 {
+    let Some(c) = Country::from_addr(country) else {
+        return -1;
+    };
     let m = eu4_harmony_core_native::hooked_memory();
-    let world = unsafe { *(m.at(WORLD) as *const usize) };
-    let diplo = country + Country::DIPLOMACY;
-    let rel_begin = unsafe { *((country + Country::RELATIONS) as *const usize) };
-    let rel_end = unsafe { *((country + Country::RELATIONS + 8) as *const usize) };
+    let world = unsafe { World::current_raw(&m) };
+    let diplo = c.diplomacy();
+    let rel_begin = unsafe { c.relations_raw() };
+    let rel_end = unsafe { *((c.addr() + Country::RELATIONS + 8) as *const usize) };
     let rel_count = rel_end.saturating_sub(rel_begin) / Country::RELATION_SIZE;
     if rel_begin == 0 || start_i < 0 || (start_i as usize) >= rel_count {
         return -1;
     }
 
-    let cur_date = if world != 0 { unsafe { *((world + World::DATE) as *const i32) } } else { 0 };
-    let prev_date = if world != 0 { unsafe { *((world + WORLD_PREV_DATE) as *const i32) } } else { 0 };
+    let cur_date = world.map_or(0, |w| unsafe { w.date_raw() });
+    let prev_date = world.map_or(0, |w| unsafe { *((w.addr() + WORLD_PREV_DATE) as *const i32) });
     let start_date = unsafe { *(m.at(START_DATE) as *const i32) };
 
-    let mut opinions_base = unsafe { *((diplo + DIPLO_OPINIONS) as *const usize) };
-    let mut opinions_items = unsafe { *((diplo + DIPLO_OPINIONS_ITEMS) as *const i32) };
+    let mut opinions_base = unsafe { diplo.opinions_raw() };
+    let mut opinions_items = unsafe { diplo.opinions_items_raw() };
 
     type RelFn = unsafe extern "C" fn(usize);
     let update_truce: RelFn = unsafe { std::mem::transmute(UPDATE_TRUCE_AT.load(Ordering::Acquire)) };
@@ -222,7 +225,7 @@ unsafe fn scan_relations_from(country: usize, start_i: i32) -> i64 {
         let truce_date = unsafe { *((rel + REL_TRUCE_DATE) as *const i32) };
         let truce_needs_call = truce_needs_update(
             flags45,
-            TruceDateWindow { world_valid: world != 0, truce_date, prev_date, cur_date, start_date },
+            TruceDateWindow { world_valid: world.is_some(), truce_date, prev_date, cur_date, start_date },
             || unsafe { *((rel + REL_TRUCE_REASON) as *const u8) },
             || {
                 let bonus = unsafe { *((rel + REL_TRUCE_BONUS) as *const i8) };
@@ -240,15 +243,15 @@ unsafe fn scan_relations_from(country: usize, start_i: i32) -> i64 {
         if truce_needs_call {
             unsafe { update_truce(rel) };
             // Reload cached opinion vector header in case truce callback touched it.
-            opinions_base = unsafe { *((diplo + DIPLO_OPINIONS) as *const usize) };
-            opinions_items = unsafe { *((diplo + DIPLO_OPINIONS_ITEMS) as *const i32) };
+            opinions_base = unsafe { diplo.opinions_raw() };
+            opinions_items = unsafe { diplo.opinions_items_raw() };
         } else if checked {
             let before = unsafe { *(rel as *const [u8; Country::RELATION_SIZE]) };
             unsafe { update_truce(rel) };
             let after = unsafe { *(rel as *const [u8; Country::RELATION_SIZE]) };
             speed::compared(&SPEED_UP, before == after, || format!("relation-monthly-fast (0xa675b0 skip): rel={rel:#x} mutated"));
-            opinions_base = unsafe { *((diplo + DIPLO_OPINIONS) as *const usize) };
-            opinions_items = unsafe { *((diplo + DIPLO_OPINIONS_ITEMS) as *const i32) };
+            opinions_base = unsafe { diplo.opinions_raw() };
+            opinions_items = unsafe { diplo.opinions_items_raw() };
         }
 
         // 2. Relation decay timer (`0xa67550`).
@@ -266,11 +269,11 @@ unsafe fn scan_relations_from(country: usize, start_i: i32) -> i64 {
         // 3. Opinion modifiers list (`0xa70000`).
         let rel_diplo = unsafe { *(rel as *const usize) };
         let target_idx = tag_idx(unsafe { *((rel + Country::RELATION_OTHER) as *const u64) });
-        let op_count = if rel_diplo == diplo && opinions_base != 0 && target_idx >= 0 && (target_idx as i32) < opinions_items {
+        let op_count = if rel_diplo == diplo.addr() && opinions_base != 0 && target_idx >= 0 && (target_idx as i32) < opinions_items {
             unsafe { *((opinions_base + (target_idx as usize) * DIPLO_OPINIONS_SIZE + DIPLO_OPINIONS_COUNT) as *const i32) }
-        } else if rel_diplo != 0 {
-            let other_items = unsafe { *((rel_diplo + DIPLO_OPINIONS_ITEMS) as *const i32) };
-            let other_base = unsafe { *((rel_diplo + DIPLO_OPINIONS) as *const usize) };
+        } else if let Some(other_diplo) = CountryDiplomacy::from_addr(rel_diplo) {
+            let other_items = unsafe { other_diplo.opinions_items_raw() };
+            let other_base = unsafe { other_diplo.opinions_raw() };
             if other_base != 0 && target_idx >= 0 && (target_idx as i32) < other_items {
                 unsafe { *((other_base + (target_idx as usize) * DIPLO_OPINIONS_SIZE + DIPLO_OPINIONS_COUNT) as *const i32) }
             } else {

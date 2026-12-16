@@ -10,7 +10,7 @@ use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::game_text;
 use eu4_harmony_core_native::hooks::Call;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{list, Building, Construction, Province};
+use eu4_harmony_core_native::objects::{list, Building, Construction, Province, PtrVec};
 use eu4_harmony_core_native::physfs;
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::buildings::{
@@ -108,17 +108,17 @@ fn finished(call: &mut Call) {
     let m = &call.memory();
     let construction = call.arg(0);
     let read = || -> eu4_harmony_core_base::Result<Option<signals::Change>> {
-        if context_any(m).is_err() || m.ptr(construction)? != m.at(CONSTRUCTION_CLASS) {
-            return Ok(None);
-        }
         let Some(c) = Construction::from_addr(construction) else {
             return Ok(None);
         };
-        let province = m.ptr(construction + PROVINCE)?;
-        let building = c.makes(m)?;
-        let owner = Tag(m.u64(province + Province::OWNER)?);
-        let index = m.u32(building + Building::INDEX)?;
-        let province = m.u32(province + Province::ID)?;
+        if context_any(m).is_err() || !c.is_class(m, CONSTRUCTION_CLASS)? {
+            return Ok(None);
+        }
+        let province = Province::from_addr(m.ptr(c.addr() + PROVINCE)?).ok_or_else(|| "null province".to_string())?;
+        let building = Building::from_addr(c.makes(m)?).ok_or_else(|| "null building".to_string())?;
+        let owner = province.owner(m)?;
+        let index = building.index(m)? as u32;
+        let province = province.id(m)? as u32;
         Ok((index != 0 && owner.valid()).then_some(signals::Change::BuildingFinished { province, building: index, country: owner }))
     };
     match super::signal_costs::BUILDINGS.time(read) {
@@ -129,34 +129,32 @@ fn finished(call: &mut Call) {
 }
 
 /// The buildings the game has, by index, index 0 the placeholder.
-fn database(m: &Memory) -> GResult<Vec<usize>> {
+fn database(m: &Memory) -> GResult<Vec<Option<Building>>> {
     let database = m.ptr(m.at(DATABASE))?;
     if database == 0 {
         return Ok(Vec::new());
     }
-    let begin = m.ptr(database + BY_INDEX)?;
-    let count = containers::span(begin, m.ptr(database + BY_INDEX + 8)?, 8, MOST_BUILDINGS)?;
-    (0..count).map(|i| Ok(m.ptr(begin + i * 8)?)).collect()
-}
-
-fn key(m: &Memory, building: usize) -> GResult<String> {
-    Ok(game_string::key(m, building + Building::NAME)?)
+    let Some(list) = database.checked_add(BY_INDEX).and_then(PtrVec::<Building>::from_addr) else {
+        return Err("building database address overflow".to_string().into());
+    };
+    Ok(list.slots(m, MOST_BUILDINGS)?)
 }
 
 /// The key of the building with index `index`.
 pub fn key_of(index: u32) -> GResult<String> {
     let m = game()?;
-    let Some(&building) = database(m)?.get(index as usize) else {
+    let Some(Some(building)) = database(m)?.get(index as usize).copied() else {
         return Err(format!("no building {index}").into());
     };
-    key(m, building)
+    Ok(building.name().key(m)?)
 }
 
 /// The building whose key is `key`, and its index.
-fn named(m: &Memory, wanted: &str) -> GResult<(usize, u32)> {
-    for (index, &building) in database(m)?.iter().enumerate().skip(1) {
-        if key(m, building)? == wanted {
-            if m.u32(building + Building::INDEX)? as usize != index {
+fn named(m: &Memory, wanted: &str) -> GResult<(Building, u32)> {
+    for (index, building) in database(m)?.into_iter().enumerate().skip(1) {
+        let building = building.ok_or_else(|| "null building in database".to_string())?;
+        if building.name().key(m)? == wanted {
+            if building.index(m)? as u32 as usize != index {
                 return Err(format!("building {wanted} is not at its index").into());
             }
             return Ok((building, index as u32));
@@ -166,19 +164,19 @@ fn named(m: &Memory, wanted: &str) -> GResult<(usize, u32)> {
 }
 
 /// Whether the building stands in the province.
-fn stands(m: &Memory, province: usize, index: u32) -> GResult<bool> {
-    let first = m.ptr(province + Province::BUILDINGS)?;
-    let count = containers::span(first, m.ptr(province + Province::BUILDINGS + 8)?, Province::BUILDING_SLOT, MOST_BUILDINGS)?;
-    if index as usize >= count {
+fn stands(m: &Memory, province: Province, index: u32) -> GResult<bool> {
+    let Some(slot) = province.buildings().get(m, index as usize, MOST_BUILDINGS)? else {
         return Ok(false);
+    };
+    match slot.building(m)? {
+        Some(b) => Ok(b.index(m)? as u32 == index),
+        None => Ok(false),
     }
-    let slot = m.ptr(first + index as usize * Province::BUILDING_SLOT)?;
-    Ok(slot != 0 && m.u32(slot + Building::INDEX)? == index)
 }
 
 /// The building being built in the province: the construction.
-fn construction(m: &Memory, province: usize) -> GResult<Option<Construction>> {
-    for node in containers::chain(m, m.ptr(province + Province::CONSTRUCTIONS)?, list::NEXT, MOST_CONSTRUCTIONS)? {
+fn construction(m: &Memory, province: Province) -> GResult<Option<Construction>> {
+    for node in containers::chain(m, province.constructions().head(m)?, list::NEXT, MOST_CONSTRUCTIONS)? {
         let Some(c) = Construction::from_addr(m.ptr(node)?) else {
             continue;
         };
@@ -189,20 +187,21 @@ fn construction(m: &Memory, province: usize) -> GResult<Option<Construction>> {
     Ok(None)
 }
 
-fn province_address(m: &Memory, ctx: &Ctx, id: u32) -> GResult<usize> {
+fn province(m: &Memory, ctx: &Ctx, id: u32) -> GResult<Province> {
     if id == 0 {
         return Err(eu4_harmony_remote::checks::provinces::not_found(0).into());
     }
-    with_state(|s| s.geography.province_address(m, ctx, id))
+    let addr = with_state(|s| s.geography.province_address(m, ctx, id))?;
+    Province::from_addr(addr).ok_or_else(|| "null province".to_string().into())
 }
 
 /// Whether the player can build `building` in the province, the game's
 /// reasons why not, and the price. The build command's check also wants the
 /// price in the treasury.
-fn can_build(m: &Memory, ctx: &Ctx, province: usize, building: usize) -> GResult<Choice> {
-    let (may, text) = game_string::written(m, |out| CAN_BUILD.call(m, [ctx.country.addr(), building, province, out, 0, 0, 0]).map_err(super::Fail::from))?;
+fn can_build(m: &Memory, ctx: &Ctx, province: Province, building: Building) -> GResult<Choice> {
+    let (may, text) = game_string::written(m, |out| CAN_BUILD.call(m, [ctx.country.addr(), building.addr(), province.addr(), out, 0, 0, 0]).map_err(super::Fail::from))?;
     let mut price = 0i32;
-    PRICE.call(m, [ctx.country.addr(), &mut price as *mut i32 as usize, building, province])?;
+    PRICE.call(m, [ctx.country.addr(), &mut price as *mut i32 as usize, building.addr(), province.addr()])?;
     let cost = vec![Amount::new(Resource::Ducats, thousandths(price))];
     let treasury = ctx.country.treasury(m)?;
     if may as u8 != 0 && price <= treasury {
@@ -231,20 +230,20 @@ fn benefit_per_cost(benefit: i32, cost: i32) -> i64 {
 pub fn catalog(Session { m, ctx, .. }: Session) -> GResult<Vec<BuildingDefinition>> {
     let sample_province = with_state(|s| s.geography.addresses(m, &ctx))?
         .into_iter()
-        .find(|&p| m.u64(p + Province::OWNER).ok().map(Tag) == Some(ctx.player))
-        .unwrap_or(0);
+        .filter_map(Province::from_addr)
+        .find(|p| p.owner(m).ok() == Some(ctx.player))
+        .map_or(0, Province::addr);
     let mut out = Vec::new();
-    for &building in database(m)?.iter().skip(1) {
-        let k = key(m, building)?;
-        let name = game_text::plain(&game_string::written(m, |s| BUILDING_NAME.call(m, [building, s, sample_province]))?.1).trim().to_string();
-        let base_cost = m.i32(building + BASE_COST)?;
-        let obsoletes_ptr = m.ptr(building + OBSOLETES)?;
-        let obsoletes = if obsoletes_ptr != 0 && m.u32(obsoletes_ptr + Building::INDEX)? != 0 {
-            Some(key(m, obsoletes_ptr)?)
-        } else {
-            None
+    for building in database(m)?.into_iter().skip(1) {
+        let building = building.ok_or_else(|| "null building in database".to_string())?;
+        let k = building.name().key(m)?;
+        let name = game_text::plain(&game_string::written(m, |s| BUILDING_NAME.call(m, [building.addr(), s, sample_province]))?.1).trim().to_string();
+        let base_cost = m.i32(building.addr() + BASE_COST)?;
+        let obsoletes = match Building::from_addr(m.ptr(building.addr() + OBSOLETES)?) {
+            Some(ob) if ob.index(m)? != 0 => Some(ob.name().key(m)?),
+            _ => None,
         };
-        let is_manufactory = m.i32(building + MANUFACTORY_GOODS_COUNT)? > 0 && m.u8(building + NOT_GENERIC_MANUFACTORY)? == 0;
+        let is_manufactory = m.i32(building.addr() + MANUFACTORY_GOODS_COUNT)? > 0 && m.u8(building.addr() + NOT_GENERIC_MANUFACTORY)? == 0;
         out.push(BuildingDefinition { building: k, name, base_cost, obsoletes, is_manufactory });
     }
     Ok(out)
@@ -275,8 +274,11 @@ pub fn candidates(Session { m, ctx, .. }: Session, args::Candidates { building: 
     }
 
     let mut candidates = Vec::new();
-    for province in with_state(|s| s.geography.addresses(m, &ctx))? {
-        let owner = Tag(m.u64(province + Province::OWNER)?);
+    for province_addr in with_state(|s| s.geography.addresses(m, &ctx))? {
+        let Some(province) = Province::from_addr(province_addr) else {
+            continue;
+        };
+        let owner = province.owner(m)?;
         if !owner.valid() || !owners.contains(&owner.0) {
             continue;
         }
@@ -286,29 +288,28 @@ pub fn candidates(Session { m, ctx, .. }: Session, args::Candidates { building: 
                 if db_ptr == 0 {
                     continue;
                 }
-                let trade_good = m.ptr(province + Province::TRADE_GOOD)?;
+                let trade_good = province.trade_good(m)?;
                 if trade_good == 0 {
                     continue;
                 }
-                let resolved = RESOLVE_MANUFACTORY.call(m, [db_ptr, trade_good])?;
-                if resolved == 0 {
+                let Some(resolved) = Building::from_addr(RESOLVE_MANUFACTORY.call(m, [db_ptr, trade_good])?) else {
                     continue;
-                }
-                let idx = m.u32(resolved + Building::INDEX)?;
+                };
+                let idx = resolved.index(m)? as u32;
                 if idx == 0 {
                     continue;
                 }
-                (resolved, idx, key(m, resolved)?)
+                (resolved, idx, resolved.name().key(m)?)
             }
         };
         if stands(m, province, index)? {
             continue;
         }
 
-        let (may, text) = game_string::written(m, |out| CAN_BUILD.call(m, [ctx.country.addr(), target, province, out, 0, 0, 0]).map_err(super::Fail::from))?;
+        let (may, text) = game_string::written(m, |out| CAN_BUILD.call(m, [ctx.country.addr(), target.addr(), province.addr(), out, 0, 0, 0]).map_err(super::Fail::from))?;
         let can_ignore_treasury = may as u8 != 0;
         let mut cost = 0i32;
-        PRICE.call(m, [ctx.country.addr(), &mut cost as *mut i32 as usize, target, province])?;
+        PRICE.call(m, [ctx.country.addr(), &mut cost as *mut i32 as usize, target.addr(), province.addr()])?;
         let can = can_ignore_treasury && cost <= treasury;
         let mut reasons = if can { Vec::new() } else { super::administration::reasons(&text) };
         if cost > treasury {
@@ -320,8 +321,8 @@ pub fn candidates(Session { m, ctx, .. }: Session, args::Candidates { building: 
             BENEFIT.call(
                 m,
                 [
-                    target,
-                    province,
+                    target.addr(),
+                    province.addr(),
                     &mut current as *mut i32 as usize,
                     &mut value as *mut i32 as usize,
                     &mut decimals as *mut i32 as usize,
@@ -334,9 +335,9 @@ pub fn candidates(Session { m, ctx, .. }: Session, args::Candidates { building: 
             0
         };
         let bpc = benefit_per_cost(benefit, cost);
-        let (tax, prod, mp) = geography::development_parts(m, province)?;
+        let (tax, prod, mp) = geography::development_parts(m, province.addr())?;
         let development = tax.saturating_add(prod).saturating_add(mp);
-        let id = m.u32(province + Province::ID)?;
+        let id = province.id(m)? as u32;
 
         candidates.push(BuildingCandidate {
             province: ProvinceId(id),
@@ -369,19 +370,19 @@ pub fn candidates(Session { m, ctx, .. }: Session, args::Candidates { building: 
 pub fn options(session: Session, args::Options { province: asked }: args::Options) -> GResult<BuildingOptions> {
     let Session { m, ctx, .. } = session;
     let ProvinceId(id) = asked;
-    let province = session.readable_province(id)?;
-    let owner = Some(Tag(m.u64(province + Province::OWNER)?)).filter(|t| t.valid());
+    let province = Province::from_addr(session.readable_province(id)?).ok_or_else(|| "null province".to_string())?;
+    let owner = Some(province.owner(m)?).filter(|t| t.valid());
     let owned = owner == Some(ctx.player);
     let seen = session.sees_inside(owner);
     let mut offers = Vec::new();
     let constructing = match construction(m, province)?.filter(|_| seen) {
         None => None,
         Some(c) => {
-            let building = c.makes(m)?;
+            let building = Building::from_addr(c.makes(m)?).ok_or_else(|| "null building".to_string())?;
             let builder = c.builder(m)?;
-            let (may, text) = game_string::written(m, |out| CAN_CANCEL.call(m, [province, building, ctx.player.0 as usize, out]).map_err(super::Fail::from))?;
+            let (may, text) = game_string::written(m, |out| CAN_CANCEL.call(m, [province.addr(), building.addr(), ctx.player.0 as usize, out]).map_err(super::Fail::from))?;
             let choice = if may as u8 != 0 { Choice::can(Vec::new()) } else { Choice::cannot(super::administration::reasons(&text), Vec::new()) };
-            let key = key(m, building)?;
+            let key = building.name().key(m)?;
             offers.push(offer("cancel", key.clone(), choice));
             Some(BuildingConstruction {
                 building: key,
@@ -391,8 +392,9 @@ pub fn options(session: Session, args::Options { province: asked }: args::Option
             })
         }
     };
-    for (index, &building) in database(m)?.iter().enumerate().skip(1) {
-        let key = key(m, building)?;
+    for (index, building) in database(m)?.into_iter().enumerate().skip(1) {
+        let building = building.ok_or_else(|| "null building in database".to_string())?;
+        let key = building.name().key(m)?;
         if stands(m, province, index as u32)? {
             let choice = if owned { Choice::can(Vec::new()) } else { Choice::cannot(Vec::new(), Vec::new()) };
             offers.push(offer("destroy", key, choice));
@@ -424,7 +426,7 @@ fn destroy_text(tag: Tag, province: u32, index: u32) -> String {
 
 /// Starts building `key` in the province for the player.
 pub fn build(Session { m, ctx, commands, .. }: Session, args::Build { province: ProvinceId(id), building: key }: args::Build) -> GResult<()> {
-    let province = province_address(m, &ctx, id)?;
+    let province = province(m, &ctx, id)?;
     let (building, index) = named(m, &key)?;
     let choice = can_build(m, &ctx, province, building)?;
     if !choice.can {
@@ -435,23 +437,23 @@ pub fn build(Session { m, ctx, commands, .. }: Session, args::Build { province: 
 
 /// Cancels the building the player is building in the province.
 pub fn cancel(Session { m, ctx, commands, .. }: Session, args::Cancel { province: ProvinceId(id) }: args::Cancel) -> GResult<()> {
-    let province = province_address(m, &ctx, id)?;
+    let province = province(m, &ctx, id)?;
     let Some(c) = construction(m, province)? else {
         return Err(refuse::not_doing("building in", id));
     };
-    let building = c.makes(m)?;
-    let (may, text) = game_string::written(m, |out| CAN_CANCEL.call(m, [province, building, ctx.player.0 as usize, out]).map_err(super::Fail::from))?;
+    let building = Building::from_addr(c.makes(m)?).ok_or_else(|| "null building".to_string())?;
+    let (may, text) = game_string::written(m, |out| CAN_CANCEL.call(m, [province.addr(), building.addr(), ctx.player.0 as usize, out]).map_err(super::Fail::from))?;
     if may as u8 == 0 {
         return Err(action::not_allowed("cancel it there", &super::administration::reasons(&text)));
     }
-    action::post(commands, &cancel_text(ctx.player, id, m.u32(building + Building::INDEX)?), "cancel it")
+    action::post(commands, &cancel_text(ctx.player, id, building.index(m)? as u32), "cancel it")
 }
 
 /// Destroys the building `key` in one of the player's provinces.
 pub fn destroy(Session { m, ctx, commands, .. }: Session, args::Destroy { province: ProvinceId(id), building: key }: args::Destroy) -> GResult<()> {
-    let province = province_address(m, &ctx, id)?;
+    let province = province(m, &ctx, id)?;
     let (_, index) = named(m, &key)?;
-    if Tag(m.u64(province + Province::OWNER)?) != ctx.player {
+    if province.owner(m)? != ctx.player {
         return Err(refuse::not_owned(id));
     }
     if !stands(m, province, index)? {
@@ -778,8 +780,9 @@ fn parse_building_panel_gui(
 /// Effective native building panel layout parsed from the loaded `.gui` files.
 pub fn panel(Session { m, .. }: Session) -> GResult<BuildingPanel> {
     let mut valid = HashSet::new();
-    for &building in database(m)?.iter().skip(1) {
-        valid.insert(key(m, building)?);
+    for building in database(m)?.into_iter().skip(1) {
+        let building = building.ok_or_else(|| "null building in database".to_string())?;
+        valid.insert(building.name().key(m)?);
     }
     let resolve_text = |text_key: &str| {
         game_string::unformatted(m, text_key)

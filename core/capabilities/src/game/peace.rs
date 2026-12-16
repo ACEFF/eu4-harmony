@@ -15,10 +15,11 @@ use super::{
     Ctx, GResult, Session, Tag,
 };
 use eu4_harmony_core_native::game_string;
-use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{ColonialRegion, ColonialRegionRef, PeaceAction, PeaceTerm, PeaceTreaty, Province, ScriptedTreaty};
-use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_core_native::game_text;
+use eu4_harmony_core_native::layout::NativeObject;
+use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::{PeaceAction, PeaceTerm, PeaceTreaty};
+use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::{
     choices::{Amount, Choice, Resource},
     peace::{args, Evaluation, TermOption, Terms},
@@ -92,19 +93,18 @@ pub fn terms(Session { m, ctx, .. }: Session, args::TermOptions { country, offer
     at_war(m, &ctx, enemy)?;
     let treaty = Treaty::new(m, &ctx, enemy, offer)?;
     let mut out = Vec::new();
-    for at in treaty.terms()? {
-        let read = read_term(m, at)?;
+    for term in treaty.terms()? {
+        let read = read_term(m, term)?;
         let gold = read.kind == PeaceTerm::KIND_GOLD;
-        let (allowed, reasons) = allowed(m, treaty.at(), at)?;
-        let cost =
-            if gold { Vec::new() } else { vec![Amount::new(Resource::WarScore, m.call(m.vslot(at, PeaceTerm::COST)?, &[at, treaty.at(), 1])? as i32 as f64)] };
+        let (allowed, reasons) = allowed(m, treaty.handle(), term)?;
+        let cost = if gold { Vec::new() } else { vec![Amount::new(Resource::WarScore, term.war_score_cost(m, treaty.handle())? as f64)] };
         out.push(TermOption {
             term: read.key,
             province: read.province.map(ProvinceId),
             country: read.country.map(|c| CountryTag(c.letters())),
             region: read.region,
-            amount: if gold { Some(gold_most(m, treaty.at())? as f64 / 1000.0) } else { None },
-            name: term_name(m, at, treaty.at())?,
+            amount: if gold { Some(gold_most(m, treaty.handle())? as f64 / 1000.0) } else { None },
+            name: term_name(m, term, treaty.handle())?,
             choice: if allowed { Choice::can(cost) } else { Choice::cannot(reasons, cost) },
         });
     }
@@ -185,30 +185,30 @@ fn at_war(m: &Memory, ctx: &Ctx, enemy: Tag) -> GResult<()> {
 /// it; gold set to its amount, within what the view allows.
 fn composed<'a>(m: &'a Memory, ctx: &Ctx, enemy: Tag, terms: &[Term], offer: bool) -> GResult<Treaty<'a>> {
     let treaty = Treaty::new(m, ctx, enemy, offer)?;
-    let offered: Vec<(usize, Read)> = treaty.terms()?.into_iter().map(|at| read_term(m, at).map(|r| (at, r))).collect::<GResult<_>>()?;
-    let mut chosen: Vec<usize> = Vec::new();
+    let offered: Vec<(PeaceTerm, Read)> = treaty.terms()?.into_iter().map(|term| read_term(m, term).map(|r| (term, r))).collect::<GResult<_>>()?;
+    let mut chosen: Vec<PeaceTerm> = Vec::new();
     for asked in terms {
-        let matching: Vec<&(usize, Read)> = offered.iter().filter(|(_, r)| r.matches(asked)).collect();
-        let Some(&&(at, ref read)) = matching.iter().find(|(at, _)| !chosen.contains(at)) else {
+        let matching: Vec<&(PeaceTerm, Read)> = offered.iter().filter(|(_, r)| r.matches(asked)).collect();
+        let Some(&&(term, ref read)) = matching.iter().find(|(term, _)| !chosen.contains(term)) else {
             return Err(if matching.is_empty() { checks::no_such_term(described(asked)) } else { checks::term_twice(described(asked)) });
         };
         let gold = read.kind == PeaceTerm::KIND_GOLD;
         if gold && asked.amount.is_none() {
             return Err(checks::no_such_term(format!("{}: gold needs an amount", described(asked))));
         }
-        let (can, reasons) = allowed(m, treaty.at(), at)?;
+        let (can, reasons) = allowed(m, treaty.handle(), term)?;
         if !can {
             return Err(checks::term_refused(described(asked), &reasons));
         }
-        TERM_CHOOSE.call(m, [treaty.at(), at, 0, 0])?;
-        chosen.push(at);
+        TERM_CHOOSE.call(m, [treaty.at(), term.addr(), 0, 0])?;
+        chosen.push(term);
         if let (true, Some(amount)) = (gold, asked.amount) {
-            let most = gold_most(m, treaty.at())?;
+            let most = gold_most(m, treaty.handle())?;
             let wanted = (amount * 1000.0 / GOLD_STEP as f64).round() * GOLD_STEP as f64;
             if !(0.0..=most as f64).contains(&wanted) {
                 return Err(checks::gold_out_of_range(amount, most as f64 / 1000.0));
             }
-            set_gold(m, treaty.at(), at, wanted as i32)?;
+            set_gold(m, treaty.handle(), term, wanted as i32)?;
         }
     }
     Ok(treaty)
@@ -233,41 +233,41 @@ fn described(asked: &Term) -> String {
     }
 }
 
-/// Sets the amount of the chosen gold term at `at`, as the peace view's
-/// gold buttons do (`GOLD_SET`): its effect on the treaty taken back, the
-/// amount changed, the effect put on again.
-fn set_gold(m: &Memory, treaty_at: usize, at: usize, amount: i32) -> GResult<()> {
-    let apply = m.vslot(at, PeaceTerm::APPLY)?;
-    let (effects, demand) = (treaty_at + PeaceTreaty::EFFECTS, m.u8(treaty_at + PeaceTreaty::DEMAND)? as usize);
-    m.call(apply, &[at, effects, demand, 1])?;
-    m.write(at + PeaceTerm::GOLD, &amount.to_le_bytes())?;
-    m.call(apply, &[at, effects, demand, 0])?;
+/// Sets the amount of the chosen gold `term`, as the peace view's gold buttons
+/// do (`GOLD_SET`): its effect on the treaty taken back, the amount changed,
+/// the effect put on again.
+fn set_gold(m: &Memory, treaty: PeaceTreaty, term: PeaceTerm, amount: i32) -> GResult<()> {
+    let apply = term.vslot(m, PeaceTerm::APPLY)?;
+    let (effects, demand) = (treaty.effects_addr(), usize::from(treaty.demand(m)?));
+    m.call(apply, &[term.addr(), effects, demand, 1])?;
+    term.set_gold(m, amount)?;
+    m.call(apply, &[term.addr(), effects, demand, 0])?;
     Ok(())
 }
 
 /// The most gold the peace view lets the player set on `treaty`, in
 /// thousandths of a ducat.
-fn gold_most(m: &Memory, treaty: usize) -> GResult<i32> {
+fn gold_most(m: &Memory, treaty: PeaceTreaty) -> GResult<i32> {
     let mut most = 0i32;
     let all = ALL_THE_WAR_SCORE;
-    GOLD_FOR.call(m, [treaty, &mut most as *mut i32 as usize, &all as *const i32 as usize])?;
+    GOLD_FOR.call(m, [treaty.addr(), &mut most as *mut i32 as usize, &all as *const i32 as usize])?;
     Ok(unsafe { std::ptr::read_volatile(&most) })
 }
 
-/// Whether the peace view lets the player choose the term at `at`, and why
-/// not, its tooltip's lines.
-fn allowed(m: &Memory, treaty: usize, at: usize) -> GResult<(bool, Vec<String>)> {
+/// Whether the peace view lets the player choose `term`, and why not, its
+/// tooltip's lines.
+fn allowed(m: &Memory, treaty: PeaceTreaty, term: PeaceTerm) -> GResult<(bool, Vec<String>)> {
     let mut list = [0usize; 3];
     let list_at = list.as_mut_ptr() as usize;
-    let (can, text) = game_string::written(m, |s| TERM_ALLOWED.call(m, [treaty, at, list_at, 0, s]))?;
+    let (can, text) = game_string::written(m, |s| TERM_ALLOWED.call(m, [treaty.addr(), term.addr(), list_at, 0, s]))?;
     eu4_harmony_core_native::game_heap::free_vector(m, unsafe { std::ptr::read_volatile(&list) })?;
     Ok((can as u8 != 0, if can as u8 != 0 { Vec::new() } else { diplomacy::text_lines(&text) }))
 }
 
 /// A term's name, as the peace view lists it.
-fn term_name(m: &Memory, at: usize, treaty: usize) -> GResult<String> {
-    let name = m.vslot(at, PeaceTerm::NAME)?;
-    Ok(game_text::plain(&game_string::written(m, |s| m.call(name, &[at, s, treaty]))?.1).trim().to_string())
+fn term_name(m: &Memory, term: PeaceTerm, treaty: PeaceTreaty) -> GResult<String> {
+    let name = term.vslot(m, PeaceTerm::NAME)?;
+    Ok(game_text::plain(&game_string::written(m, |s| m.call(name, &[term.addr(), s, treaty.addr()]))?.1).trim().to_string())
 }
 
 /// A term, as the framework reads it.
@@ -291,41 +291,42 @@ impl Read {
     }
 }
 
-/// The term at `at`: its kind, its key and what it is about.
-fn read_term(m: &Memory, at: usize) -> GResult<Read> {
+/// `term`: its kind, its key and what it is about.
+fn read_term(m: &Memory, term: PeaceTerm) -> GResult<Read> {
     let mut out = [0u64; 2];
-    let kind = m.call(m.vslot(at, PeaceTerm::KIND)?, &[at, out.as_mut_ptr() as usize])?;
+    let kind = m.call(term.vslot(m, PeaceTerm::KIND)?, &[term.addr(), out.as_mut_ptr() as usize])?;
     let kind = m.i32(kind)?;
-    let text = |at: usize| -> GResult<String> { Ok(game_string::key(m, at)?) };
     let key = if kind == PeaceTerm::KIND_SCRIPTED {
-        text(m.ptr(at + PeaceTerm::SCRIPTED)? + ScriptedTreaty::KEY)?
+        let Some(scripted) = term.scripted(m)? else {
+            return Err("missing scripted peace treaty".to_string().into());
+        };
+        scripted.key().key(m)?
     } else {
-        let token = m.call(m.vslot(at, PeaceTerm::TOKEN)?, &[at])? as u32;
+        let token = term.token(m)?;
         let name = commands::type_name(m, token).ok_or_else(|| super::Fail::from(format!("a peace treaty term of token {token:#x}, which has no name")))?;
         term_key(&name)
     };
-    let tag = Tag(m.u64(at + PeaceTerm::TAKER)?);
+    let tag = term.taker(m)?;
     let province = if PeaceTerm::WITH_PROVINCE.contains(&kind) {
-        let p = m.ptr(at + PeaceTerm::PROVINCE)?;
-        if p == 0 {
-            None
-        } else {
-            Some(m.i32(p + Province::ID)? as u32)
+        match term.province(m)? {
+            None => None,
+            Some(p) => Some(p.id(m)? as u32),
         }
     } else {
         None
     };
-    Ok(Read {
-        kind,
-        key,
-        province,
-        country: (PeaceTerm::WITH_TAKER.contains(&kind) && tag.valid() && tag.normal()).then_some(tag),
-        region: if kind == PeaceTerm::KIND_REGION {
-            Some(text(m.ptr(m.ptr(at + PeaceTerm::REGION)? + ColonialRegionRef::OBJECT)? + ColonialRegion::KEY)?)
-        } else {
-            None
-        },
-    })
+    let region = if kind == PeaceTerm::KIND_REGION {
+        let Some(region_ref) = term.region(m)? else {
+            return Err("missing colonial region ref".to_string().into());
+        };
+        let Some(region_obj) = region_ref.object(m)? else {
+            return Err("missing colonial region".to_string().into());
+        };
+        Some(region_obj.key().key(m)?)
+    } else {
+        None
+    };
+    Ok(Read { kind, key, province, country: (PeaceTerm::WITH_TAKER.contains(&kind) && tag.valid() && tag.normal()).then_some(tag), region })
 }
 
 /// A term's key, as requests name it: its type's name without `po_`.
@@ -356,14 +357,18 @@ impl<'a> Treaty<'a> {
         self.object.as_ptr() as usize
     }
 
+    fn handle(&self) -> PeaceTreaty {
+        PeaceTreaty::from_addr(self.at()).expect("peace treaty buffer is non-null")
+    }
+
     /// Every term it holds.
-    fn terms(&self) -> GResult<Vec<usize>> {
-        let (start, end) = (self.m.ptr(self.at() + PeaceTreaty::TERMS)?, self.m.ptr(self.at() + PeaceTreaty::TERMS + 8)?);
+    fn terms(&self) -> GResult<Vec<PeaceTerm>> {
+        let (start, end) = self.handle().terms().bounds(self.m)?;
         let size = end.wrapping_sub(start);
-        if end < start || size % 8 != 0 || size / 8 > MOST_TERMS {
+        if end < start || !size.is_multiple_of(8) || size / 8 > MOST_TERMS {
             return Err("a peace treaty's terms are out of bounds".to_string().into());
         }
-        Ok(self.m.bytes(start, size)?.chunks_exact(8).map(|p| u64::from_le_bytes(p.try_into().unwrap()) as usize).filter(|&p| p != 0).collect())
+        Ok(self.handle().terms().read(self.m, MOST_TERMS)?)
     }
 }
 

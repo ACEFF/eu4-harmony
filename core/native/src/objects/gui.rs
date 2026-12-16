@@ -2,9 +2,9 @@
 //! edit boxes and their editors, the GUI manager, and the diplomatic message
 //! icons and the dialogs they open (docs/game/interface/interface-bindings.md,
 //! text-input.md, questions-and-offers.md).
-use super::{application, campaign, BitmapFont, DiplomaticAction, Unit};
+use super::{application, campaign, Application, BitmapFont, DiplomaticAction, Unit};
 use crate::{
-    layout::{InlineArray, NativeString, StructVec, ValVec},
+    layout::{InlineArray, NativeObject, NativeString, PtrList, StructVec, ValVec},
     memory::Memory,
     points::Point,
 };
@@ -139,9 +139,6 @@ native_object! {
 }
 
 impl GuiElement {
-    /// Offset of the owned flag inside each [`GuiElementAnimation`] entry.
-    pub const ANIMATION_OWNED: usize = GuiElementAnimation::OWNED;
-
     /// Vtable offset of the mouse input handler (takes [`MouseInput`]).
     pub const INPUT: usize = 0x48;
     /// Vtable offset of enable (`(element, bool)`).
@@ -166,7 +163,7 @@ native_object! {
     /// A click signal (`classes::SIGNAL`): callbacks subscribed to a button.
     pub struct GuiSignal {
         /// Embedded doubly-linked listener list (`crate::objects::list`, `0x18` bytes).
-        addr listeners @ 0x08,
+        sub listeners: PtrList<GuiCallback> @ 0x08,
         /// Pointer immediately after the listeners list (null on every bound button signal).
         after_listeners: usize @ 0x20,
     }
@@ -204,7 +201,7 @@ native_object! {
     /// Mouse input event passed to [`GuiElement::INPUT`].
     pub struct MouseInput {
         /// Event kind (`u32`: [`Self::PRESSED`], [`Self::DOUBLE`], etc.).
-        kind: u32 @ 0x14,
+        mut kind: u32 @ 0x14,
         /// Mouse button ID (`u32`: [`Self::RIGHT`] for right button).
         button: u32 @ 0x18,
         /// Input device ID (`u32`: [`Self::MOUSE`] for mouse).
@@ -369,6 +366,8 @@ native_object! {
 native_object! {
     /// The main menu idler (`classes::MAIN_MENU`).
     pub struct MainMenu {
+        /// The application pointer, as every idler keeps it.
+        application: Option<Application> @ application::idler::APPLICATION,
         /// Nonzero once the start of a game was accepted (its start command ran).
         mut launch_accepted: bool @ 0x714,
         /// Nonzero when the game will start on the main menu's next frame.
@@ -383,8 +382,6 @@ native_object! {
 }
 
 impl MainMenu {
-    /// The application pointer, as every idler keeps it (`application::idler::APPLICATION`).
-    pub const APPLICATION: usize = application::idler::APPLICATION;
     /// Page 0 (title screen).
     pub const FIRST_PAGE: u32 = 0;
     /// Page 3 (single-player setup, [`super::GameSetup`]).
@@ -475,7 +472,7 @@ native_object! {
     /// Holder of pending diplomatic message icons (`InGameIdler::MESSAGE_ICON_HOLDER`).
     pub struct MessageIconHolder {
         /// Embedded doubly-linked list (`crate::objects::list`) of [`MessageIcon`] pointers.
-        addr icons @ 0x4c78,
+        sub icons: PtrList<MessageIcon> @ 0x4c78,
     }
 }
 
@@ -506,6 +503,20 @@ impl GuiDialog {
     pub const DECLINE: usize = 0x58;
     /// Vtable offset answering whether the dialog is still valid to answer (`u8`).
     pub const VALID: usize = 0x60;
+
+    /// Calls the dialog's `VALID` vtable slot, returning whether it still accepts an answer.
+    #[inline]
+    pub fn is_valid(self, m: &Memory) -> Result<bool> {
+        Ok(m.call(self.vslot(m, Self::VALID)?, &[self.addr()])? as u8 != 0)
+    }
+
+    /// Calls the dialog's `ACCEPT` or `DECLINE` vtable slot.
+    #[inline]
+    pub fn answer(self, m: &Memory, accept: bool) -> Result<()> {
+        let method = self.vslot(m, if accept { Self::ACCEPT } else { Self::DECLINE })?;
+        m.call(method, &[self.addr()])?;
+        Ok(())
+    }
 }
 
 native_object! {

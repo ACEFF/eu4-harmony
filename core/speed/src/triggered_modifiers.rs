@@ -30,7 +30,7 @@
 //! Checked mode (`speed::checked`) verifies every reused Pass-2 verdict against
 //! a live call to `0xd2f6b0`.
 use eu4_harmony_core_base::called_by_game;
-use eu4_harmony_core_native::objects::{campaign::Tag, Country};
+use eu4_harmony_core_native::objects::Country;
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
 use std::cell::RefCell;
@@ -172,11 +172,11 @@ impl Drop for ScanGuard {
 
 #[called_by_game]
 unsafe extern "C" fn update_triggered_modifiers_hook(country: usize, notify: u8) {
-    if country == 0 {
+    let Some(c) = Country::from_addr(country) else {
         return unsafe { ORIGINAL_UPDATE_TRIGMODS.get()(country, notify) };
-    }
-    let tag = unsafe { *((country + Country::TAG) as *const u64) };
-    if !Tag(tag).valid() {
+    };
+    let tag = unsafe { c.tag_raw() };
+    if !tag.valid() {
         return unsafe { ORIGINAL_UPDATE_TRIGMODS.get()(country, notify) };
     }
     let initial_count = unsafe { *((country + COUNTRY_TRIGMOD_COUNT) as *const i32) };
@@ -197,7 +197,7 @@ unsafe extern "C" fn update_triggered_modifiers_hook(country: usize, notify: u8)
             s.poison();
             return;
         }
-        s.begin(country, tag, initial_count);
+        s.begin(country, tag.0, initial_count);
         let mut node = unsafe { *((country + COUNTRY_TRIGMOD_HEAD) as *const usize) };
         let mut steps = 0i32;
         while node != 0 && steps < initial_count {

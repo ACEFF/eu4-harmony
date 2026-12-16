@@ -26,10 +26,7 @@
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::objects::{
     application::functions::RESET_GAME_HISTORY_CHECK,
-    campaign::{
-        functions::{MAKE_NAMES, REBUILD_PROVINCE_MODIFIERS},
-        globals::WORLD,
-    },
+    campaign::functions::{MAKE_NAMES, REBUILD_PROVINCE_MODIFIERS},
     World,
 };
 use eu4_harmony_core_native::points::{Function, Point};
@@ -172,12 +169,14 @@ impl Drop for FlagGuard {
 /// `clicked_button + 0x10`).
 unsafe fn is_compatible_local_save_click(clicked_button: usize) -> bool {
     let m = eu4_harmony_core_native::hooked_memory();
-    let world = (m.at(WORLD) as *const usize).read();
-    if world == 0 || clicked_button == 0 {
+    let Some(world) = (unsafe { World::current_raw(&m) }) else {
+        return false;
+    };
+    if clicked_button == 0 {
         return false;
     }
     // Single-player only (`world+0x747c == 0`) with a save currently loaded (`world+0x7480 != 0`).
-    if ((world + World::MULTIPLAYER) as *const i32).read() != 0 || ((world + 0x7480) as *const u8).read() == 0 {
+    if unsafe { world.multiplayer_raw() } != 0 || ((world.addr() + 0x7480) as *const u8).read() == 0 {
         return false;
     }
     let entry = ((clicked_button + 0x10) as *const usize).read();
@@ -250,8 +249,7 @@ unsafe extern "C" fn setup_apply_loaded_save(setup_offset: usize, a2: usize, a3:
         let recover = PENDING_RECOVER_SETUP.try_with(|c| c.replace(0)).unwrap_or(0);
         if recover != 0 {
             let m = eu4_harmony_core_native::hooked_memory();
-            let world = (m.at(WORLD) as *const usize).read();
-            let loaded = world != 0 && ((world + 0x7480) as *const u8).read() != 0;
+            let loaded = unsafe { World::current_raw(&m) }.is_some_and(|w| ((w.addr() + 0x7480) as *const u8).read() != 0);
             if !loaded {
                 recover_skipped_revert(recover);
             }

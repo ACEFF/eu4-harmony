@@ -66,15 +66,15 @@ pub fn powers_of_two() -> bool {
 
 /// The pixels the texture of `font`'s text of `width` × `height` GUI units
 /// takes, as width | height << 32.
-fn texture_for(font: usize, width: i32, height: i32) -> u64 {
-    let scale = unsafe { *((font + BitmapFont::SCALE) as *const f32) };
+fn texture_for(font: BitmapFont, width: i32, height: i32) -> u64 {
+    let scale = unsafe { font.scale_raw() };
     let [w, h] = texture_pixels(scale, [width, height], powers_of_two());
     w as u32 as u64 | (h as u32 as u64) << 32
 }
 
 /// Whether the texture a button kept, `kept` pixels, is the one `font`'s
 /// text of `wanted` GUI units takes.
-unsafe fn texture_fits(font: usize, wanted: *const [i32; 2], kept: *const [i32; 2]) -> bool {
+unsafe fn texture_fits(font: BitmapFont, wanted: *const [i32; 2], kept: *const [i32; 2]) -> bool {
     let ([width, height], kept) = unsafe { (*wanted, *kept) };
     let pixels = texture_for(font, width, height);
     kept == [pixels as u32 as i32, (pixels >> 32) as u32 as i32]
@@ -86,9 +86,12 @@ mid_hook! {
     /// kept has (the game's `rsp+0x48`) against the pixels the wanted size
     /// (`rbp-0x68`) takes. The font is in `rdi`.
     KEPT_HOOK(ctx) -> Reuse = 0x159791b, Remake = 0x15978d1 => {
+        let Some(font) = BitmapFont::from_addr(ctx.rdi) else {
+            return Exit::Remake;
+        };
         let wanted = ctx.frame_addr(-0x68) as *const [i32; 2];
         let kept = ctx.stack_addr(0x48) as *const [i32; 2];
-        if unsafe { texture_fits(ctx.rdi, wanted, kept) } {
+        if unsafe { texture_fits(font, wanted, kept) } {
             Exit::Reuse
         } else {
             Exit::Remake
@@ -101,7 +104,9 @@ mid_hook! {
     /// makes the texture: its width `r10d` and height `r8d` become the pixels
     /// they take. The font is in `rdi`.
     MAKE_HOOK(ctx) -> Make = 0x1597909 => {
-        let packed = texture_for(ctx.rdi, ctx.r10d() as i32, ctx.r8d() as i32);
+        let packed = BitmapFont::from_addr(ctx.rdi)
+            .map(|font| texture_for(font, ctx.r10d() as i32, ctx.r8d() as i32))
+            .unwrap_or_else(|| ctx.r10d() as u64 | (ctx.r8d() as u64) << 32);
         let w = packed as u32;
         let h = (packed >> 32) as u32;
         ctx.set_r10d(w);

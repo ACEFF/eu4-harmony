@@ -107,7 +107,7 @@ impl SceneOps for RecordingScene {
         Ok(())
     }
 
-    fn refresh(&mut self, _m: &Memory, _manager: usize, _scene: usize) -> Result<()> {
+    fn refresh(&mut self, _m: &Memory, _manager: GuiManager, _scene: GuiScene) -> Result<()> {
         self.refresh_calls += 1;
         if let Some(error) = self.fail_refresh.take() {
             return Err(error);
@@ -281,12 +281,13 @@ fn ancestor_gate_visibility_changes_without_changing_the_child_open_byte() {
     tree.nodes[0].set(0x178, &[1]);
     tree.link(tree.parent(), &[tree.nodes[0].at()]);
     tree.link(tree.nodes[0].at(), &[tree.nodes[1].at()]);
-    assert!(native::visible(tree.memory(), tree.roots[1].at(), tree.parent()).unwrap());
+    let child_root = GuiWindow::from_addr(tree.roots[1].at()).unwrap();
+    assert!(native::visible(tree.memory(), child_root, tree.parent()).unwrap());
     tree.nodes[0].set(0x178, &[0]);
-    assert!(!native::visible(tree.memory(), tree.roots[1].at(), tree.parent()).unwrap());
+    assert!(!native::visible(tree.memory(), child_root, tree.parent()).unwrap());
     assert_eq!(tree.memory().u8(tree.roots[1].at() + 0xf5).unwrap(), 1);
     tree.nodes[0].set(0x178, &[1]);
-    assert!(native::visible(tree.memory(), tree.roots[1].at(), tree.parent()).unwrap());
+    assert!(native::visible(tree.memory(), child_root, tree.parent()).unwrap());
 }
 
 #[test]
@@ -386,10 +387,12 @@ fn host_nodes_validates_controls_scrollbars_icons_and_background() {
     let base_icon = Object::new(0x180).u64(0, m.at(native::BASE_ICON_CLASS) as u64).u64(native::ATTACHED_NODE, 0x3001);
     let game_icon = Object::new(0x180).u64(0, m.at(native::GAME_ICON_CLASS) as u64).u64(native::ATTACHED_NODE, 0x3002);
 
+    let host_window = GuiWindow::from_addr(host_root.at()).unwrap();
+    let frame_window = GuiWindow::from_addr(frame.at()).unwrap();
     let (floor, nodes) = native::host_nodes(
         m,
-        host_root.at(),
-        Some(frame.at()),
+        host_window,
+        Some(frame_window),
         &[
             (btn.at(), Look::Button),
             (text_with_bar.at(), Look::Text),
@@ -405,10 +408,10 @@ fn host_nodes_validates_controls_scrollbars_icons_and_background() {
     let bad_scrollbar = Object::new(0x540).u64(0, m.at(native::SCROLLBAR_CLASS) as u64);
     let bad_text =
         Object::new(0x1b0).u64(0, m.at(classes::TEXT_BOX) as u64).u64(GuiTextBox::RENDERER, 0x2003).u64(GuiTextBox::SCROLLBAR, bad_scrollbar.at() as u64);
-    assert!(native::host_nodes(m, host_root.at(), None, &[(bad_text.at(), Look::Text)]).unwrap_err().contains("scrollbar container"));
+    assert!(native::host_nodes(m, host_window, None, &[(bad_text.at(), Look::Text)]).unwrap_err().contains("scrollbar container"));
 
     let wrong_class = Object::new(0x40).u64(0, m.at(classes::BUTTON) as u64);
-    let err = native::host_nodes(m, host_root.at(), None, &[(wrong_class.at(), Look::Icon)]).unwrap_err();
+    let err = native::host_nodes(m, host_window, None, &[(wrong_class.at(), Look::Icon)]).unwrap_err();
     assert!(err.contains("unrecognized attached visual node group"));
 }
 

@@ -83,20 +83,17 @@ pub fn points() -> Vec<Point> {
     ]
 }
 
-struct Province {
-    address: usize,
-}
-
-fn province(m: &Memory, ctx: &Ctx, id: u32) -> GResult<Province> {
+fn province(m: &Memory, ctx: &Ctx, id: u32) -> GResult<NativeProvince> {
     if id == 0 {
         return Err(eu4_harmony_remote::checks::provinces::not_found(0).into());
     }
-    Ok(Province { address: with_state(|s| s.geography.province_address(m, ctx, id))? })
+    let addr = with_state(|s| s.geography.province_address(m, ctx, id))?;
+    NativeProvince::from_addr(addr).ok_or_else(|| "null province".to_string().into())
 }
 
 /// What the province view offers the player in province `id`.
 pub fn options(Session { m, ctx, .. }: Session, args::Options { province: ProvinceId(id) }: args::Options) -> GResult<Box<ColonistOptions>> {
-    read(m, &ctx, &province(m, &ctx, id)?, id).map(Box::new)
+    read(m, &ctx, province(m, &ctx, id)?, id).map(Box::new)
 }
 
 /// The colonial upkeep a month the player's colonies cost, in thousandths of
@@ -113,27 +110,27 @@ fn upkeep(m: &Memory, ctx: &Ctx, extra: usize) -> GResult<i64> {
 
 /// What a colonist the player sends to the province costs: the colonist, and
 /// the colonial upkeep a month its work there adds.
-fn cost(m: &Memory, ctx: &Ctx, p: &Province) -> GResult<Vec<Amount>> {
-    let added = upkeep(m, ctx, p.address)? - upkeep(m, ctx, 0)?;
+fn cost(m: &Memory, ctx: &Ctx, p: NativeProvince) -> GResult<Vec<Amount>> {
+    let added = upkeep(m, ctx, p.addr())? - upkeep(m, ctx, 0)?;
     Ok(vec![Amount::new(Resource::Colonist, 1.0), Amount::new(Resource::MonthlyDucats, added as f64 / 1000.0)])
 }
 
-fn read(m: &Memory, ctx: &Ctx, p: &Province, id: u32) -> GResult<ColonistOptions> {
-    let construction = Construction::from_addr(CONSTRUCTION.call(m, [p.address])?);
+fn read(m: &Memory, ctx: &Ctx, p: NativeProvince, id: u32) -> GResult<ColonistOptions> {
+    let construction = Construction::from_addr(CONSTRUCTION.call(m, [p.addr()])?);
     let working = construction.map(|c| c.country(m)).transpose()? == Some(ctx.player);
-    let size = m.i32(p.address + NativeProvince::COLONY_SIZE)?;
-    let colony = size > 0 && m.u8(p.address + NativeProvince::HIDDEN)? & NativeProvince::CITY_BIT == 0;
+    let size = p.colony_size(m)?;
+    let colony = size > 0 && !p.is_city(m)?;
     let cost = cost(m, ctx, p)?;
-    let send = if MAY_SEND.call(m, [ctx.country.addr(), p.address])? as u8 != 0 {
+    let send = if MAY_SEND.call(m, [ctx.country.addr(), p.addr()])? as u8 != 0 {
         Choice::can(cost.clone())
     } else {
-        let (_, text) = game_string::written(m, |out| WHY_NOT.call(m, [ctx.country.addr(), out, p.address, 0]))?;
+        let (_, text) = game_string::written(m, |out| WHY_NOT.call(m, [ctx.country.addr(), out, p.addr(), 0]))?;
         Choice::cannot(envoys::lines(&text), cost.clone())
     };
     let recall = if working { Choice::can(Vec::new()) } else { Choice::cannot(Vec::new(), Vec::new()) };
-    let growth = Construction::from_addr(CONSTRUCTION_OF.call(m, [p.address, GROWTH])?);
+    let growth = Construction::from_addr(CONSTRUCTION_OF.call(m, [p.addr(), GROWTH])?);
     let growing = growth.map(|c| c.country(m)).transpose()? == Some(ctx.player);
-    let (may, text) = game_string::written(m, |out| MAY_GROW.call(m, [ctx.country.addr(), p.address, out]))?;
+    let (may, text) = game_string::written(m, |out| MAY_GROW.call(m, [ctx.country.addr(), p.addr(), out]))?;
     let start_growth = if may as u8 != 0 { Choice::can(cost.clone()) } else { Choice::cannot(envoys::lines(&text), cost.clone()) };
     let stop_growth = if growing { Choice::can(Vec::new()) } else { Choice::cannot(Vec::new(), Vec::new()) };
     Ok(ColonistOptions {
@@ -152,8 +149,8 @@ fn read(m: &Memory, ctx: &Ctx, p: &Province, id: u32) -> GResult<ColonistOptions
 /// The player's provinces the colonize button lists for expelling their
 /// minority into the province, each with whether the player can now: as
 /// sending a colonist there, and the province's own rules.
-fn expulsions(m: &Memory, ctx: &Ctx, p: &Province, send: &Choice) -> GResult<Vec<Expulsion>> {
-    if MAY_EXPEL_ANY.call(m, [ctx.player.0 as usize])? as u8 == 0 || TAKES_EXPELLED.call(m, [p.address])? as u8 == 0 {
+fn expulsions(m: &Memory, ctx: &Ctx, p: NativeProvince, send: &Choice) -> GResult<Vec<Expulsion>> {
+    if MAY_EXPEL_ANY.call(m, [ctx.player.0 as usize])? as u8 == 0 || TAKES_EXPELLED.call(m, [p.addr()])? as u8 == 0 {
         return Ok(Vec::new());
     }
     let count = ctx.country.owned_count(m)?;
@@ -163,16 +160,15 @@ fn expulsions(m: &Memory, ctx: &Ctx, p: &Province, send: &Choice) -> GResult<Vec
     let (ids, mut out) = (ctx.country.owned(m)?, Vec::new());
     for i in 0..count as usize {
         let from = m.u32(ids + i * 4)?;
-        let address = with_state(|s| s.geography.province_address(m, ctx, from))?;
-        let minority = m.ptr(address + NativeProvince::CULTURE)? != ctx.country.primary_culture(m)?
-            || m.ptr(address + NativeProvince::RELIGION)? != ctx.country.state_religion(m)?.map_or(0, |r| r.addr());
-        if !minority || LISTED.call(m, [address])? as u8 == 0 {
+        let from_prov = NativeProvince::from_addr(with_state(|s| s.geography.province_address(m, ctx, from))?).ok_or_else(|| "null province".to_string())?;
+        let minority = from_prov.culture(m)? != ctx.country.primary_culture(m)? || from_prov.religion(m)? != ctx.country.state_religion(m)?;
+        if !minority || LISTED.call(m, [from_prov.addr()])? as u8 == 0 {
             continue;
         }
         let choice = if !send.can {
             send.clone()
         } else {
-            let (may, text) = game_string::written(m, |out| MAY_EXPEL.call(m, [address, out]))?;
+            let (may, text) = game_string::written(m, |out| MAY_EXPEL.call(m, [from_prov.addr(), out]))?;
             if may as u8 != 0 {
                 send.clone()
             } else {
@@ -207,7 +203,7 @@ fn written(player: Tag, province: u32, work: Work) -> String {
 
 /// Sends one of the player's colonists to province `id`.
 pub fn send(Session { m, ctx, commands, .. }: Session, args::Send { province: ProvinceId(id) }: args::Send) -> GResult<()> {
-    let options = read(m, &ctx, &province(m, &ctx, id)?, id)?;
+    let options = read(m, &ctx, province(m, &ctx, id)?, id)?;
     if !options.send.can {
         return Err(action::not_allowed("send a colonist there", &options.send.reasons));
     }
@@ -216,7 +212,7 @@ pub fn send(Session { m, ctx, commands, .. }: Session, args::Send { province: Pr
 
 /// Recalls the player's colonist from province `id`.
 pub fn recall(Session { m, ctx, commands, .. }: Session, args::Recall { province: ProvinceId(id) }: args::Recall) -> GResult<()> {
-    if !read(m, &ctx, &province(m, &ctx, id)?, id)?.working {
+    if !read(m, &ctx, province(m, &ctx, id)?, id)?.working {
         return Err(envoys::checks::none_there("colonist"));
     }
     action::post(commands, &written(ctx.player, id, Work::Recall), "recall the colonist")
@@ -228,7 +224,7 @@ pub fn expel(
     Session { m, ctx, commands, .. }: Session,
     args::ExpelMinorities { province: ProvinceId(province), from: ProvinceId(from) }: args::ExpelMinorities,
 ) -> GResult<()> {
-    let options = read(m, &ctx, &self::province(m, &ctx, province)?, province)?;
+    let options = read(m, &ctx, self::province(m, &ctx, province)?, province)?;
     let Some(offered) = options.expel_from.iter().find(|e| e.from.0 == from) else {
         return Err(envoys::checks::no_minority(from));
     };
@@ -241,7 +237,7 @@ pub fn expel(
 /// Has one of the player's colonists promote settlement growth in province
 /// `id`, or, `start` false, stops the one there.
 pub fn change_growth(Session { m, ctx, commands, .. }: Session, id: u32, start: bool) -> GResult<()> {
-    let options = read(m, &ctx, &province(m, &ctx, id)?, id)?;
+    let options = read(m, &ctx, province(m, &ctx, id)?, id)?;
     if !start {
         // The command's own check takes any province.
         if !options.growing {

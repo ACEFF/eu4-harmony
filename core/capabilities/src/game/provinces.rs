@@ -111,8 +111,8 @@ pub fn province(session: WorldSession, args::Get { province: ProvinceId(id) }: a
 /// the province's own set; one the player has not discovered is refused in
 /// the player's view, as its snapshot is.
 pub fn modifiers(session: WorldSession, args::Modifiers { province: ProvinceId(id), keys }: args::Modifiers) -> GResult<Vec<ModifierValue>> {
-    let address = session.readable_province(id)?;
-    modifiers::totals(session.m, address + NativeProvince::MODIFIERS, &keys.0)
+    let prov = NativeProvince::from_addr(session.readable_province(id)?).ok_or_else(|| "null province".to_string())?;
+    modifiers::totals(session.m, prov.modifiers().addr(), &keys.0)
 }
 
 /// Whether a country can recruit a unit type in a province: (country,
@@ -238,13 +238,13 @@ fn snapshot(m: &Memory, ctx: &World, address: usize, eyes: Eyes) -> GResult<Prov
         return Err("province has no geometry".to_string().into());
     };
     let letters = |tag: Option<Tag>| tag.map(|t| CountryTag(t.letters()));
-    let mothballed = prov.mothball(m)? == NativeProvince::MOTHBALLED;
+    let mothballed = prov.is_mothballed(m)?;
     let owner = Some(prov.owner(m)?).filter(|t| t.valid());
     let controller = Some(prov.controller(m)?).filter(|t| t.valid());
     // The province view shows another country's province without these.
     let all = eyes.sees_inside(owner);
     let flags = prov.hidden(m)?;
-    let (state, edict) = state_of(m, address, owner)?;
+    let (state, edict) = state_of(m, prov, owner)?;
     let constructions = constructions(m, ctx, prov)?;
     let missionary = constructions.iter().any(|c| c.kind == "missionary_construction");
     let colony = prov.colony_size(m)?;
@@ -260,13 +260,13 @@ fn snapshot(m: &Memory, ctx: &World, address: usize, eyes: Eyes) -> GResult<Prov
         terrain: terrain_of(m, geometry)?,
         fort: Fort { level: if mothballed { prov.fort_level_mothballed(m)? } else { prov.fort_level(m)? }, mothballed },
         buildings: buildings(m, prov)?,
-        autonomy: thousandths(shown(m, AUTONOMY, address)?),
-        culture: token_key(m, address, NativeProvince::CULTURE, NativeProvince::CULTURE_TOKEN, true)?,
-        religion: token_key(m, address, NativeProvince::RELIGION, NativeProvince::RELIGION_TOKEN, true)?,
-        trade_good: token_key(m, address, NativeProvince::TRADE_GOOD, NativeProvince::TRADE_GOOD_TOKEN, false)?,
-        unrest: if all { Some(thousandths(shown(m, UNREST, address)?)) } else { None },
-        trade_node: trade_node_of(m, address)?,
-        center_of_trade: center_of_trade(m, address)?,
+        autonomy: thousandths(shown(m, AUTONOMY, prov)?),
+        culture: token_key(m, prov.culture(m)?, NativeProvince::CULTURE_TOKEN, true)?,
+        religion: token_key(m, prov.religion(m)?.map_or(0, |r| r.addr()), NativeProvince::RELIGION_TOKEN, true)?,
+        trade_good: token_key(m, prov.trade_good(m)?, NativeProvince::TRADE_GOOD_TOKEN, false)?,
+        unrest: if all { Some(thousandths(shown(m, UNREST, prov)?)) } else { None },
+        trade_node: trade_node_of(m, prov)?,
+        center_of_trade: center_of_trade(m, prov)?,
         trade_company: flags & NativeProvince::TRADE_COMPANY_BIT != 0,
         state,
         edict,
@@ -278,8 +278,8 @@ fn snapshot(m: &Memory, ctx: &World, address: usize, eyes: Eyes) -> GResult<Prov
         named_modifiers: modifiers::named_modifiers(m, prov.named_modifiers().read(m, MOST_KINDS)?, eyes == Eyes::All)?,
         prosperity: prosperity(m, prov)?,
         devastation: thousandths(prov.devastation(m)?),
-        local_manpower: thousandths(local_manpower(m, address)?),
-        supply_limit: thousandths(supply_limit(m, address, ctx.player.seen_as())?),
+        local_manpower: thousandths(local_manpower(m, prov)?),
+        supply_limit: thousandths(supply_limit(m, prov, ctx.player.seen_as())?),
         separatism: prov.separatism(m)?,
         institutions: institutions(m, ctx, prov)?,
     })
@@ -296,12 +296,12 @@ fn prosperity(m: &Memory, province: NativeProvince) -> GResult<Option<f64>> {
 
 /// The manpower the province gives its owner, fixed point, as the province
 /// view asks it: no explanation, the rest the view's zeros.
-fn local_manpower(m: &Memory, province: usize) -> GResult<i32> {
+fn local_manpower(m: &Memory, province: NativeProvince) -> GResult<i32> {
     let mut out = 0i32;
     let mut scratch = [0u64; 2];
     let (mut first, mut second) = (0i32, 0i32);
     let ptr = &mut out as *mut i32 as usize;
-    let args = [province, ptr, 0, scratch.as_mut_ptr() as usize, &mut first as *mut i32 as usize, &mut second as *mut i32 as usize, 0];
+    let args = [province.addr(), ptr, 0, scratch.as_mut_ptr() as usize, &mut first as *mut i32 as usize, &mut second as *mut i32 as usize, 0];
     if LOCAL_MANPOWER.call(m, args)? != ptr {
         return Err("the manpower getter returned an unexpected pointer".to_string().into());
     }
@@ -311,10 +311,10 @@ fn local_manpower(m: &Memory, province: usize) -> GResult<i32> {
 /// The province's supply limit for the country `seen_as`, fixed point, as
 /// the map's tooltip asks it: the tooltip's country is the game's own
 /// "player's country".
-fn supply_limit(m: &Memory, province: usize, seen_as: Tag) -> GResult<i32> {
+fn supply_limit(m: &Memory, province: NativeProvince, seen_as: Tag) -> GResult<i32> {
     let mut out = 0i32;
     let ptr = &mut out as *mut i32 as usize;
-    if SUPPLY_LIMIT.call(m, [province, ptr, seen_as.0 as usize, 0, 0])? != ptr {
+    if SUPPLY_LIMIT.call(m, [province.addr(), ptr, seen_as.0 as usize, 0, 0])? != ptr {
         return Err("the supply limit getter returned an unexpected pointer".to_string().into());
     }
     Ok(out)
@@ -355,20 +355,18 @@ fn institutions(m: &Memory, ctx: &impl InWorld, province: NativeProvince) -> GRe
 
 /// One of the province's scope values the game computes as it shows them:
 /// (unused, out, province).
-fn shown(m: &Memory, getter: GameFunction<3>, province: usize) -> GResult<i32> {
+fn shown(m: &Memory, getter: GameFunction<3>, province: NativeProvince) -> GResult<i32> {
     let mut out = 0i32;
     let ptr = &mut out as *mut i32 as usize;
-    if getter.call(m, [0, ptr, province])? != ptr {
+    if getter.call(m, [0, ptr, province.addr()])? != ptr {
         return Err("province getter returned an unexpected pointer".to_string().into());
     }
     Ok(out)
 }
 
-/// The key of the object at `province + at`, the name of its token at
-/// `token`; None for none, or, when `valid`, for one its validity method
-/// says is not.
-fn token_key(m: &Memory, province: usize, at: usize, token: usize, valid: bool) -> GResult<Option<String>> {
-    let object = m.ptr(province + at)?;
+/// The key of `object`, the name of its token at `token`; None for none, or,
+/// when `valid`, for one its validity method says is not.
+fn token_key(m: &Memory, object: usize, token: usize, valid: bool) -> GResult<Option<String>> {
     if object == 0 || (valid && m.call(m.vslot(object, NativeProvince::VALID)?, &[object])? as u8 == 0) {
         return Ok(None);
     }
@@ -377,8 +375,8 @@ fn token_key(m: &Memory, province: usize, at: usize, token: usize, valid: bool) 
 }
 
 /// The key of the province's trade node.
-fn trade_node_of(m: &Memory, province: usize) -> GResult<Option<String>> {
-    let node = m.ptr(province + NativeProvince::TRADE_NODE)?;
+fn trade_node_of(m: &Memory, province: NativeProvince) -> GResult<Option<String>> {
+    let node = province.trade_node(m)?;
     if node == 0 {
         return Ok(None);
     }
@@ -389,8 +387,8 @@ fn trade_node_of(m: &Memory, province: usize) -> GResult<Option<String>> {
     Ok(Some(text_at(m, definition + NativeProvince::TRADE_NODE_KEY)?))
 }
 
-fn center_of_trade(m: &Memory, province: usize) -> GResult<i32> {
-    let center = m.ptr(province + NativeProvince::CENTER_OF_TRADE)?;
+fn center_of_trade(m: &Memory, province: NativeProvince) -> GResult<i32> {
+    let center = province.center_of_trade(m)?;
     if center == 0 {
         return Ok(0);
     }
@@ -399,11 +397,11 @@ fn center_of_trade(m: &Memory, province: usize) -> GResult<i32> {
 
 /// Whether it is in its owner's state or a territory, and the state's
 /// edict.
-fn state_of(m: &Memory, province: usize, owner: Option<Tag>) -> GResult<(Option<StateKind>, Option<String>)> {
+fn state_of(m: &Memory, province: NativeProvince, owner: Option<Tag>) -> GResult<(Option<StateKind>, Option<String>)> {
     if owner.is_none() {
         return Ok((None, None));
     }
-    let state = m.ptr(province + NativeProvince::STATE)?;
+    let state = province.state(m)?;
     if state == 0 {
         return Ok((Some(StateKind::Territory), None));
     }

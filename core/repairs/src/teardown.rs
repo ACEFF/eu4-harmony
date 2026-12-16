@@ -7,7 +7,7 @@
 //! field zeroing (`write_in_process`) and quarantine (`LettingGo`) hygiene.
 use super::LettingGo;
 use eu4_harmony_core_base::Result;
-use eu4_harmony_core_native::{memory::Memory, objects::GuiWindow, points::GameFunction};
+use eu4_harmony_core_native::{layout::NativeObject, memory::Memory, objects::GuiWindow, points::GameFunction};
 use std::sync::Mutex;
 
 /// Reentrant owner-keyed LIFO handoff store bridging paired `before` and
@@ -64,8 +64,9 @@ pub(super) fn take_ptr_field(m: &Memory, owner: usize, field: usize) -> Result<u
 /// Kills a native GUI window through its `GuiWindow::KILL` vtable slot under
 /// `LettingGo` quarantine.
 pub(super) fn kill_window(m: &Memory, repair: &'static str, window: usize) -> Result<()> {
+    let win = GuiWindow::from_addr(window).ok_or_else(|| "null window".to_string())?;
     let _letting_go = LettingGo::new(repair);
-    m.call(m.vslot(window, GuiWindow::KILL)?, &[window])?;
+    m.call(win.vslot(m, GuiWindow::KILL)?, &[win.addr()])?;
     Ok(())
 }
 
@@ -91,13 +92,12 @@ pub(super) fn detach_and_kill_field(
     map_manager_field: usize,
     take_off: GameFunction<2>,
 ) -> Result<bool> {
-    let window = take_ptr_field(m, owner, field)?;
-    if window == 0 {
+    let Some(win) = GuiWindow::from_addr(take_ptr_field(m, owner, field)?) else {
         return Ok(false);
-    }
+    };
     let _letting_go = LettingGo::new(repair);
-    take_off.call(m, [m.ptr(owner + map_manager_field)?, window])?;
-    m.call(m.vslot(window, GuiWindow::KILL)?, &[window])?;
+    take_off.call(m, [m.ptr(owner + map_manager_field)?, win.addr()])?;
+    m.call(win.vslot(m, GuiWindow::KILL)?, &[win.addr()])?;
     Ok(true)
 }
 

@@ -293,10 +293,11 @@ fn halves(id: u64) -> (i32, i32) {
 
 /// Whether the player's army `unit`, of ID `id`, can do `which` where it is.
 pub fn by_army(m: &Memory, ctx: &Ctx, unit: usize, which: ByArmy) -> GResult<Choice> {
-    let (data, second) = halves(m.u64(unit + Unit::ID)?);
+    let unit = Unit::from_addr(unit).ok_or_else(|| "null unit".to_string())?;
+    let (data, second) = halves(unit.id(m)?);
     let points = power::Spending::new(m, which.kind(), PowerKind::Mil, data)?.with_second(second).cost(m, ctx.player)?;
     let cost = vec![Amount::new(Resource::Mil, f64::from(points))];
-    answered(m, cost, |t| which.check().call(m, [ctx.country.addr(), unit, t]))
+    answered(m, cost, |t| which.check().call(m, [ctx.country.addr(), unit.addr(), t]))
 }
 
 /// Has the player's land army `id` do `which`, as its button does.
