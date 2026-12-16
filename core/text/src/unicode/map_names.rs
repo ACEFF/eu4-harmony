@@ -26,7 +26,7 @@
 use super::{breaks, text_loops};
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::game_text;
-use eu4_harmony_core_native::objects::text::font::{OWN_GLYPHS, SCALE, SCALE_FROM_GLYPHS};
+use eu4_harmony_core_native::objects::BitmapFont;
 use eu4_harmony_core_native::points::Point;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -110,7 +110,7 @@ mid_hook! {
         ctx.set_edi(next);
         ctx.set_edx(next);
         ctx.xmm[1] = [0; 16];
-        ctx.set_xmm_f32(1, unsafe { *((ctx.r13 + SCALE) as *const f32) });
+        ctx.set_xmm_f32(1, unsafe { *((ctx.r13 + BitmapFont::SCALE) as *const f32) });
         ctx.set_zf(glyph == 0);
         Exit::Done
     }
@@ -151,7 +151,7 @@ mid_hook! {
     /// [r14+rax*8]; test rdx, rdx`, index `rcx`, the font's table in `r14`.
     CURVED_COUNT_HOOK(ctx) -> Done = 0xfd6bda => {
         let mut len = 0usize;
-        let glyph = unsafe { text_loops::char_glyph(ctx.r14 - OWN_GLYPHS, (ctx.rax + ctx.rcx) as *const u8, &mut len) } as usize;
+        let glyph = unsafe { text_loops::char_glyph(ctx.r14 - BitmapFont::OWN_GLYPHS, (ctx.rax + ctx.rcx) as *const u8, &mut len) } as usize;
         ctx.rdx = glyph;
         ctx.rcx = ctx.rcx.wrapping_add(len).wrapping_sub(1);
         ctx.set_zf(glyph == 0);
@@ -202,7 +202,7 @@ mid_hook! {
     BEND_HOOK(ctx) -> Done = 0xfd3f57 => {
         let lead = unsafe { *((ctx.rax + ctx.rcx) as *const u8) };
         let mut len = 0usize;
-        let glyph = unsafe { text_loops::char_glyph(ctx.rdx - OWN_GLYPHS, (ctx.rax + ctx.rcx) as *const u8, &mut len) } as usize;
+        let glyph = unsafe { text_loops::char_glyph(ctx.rdx - BitmapFont::OWN_GLYPHS, (ctx.rax + ctx.rcx) as *const u8, &mut len) } as usize;
         ctx.r14 = glyph;
         ctx.set_eax(lead as u32);
         let next = ctx.rcx.wrapping_add(len).wrapping_sub(1);
@@ -212,7 +212,7 @@ mid_hook! {
             *(ctx.frame_addr(0x808) as *mut u8) = lead;
         }
         ctx.xmm[12] = [0; 16];
-        ctx.set_xmm_f32(12, unsafe { *((ctx.rdx + SCALE_FROM_GLYPHS) as *const f32) });
+        ctx.set_xmm_f32(12, unsafe { *((ctx.rdx + BitmapFont::SCALE_FROM_GLYPHS) as *const f32) });
         Exit::Done
     }
 }
@@ -277,7 +277,7 @@ pub fn points() -> Vec<Point> {
             "wrapped text measuring glyph",
             &MEASURE_HOOK,
         )
-        .uses(&[OWN_GLYPHS, SCALE]),
+        .uses(&[BitmapFont::OWN_GLYPHS, BitmapFont::SCALE]),
         Point::keep(0x159e775usize, "0f 84 19 01 00 00", "wrapped text measuring null glyph"),
         Point::mid_hook(
             0x159e7d8usize,
@@ -309,7 +309,7 @@ pub fn points() -> Vec<Point> {
         Point::mid_hook(0xfd3eeausize, "48 8b 4f 10 48 89 8d 68 01 00 00", "map name curve length", &LENGTH_HOOK),
         Point::keep(0xfd3ef5usize, "8d 41 fe", "map name curve short names"),
         Point::mid_hook(0xfd3f40usize, "0f b6 04 01 88 85 08 08 00 00 f3 44 0f 10 a2 48 08 00 00 4c 8b 34 c2", "map name curve glyph", &BEND_HOOK)
-            .uses(&[SCALE_FROM_GLYPHS]),
+            .uses(&[BitmapFont::SCALE_FROM_GLYPHS]),
         Point::keep(0xfd3f57usize, "4d 85 f6 0f 84 64 14 00 00", "map name curve glyph found"),
         Point::mid_hook(0xfd413eusize, "83 7f 10 01 7e 1b", "map name curve position guard", &GUARD_HOOK),
         Point::keep(0xfd4144usize, "66 0f 6e f6 0f 5b f6 48 8b 85 68 01 00 00", "map name curve position"),

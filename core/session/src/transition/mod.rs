@@ -19,10 +19,9 @@ use eu4_harmony_core_native::{
     game_string,
     memory::Memory,
     objects::{
-        application,
         campaign::{classes as campaign_classes, globals, Tag},
         gui::{classes as gui_classes, main_menu},
-        setup, Achievements, Country, CountryManager, InGameIdler, World,
+        setup, Achievements, Application, Country, CountryManager, InGameIdler, World,
     },
     points::{GameFunction, Point},
 };
@@ -400,7 +399,7 @@ fn steps(m: &Memory, frontend: usize) -> Result<Steps> {
         started: page == main_menu::SETUP_PAGE && setup(m, frontend).and_then(|setup| m.u8(setup + setup::STARTED)).is_ok_and(|b| b != 0),
         accepted: m.u8(frontend + main_menu::LAUNCH_ACCEPTED)? != 0,
         launch: m.u8(frontend + main_menu::LAUNCH)? != 0,
-        switching: application != 0 && m.u8(application + application::SWITCH_PENDING)? != 0,
+        switching: application != 0 && m.u8(application + Application::SWITCH_PENDING)? != 0,
         idler: world != 0 && m.ptr(world + World::MAP_MANAGER)? == frontend,
     })
 }

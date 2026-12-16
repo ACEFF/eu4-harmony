@@ -24,7 +24,7 @@
 use super::glyphs::Glyph;
 use super::{breaks, text_loops};
 use eu4_harmony_core_native::game_string;
-use eu4_harmony_core_native::objects::text::font::{OWN_GLYPHS, SCALE_FROM_GLYPHS};
+use eu4_harmony_core_native::objects::BitmapFont;
 use eu4_harmony_core_native::points::Point;
 use std::cell::Cell;
 
@@ -71,7 +71,7 @@ thread_local! {
 /// The glyph for the character at `text[index]`, from the font whose own
 /// table is at `table`.
 fn glyph(table: usize, text: *const u8, index: usize) -> *const Glyph {
-    let (glyph, len) = unsafe { text_loops::glyph_at(table - OWN_GLYPHS, text.add(index)) };
+    let (glyph, len) = unsafe { text_loops::glyph_at(table - BitmapFont::OWN_GLYPHS, text.add(index)) };
     LOOKED_UP.set(LookedUp { text: text as usize, index, rest: len - 1 });
     glyph
 }
@@ -158,13 +158,13 @@ pub fn points() -> Vec<Point> {
     vec![
         // 0x159ec30: the text's data pointer is in rax and the offset in rdx
         // at the lookup; the font's table in r14.
-        Point::keep(0x159ef48usize, "f3 41 0f 10 b6 48 08 00 00", "fitted text glyph scale").uses(&[SCALE_FROM_GLYPHS]),
+        Point::keep(0x159ef48usize, "f3 41 0f 10 b6 48 08 00 00", "fitted text glyph scale").uses(&[BitmapFont::SCALE_FROM_GLYPHS]),
         Point::mid_hook(FIT_GLYPH, "0f b6 04 02 4d 8b 3c c6", "fitted text glyph", &FIT_GLYPH_HOOK),
         Point::keep(FIT_FOUND, "4d 85 ff", "fitted text glyph found"),
         Point::mid_hook(FIT_STEP, "ff c7 8b d7 44 8b 53 10", "fitted text next byte", &FIT_STEP_HOOK),
         Point::keep(FIT_NEXT, "41 3b fa", "fitted text end test"),
         // 0x159f510: the same with the table in r8.
-        Point::keep(0x159f87dusize, "4c 8b 45 b8 f3 41 0f 10 b0 48 08 00 00", "wrapped text glyph scale").uses(&[SCALE_FROM_GLYPHS]),
+        Point::keep(0x159f87dusize, "4c 8b 45 b8 f3 41 0f 10 b0 48 08 00 00", "wrapped text glyph scale").uses(&[BitmapFont::SCALE_FROM_GLYPHS]),
         Point::mid_hook(WRAP_GLYPH, "0f b6 04 10 4d 8b 24 c0", "wrapped text glyph", &WRAP_GLYPH_HOOK),
         Point::keep(WRAP_FOUND, "4d 85 e4", "wrapped text glyph found"),
         Point::mid_hook(WRAP_STEP, "ff c3 8b f3 8b 4f 10", "wrapped text next byte", &WRAP_STEP_HOOK),

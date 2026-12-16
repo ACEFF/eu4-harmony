@@ -162,6 +162,12 @@ native_object! {
 native_object! {
     /// The map singleton (`CMap`, at [`globals::MAP`]).
     pub struct Map {
+        /// Province ID grid (`*const i16`, row-major from bottom row up, width [`Self::GRID_WIDTH`]).
+        grid_ids: usize @ 0x10,
+        /// Map pixel width (`i32`).
+        grid_width: i32 @ 0x28,
+        /// Map pixel height (`i32`).
+        grid_height: i32 @ 0x2c,
         /// Contiguous province storage (`std::vector<Province>`).
         sub provinces: StructVec<Province> @ 0x6f0,
         /// Terrain definitions (`std::vector<Terrain*>`).

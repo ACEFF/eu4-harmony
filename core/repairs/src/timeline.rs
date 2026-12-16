@@ -52,9 +52,8 @@ use eu4_harmony_core_native::{
     hooks::Call,
     memory::Memory,
     objects::{
-        application,
         campaign::{globals, tag},
-        text, Country, InGameIdler, Province, World,
+        Application, Country, GraphicalMap, InGameIdler, Province, World,
     },
     points::{Function, GameFunction, Point},
 };
@@ -142,8 +141,6 @@ const TOKEN_COUNTRY_ADJECTIVE: u32 = 0x3425;
 const TIMELINE_MAP_MODE: u32 = 0x25;
 const IDLER_COLORS_DUE: usize = 0x34;
 const IDLER_COLORS_AT: usize = 0x38;
-const APPLICATION_MAP: usize = application::MAP;
-const MAP_NAMES_DUE: usize = text::map::NAMES_DUE;
 const NAME_REFRESH_INTERVAL_SECS: f32 = 0.25;
 
 /// EU4 encoded date `1.1.1` used by undated top-level history entries.
@@ -210,7 +207,7 @@ pub(super) fn points() -> Vec<Point> {
             "c7 05 0a 60 c4 01 00 00 00 00 49 8b 85 30 03 00 00 48 8b 88 60 03 00 00 c6 81 a0 25 00 00 01",
             "timeline marks map names due",
         )
-        .uses(&[NAME_TIMER, InGameIdler::APPLICATION, APPLICATION_MAP, MAP_NAMES_DUE]),
+        .uses(&[NAME_TIMER, InGameIdler::APPLICATION, Application::MAP, GraphicalMap::NAMES_DUE]),
         Point::keep(0x6ea0b9usize, "39 51 2c 75 6d 80 79 34 00 75 67", "map mode color update guard checks mode and pending flag")
             .uses(&[InGameIdler::MODE, IDLER_COLORS_DUE]),
         Point::keep(0x6ea127usize, "48 89 53 38", "map mode color update deadline store").uses(&[IDLER_COLORS_AT]),
@@ -381,12 +378,12 @@ fn mark_map_names_due(m: &Memory, idler: usize) -> Result<()> {
     if app == 0 {
         return Err("null application".into());
     }
-    let map = m.ptr(app + APPLICATION_MAP)?;
+    let map = m.ptr(app + Application::MAP)?;
     if map == 0 {
         return Err("null map".into());
     }
     m.write(m.at(NAME_TIMER), &0u32.to_le_bytes())?;
-    m.write(map + MAP_NAMES_DUE, &[1])
+    m.write(map + GraphicalMap::NAMES_DUE, &[1])
 }
 
 /// Returns 0 to run `UPDATE_APPLIED`, 1 to jump to `UPDATE_REFRESH_NAMES`, or

@@ -9,10 +9,7 @@
 //! (docs/game/interface/camera.md).
 use super::{map_manager, with_state, GResult, World, WorldSession};
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{
-        camera::{self as layout, camera as fields, grid},
-        campaign::globals,
-    };
+use eu4_harmony_core_native::objects::{campaign::globals, Camera as NativeCamera, InGameIdler, Map};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::{
     camera::{args, Camera},
@@ -37,10 +34,10 @@ pub fn points() -> Vec<Point> {
     vec![
         Point::keep(LOOK_AT_PROVINCE, "48 83 ec 38 83 7a 20 00 0f 8e a9 00 00 00 48 8b 42 28 4c 8b 89 00 12 00 00 8b 50 7c", "camera to a province"),
         Point::keep(LOOK_AT_POSITION, "48 83 ec 38 4c 8b 91 00 12 00 00 44 8b ca 41 80 ba 78 07 00 00 00", "camera to a position")
-            .uses(&[layout::IN_MAP_MANAGER, fields::WRAPS]),
-        Point::keep(LOOK_FROM, "80 b9 58 07 00 00 00 75 6b 8b 02 89 81 94 06 00 00", "camera goal").uses(&[fields::LOCKED, fields::GOAL_POSITION]),
+            .uses(&[InGameIdler::CAMERA, NativeCamera::WRAPS]),
+        Point::keep(LOOK_FROM, "80 b9 58 07 00 00 00 75 6b 8b 02 89 81 94 06 00 00", "camera goal").uses(&[NativeCamera::LOCKED, NativeCamera::GOAL_POSITION]),
         Point::keep(SETTLE, "48 89 5c 24 08 57 48 83 ec 20 8b 81 94 06 00 00 48 8b f9 89 81 7c 06 00 00", "camera to its goal")
-            .uses(&[fields::GOAL_POSITION, fields::POSITION]),
+            .uses(&[NativeCamera::GOAL_POSITION, NativeCamera::POSITION]),
     ]
 }
 
@@ -72,7 +69,7 @@ pub fn look_at(WorldSession { m, world: ctx, .. }: WorldSession, args::LookAt { 
         _ => return super::fail(super::Status::InvalidArgument, "look_at takes a province, or x and y"),
     };
     if glide == Some(true) {
-        return read_at(m, camera, fields::GOAL_LOOK_AT, fields::GOAL_POSITION);
+        return read_at(m, camera, NativeCamera::GOAL_LOOK_AT, NativeCamera::GOAL_POSITION);
     }
     settle(m, camera)
 }
@@ -81,7 +78,7 @@ pub fn look_at(WorldSession { m, world: ctx, .. }: WorldSession, args::LookAt { 
 pub fn zoom(WorldSession { m, world: ctx, .. }: WorldSession, args::Zoom { height }: args::Zoom) -> GResult<Camera> {
     checks::height(height, limits(m, find(m, &ctx)?.1)?)?;
     let (_, camera) = movable(m, &ctx)?;
-    let [x, _, z] = point(m, camera + fields::GOAL_LOOK_AT)?;
+    let [x, _, z] = point(m, camera + NativeCamera::GOAL_LOOK_AT)?;
     let goal = [x, height as f32, z];
     LOOK_FROM.call(m, [camera, goal.as_ptr() as usize])?;
     settle(m, camera)
@@ -90,8 +87,8 @@ pub fn zoom(WorldSession { m, world: ctx, .. }: WorldSession, args::Zoom { heigh
 /// The map manager and its camera, checked by its class.
 fn find(m: &Memory, ctx: &World) -> GResult<(usize, usize)> {
     let manager = map_manager(m, ctx)?;
-    let camera = m.ptr(manager + layout::IN_MAP_MANAGER)?;
-    if camera == 0 || m.ptr(camera)? != m.at(layout::CLASS) {
+    let camera = m.ptr(manager + InGameIdler::CAMERA)?;
+    if camera == 0 || m.ptr(camera)? != m.at(NativeCamera::CLASS) {
         return Err("unexpected camera".to_string().into());
     }
     Ok((manager, camera))
@@ -100,7 +97,7 @@ fn find(m: &Memory, ctx: &World) -> GResult<(usize, usize)> {
 /// The map manager and its camera, which must not be locked.
 fn movable(m: &Memory, ctx: &World) -> GResult<(usize, usize)> {
     let (manager, camera) = find(m, ctx)?;
-    if m.u8(camera + fields::LOCKED)? != 0 {
+    if m.u8(camera + NativeCamera::LOCKED)? != 0 {
         return Err(checks::locked());
     }
     Ok((manager, camera))
@@ -113,7 +110,7 @@ fn settle(m: &Memory, camera: usize) -> GResult<Camera> {
 }
 
 fn read(m: &Memory, camera: usize) -> GResult<Camera> {
-    read_at(m, camera, fields::LOOK_AT, fields::POSITION)
+    read_at(m, camera, NativeCamera::LOOK_AT, NativeCamera::POSITION)
 }
 
 /// The camera as it is, or as it will be at its goal: the point it looks at
@@ -123,7 +120,7 @@ fn read_at(m: &Memory, camera: usize, look_at: usize, position_at: usize) -> GRe
     let [_, height, _] = point(m, camera + position_at)?;
     let (width, map_height) = map_size(m)?;
     let (min_height, max_height) = limits(m, camera)?;
-    let (x, y) = position(x, z, width, map_height, m.u8(camera + fields::WRAPS)? != 0);
+    let (x, y) = position(x, z, width, map_height, m.u8(camera + NativeCamera::WRAPS)? != 0);
     Ok(Camera { x, y, height: height.round().max(0.0) as u32, province: province_at(m, x, y)?.map(ProvinceId), min_height, max_height })
 }
 
@@ -151,8 +148,8 @@ fn point(m: &Memory, at: usize) -> GResult<[f32; 3]> {
 
 /// The lowest and the highest the camera may be.
 fn limits(m: &Memory, camera: usize) -> GResult<(u32, u32)> {
-    let lowest = m.i32(camera + fields::MIN_HEIGHT)?;
-    let highest = m.i32(camera + fields::MAX_HEIGHT)?;
+    let lowest = m.i32(camera + NativeCamera::MIN_HEIGHT)?;
+    let highest = m.i32(camera + NativeCamera::MAX_HEIGHT)?;
     if lowest < 0 || highest < lowest || highest > 1_000_000 {
         return Err(format!("camera heights {lowest} to {highest}").into());
     }
@@ -162,8 +159,8 @@ fn limits(m: &Memory, camera: usize) -> GResult<(u32, u32)> {
 /// The map's size in pixels, across and up.
 fn map_size(m: &Memory) -> GResult<(u32, u32)> {
     let map = m.ptr(m.at(globals::MAP))?;
-    let width = m.i32(map + grid::WIDTH)?;
-    let height = m.i32(map + grid::HEIGHT)?;
+    let width = m.i32(map + Map::GRID_WIDTH)?;
+    let height = m.i32(map + Map::GRID_HEIGHT)?;
     if !(1..=65_536).contains(&width) || !(1..=65_536).contains(&height) {
         return Err(format!("map size {width} by {height}").into());
     }
@@ -174,7 +171,7 @@ fn map_size(m: &Memory) -> GResult<(u32, u32)> {
 fn province_at(m: &Memory, x: u32, y: u32) -> GResult<Option<u32>> {
     let map = m.ptr(m.at(globals::MAP))?;
     let (width, _) = map_size(m)?;
-    let ids = m.ptr(map + grid::IDS)?;
+    let ids = m.ptr(map + Map::GRID_IDS)?;
     let id = m.u16(ids + 2 * (y as usize * width as usize + x as usize))? as i16;
     Ok((id > 0).then_some(id as u32))
 }
@@ -249,26 +246,26 @@ mod tests {
     /// position the province's number across, 0 up.
     extern "C" fn look_at_province(manager: usize, province: usize) -> usize {
         let id = unsafe { *((province + Province::ID) as *const u32) };
-        put(unsafe { *((manager + layout::IN_MAP_MANAGER) as *const usize) }, fields::GOAL_LOOK_AT, [id as f32, 0.0, 0.0]);
+        put(unsafe { *((manager + InGameIdler::CAMERA) as *const usize) }, NativeCamera::GOAL_LOOK_AT, [id as f32, 0.0, 0.0]);
         0
     }
 
     extern "C" fn look_at_position(manager: usize, x: usize, y: usize) -> usize {
-        put(unsafe { *((manager + layout::IN_MAP_MANAGER) as *const usize) }, fields::GOAL_LOOK_AT, [x as f32, 0.0, y as f32]);
+        put(unsafe { *((manager + InGameIdler::CAMERA) as *const usize) }, NativeCamera::GOAL_LOOK_AT, [x as f32, 0.0, y as f32]);
         0
     }
 
     /// The camera's goal set to a height.
     extern "C" fn look_from(camera: usize, goal: *const [f32; 3]) -> usize {
-        put(camera, fields::GOAL_POSITION, unsafe { *goal });
+        put(camera, NativeCamera::GOAL_POSITION, unsafe { *goal });
         0
     }
 
     /// The camera put at its goal.
     extern "C" fn settle(camera: usize) -> usize {
         let goal = |at: usize| unsafe { std::array::from_fn(|i| f32::from_bits(*((camera + at + 4 * i) as *const u32))) };
-        put(camera, fields::LOOK_AT, goal(fields::GOAL_LOOK_AT));
-        put(camera, fields::POSITION, goal(fields::GOAL_POSITION));
+        put(camera, NativeCamera::LOOK_AT, goal(NativeCamera::GOAL_LOOK_AT));
+        put(camera, NativeCamera::POSITION, goal(NativeCamera::GOAL_POSITION));
         0
     }
 
@@ -292,19 +289,19 @@ mod tests {
             .function(SETTLE.rva(), settle as *const ());
         let provinces = Provinces::new(&image, 3);
         let ids = Object::new(16).u32(0, 0x0001_0000).u32(4, 0x0000_0002);
-        provinces.map().set(grid::IDS, &(ids.at() as u64).to_le_bytes());
-        provinces.map().set(grid::WIDTH, &4i32.to_le_bytes());
-        provinces.map().set(grid::HEIGHT, &2i32.to_le_bytes());
-        let camera = Object::new(fields::WRAPS + 8)
-            .u64(0, m.at(layout::CLASS) as u64)
-            .i32(fields::MIN_HEIGHT, 100)
-            .i32(fields::MAX_HEIGHT, 1000)
-            .u8(fields::LOCKED, locked.into());
-        put(camera.at(), fields::LOOK_AT, [2.0, 0.0, 1.0]);
-        put(camera.at(), fields::POSITION, [2.0, 500.0, 1.0]);
-        put(camera.at(), fields::GOAL_LOOK_AT, [2.0, 0.0, 1.0]);
-        put(camera.at(), fields::GOAL_POSITION, [2.0, 500.0, 1.0]);
-        let manager = Object::new(layout::IN_MAP_MANAGER + 8).u64(0, m.at(classes::MAP_MANAGER) as u64).u64(layout::IN_MAP_MANAGER, camera.at() as u64);
+        provinces.map().set(super::Map::GRID_IDS, &(ids.at() as u64).to_le_bytes());
+        provinces.map().set(super::Map::GRID_WIDTH, &4i32.to_le_bytes());
+        provinces.map().set(super::Map::GRID_HEIGHT, &2i32.to_le_bytes());
+        let camera = Object::new(NativeCamera::WRAPS + 8)
+            .u64(0, m.at(NativeCamera::CLASS) as u64)
+            .i32(NativeCamera::MIN_HEIGHT, 100)
+            .i32(NativeCamera::MAX_HEIGHT, 1000)
+            .u8(NativeCamera::LOCKED, locked.into());
+        put(camera.at(), NativeCamera::LOOK_AT, [2.0, 0.0, 1.0]);
+        put(camera.at(), NativeCamera::POSITION, [2.0, 500.0, 1.0]);
+        put(camera.at(), NativeCamera::GOAL_LOOK_AT, [2.0, 0.0, 1.0]);
+        put(camera.at(), NativeCamera::GOAL_POSITION, [2.0, 500.0, 1.0]);
+        let manager = Object::new(InGameIdler::CAMERA + 8).u64(0, m.at(classes::MAP_MANAGER) as u64).u64(InGameIdler::CAMERA, camera.at() as u64);
         provinces.world_object().set(NativeWorld::MAP_MANAGER, &(manager.at() as u64).to_le_bytes());
         let world = World {
             world: super::super::NativeWorld::from_addr(provinces.world()).unwrap(),

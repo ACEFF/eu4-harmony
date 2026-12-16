@@ -24,7 +24,7 @@
 //! and columns of them. Everything else keeps the size in GUI units: the
 //! projection, the layout and the size the game keeps for the texture.
 use super::{breaks, text_loops};
-use eu4_harmony_core_native::objects::text::font::{OWN_GLYPHS, SCALE};
+use eu4_harmony_core_native::objects::BitmapFont;
 use eu4_harmony_core_native::points::Point;
 
 const MEASURE_GLYPH: usize = 0x1597074;
@@ -67,7 +67,7 @@ pub fn powers_of_two() -> bool {
 /// The pixels the texture of `font`'s text of `width` × `height` GUI units
 /// takes, as width | height << 32.
 fn texture_for(font: usize, width: i32, height: i32) -> u64 {
-    let scale = unsafe { *((font + SCALE) as *const f32) };
+    let scale = unsafe { *((font + BitmapFont::SCALE) as *const f32) };
     let [w, h] = texture_pixels(scale, [width, height], powers_of_two());
     w as u32 as u64 | (h as u32 as u64) << 32
 }
@@ -158,7 +158,7 @@ mid_hook! {
     /// character's other bytes and `rcx` gets it.
     DRAW_HOOK(ctx) -> Done = DRAW_FOUND => {
         let mut len = 0usize;
-        let glyph = unsafe { text_loops::char_glyph(ctx.rdx - OWN_GLYPHS, (ctx.rax + ctx.rcx) as *const u8, &mut len) } as usize;
+        let glyph = unsafe { text_loops::char_glyph(ctx.rdx - BitmapFont::OWN_GLYPHS, (ctx.rax + ctx.rcx) as *const u8, &mut len) } as usize;
         ctx.r8 = glyph;
         let next = ctx.r15d().wrapping_add(len as u32).wrapping_sub(1);
         ctx.set_r15d(next);

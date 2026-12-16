@@ -54,7 +54,7 @@ use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::game_text;
 use eu4_harmony_core_native::hooks::Call;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::text::{self as objects, font::OWN_GLYPHS, textures};
+use eu4_harmony_core_native::objects::{BitmapFont, GraphicsContext, Renderer, TextureEntry, TextureManager};
 use eu4_harmony_core_native::points::Point;
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -163,20 +163,20 @@ const LARGEST: u32 = 16384;
 
 /// The texture manager's entry for `font`'s page.
 fn page_entry(m: &Memory, font: usize) -> eu4_harmony_core_base::Result<(usize, usize)> {
-    let index = m.i32(font + objects::font::PAGE_INDEX)?;
-    let manager = m.ptr(m.ptr(font + objects::font::CONTEXT)? + textures::MANAGER)?;
-    let (begin, end) = (m.ptr(manager + textures::ENTRIES)?, m.ptr(manager + textures::ENTRIES + 8)?);
-    if index < 0 || begin + (index as usize + 1) * textures::ENTRY > end {
+    let index = m.i32(font + BitmapFont::PAGE_INDEX)?;
+    let manager = m.ptr(m.ptr(font + BitmapFont::CONTEXT)? + GraphicsContext::TEXTURE_MANAGER)?;
+    let (begin, end) = (m.ptr(manager + TextureManager::ENTRIES)?, m.ptr(manager + TextureManager::ENTRIES + 8)?);
+    if index < 0 || begin + (index as usize + 1) * TextureEntry::SIZE > end {
         return Err("font page index out of range".into());
     }
-    Ok((manager, begin + index as usize * textures::ENTRY))
+    Ok((manager, begin + index as usize * TextureEntry::SIZE))
 }
 
 /// The device, through the manager's renderer: a Direct3D 9Ex one, which
 /// keeps pages in video memory across a reset, made multithreaded, since
 /// text is drawn, and so glyphs filled in, on more threads than one.
 fn device(m: &Memory, manager: usize) -> eu4_harmony_core_base::Result<IDirect3DDevice9> {
-    let raw = m.ptr(m.ptr(manager + textures::RENDERER)? + objects::renderer::DEVICE)? as *mut c_void;
+    let raw = m.ptr(m.ptr(manager + TextureManager::RENDERER)? + Renderer::DEVICE)? as *mut c_void;
     let device = unsafe { IDirect3DDevice9::from_raw_borrowed(&raw) }.ok_or("no device")?.clone();
     device.cast::<IDirect3DDevice9Ex>().map_err(|_| "not a Direct3D 9Ex device".to_string())?;
     let mut made = D3DDEVICE_CREATION_PARAMETERS::default();
@@ -520,7 +520,7 @@ const MOST_DENSE: f32 = 4.0;
 /// font's scale divided by as much ([`dense_line`]), they reach the window a
 /// texel to a pixel.
 fn density(m: &Memory, font: usize) -> f32 {
-    let scale = m.ptr(font + objects::font::CONTEXT).and_then(|context| m.u32(context + objects::context::INTERFACE_SCALE)).map(f32::from_bits);
+    let scale = m.ptr(font + BitmapFont::CONTEXT).and_then(|context| m.u32(context + GraphicsContext::INTERFACE_SCALE)).map(f32::from_bits);
     match scale {
         Ok(s) if s > 1.0 && s.is_finite() => s.min(MOST_DENSE),
         _ => 1.0,
@@ -542,10 +542,10 @@ fn dense_line(line: i32, density: f32) -> Option<(i32, f32)> {
 /// Computes the scaled `(line_height, scale)` pair for `font` at `density`
 /// without mutating game memory, so a failure rolls back before any texture swap.
 fn plan_font_scale(m: &Memory, font: usize, density: f32) -> eu4_harmony_core_base::Result<Option<(i32, f32)>> {
-    if density == 1.0 || m.u32(font + objects::font::SCALE)? != 1.0f32.to_bits() {
+    if density == 1.0 || m.u32(font + BitmapFont::SCALE)? != 1.0f32.to_bits() {
         return Ok(None);
     }
-    let line = m.i32(font + objects::font::LINE_HEIGHT)?;
+    let line = m.i32(font + BitmapFont::LINE_HEIGHT)?;
     let (line, scale) = dense_line(line, density).ok_or_else(|| format!("no line height draws {line} GUI units at {density}"))?;
     Ok(Some((line, scale)))
 }
@@ -553,8 +553,8 @@ fn plan_font_scale(m: &Memory, font: usize, density: f32) -> eu4_harmony_core_ba
 fn apply_font_scale(font: usize, plan: Option<(i32, f32)>) {
     if let Some((line, scale)) = plan {
         unsafe {
-            *((font + objects::font::LINE_HEIGHT) as *mut i32) = line;
-            *((font + objects::font::SCALE) as *mut f32) = scale;
+            *((font + BitmapFont::LINE_HEIGHT) as *mut i32) = line;
+            *((font + BitmapFont::SCALE) as *mut f32) = scale;
         }
     }
 }
@@ -646,11 +646,11 @@ fn make_page(
     face: Face,
 ) -> eu4_harmony_core_base::Result<(Made<PageTexture>, Look, Option<Shading>)> {
     let fonts = SYSTEM.as_ref().ok_or("no system fonts")?;
-    let line = m.i32(font + objects::font::LINE_HEIGHT)?.max(1);
+    let line = m.i32(font + BitmapFont::LINE_HEIGHT)?.max(1);
     let current = settings::current();
     let map = kind == Kind::Map;
     let (ink, outline) = page_style(kind, current.map_outline);
-    let name = String::from_utf8_lossy(&game_string::read(m, font + objects::font::NAME).unwrap_or_default()).into_owned();
+    let name = String::from_utf8_lossy(&game_string::read(m, font + BitmapFont::NAME).unwrap_or_default()).into_owned();
     // The map's own font holds distance fields when the map's shader can
     // draw from them.
     let field = (map && name.as_bytes() == map_field::MAP_FONT)
@@ -691,7 +691,7 @@ fn is_invisible_slot(c: char) -> bool {
 }
 
 fn write_own_glyph(m: &Memory, font: usize, byte: u8, glyph: Glyph) -> eu4_harmony_core_base::Result<()> {
-    let slot = font + OWN_GLYPHS + byte as usize * 8;
+    let slot = font + BitmapFont::OWN_GLYPHS + byte as usize * 8;
     let mut record = m.ptr(slot)?;
     if record == 0 {
         record = eu4_harmony_core_native::game_heap::new(m, std::mem::size_of::<Glyph>())?;
@@ -719,7 +719,7 @@ fn commit_own_glyphs(m: &Memory, font: usize, prepared: &[Option<Glyph>; 256], d
     let fallback = prepared[b'?' as usize].unwrap_or_default();
     let fallback_deferred = prepared[b'?' as usize].is_none() && deferred.iter().any(|&(b, _)| b == b'?');
     for byte in 0x00u8..0x20 {
-        let slot = font + OWN_GLYPHS + byte as usize * 8;
+        let slot = font + BitmapFont::OWN_GLYPHS + byte as usize * 8;
         let record = m.ptr(slot)?;
         if record != 0 {
             let existing = unsafe { *(record as *const Glyph) };
@@ -732,7 +732,7 @@ fn commit_own_glyphs(m: &Memory, font: usize, prepared: &[Option<Glyph>; 256], d
         if let Some(glyph) = prepared[byte as usize] {
             write_own_glyph(m, font, byte, glyph)?;
         } else {
-            let slot = font + OWN_GLYPHS + byte as usize * 8;
+            let slot = font + BitmapFont::OWN_GLYPHS + byte as usize * 8;
             let record = m.ptr(slot)?;
             if record != 0 {
                 let (c, _) = game_text::char_at(&[byte]);
@@ -814,7 +814,7 @@ impl LoadHost<PageTexture, Look> for FillHost<'_> {
     }
 
     fn tone_for(&mut self, look: &Look) -> eu4_harmony_core_base::Result<Tone> {
-        let color = shown(look.ink, self.m.u32(self.font + objects::font::COLOR)?, self.kind);
+        let color = shown(look.ink, self.m.u32(self.font + BitmapFont::COLOR)?, self.kind);
         self.shown_color = color;
         Ok(Tone::of(color))
     }
@@ -835,8 +835,8 @@ impl LoadHost<PageTexture, Look> for FillHost<'_> {
         let new_tex = texture.texture.clone().into_raw();
         unsafe {
             *(self.wrapper as *mut *mut c_void) = new_tex;
-            *((self.entry + textures::ENTRY_SIZE) as *mut u32) = width;
-            *((self.entry + textures::ENTRY_SIZE + 4) as *mut u32) = height;
+            *((self.entry + TextureEntry::DIMENSIONS) as *mut u32) = width;
+            *((self.entry + TextureEntry::DIMENSIONS + 4) as *mut u32) = height;
         }
         if let Some(shading) = commit.shading {
             map_field::shade(shading);
@@ -881,8 +881,8 @@ impl LoadHost<PageTexture, Look> for FillHost<'_> {
             );
         }
         unsafe {
-            *((self.font + objects::font::PAGE_SIZE) as *mut u32) = width;
-            *((self.font + objects::font::PAGE_SIZE + 4) as *mut u32) = height;
+            *((self.font + BitmapFont::PAGE_SIZE) as *mut u32) = width;
+            *((self.font + BitmapFont::PAGE_SIZE + 4) as *mut u32) = height;
         }
         if let Some(plan) = scale_plan {
             apply_font_scale(self.font, plan);
@@ -909,14 +909,14 @@ fn loaded(font: usize) -> bool {
             return Ok(false);
         }
         // A name that cannot be read goes by the line.
-        let name = match game_string::read(&m, font + objects::font::NAME) {
+        let name = match game_string::read(&m, font + BitmapFont::NAME) {
             Ok(name) => name,
             Err(e) => {
                 log_once!("fonts: cannot read font {font:#x} name, classifying by line height: {e}");
                 Vec::new()
             }
         };
-        let kind = kind(&name, m.i32(font + objects::font::LINE_HEIGHT)?);
+        let kind = kind(&name, m.i32(font + BitmapFont::LINE_HEIGHT)?);
         let framework_font = framework_fonts::named(&name);
         let name = String::from_utf8_lossy(&name);
         let mut host = FillHost { m: &m, font, manager, entry, wrapper, name: &name, kind, wanted: chosen_face(kind), shown_color: 0 };
@@ -977,13 +977,13 @@ impl Game<PageTexture> for InGame<'_> {
         let old = m.ptr(wrapper)? as *mut c_void;
         unsafe {
             *(wrapper as *mut *mut c_void) = texture.texture.clone().into_raw();
-            *((entry + textures::ENTRY_SIZE) as *mut u32) = width;
-            *((entry + textures::ENTRY_SIZE + 4) as *mut u32) = height;
+            *((entry + TextureEntry::DIMENSIONS) as *mut u32) = width;
+            *((entry + TextureEntry::DIMENSIONS + 4) as *mut u32) = height;
             for &font in fonts {
-                *((font + objects::font::PAGE_SIZE) as *mut u32) = width;
-                *((font + objects::font::PAGE_SIZE + 4) as *mut u32) = height;
+                *((font + BitmapFont::PAGE_SIZE) as *mut u32) = width;
+                *((font + BitmapFont::PAGE_SIZE + 4) as *mut u32) = height;
                 // A text whose slot has no key is laid out again.
-                std::ptr::write_bytes((font + objects::font::TEXT_KEYS) as *mut i32, 0, objects::font::TEXT_SLOTS);
+                std::ptr::write_bytes((font + BitmapFont::TEXT_KEYS) as *mut i32, 0, BitmapFont::TEXT_SLOTS);
             }
         }
         if !old.is_null() {
@@ -1010,7 +1010,7 @@ impl Game<PageTexture> for InGame<'_> {
         }
         if wrote_any {
             unsafe {
-                std::ptr::write_bytes((font + objects::font::TEXT_KEYS) as *mut i32, 0, objects::font::TEXT_SLOTS);
+                std::ptr::write_bytes((font + BitmapFont::TEXT_KEYS) as *mut i32, 0, BitmapFont::TEXT_SLOTS);
             }
         }
         result
@@ -1021,7 +1021,7 @@ impl Game<PageTexture> for InGame<'_> {
 /// are now, while either the main menu / lobby or a game owns the map; returns
 /// whether they were.
 fn rebuild_map_names(m: &Memory) -> eu4_harmony_core_base::Result<bool> {
-    use eu4_harmony_core_native::objects::{application, campaign, gui, text::map, World};
+    use eu4_harmony_core_native::objects::{application, campaign, gui, Application, GraphicalMap, World};
     let world = m.ptr(m.at(campaign::globals::WORLD))?;
     let idler = if world == 0 { 0 } else { m.ptr(world + World::MAP_MANAGER)? };
     if idler == 0 {
@@ -1032,12 +1032,12 @@ fn rebuild_map_names(m: &Memory) -> eu4_harmony_core_base::Result<bool> {
         return Ok(false);
     }
     let app = m.ptr(idler + application::idler::APPLICATION)?;
-    let map = if app == 0 { 0 } else { m.ptr(app + application::MAP)? };
-    if map == 0 || m.ptr(map + map::NAMES_FONT)? == 0 {
+    let map = if app == 0 { 0 } else { m.ptr(app + Application::MAP)? };
+    if map == 0 || m.ptr(map + GraphicalMap::NAMES_FONT)? == 0 {
         return Ok(false);
     }
     let building = std::time::Instant::now();
-    map::REBUILD_NAMES.call(m, [map])?;
+    GraphicalMap::REBUILD_NAMES.call(m, [map])?;
     log!("fill: the names on the map built again in {:.1?}", building.elapsed());
     Ok(true)
 }
@@ -1112,7 +1112,7 @@ fn font_load_after(call: &mut Call) {
 
 fn font_table_destroy_before(call: &mut Call) {
     // The function frees the font's own table, which it is given.
-    let font = call.arg(0) - OWN_GLYPHS;
+    let font = call.arg(0) - BitmapFont::OWN_GLYPHS;
     glyphs::forget(font);
     forget(font);
 }
@@ -1227,7 +1227,7 @@ mod tests {
 
     #[test]
     fn commit_own_glyphs_replaces_stale_records_for_missing_and_control_bytes() {
-        use super::{commit_own_glyphs, Glyph, OWN_GLYPHS};
+        use super::{commit_own_glyphs, BitmapFont, Glyph};
         use eu4_harmony_core_native::test_image::Object;
 
         let m = eu4_harmony_core_native::memory::Memory { base: 0 };
@@ -1240,15 +1240,15 @@ mod tests {
         let mut nbsp_zero = Glyph { x: 0, y: 0, width: 0, height: 0, advance: 6, ..Glyph::default() };
         let mut shy_bmp = Glyph { x: 40, y: 50, width: 4, height: 8, advance: 4, ..Glyph::default() };
 
-        let mut font = Object::new(OWN_GLYPHS + 256 * 8);
+        let mut font = Object::new(BitmapFont::OWN_GLYPHS + 256 * 8);
         font = font
-            .u64(OWN_GLYPHS + b'?' as usize * 8, (&mut q_record as *mut Glyph) as usize as u64)
-            .u64(OWN_GLYPHS + 0x8a * 8, (&mut missing_record as *mut Glyph) as usize as u64)
-            .u64(OWN_GLYPHS + 0x7f * 8, (&mut control_record as *mut Glyph) as usize as u64)
-            .u64(OWN_GLYPHS + 0x0d * 8, (&mut low_control_bmp as *mut Glyph) as usize as u64)
-            .u64(OWN_GLYPHS + 0x09 * 8, (&mut tab_record as *mut Glyph) as usize as u64)
-            .u64(OWN_GLYPHS + 0xa0 * 8, (&mut nbsp_zero as *mut Glyph) as usize as u64)
-            .u64(OWN_GLYPHS + 0xad * 8, (&mut shy_bmp as *mut Glyph) as usize as u64);
+            .u64(BitmapFont::OWN_GLYPHS + b'?' as usize * 8, (&mut q_record as *mut Glyph) as usize as u64)
+            .u64(BitmapFont::OWN_GLYPHS + 0x8a * 8, (&mut missing_record as *mut Glyph) as usize as u64)
+            .u64(BitmapFont::OWN_GLYPHS + 0x7f * 8, (&mut control_record as *mut Glyph) as usize as u64)
+            .u64(BitmapFont::OWN_GLYPHS + 0x0d * 8, (&mut low_control_bmp as *mut Glyph) as usize as u64)
+            .u64(BitmapFont::OWN_GLYPHS + 0x09 * 8, (&mut tab_record as *mut Glyph) as usize as u64)
+            .u64(BitmapFont::OWN_GLYPHS + 0xa0 * 8, (&mut nbsp_zero as *mut Glyph) as usize as u64)
+            .u64(BitmapFont::OWN_GLYPHS + 0xad * 8, (&mut shy_bmp as *mut Glyph) as usize as u64);
 
         let system_q = Glyph { x: 10, y: 20, width: 8, height: 12, advance: 9, ..Glyph::default() };
         let mut prepared = [None; 256];

@@ -5,6 +5,7 @@ use crate::{
     memory::Memory,
     objects::{
         application,
+        camera::Camera,
         campaign::{globals, Tag},
         country::Country,
         province::Province,
@@ -142,6 +143,8 @@ native_object! {
         minimap: usize @ 0x10e0,
         /// Panel button strip (`floating_buttons` window pointer).
         panel_buttons: usize @ 0x1198,
+        /// Active map camera (`CCamera*`).
+        camera: Option<Camera> @ 0x1200,
         /// Nonzero when returning to the main menu on the next frame.
         r#return: bool @ 0x12e9,
         /// Top-level in-game menu container window pointer.

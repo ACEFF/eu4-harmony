@@ -28,11 +28,11 @@ use super::fill;
 use super::glyphs::{self, Glyph};
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::game_text;
-use eu4_harmony_core_native::objects::text::font::OWN_GLYPHS;
+use eu4_harmony_core_native::objects::BitmapFont;
 
 /// The glyph `font` draws for `c`.
 pub fn glyph(font: usize, c: char) -> *const Glyph {
-    let table = font + OWN_GLYPHS;
+    let table = font + BitmapFont::OWN_GLYPHS;
     let own = |byte: u8| unsafe { *(table as *const *const Glyph).add(byte as usize) };
     if let Some(byte) = game_text::single_byte(c as u32) {
         let glyph = own(byte);
@@ -169,9 +169,9 @@ mod tests {
     fn a_1252_character_the_own_table_lacks_comes_from_its_code_point() {
         // A font object: 256 own glyph pointers; only `a` and `?`.
         let (a, question) = (record(1), record(9));
-        let mut font = vec![0usize; OWN_GLYPHS / 8 + 256];
-        font[OWN_GLYPHS / 8 + b'a' as usize] = &a as *const Glyph as usize;
-        font[OWN_GLYPHS / 8 + b'?' as usize] = &question as *const Glyph as usize;
+        let mut font = vec![0usize; BitmapFont::OWN_GLYPHS / 8 + 256];
+        font[BitmapFont::OWN_GLYPHS / 8 + b'a' as usize] = &a as *const Glyph as usize;
+        font[BitmapFont::OWN_GLYPHS / 8 + b'?' as usize] = &question as *const Glyph as usize;
         let font = font.as_ptr() as usize;
         // The font keeps … (1252 byte 0x85) at U+2026.
         assert!(glyphs::insert(font, 0x2026, record(2)));
@@ -190,8 +190,8 @@ mod tests {
     #[test]
     fn a_layout_word_gets_the_whole_character() {
         let a = record(1);
-        let mut font = vec![0usize; OWN_GLYPHS / 8 + 256];
-        font[OWN_GLYPHS / 8 + b'?' as usize] = &a as *const Glyph as usize;
+        let mut font = vec![0usize; BitmapFont::OWN_GLYPHS / 8 + 256];
+        font[BitmapFont::OWN_GLYPHS / 8 + b'?' as usize] = &a as *const Glyph as usize;
         let font = font.as_ptr() as usize;
         let text = "x中".as_bytes();
         let mut word = [0u8; 4];
@@ -208,9 +208,9 @@ mod tests {
     #[test]
     fn hides_legacy_inverted_question_mark_only_before_cjk() {
         let (inv_q, s_glyph) = (record(3), record(4));
-        let mut font = vec![0usize; OWN_GLYPHS / 8 + 256];
-        font[OWN_GLYPHS / 8 + 0xbf] = &inv_q as *const Glyph as usize;
-        font[OWN_GLYPHS / 8 + b'S' as usize] = &s_glyph as *const Glyph as usize;
+        let mut font = vec![0usize; BitmapFont::OWN_GLYPHS / 8 + 256];
+        font[BitmapFont::OWN_GLYPHS / 8 + 0xbf] = &inv_q as *const Glyph as usize;
+        font[BitmapFont::OWN_GLYPHS / 8 + b'S' as usize] = &s_glyph as *const Glyph as usize;
         let font = font.as_ptr() as usize;
 
         let mut cjk_marked = game_text::from_str("¿朱");

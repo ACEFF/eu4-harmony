@@ -29,7 +29,7 @@
 use super::{on_main, APP, IDLER_CAMERA};
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::camera::camera::{LOOK_AT as CAMERA_LOOK_AT, POSITION as CAMERA_POSITION};
+use eu4_harmony_core_native::objects::Camera;
 use eu4_harmony_core_native::points::{Function, Point};
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -497,8 +497,8 @@ fn advance_particles_l1(m: &Memory, idler: usize, services: usize, now: Instant)
 
             let camera = m.ptr(idler + IDLER_CAMERA)?;
             if camera != 0 {
-                let cam_pos = read_vec3(m, camera + CAMERA_POSITION)?;
-                let cam_look = read_vec3(m, camera + CAMERA_LOOK_AT)?;
+                let cam_pos = read_vec3(m, camera + Camera::POSITION)?;
+                let cam_look = read_vec3(m, camera + Camera::LOOK_AT)?;
                 let sort_ctx = ParticleSortCtx { part_mgr, cam_pos, cam_dir_norm: normalized_camera_dir(cam_pos, cam_look) };
                 let sort_range: unsafe extern "C" fn(*const ParticleSortCtx, *const ParticleRange) = unsafe { std::mem::transmute(m.at(PARTICLE_SORT_RANGE)) };
                 unsafe { sort_range(&sort_ctx, &range) };

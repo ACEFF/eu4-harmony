@@ -15,10 +15,7 @@
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::game_text;
-use eu4_harmony_core_native::objects::stream::{
-    FILE_VTABLE as FILE_STREAM_VTABLE, LAST_CHAR as STREAM_LAST_CHAR, LINE as STREAM_LINE, POSITION_SLOT as STREAM_POSITION_SLOT, PUTBACK as STREAM_PUTBACK,
-    READ_BYTES_SLOT as STREAM_READ_BYTES_SLOT, SEEK_SLOT as STREAM_SEEK_SLOT, VTABLE as MEMORY_STREAM_VTABLE,
-};
+use eu4_harmony_core_native::objects::MemoryStream;
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::text_lexer::{self, LAST_RESULT, PEEKED, STREAM as LEXER_STREAM, TOK_TEXT as TEXT, TOK_TEXT_SIZE as TEXT_SIZE};
 use std::cell::Cell;
@@ -254,23 +251,23 @@ thread_local! {
 /// Alternate `CMemoryStream` vtable `0x1d92200` is used only for Steam Cloud
 /// saves written by the game itself (no BOM) and is intentionally skipped.
 unsafe fn skip_utf8_bom(stream: usize, mem_vtable: usize, file_vtable: usize) -> bool {
-    if stream == 0 || *((stream + STREAM_LAST_CHAR) as *const u16) != 0 {
+    if stream == 0 || *((stream + MemoryStream::LAST_CHAR) as *const u16) != 0 {
         return false;
     }
     let vtable = *(stream as *const usize);
     if vtable != mem_vtable && vtable != file_vtable {
         return false;
     }
-    let get_pos: StreamPosition = std::mem::transmute(*((vtable + STREAM_POSITION_SLOT) as *const usize));
+    let get_pos: StreamPosition = std::mem::transmute(*((vtable + MemoryStream::POSITION_SLOT) as *const usize));
     if get_pos(stream) != 0 {
         return false;
     }
-    let read_bytes: StreamReadBytes = std::mem::transmute(*((vtable + STREAM_READ_BYTES_SLOT) as *const usize));
+    let read_bytes: StreamReadBytes = std::mem::transmute(*((vtable + MemoryStream::READ_BYTES_SLOT) as *const usize));
     let mut buf = [0u8; 3];
     if read_bytes(stream, buf.as_mut_ptr(), 3) != 0 && buf == UTF8_BOM {
         return true;
     }
-    let seek: StreamSeek = std::mem::transmute(*((vtable + STREAM_SEEK_SLOT) as *const usize));
+    let seek: StreamSeek = std::mem::transmute(*((vtable + MemoryStream::SEEK_SLOT) as *const usize));
     if seek(stream, 0) == 0 {
         log_once!("unicode: stream seek(0) failed after non-BOM probe on stream {stream:#x}");
     }
@@ -431,9 +428,9 @@ unsafe fn next_token_with(lexer: usize, original: NextToken, skip_bom: bool) -> 
     // (`guarded`), so inner helpers avoid redundant catch_unwind frames on every token.
     if outer && skip_bom && !peeked {
         let stream = *((lexer + LEXER_STREAM) as *const usize);
-        if stream != 0 && *((stream + STREAM_LAST_CHAR) as *const u16) == 0 {
+        if stream != 0 && *((stream + MemoryStream::LAST_CHAR) as *const u16) == 0 {
             let m = eu4_harmony_core_native::hooked_memory();
-            if skip_utf8_bom(stream, m.at(MEMORY_STREAM_VTABLE), m.at(FILE_STREAM_VTABLE)) {
+            if skip_utf8_bom(stream, m.at(MemoryStream::VTABLE), m.at(MemoryStream::FILE_VTABLE)) {
                 BOM_SKIPPED.fetch_add(1, Ordering::Relaxed);
             }
         }
@@ -506,20 +503,20 @@ pub(super) fn points() -> Vec<Point> {
         ),
         Point::keep(TEXT_EPILOGUE, "4c 8b 6c 24 30 48 8b 74 24 60 4c 8b 7c 24 20 48 8b 5c 24 50 48 8b 6c 24 58 48 83 c4 40 5f c3", "script lexer epilogue"),
         Point::keep(0x171ee10usize, "0f b6 41 0c 48 8b d1 3c 0a 75 03 ff 41 08 80 79 0d 00", "memory stream last char and putback").uses(&[
-            STREAM_LINE,
-            STREAM_LAST_CHAR,
-            STREAM_PUTBACK,
+            MemoryStream::LINE,
+            MemoryStream::LAST_CHAR,
+            MemoryStream::PUTBACK,
         ]),
         Point::keep(0x1710680usize, "40 53 48 83 ec 20 0f b6 41 0c 48 8b d9 3c 0a 75 03 ff 41 08 80 79 0d 00", "file stream last char and putback").uses(&[
-            STREAM_LINE,
-            STREAM_LAST_CHAR,
-            STREAM_PUTBACK,
+            MemoryStream::LINE,
+            MemoryStream::LAST_CHAR,
+            MemoryStream::PUTBACK,
         ]),
-        Point::method(MEMORY_STREAM_VTABLE, STREAM_READ_BYTES_SLOT, 0x171eed0, "memory stream ReadBytes"),
-        Point::method(MEMORY_STREAM_VTABLE, STREAM_SEEK_SLOT, 0x171efb0, "memory stream Seek"),
-        Point::method(MEMORY_STREAM_VTABLE, STREAM_POSITION_SLOT, 0x153d4a0, "memory stream GetPosition"),
-        Point::method(FILE_STREAM_VTABLE, STREAM_READ_BYTES_SLOT, 0x17106f0, "file stream ReadBytes"),
-        Point::method(FILE_STREAM_VTABLE, STREAM_SEEK_SLOT, 0x1710b00, "file stream Seek"),
+        Point::method(MemoryStream::VTABLE, MemoryStream::READ_BYTES_SLOT, 0x171eed0, "memory stream ReadBytes"),
+        Point::method(MemoryStream::VTABLE, MemoryStream::SEEK_SLOT, 0x171efb0, "memory stream Seek"),
+        Point::method(MemoryStream::VTABLE, MemoryStream::POSITION_SLOT, 0x153d4a0, "memory stream GetPosition"),
+        Point::method(MemoryStream::FILE_VTABLE, MemoryStream::READ_BYTES_SLOT, 0x17106f0, "file stream ReadBytes"),
+        Point::method(MemoryStream::FILE_VTABLE, MemoryStream::SEEK_SLOT, 0x1710b00, "file stream Seek"),
         Point::replace(
             BINARY_TOKEN,
             "48 89 5c 24 20 55 56 57 48 8b ec 48 83 ec 40 48",
@@ -735,9 +732,9 @@ mod tests {
     #[test]
     fn skips_leading_utf8_bom_and_rewinds_otherwise() {
         let mut vtable = [0usize; 17];
-        vtable[STREAM_READ_BYTES_SLOT / 8] = fake_read as *const () as usize;
-        vtable[STREAM_SEEK_SLOT / 8] = fake_seek as *const () as usize;
-        vtable[STREAM_POSITION_SLOT / 8] = fake_pos as *const () as usize;
+        vtable[MemoryStream::READ_BYTES_SLOT / 8] = fake_read as *const () as usize;
+        vtable[MemoryStream::SEEK_SLOT / 8] = fake_seek as *const () as usize;
+        vtable[MemoryStream::POSITION_SLOT / 8] = fake_pos as *const () as usize;
         let vt_addr = &raw const vtable as usize;
 
         let make =

@@ -52,7 +52,6 @@ use eu4_harmony_core_native::objects::gui::{
     scene::FIRST_SCENE_WALK_START as GUI_WALK_START,
 };
 use eu4_harmony_core_native::objects::{
-    application::MAP as APP_MAP,
     campaign::{
         classes::MAP_MANAGER,
         functions::{DO_AUTOSAVE as DO_AUTOSAVE_RVA, DO_AUTOSAVE_BYTES, IS_PAUSED as PAUSE_QUERY, MAP_MANAGER_FRAME as INGAME_FRAME},

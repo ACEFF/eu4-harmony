@@ -7,8 +7,8 @@
 //! active views, parking behind-camera icons off-screen.
 use super::IDLER_CAMERA;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::camera::CameraViews;
 use eu4_harmony_core_native::objects::gui::globals::SCALE as GRAPHICS;
+use eu4_harmony_core_native::objects::CameraViews;
 use eu4_harmony_core_native::points::Point;
 use std::sync::Mutex;
 

@@ -21,7 +21,7 @@ use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_base::zip::{crc32, crc32_combine, inflate, DEFLATED, STORED};
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::stream;
+use eu4_harmony_core_native::objects::MemoryStream;
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::SpeedUp;
 use std::ffi::CStr;
@@ -47,11 +47,6 @@ const ENTRY_UNPACKED: usize = 0x18;
 const ENTRY_NAME_LEN: usize = 0x1c;
 const ENTRY_LOCAL_OFFSET: usize = 0x2a;
 const ENTRY_NAME_PTR: usize = 0x30;
-
-const STREAM_READ_BYTES: usize = 0x20;
-const STREAM_WRITE: usize = stream::WRITE_SLOT;
-const STREAM_SEEK: usize = 0x60;
-const STREAM_SIZE: usize = stream::SIZE_SLOT;
 
 const LOCAL_HEADER_SIG: u32 = 0x0403_4b50;
 const DATA_DESCRIPTOR_SIG: u32 = 0x0807_4b50;
@@ -82,9 +77,9 @@ fn points() -> Vec<Point> {
         Point::keep(0x153bd15usize, "0f b7 79 32 85 ff 74 52 0f 1f 00 41 8b d9 4d 8b 5e 10 49 8b 04 db 4c 39 78 30", "zip central directory table and count")
             .uses(&[ZIP_ENTRY_COUNT, ZIP_ENTRIES_PTR, ENTRY_NAME_PTR]),
         Point::keep(0x153bd99usize, "49 8b 0e 48 8b 01 41 8b 55 2a ff 50 60", "zip seek to local header")
-            .uses(&[ZIP_SOURCE_STREAM, ENTRY_LOCAL_OFFSET, STREAM_SEEK]),
+            .uses(&[ZIP_SOURCE_STREAM, ENTRY_LOCAL_OFFSET, MemoryStream::SEEK_SLOT]),
         Point::keep(0x153bdd3usize, "49 8b 0e 48 8b 01 41 b8 1e 00 00 00 48 8d 54 24 30 ff 50 20", "zip read local header bytes")
-            .uses(&[ZIP_SOURCE_STREAM, STREAM_READ_BYTES]),
+            .uses(&[ZIP_SOURCE_STREAM, MemoryStream::READ_BYTES_SLOT]),
         Point::keep(
             0x153be7ausize,
             "66 41 39 45 06 75 3b 41 0f b7 55 08 66 3b 54 24 36 75 2f 0f b7 44 24 38 66 41 39 45 0a 75 23 0f b7 44 24 3a 66 41 39 45 0c 75 17 0f b7 44 24 3c 66 41 39 45 0e 75",
@@ -94,7 +89,7 @@ fn points() -> Vec<Point> {
         Point::keep(0x153bec8usize, "8b 44 24 3e 41 39 45 10 75 18 8b 44 24 42 41 39 45 14 75 0e 8b 44 24 46 41 39 45 18 75", "zip entry crc and sizes")
             .uses(&[ENTRY_CRC, ENTRY_PACKED, ENTRY_UNPACKED]),
         Point::keep(0x153beb1usize, "66 41 39 4d 1c 75 04 b1 01 eb 07", "zip entry name length check").uses(&[ENTRY_NAME_LEN]),
-        Point::keep(0x153c04eusize, "48 8b 75 6f 48 8b 06 4d 63 c1 49 8b d6 48 8b ce ff 50 50", "zip write extracted bytes").uses(&[STREAM_WRITE]),
+        Point::keep(0x153c04eusize, "48 8b 75 6f 48 8b 06 4d 63 c1 49 8b d6 48 8b ce ff 50 50", "zip write extracted bytes").uses(&[MemoryStream::WRITE_SLOT]),
         Point::keep(0x153c0b6usize, "4d 8b 66 58 4d 8b 7e 50", "zip reader scratch buffer pointer and size").uses(&[ZIP_SCRATCH_BUF]),
     ]
 }
@@ -258,10 +253,10 @@ fn extract_fast(m: Memory, zip_reader: usize, out_stream: usize, entry_name_str:
         return FastOutcome::Fallback;
     };
     let (Ok(seek_fn), Ok(read_fn), Ok(size_fn), Ok(write_fn)) = (
-        m.vslot(source_stream, STREAM_SEEK),
-        m.vslot(source_stream, STREAM_READ_BYTES),
-        m.vslot(source_stream, STREAM_SIZE),
-        m.vslot(out_stream, STREAM_WRITE),
+        m.vslot(source_stream, MemoryStream::SEEK_SLOT),
+        m.vslot(source_stream, MemoryStream::READ_BYTES_SLOT),
+        m.vslot(source_stream, MemoryStream::SIZE_SLOT),
+        m.vslot(out_stream, MemoryStream::WRITE_SLOT),
     ) else {
         return FastOutcome::Fallback;
     };

@@ -31,7 +31,7 @@ use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_base::zip::{crc32, directory, inflate, DEFLATED, LOCAL, STORED};
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::hooks::Call;
-use eu4_harmony_core_native::objects::stream;
+use eu4_harmony_core_native::objects::MemoryStream;
 use eu4_harmony_core_native::physfs::{self, find_plain_meta_stop};
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
@@ -1037,7 +1037,7 @@ unsafe extern "C" fn sort_by_mtime(vec_ptr: usize, dummy: usize) {
 }
 
 #[repr(align(8))]
-struct MemStream([u8; stream::SIZE]);
+struct MemStream([u8; MemoryStream::SIZE]);
 
 #[repr(C)]
 struct SaveDesc {
@@ -1090,8 +1090,8 @@ unsafe fn try_load_cached_entry(entry: usize, missing_dlcs: usize, missing_mods:
     std::ptr::write_bytes(missing_mods as *mut u8, 0, 24);
 
     let m = eu4_harmony_core_native::hooked_memory();
-    let mut mem_stream = MemStream([0u8; stream::SIZE]);
-    if stream::MAKE.call(&m, [mem_stream.0.as_mut_ptr() as usize, bytes.as_ptr() as usize, bytes.len(), 0, 1, 0, 0, 0]).is_err() {
+    let mut mem_stream = MemStream([0u8; MemoryStream::SIZE]);
+    if MemoryStream::MAKE.call(&m, [mem_stream.0.as_mut_ptr() as usize, bytes.as_ptr() as usize, bytes.len(), 0, 1, 0, 0, 0]).is_err() {
         return -1;
     }
     let mut desc = SaveDesc { source: mem_stream.0.as_mut_ptr() as usize, streams: [0; 4], zipped: 0, _pad: [0; 7] };
@@ -1099,7 +1099,7 @@ unsafe fn try_load_cached_entry(entry: usize, missing_dlcs: usize, missing_mods:
     let res = PARSE_META_AND_COMPAT_FN.get()(entry, &mut desc as *mut SaveDesc as usize, missing_dlcs, missing_mods);
 
     if !reached_eof {
-        let pos = u32::from_le_bytes(mem_stream.0[stream::AT..stream::AT + 4].try_into().unwrap()) as usize;
+        let pos = u32::from_le_bytes(mem_stream.0[MemoryStream::AT..MemoryStream::AT + 4].try_into().unwrap()) as usize;
         if res == 0 || pos + 16 >= bytes.len() {
             VEC_DESTROY_FN.get()(missing_dlcs);
             VEC_DESTROY_FN.get()(missing_mods);

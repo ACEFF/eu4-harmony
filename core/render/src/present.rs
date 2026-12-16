@@ -17,7 +17,7 @@
 use super::{d3d9, drawing};
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::hooks::Call;
-use eu4_harmony_core_native::objects::text::renderer::DEVICE;
+use eu4_harmony_core_native::objects::Renderer;
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::probes;
 use std::ffi::c_void;
@@ -343,7 +343,7 @@ impl PresentBackend for LiveBackend {
     fn device_of(&mut self, renderer: usize) -> Option<*mut c_void> {
         eu4_harmony_core_base::guarded("frame present", || {
             let m = eu4_harmony_core_native::memory()?;
-            match m.ptr(renderer + DEVICE) {
+            match m.ptr(renderer + Renderer::DEVICE) {
                 Ok(device) => Some(device as *mut c_void),
                 Err(e) => {
                     log_once!("render: cannot read D3D9 device from renderer {renderer:#x}: {e}");
