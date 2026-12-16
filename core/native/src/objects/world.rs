@@ -346,6 +346,16 @@ native_object! {
         countries: usize @ 0x1d08,
         /// Number of active countries in [`Self::COUNTRIES`] (`i32`).
         countries_count: i32 @ 0x1d14,
+        /// Per-country human-player flags (`std::vector<i32>`, indexed by country tag index).
+        sub humans: ValVec<i32> @ 0x1d48,
+        /// Date of the player's last alliance-family offer (`i32`).
+        mut alliance_offer_date: i32 @ 0x1d90,
+        /// Sender tag of the player's last alliance-family offer (`Tag`, unaligned).
+        mut alliance_offer_from: Tag @ 0x1d94,
+        /// Date of the player's last peace offer (`i32`).
+        mut peace_offer_date: i32 @ 0x1d9c,
+        /// Sender tag of the player's last peace offer (`Tag`).
+        mut peace_offer_from: Tag @ 0x1da0,
         /// Current game date in hours since 5000 BC (`i32`, `docs/game/day/dates.md`).
         date: i32 @ 0x1dd0,
         /// Nonzero once the player chose to play past [`globals::END_DATE`].

@@ -12,8 +12,8 @@ use crate::game::{countries, fail, with_state, Ctx, GResult, Session, Status, Ta
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{
-    diplomacy::{action, action_list, breakdown, classes},
-    Country, Province,
+    diplomacy::classes,
+    AcceptanceFactor, ActionList, Country, DiplomaticAction, Province,
 };
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_core_native::game_text;
@@ -24,7 +24,7 @@ use eu4_harmony_remote::{
 };
 
 /// The panel's list maker: (the player's country, the other country's tag,
-/// the [`action_list`]), adding each action the panel shows, made for the
+/// the [`ActionList`]), adding each action the panel shows, made for the
 /// player toward the other country.
 const PANEL_ACTIONS: GameFunction<3> = GameFunction::at(0x35c230);
 /// The factors' list of the calling thread, which the panel's entries fill
@@ -627,7 +627,7 @@ fn offered(m: &Memory, at: usize) -> GResult<Offered> {
 /// The localisation key of the action's name, as its method writes it; a
 /// scripted action's content key.
 fn name_key(m: &Memory, at: usize) -> GResult<String> {
-    let name = m.vslot(at, action::NAME)?;
+    let name = m.vslot(at, DiplomaticAction::NAME)?;
     Ok(game_text::to_utf8(&game_string::written(m, |s| m.call(name, &[at, s]))?.1))
 }
 
@@ -641,7 +641,7 @@ fn localized(m: &Memory, key: &str) -> GResult<String> {
 /// acceptance the panel never shows, the factors the other country's AI
 /// weighs, their sum, and whether it accepts (a sum of at least 1).
 fn acceptance(m: &Memory, at: usize, token: u32) -> GResult<Option<Acceptance>> {
-    if NO_ACCEPTANCE.contains(&token) || token == UNLAWFUL_TERRITORY || m.call(m.vslot(at, action::NEEDS_ANSWER)?, &[at])? as u8 == 0 {
+    if NO_ACCEPTANCE.contains(&token) || token == UNLAWFUL_TERRITORY || m.call(m.vslot(at, DiplomaticAction::NEEDS_ANSWER)?, &[at])? as u8 == 0 {
         return Ok(None);
     }
     let mut out = [0u64; 4];
@@ -654,7 +654,7 @@ fn acceptance(m: &Memory, at: usize, token: u32) -> GResult<Option<Acceptance>> 
     if token == CALL_TO_ARMS {
         m.write(at + CALL_TO_ARMS_ASKING, &[1])?;
     }
-    let total = m.call(m.vslot(at, action::ACCEPTANCE)?, &[at, factors, 1]).map(|t| t as i32);
+    let total = m.call(m.vslot(at, DiplomaticAction::ACCEPTANCE)?, &[at, factors, 1]).map(|t| t as i32);
     if token == CALL_TO_ARMS {
         m.write(at + CALL_TO_ARMS_ASKING, &[0])?;
     }
@@ -666,12 +666,12 @@ fn acceptance(m: &Memory, at: usize, token: u32) -> GResult<Option<Acceptance>> 
 
 fn read_factors(m: &Memory, factors: usize) -> GResult<Vec<Factor>> {
     let (begin, end) = (m.ptr(factors)?, m.ptr(factors + 8)?);
-    let count = eu4_harmony_core_native::containers::span(begin, end, breakdown::SIZE, MOST_FACTORS)?;
+    let count = eu4_harmony_core_native::containers::span(begin, end, AcceptanceFactor::SIZE, MOST_FACTORS)?;
     (0..count)
         .map(|i| {
-            let item = begin + i * breakdown::SIZE;
-            let text = game_string::shown(m, item + breakdown::TEXT)?.trim().to_string();
-            Ok(Factor { text, value: m.i32(item + breakdown::VALUE)? as f64 })
+            let item = begin + i * AcceptanceFactor::SIZE;
+            let text = game_string::shown(m, item + AcceptanceFactor::TEXT)?.trim().to_string();
+            Ok(Factor { text, value: m.i32(item + AcceptanceFactor::VALUE)? as f64 })
         })
         .collect()
 }
@@ -686,11 +686,11 @@ struct Panel<'a> {
 
 impl<'a> Panel<'a> {
     fn list(m: &'a Memory, ctx: &Ctx, country: Tag) -> GResult<Self> {
-        let mut list = vec![0u64; action_list::INLINE / 8 + ROOM].into_boxed_slice();
+        let mut list = vec![0u64; ActionList::INLINE / 8 + ROOM].into_boxed_slice();
         let at = list.as_ptr() as usize;
         list[0] = m.at(classes::ACTION_LIST) as u64;
-        list[action_list::ITEMS / 8] = (at + action_list::INLINE) as u64;
-        list[action_list::CAPACITY / 8] = ROOM as u64;
+        list[ActionList::ITEMS / 8] = (at + ActionList::INLINE) as u64;
+        list[ActionList::CAPACITY / 8] = ROOM as u64;
         let mut panel = Self { m, list, actions: Vec::new() };
         PANEL_ACTIONS.call(m, [ctx.country.addr(), country.0 as usize, at])?;
         let (items, count) = panel.items()?;
@@ -706,8 +706,8 @@ impl<'a> Panel<'a> {
     /// Where the list's actions are, and how many: inline, as it has room.
     fn items(&self) -> GResult<(usize, usize)> {
         let at = self.list.as_ptr() as usize;
-        let (items, count) = (self.list[action_list::ITEMS / 8] as usize, (self.list[action_list::COUNT / 8] >> 32) as usize);
-        if items != at + action_list::INLINE || count > ROOM {
+        let (items, count) = (self.list[ActionList::ITEMS / 8] as usize, (self.list[ActionList::COUNT / 8] >> 32) as usize);
+        if items != at + ActionList::INLINE || count > ROOM {
             return Err("the diplomacy panel's list of actions grew".to_string().into());
         }
         Ok((items, count))
@@ -718,8 +718,13 @@ impl Drop for Panel<'_> {
     fn drop(&mut self) {
         let Ok((items, count)) = self.items() else { return };
         for i in 0..count {
-            let destroyed =
-                self.m.ptr(items + i * 8).and_then(|a| if a == 0 { Ok(0) } else { self.m.vslot(a, action::DESTROY).and_then(|d| self.m.call(d, &[a, 1])) });
+            let destroyed = self.m.ptr(items + i * 8).and_then(|a| {
+                if a == 0 {
+                    Ok(0)
+                } else {
+                    self.m.vslot(a, DiplomaticAction::DESTROY).and_then(|d| self.m.call(d, &[a, 1]))
+                }
+            });
             if let Err(e) = destroyed {
                 log!("diplomacy: destroying the panel's action: {e}");
             }
@@ -786,11 +791,11 @@ mod tests {
     extern "C" fn list_maker(_: usize, _: usize, list: usize) -> usize {
         SCRIPT.with(|s| {
             let actions = &s.borrow().actions;
-            let items = unsafe { *((list + action_list::ITEMS) as *const usize) };
+            let items = unsafe { *((list + ActionList::ITEMS) as *const usize) };
             for (i, (at, _)) in actions.iter().enumerate() {
                 unsafe { *((items + i * 8) as *mut usize) = *at };
             }
-            unsafe { *((list + action_list::COUNT) as *mut u32) = actions.len() as u32 };
+            unsafe { *((list + ActionList::COUNT) as *mut u32) = actions.len() as u32 };
         });
         0
     }
@@ -854,13 +859,13 @@ mod tests {
             let other = Object::country(byz(), Country::RELATIONS + 8).points_to(Country::RELATIONS, relations);
             let countries = Object::countries(&[&player, &other]);
             let manager = image.country_manager(&countries);
-            let vtable = Object::new(action::NAME + 8)
-                .u64(action::DESTROY, destroy as *const () as u64)
-                .u64(action::KIND, kind as *const () as u64)
-                .u64(action::OFFERED, offered as *const () as u64)
-                .u64(action::ALLOWED, refused as *const () as u64);
+            let vtable = Object::new(DiplomaticAction::NAME + 8)
+                .u64(DiplomaticAction::DESTROY, destroy as *const () as u64)
+                .u64(DiplomaticAction::KIND, kind as *const () as u64)
+                .u64(DiplomaticAction::OFFERED, offered as *const () as u64)
+                .u64(DiplomaticAction::ALLOWED, refused as *const () as u64);
             let actions: Vec<(Act, Object)> =
-                acts.iter().map(|&act| (act, Object::new(0x80).u64(0, vtable.at() as u64).u8(action::OFFER, act.offer() as u8))).collect();
+                acts.iter().map(|&act| (act, Object::new(0x80).u64(0, vtable.at() as u64).u8(DiplomaticAction::OFFER, act.offer() as u8))).collect();
             SCRIPT.with(|s| *s.borrow_mut() = Script { actions: actions.iter().map(|(act, o)| (o.at(), act.token())).collect(), destroyed: Vec::new() });
             let session = buffers::session(m, 0, tur(), player.at(), countries.at(), Caller::Remote(As::Player));
             Self { _image: image, session, actions, _objects: vec![player, other, countries, vtable, manager] }

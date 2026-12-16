@@ -388,10 +388,10 @@ pub mod diplomacy_dialog {
     pub const MARK: usize = 0x1c0;
     pub const MARK_CONTEXT: usize = 0x1c8;
     pub const MARK_FUNCTION: usize = 0x1d0;
-    /// Its own copy of the diplomatic action (`diplomacy::action`).
+    /// Its own copy of the diplomatic action ([`super::DiplomaticAction`]).
     pub const ACTION: usize = 0x238;
     /// How long one about an action takes an answer: up to this many months
-    /// after the action was made (`diplomacy::action::MADE`), as
+    /// after the action was made ([`super::DiplomaticAction::MADE`]), as
     /// its check ([`super::dialog::VALID`]) adds them with the game's own
     /// adding of months (0x14c8030); after that the check declines it.
     pub const ANSWER_MONTHS: usize = 2;
@@ -724,7 +724,7 @@ pub fn points() -> Vec<Point> {
             "48 89 5c 24 18 55 56 57 48 83 ec 30 48 8b f9 48 8b b1 38 02 00 00 48 89 74 24 20 8b 6e 34 89 6c 24 28 c7 46 34 02 00 00 00",
             "action dialog accept",
         )
-        .uses(&[diplomacy_dialog::ACTION, super::diplomacy::action::STATE]),
+        .uses(&[diplomacy_dialog::ACTION, super::DiplomaticAction::STATE]),
         // Adding months (docs/game/day/dates.md), which the offers do as it
         // does: a year for each twelve, then the rest through the months.
         Point::keep(ADD_MONTHS, "85 d2 0f 84 e4 00 00 00 48 89 74 24 20 57 48 83 ec 20 8b fa 48 89 5c 24 30 b8 ab aa aa 2a", "adding months"),

@@ -16,10 +16,7 @@ use super::{
 };
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{
-    diplomacy::{action, region, scripted, term, treaty},
-    Province,
-};
+use eu4_harmony_core_native::objects::{ColonialRegion, ColonialRegionRef, PeaceAction, PeaceTerm, PeaceTreaty, Province, ScriptedTreaty};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_core_native::game_text;
 use eu4_harmony_remote::{
@@ -97,10 +94,10 @@ pub fn terms(Session { m, ctx, .. }: Session, args::TermOptions { country, offer
     let mut out = Vec::new();
     for at in treaty.terms()? {
         let read = read_term(m, at)?;
-        let gold = read.kind == term::KIND_GOLD;
+        let gold = read.kind == PeaceTerm::KIND_GOLD;
         let (allowed, reasons) = allowed(m, treaty.at(), at)?;
         let cost =
-            if gold { Vec::new() } else { vec![Amount::new(Resource::WarScore, m.call(m.vslot(at, term::COST)?, &[at, treaty.at(), 1])? as i32 as f64)] };
+            if gold { Vec::new() } else { vec![Amount::new(Resource::WarScore, m.call(m.vslot(at, PeaceTerm::COST)?, &[at, treaty.at(), 1])? as i32 as f64)] };
         out.push(TermOption {
             term: read.key,
             province: read.province.map(ProvinceId),
@@ -195,7 +192,7 @@ fn composed<'a>(m: &'a Memory, ctx: &Ctx, enemy: Tag, terms: &[Term], offer: boo
         let Some(&&(at, ref read)) = matching.iter().find(|(at, _)| !chosen.contains(at)) else {
             return Err(if matching.is_empty() { checks::no_such_term(described(asked)) } else { checks::term_twice(described(asked)) });
         };
-        let gold = read.kind == term::KIND_GOLD;
+        let gold = read.kind == PeaceTerm::KIND_GOLD;
         if gold && asked.amount.is_none() {
             return Err(checks::no_such_term(format!("{}: gold needs an amount", described(asked))));
         }
@@ -240,10 +237,10 @@ fn described(asked: &Term) -> String {
 /// gold buttons do (`GOLD_SET`): its effect on the treaty taken back, the
 /// amount changed, the effect put on again.
 fn set_gold(m: &Memory, treaty_at: usize, at: usize, amount: i32) -> GResult<()> {
-    let apply = m.vslot(at, term::APPLY)?;
-    let (effects, demand) = (treaty_at + treaty::EFFECTS, m.u8(treaty_at + treaty::DEMAND)? as usize);
+    let apply = m.vslot(at, PeaceTerm::APPLY)?;
+    let (effects, demand) = (treaty_at + PeaceTreaty::EFFECTS, m.u8(treaty_at + PeaceTreaty::DEMAND)? as usize);
     m.call(apply, &[at, effects, demand, 1])?;
-    m.write(at + term::GOLD, &amount.to_le_bytes())?;
+    m.write(at + PeaceTerm::GOLD, &amount.to_le_bytes())?;
     m.call(apply, &[at, effects, demand, 0])?;
     Ok(())
 }
@@ -269,7 +266,7 @@ fn allowed(m: &Memory, treaty: usize, at: usize) -> GResult<(bool, Vec<String>)>
 
 /// A term's name, as the peace view lists it.
 fn term_name(m: &Memory, at: usize, treaty: usize) -> GResult<String> {
-    let name = m.vslot(at, term::NAME)?;
+    let name = m.vslot(at, PeaceTerm::NAME)?;
     Ok(game_text::plain(&game_string::written(m, |s| m.call(name, &[at, s, treaty]))?.1).trim().to_string())
 }
 
@@ -297,19 +294,19 @@ impl Read {
 /// The term at `at`: its kind, its key and what it is about.
 fn read_term(m: &Memory, at: usize) -> GResult<Read> {
     let mut out = [0u64; 2];
-    let kind = m.call(m.vslot(at, term::KIND)?, &[at, out.as_mut_ptr() as usize])?;
+    let kind = m.call(m.vslot(at, PeaceTerm::KIND)?, &[at, out.as_mut_ptr() as usize])?;
     let kind = m.i32(kind)?;
     let text = |at: usize| -> GResult<String> { Ok(game_string::key(m, at)?) };
-    let key = if kind == term::KIND_SCRIPTED {
-        text(m.ptr(at + term::SCRIPTED)? + scripted::KEY)?
+    let key = if kind == PeaceTerm::KIND_SCRIPTED {
+        text(m.ptr(at + PeaceTerm::SCRIPTED)? + ScriptedTreaty::KEY)?
     } else {
-        let token = m.call(m.vslot(at, term::TOKEN)?, &[at])? as u32;
+        let token = m.call(m.vslot(at, PeaceTerm::TOKEN)?, &[at])? as u32;
         let name = commands::type_name(m, token).ok_or_else(|| super::Fail::from(format!("a peace treaty term of token {token:#x}, which has no name")))?;
         term_key(&name)
     };
-    let tag = Tag(m.u64(at + term::TAKER)?);
-    let province = if term::WITH_PROVINCE.contains(&kind) {
-        let p = m.ptr(at + term::PROVINCE)?;
+    let tag = Tag(m.u64(at + PeaceTerm::TAKER)?);
+    let province = if PeaceTerm::WITH_PROVINCE.contains(&kind) {
+        let p = m.ptr(at + PeaceTerm::PROVINCE)?;
         if p == 0 {
             None
         } else {
@@ -322,8 +319,12 @@ fn read_term(m: &Memory, at: usize) -> GResult<Read> {
         kind,
         key,
         province,
-        country: (term::WITH_TAKER.contains(&kind) && tag.valid() && tag.normal()).then_some(tag),
-        region: if kind == term::KIND_REGION { Some(text(m.ptr(m.ptr(at + term::REGION)? + region::OBJECT)? + region::KEY)?) } else { None },
+        country: (PeaceTerm::WITH_TAKER.contains(&kind) && tag.valid() && tag.normal()).then_some(tag),
+        region: if kind == PeaceTerm::KIND_REGION {
+            Some(text(m.ptr(m.ptr(at + PeaceTerm::REGION)? + ColonialRegionRef::OBJECT)? + ColonialRegion::KEY)?)
+        } else {
+            None
+        },
     })
 }
 
@@ -344,7 +345,7 @@ impl<'a> Treaty<'a> {
     /// As the peace view makes it: on the demand tab, the player's demand of
     /// `enemy`; on the offer tab, `enemy` taking from the player.
     pub(super) fn new(m: &'a Memory, ctx: &Ctx, enemy: Tag, offer: bool) -> GResult<Self> {
-        let mut treaty = Self { m, object: vec![0; treaty::SIZE / 8], built: false };
+        let mut treaty = Self { m, object: vec![0; PeaceTreaty::SIZE / 8], built: false };
         let (actor, other, demand) = if offer { (enemy, ctx.player, 0) } else { (ctx.player, enemy, 1) };
         TREATY_NEW.call(m, [treaty.at(), actor.0 as usize, other.0 as usize, demand])?;
         treaty.built = true;
@@ -357,7 +358,7 @@ impl<'a> Treaty<'a> {
 
     /// Every term it holds.
     fn terms(&self) -> GResult<Vec<usize>> {
-        let (start, end) = (self.m.ptr(self.at() + treaty::TERMS)?, self.m.ptr(self.at() + treaty::TERMS + 8)?);
+        let (start, end) = (self.m.ptr(self.at() + PeaceTreaty::TERMS)?, self.m.ptr(self.at() + PeaceTreaty::TERMS + 8)?);
         let size = end.wrapping_sub(start);
         if end < start || size % 8 != 0 || size / 8 > MOST_TERMS {
             return Err("a peace treaty's terms are out of bounds".to_string().into());
@@ -384,7 +385,7 @@ pub(super) struct Offer<'a>(Made<'a>);
 
 impl<'a> Offer<'a> {
     pub(super) fn new(m: &'a Memory, ctx: &Ctx, enemy: Tag, treaty: &Treaty, offer: bool) -> GResult<Self> {
-        let mut made = Made::new(m, action::PEACE_SIZE);
+        let mut made = Made::new(m, PeaceAction::SIZE);
         let demand = usize::from(!offer);
         PEACE_NEW.call(m, [made.at(), ctx.player.0 as usize, enemy.0 as usize, demand, treaty.at(), ctx.date as u32 as usize])?;
         made.built = true;
@@ -409,11 +410,11 @@ pub fn points() -> Vec<Point> {
         // Setting the gold: the chosen term's effect taken back, the amount
         // written, the effect put on again.
         Point::keep(0x97b417usize, "48 8b 07 41 b1 01 44 0f b6 46 20 48 8d 96 e8 00 00 00 48 8b cf ff 90 18 01 00 00", "peace treaty gold").uses(&[
-            treaty::DEMAND,
-            treaty::EFFECTS,
-            term::APPLY,
+            PeaceTreaty::DEMAND,
+            PeaceTreaty::EFFECTS,
+            PeaceTerm::APPLY,
         ]),
-        Point::keep(0x97b432usize, "41 8b 06 89 47 30", "peace treaty gold amount").uses(&[term::GOLD]),
+        Point::keep(0x97b432usize, "41 8b 06 89 47 30", "peace treaty gold amount").uses(&[PeaceTerm::GOLD]),
         Point::keep(GOLD_FOR, "48 83 ec 08 45 8b 00 4c 8b ca 4c 8b d9 45 85 c0 79 0c 33 c9 49 8b c1 89", "peace treaty gold for war score"),
         // The peace view's gold buttons: at most what all the war score
         // buys, in steps of a tenth.
