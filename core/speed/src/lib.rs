@@ -30,6 +30,7 @@ pub mod modifier_set;
 pub mod modifier_sums;
 pub mod nationalism_timeout;
 pub mod opinion_cache;
+pub mod parallel_wait;
 pub mod pool;
 pub mod pops;
 pub mod regiment_upkeep;
@@ -47,8 +48,9 @@ pub mod war_declare_batch;
 use eu4_harmony_core_native::speed_up::SpeedUp;
 
 /// Every speed-up owned by `eu4-harmony-core-speed`, in registration order.
-pub static ALL: [&SpeedUp; 66] = [
+pub static ALL: [&SpeedUp; 67] = [
     &pops::SPEED_UP,
+    &parallel_wait::SPEED_UP,
     &loading::music::SPEED_UP,
     &loading::lookups::SPEED_UP,
     &loading::children::SPEED_UP,
@@ -136,6 +138,7 @@ pub fn on_world_reset() {
     loading::font_parse::clear_cache();
     loading::save_parse::clear_tag_cache();
     loading::children::clear_current_thread();
+    threat_queries::on_world_reset();
 }
 
 /// Releases load-scoped transient caches once a ready in-game frame has

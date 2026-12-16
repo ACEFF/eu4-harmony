@@ -120,7 +120,7 @@
 "0x94398" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x943bd" = { kind = "code", name = "modifier set's list freed", notes = ["game/interface/main-menu.md"] }
 "0x943e0" = { kind = "function", name = "vector of u32 destructor", notes = ["game/interface/font-textures.md", "game/scripts/triggers.md"] }
-"0x94590" = { kind = "leaf", name = "scope maker", notes = ["game/scripts/triggers.md"] }
+"0x94590" = { kind = "leaf", name = "scope maker", notes = ["game/scripts/scripts.md", "game/scripts/triggers.md"] }
 "0x946d0" = { kind = "function", notes = ["game/scripts/triggers.md"] }
 "0x947f0" = { kind = "function", name = "scope destructor", notes = ["game/interface/frame-lifecycle.md", "game/scripts/triggers.md"] }
 "0x94890" = { kind = "function", notes = ["game/scripts/triggers.md"] }
@@ -283,7 +283,7 @@
 "0xcf3d0" = { kind = "function", notes = ["game/provinces/provinces.md"] }
 "0xcf460" = { kind = "leaf", notes = ["game/interface/gui-drawing.md"] }
 "0xcf470" = { kind = "leaf", name = "idea group's ideas taken", notes = ["game/countries/countries.md"] }
-"0xcf6a0" = { kind = "function", name = "scope copy", notes = ["game/countries/empires.md", "game/countries/government.md", "game/diplomacy/questions-and-offers.md", "game/interface/frame-lifecycle.md", "game/scripts/triggers.md"] }
+"0xcf6a0" = { kind = "function", name = "scope copy", notes = ["game/countries/empires.md", "game/countries/government.md", "game/diplomacy/questions-and-offers.md", "game/interface/frame-lifecycle.md", "game/scripts/scripts.md", "game/scripts/triggers.md"] }
 "0xcf9f0" = { kind = "function", name = "word array storage replaced", notes = ["game/interface/map-drawing-reads.md"] }
 "0xcfb90" = { kind = "function", notes = ["game/scripts/triggers.md"] }
 "0xcfc70" = { kind = "function", notes = ["game/military/armies.md", "game/military/army-orders.md", "game/military/units.md", "game/provinces/map-modes.md", "game/provinces/provinces.md"] }
@@ -464,10 +464,14 @@
 "0x179690" = { kind = "leaf", notes = ["game/provinces/provinces.md"] }
 "0x1796c0" = { kind = "leaf", name = "mission completed", notes = ["game/countries/government.md", "game/scripts/triggers.md"] }
 "0x1798a0" = { kind = "function", name = "dispatch parallel work set", notes = ["game/day/monthly-update.md", "game/day/threads.md", "game/day/time-architecture.md", "game/interface/frame-lifecycle.md"] }
+"0x1799b8" = { kind = "code", notes = ["game/day/threads.md"] }
+"0x179d9f" = { kind = "code", notes = ["game/day/threads.md"] }
 "0x179e90" = { kind = "function", name = "wait for parallel work set", notes = ["game/day/monthly-update.md", "game/day/threads.md"] }
-"0x179eb3" = { kind = "code", notes = ["game/ai/work-scheduling.md"] }
+"0x179eb3" = { kind = "code", notes = ["game/ai/work-scheduling.md", "game/day/threads.md"] }
+"0x179f3a" = { kind = "code", notes = ["game/day/threads.md"] }
 "0x17a070" = { kind = "function", name = "allocate parallel work set", notes = ["game/day/threads.md"] }
 "0x17a200" = { kind = "function", name = "run parallel work set on worker", notes = ["game/day/monthly-update.md", "game/day/threads.md"] }
+"0x17a238" = { kind = "code", notes = ["game/day/threads.md"] }
 "0x17a3d0" = { kind = "leaf", notes = ["game/ai/ai.md"] }
 "0x17b340" = { kind = "function", notes = ["game/program/saves.md"] }
 "0x17b460" = { kind = "function", notes = ["game/program/province-records.md"] }
@@ -1927,6 +1931,11 @@
 "0x6f3250" = { kind = "function", name = "the events", notes = ["game/program/loading.md", "game/program/startup.md"] }
 "0x6f4f40" = { kind = "function", name = "trigger event", notes = ["game/day/monthly-update.md", "game/diplomacy/questions-and-offers.md", "game/interface/frame-lifecycle.md", "game/scripts/scripts.md"] }
 "0x6f6b30" = { kind = "leaf", name = "event option open", notes = ["game/diplomacy/questions-and-offers.md"] }
+"0x6f7360" = { kind = "function", name = "event scope write", notes = ["game/scripts/scripts.md"] }
+"0x6f7609" = { kind = "code", notes = ["game/scripts/scripts.md"] }
+"0x6f762b" = { kind = "code", notes = ["game/scripts/scripts.md"] }
+"0x6f764d" = { kind = "code", notes = ["game/scripts/scripts.md"] }
+"0x6f7730" = { kind = "function", name = "event scope read member", notes = ["game/scripts/scripts.md"] }
 "0x6f7ba0" = { kind = "leaf", notes = ["game/scripts/triggers.md"] }
 "0x6f7bd0" = { kind = "leaf", notes = ["game/scripts/triggers.md"] }
 "0x6fda10" = { kind = "function", notes = ["game/scripts/triggers.md"] }
@@ -2196,7 +2205,7 @@
 "0x779330" = { kind = "function", notes = ["game/day/time.md"] }
 "0x77a1c0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x77cfb0" = { kind = "function", notes = ["game/program/load-preparation.md"] }
-"0x77d8a0" = { kind = "function", notes = ["game/ai/ai.md", "game/interface/frame-lifecycle.md"] }
+"0x77d8a0" = { kind = "function", notes = ["game/ai/ai.md", "game/day/threads.md", "game/interface/frame-lifecycle.md"] }
 "0x77e9e0" = { kind = "function", notes = ["game/day/monthly-update.md"] }
 "0x77ee90" = { kind = "function", notes = ["game/day/monthly-update.md"] }
 "0x77f44d" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
@@ -2735,16 +2744,16 @@
 "0x872863" = { kind = "code", notes = ["game/program/localisation-loading.md"] }
 "0x872889" = { kind = "code", notes = ["game/program/localisation-loading.md"] }
 "0x872910" = { kind = "function", notes = ["game/program/startup.md"] }
-"0x872bd0" = { kind = "function", notes = ["game/program/localisation-loading.md", "game/program/startup.md"] }
+"0x872bd0" = { kind = "function", notes = ["game/program/loading.md", "game/program/localisation-loading.md", "game/program/startup.md"] }
 "0x873508" = { kind = "code", notes = ["game/program/localisation-loading.md"] }
 "0x873700" = { kind = "function", notes = ["game/scripts/game-console.md"] }
 "0x873be0" = { kind = "function", notes = ["game/program/loading.md", "game/program/startup.md"] }
-"0x873fc0" = { kind = "function", notes = ["game/program/localisation-loading.md", "game/program/startup.md"] }
+"0x873fc0" = { kind = "function", notes = ["game/program/loading.md", "game/program/localisation-loading.md", "game/program/startup.md"] }
 "0x874010" = { kind = "function", notes = ["game/day/threads.md", "game/interface/gui-loading.md", "game/program/startup.md"] }
 "0x8740b0" = { kind = "function", notes = ["game/scripts/game-console.md"] }
 "0x874b40" = { kind = "function", notes = ["game/program/architecture.md", "game/program/crash-handling.md", "game/program/startup.md"] }
 "0x875600" = { kind = "function", notes = ["game/program/architecture.md", "game/program/startup.md"] }
-"0x8757e0" = { kind = "function", notes = ["game/day/random.md", "game/interface/gui-loading.md", "game/interface/main-menu.md", "game/program/localisation-loading.md", "game/program/several-games.md", "game/program/startup.md", "game/scripts/game-console.md"] }
+"0x8757e0" = { kind = "function", notes = ["game/day/random.md", "game/interface/gui-loading.md", "game/interface/main-menu.md", "game/program/loading.md", "game/program/localisation-loading.md", "game/program/several-games.md", "game/program/startup.md", "game/scripts/game-console.md"] }
 "0x875809" = { kind = "code", notes = ["game/program/several-games.md"] }
 "0x876500" = { kind = "code", notes = ["game/interface/main-menu.md"] }
 "0x876558" = { kind = "code", notes = ["game/interface/main-menu.md"] }
@@ -4806,7 +4815,10 @@
 "0x10dc290" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x10dc4f0" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
 "0x10dcb00" = { kind = "function", notes = ["game/interface/window-construction.md"] }
+"0x10ded90" = { kind = "function", name = "build in-game settings menu windows", notes = ["game/interface/rendering-architecture.md"] }
+"0x10e06e0" = { kind = "function", name = "populate video settings listbox", notes = ["game/interface/rendering-architecture.md"] }
 "0x10e17f0" = { kind = "function", notes = ["game/interface/camera.md"] }
+"0x10e84f0" = { kind = "function", name = "video settings listbox entry constructor", notes = ["game/interface/rendering-architecture.md"] }
 "0x10eb5c0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x10eb670" = { kind = "function", name = "main menu first page constructor", notes = ["game/interface/main-menu.md"] }
 "0x10ecfdb" = { kind = "code", notes = ["game/interface/main-menu.md"] }
@@ -5597,7 +5609,7 @@
 "0x14bfd80" = { kind = "function", notes = ["game/day/frame-and-idlers.md"] }
 "0x14c0010" = { kind = "function", notes = ["game/program/allocation.md", "game/program/startup.md"] }
 "0x14c010d" = { kind = "code", notes = ["game/program/allocation.md"] }
-"0x14c02b0" = { kind = "function", name = "the engine's Init", notes = ["game/day/frame-and-idlers.md", "game/program/allocation.md", "game/program/headless.md", "game/program/startup.md"] }
+"0x14c02b0" = { kind = "function", name = "the engine's Init", notes = ["game/day/frame-and-idlers.md", "game/program/allocation.md", "game/program/headless.md", "game/program/loading.md", "game/program/startup.md"] }
 "0x14c02ca" = { kind = "code", name = "init shows the window", notes = ["game/program/headless.md"] }
 "0x14c02d6" = { kind = "code", notes = ["game/program/headless.md"] }
 "0x14c02e3" = { kind = "code", notes = ["game/program/allocation.md"] }
@@ -5705,7 +5717,10 @@
 "0x14d79f0" = { kind = "function", notes = ["game/program/loading.md", "game/program/world-interface-coupling.md"] }
 "0x14d7fde" = { kind = "code", notes = ["game/program/loading.md"] }
 "0x14d9000" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
-"0x14d9a20" = { kind = "function", notes = ["game/interface/rendering-architecture.md", "game/program/allocation.md"] }
+"0x14d9a20" = { kind = "function", name = "CGraphics::Init", notes = ["game/interface/rendering-architecture.md", "game/program/allocation.md"] }
+"0x14d9b25" = { kind = "code", name = "CGraphics::Init graphics settings load", notes = ["game/interface/rendering-architecture.md"] }
+"0x14d9b36" = { kind = "code", name = "CGraphics::Init vsync read", notes = ["game/interface/rendering-architecture.md"] }
+"0x14da36b" = { kind = "code", name = "CGraphics::Init renderer store", notes = ["game/interface/rendering-architecture.md"] }
 "0x14daaf9" = { kind = "code", notes = ["game/program/allocation.md"] }
 "0x14dad30" = { kind = "function", notes = ["game/program/startup.md"] }
 "0x14db3c0" = { kind = "function", notes = ["game/interface/gui-drawing.md"] }
@@ -5856,7 +5871,7 @@
 "0x14fe140" = { kind = "function", notes = ["game/program/world-interface-coupling.md"] }
 "0x1500000" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x1505dc0" = { kind = "function", notes = ["game/program/loading.md", "game/program/startup.md"] }
-"0x1506d30" = { kind = "function", notes = ["game/program/startup.md"] }
+"0x1506d30" = { kind = "function", notes = ["game/program/loading.md", "game/program/startup.md"] }
 "0x15098b0" = { kind = "function", notes = ["game/program/loading.md"] }
 "0x1509d20" = { kind = "function", notes = ["game/program/loading.md"] }
 "0x150ae80" = { kind = "function", notes = ["game/program/loading.md"] }
@@ -6104,8 +6119,8 @@
 "0x1558b80" = { kind = "leaf", name = "deactivate a text renderer", notes = ["game/interface/panel-entry-text.md", "game/interface/window-visibility.md"] }
 "0x1558b90" = { kind = "function", notes = ["game/interface/gui-drawing.md", "game/interface/window-ordering.md"] }
 "0x1559fc0" = { kind = "function", notes = ["game/interface/camera.md"] }
-"0x155a590" = { kind = "function", notes = ["game/program/startup.md"] }
-"0x155a6a0" = { kind = "function", notes = ["game/program/startup.md"] }
+"0x155a590" = { kind = "function", name = "save system settings", notes = ["game/interface/rendering-architecture.md", "game/program/startup.md"] }
+"0x155a6a0" = { kind = "function", name = "load system settings", notes = ["game/interface/rendering-architecture.md", "game/program/startup.md"] }
 "0x155b8e0" = { kind = "function", notes = ["game/interface/gui-loading.md"] }
 "0x155c260" = { kind = "function", name = "build a window from its prototype", notes = ["game/interface/extension-windows.md", "game/interface/gui-loading.md", "game/interface/main-menu.md", "game/interface/window-construction.md", "game/interface/window-ordering.md", "game/interface/window-placement.md"] }
 "0x155c294" = { kind = "code", notes = ["game/interface/main-menu.md"] }
@@ -6135,8 +6150,11 @@
 "0x1563f20" = { kind = "function", notes = ["game/program/localisation-loading.md"] }
 "0x1564470" = { kind = "function", notes = ["game/program/localisation-loading.md"] }
 "0x1564660" = { kind = "function", notes = ["game/program/loading.md"] }
-"0x1564830" = { kind = "function", notes = ["game/program/startup.md"] }
+"0x1564830" = { kind = "function", notes = ["game/program/loading.md", "game/program/startup.md"] }
 "0x1565270" = { kind = "function", name = "context owner destructor", notes = ["game/interface/frame-lifecycle.md", "game/program/startup.md"] }
+"0x1565ac0" = { kind = "function", name = "CGraphicsSettings constructor", notes = ["game/interface/rendering-architecture.md"] }
+"0x1566e00" = { kind = "function", name = "CGraphicsSettings::ReadMember", notes = ["game/interface/rendering-architecture.md"] }
+"0x1567130" = { kind = "function", name = "CGraphicsSettings::WriteMembers", notes = ["game/interface/rendering-architecture.md"] }
 "0x1569c70" = { kind = "function", notes = ["game/day/frame-and-idlers.md", "game/interface/alerts.md", "game/interface/camera.md", "game/interface/input.md", "game/interface/text-input.md"] }
 "0x1569d75" = { kind = "code", notes = ["game/program/headless.md"] }
 "0x1569da0" = { kind = "code", notes = ["game/program/headless.md"] }
@@ -6174,6 +6192,13 @@
 "0x1571dc0" = { kind = "leaf", name = "element place", notes = ["game/interface/extension-windows.md"] }
 "0x15722d0" = { kind = "leaf", notes = ["game/interface/window-elements.md"] }
 "0x1572450" = { kind = "function", name = "window background state changed", notes = ["game/interface/extension-windows.md"] }
+"0x15729d0" = { kind = "function", name = "serialize pdx_settings entry body", notes = ["game/interface/rendering-architecture.md"] }
+"0x1572b90" = { kind = "function", name = "apply pdx_settings entry to system settings", notes = ["game/interface/rendering-architecture.md"] }
+"0x1572f50" = { kind = "function", name = "copy system setting to pdx_settings entry", notes = ["game/interface/rendering-architecture.md"] }
+"0x1573c10" = { kind = "function", name = "load pdx_settings.txt", notes = ["game/interface/rendering-architecture.md"] }
+"0x15740d0" = { kind = "function", name = "save pdx_settings.txt", notes = ["game/interface/rendering-architecture.md"] }
+"0x15740fe" = { kind = "code", name = "pdx_settings entries list offset", notes = ["game/interface/rendering-architecture.md"] }
+"0x1574960" = { kind = "function", name = "ensure pdx_settings Graphics entry", notes = ["game/interface/rendering-architecture.md"] }
 "0x1574f30" = { kind = "leaf", notes = ["game/scripts/commands.md"] }
 "0x15764d0" = { kind = "function", notes = ["game/scripts/command-lifecycle.md"] }
 "0x15774f0" = { kind = "function", notes = ["game/scripts/commands.md"] }
@@ -6190,7 +6215,7 @@
 "0x158097a" = { kind = "code", name = "a posted command read back", notes = ["game/program/allocation.md"] }
 "0x15809af" = { kind = "code", notes = ["game/scripts/commands.md"] }
 "0x1580ff0" = { kind = "function", notes = ["game/scripts/commands.md"] }
-"0x1581820" = { kind = "function", name = "the game's spin lock", notes = ["game/program/loading.md", "game/scripts/scripts.md"] }
+"0x1581820" = { kind = "function", name = "the game's spin lock", notes = ["game/day/threads.md", "game/program/loading.md", "game/scripts/scripts.md"] }
 "0x1581930" = { kind = "function", notes = ["game/interface/camera.md"] }
 "0x1581ff0" = { kind = "function", notes = ["game/interface/camera.md"] }
 "0x1583000" = { kind = "function", notes = ["game/interface/window-elements.md"] }
@@ -6480,6 +6505,7 @@
 "0x16a4930" = { kind = "function", notes = ["game/program/loading.md"] }
 "0x16a4c78" = { kind = "code", notes = ["game/program/loading.md"] }
 "0x16a4cd0" = { kind = "function", notes = ["game/program/loading.md"] }
+"0x16a64e0" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
 "0x16a67f6" = { kind = "code", notes = ["game/program/headless.md"] }
 "0x16a68ed" = { kind = "code", name = "audio asked", notes = ["game/interface/rendering-architecture.md"] }
 "0x16a692d" = { kind = "code", notes = ["game/program/headless.md"] }
@@ -6488,6 +6514,7 @@
 "0x16a6c20" = { kind = "function", notes = ["game/day/threads.md", "game/interface/rendering-architecture.md"] }
 "0x16a74be" = { kind = "code", notes = ["game/program/loading.md"] }
 "0x16a7d00" = { kind = "function", notes = ["game/interface/extension-windows.md", "game/interface/frame-lifecycle.md", "game/interface/stream-locks.md"] }
+"0x16a7f00" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
 "0x16a8522" = { kind = "code", notes = ["game/program/loading.md"] }
 "0x16a9a40" = { kind = "function", name = "music read", notes = ["game/program/loading.md"] }
 "0x16a9e10" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
@@ -6567,6 +6594,7 @@
 "0x16d8e20" = { kind = "function", name = "a function of the graphics back end's table", notes = ["game/interface/rendering-architecture.md"] }
 "0x16d8ea0" = { kind = "leaf", name = "a function of the graphics back end's table", notes = ["game/interface/gui-drawing.md", "game/program/loading.md"] }
 "0x16d8ed0" = { kind = "function", name = "a function of the graphics back end's table", notes = ["game/interface/rendering-architecture.md", "game/program/headless.md"] }
+"0x16d903d" = { kind = "code", name = "D3D9 PresentationInterval selection", notes = ["game/interface/rendering-architecture.md"] }
 "0x16d911f" = { kind = "code", notes = ["game/program/loading.md"] }
 "0x16d96f0" = { kind = "function", name = "D3D9 device release", notes = ["game/program/startup.md"] }
 "0x16d9750" = { kind = "function", name = "a function of the graphics back end's table", notes = ["game/interface/frame-lifecycle.md"] }
@@ -6625,7 +6653,7 @@
 "0x1705ec0" = { kind = "function", notes = ["game/interface/unicode-text.md"] }
 "0x1706010" = { kind = "function", name = "Latin-1 string to UTF-8", notes = ["game/interface/unicode-text.md"] }
 "0x17061a0" = { kind = "function", name = "byte substring find", notes = ["game/interface/search.md"] }
-"0x17068b0" = { kind = "function", notes = ["game/interface/gui-loading.md", "game/program/saves.md", "game/scripts/commands.md", "game/scripts/parameterized-script.md", "game/scripts/runtime.md"] }
+"0x17068b0" = { kind = "function", notes = ["game/interface/gui-loading.md", "game/program/saves.md", "game/scripts/commands.md", "game/scripts/parameterized-script.md", "game/scripts/runtime.md", "game/scripts/scripts.md"] }
 "0x1707670" = { kind = "function", notes = ["game/scripts/commands.md"] }
 "0x17079f0" = { kind = "function", notes = ["game/countries/countries.md"] }
 "0x1707a20" = { kind = "function", name = "save writer writes a country", notes = ["game/program/saves.md"] }

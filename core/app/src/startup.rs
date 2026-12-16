@@ -146,6 +146,7 @@ pub(crate) fn run(game_dir: PathBuf, installed: &str) {
     log!("settings: {chosen:?}");
     saving::background::set_folder(&user_dir);
     loading::set_folders(&game_dir, &user_dir);
+    eu4_harmony_core_tweaks::sound::set_folder(&user_dir);
     saving::parallel::start();
     tell_missing_fonts(&chosen);
     let found = Found { user_dir: &user_dir, test_game: pipe::test_game().map(|game| (game.to_string(), pipe::name())), language, installed };
@@ -273,7 +274,7 @@ mod tests {
 
     fn a_mod(id: &str, name: &str, misplaced: &[&str]) -> mods::DiscoveredMod {
         mods::DiscoveredMod {
-            descriptor: mods::Descriptor { name: name.into(), version: Some("1.2".into()), path: None, archive: None },
+            descriptor: mods::Descriptor { name: name.into(), version: Some("1.2".into()), path: None, archive: None, remote_file_id: None },
             dir: PathBuf::from(format!("D:\\mods\\{id}")),
             manifest: mods::Manifest {
                 id: id.into(),

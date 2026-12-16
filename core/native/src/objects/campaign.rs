@@ -90,6 +90,12 @@ pub mod functions {
     pub const PROVINCE_SEA_DIST: crate::points::GameFunction<6> = crate::points::GameFunction::at(0x2d2520);
     /// `(graphical_map, level, force)`: rebuild the 3D map's country/province name meshes.
     pub const MAKE_NAMES: crate::points::GameFunction<3> = crate::points::GameFunction::at(0x10a9be0);
+    /// `(province, out, tag, explanation, flag) -> out`: a province's supply limit for a country.
+    pub const SUPPLY_LIMIT: crate::points::GameFunction<5> = crate::points::GameFunction::at(0x9fbce0);
+    /// `(province, country_tag) -> fort_province_or_null`: province enemy fort zone-of-control check.
+    pub const PROVINCE_FORT_ZOC: crate::points::GameFunction<2> = crate::points::GameFunction::at(0xa275d0);
+    /// `(unit, modifier_id, flag) -> u8`: unit boolean modifier check.
+    pub const UNIT_HAS_MODIFIER: crate::points::GameFunction<3> = crate::points::GameFunction::at(0xd40ae0);
     /// `()`: answers yes; answers no. Many classes' methods are one of them.
     pub const YES: usize = 0x8f440;
     pub const NO: usize = 0x8f450;
@@ -125,6 +131,10 @@ pub mod functions {
     pub const IS_PRIMITIVE: usize = 0x40d2b0;
     /// `(country + MODIFIERS, out, flag) -> *mut i64`: sums a country's army strength (`0x93c790`).
     pub const COUNTRY_ARMY_STRENGTH: usize = 0x93c790;
+    /// `(manager, event, scope)`: fires an event in a scope (`eventmanager.cpp`
+    /// "TriggerEvent"; docs/game/diplomacy/questions-and-offers.md).
+    pub const TRIGGER_EVENT: crate::points::GameFunction<3> = crate::points::GameFunction::at(0x6f4f40);
+    pub const TRIGGER_EVENT_BYTES: &str = "48 89 5c 24 18 48 89 4c 24 08 55 56 57 41 54 41 55 41 56 41 57 48 83 ec 30 4d 8b f8 48 8b f2";
     /// Frees what a `CEventScope` owns, without freeing the scope itself (`0x947f0`).
     pub const SCOPE_DESTROY: crate::points::GameFunction<1> = crate::points::GameFunction::at(0x947f0);
     /// Deep-copies a `CEventScope` into `dst`: `(dst, src) -> dst` (`0xcf6a0`).
@@ -741,6 +751,14 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x9fa1ffusize, "44 8b 58 10 49 8b ca 45 89 1a", "history entry date offset").uses(&[Province::HISTORY_ENTRY_DATE]),
         Point::keep(0x93d77fusize, "48 83 c3 08 48 39 18 0f 84 3f 02 00 00 83 3b 01", "country modifiers calculating state check")
             .uses(&[CountryModifiers::STATE]),
+        Point::keep(
+            SUPPLY_LIMIT,
+            "48 89 5c 24 18 48 89 54 24 10 48 89 4c 24 08 55 56 57 41 54 41 55 41 56 41 57 48 8d 6c 24 e0 48 81 ec 20 01 00 00",
+            "province supply limit getter",
+        ),
+        Point::keep(PROVINCE_FORT_ZOC, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 48", "province fort zone of control"),
+        Point::keep(UNIT_HAS_MODIFIER, "48 89 5c 24 08 48 89 74 24 10 4c 89 4c 24 20 55", "unit boolean modifier check"),
+        Point::keep(0xd4535busize, "ff 90 18 01 00 00 84 c0", "unit locked-in-movement vtable slot").uses(&[Unit::LOCKED_IN_MOVE_SLOT]),
         Point::keep(SCOPE_DESTROY, "48 89 5c 24 08 57 48 83 ec 20 48 8b 99 c0 00 00 00 48 8b f9 48 85 db", "scope destructor"),
         Point::keep(SCOPE_COPY, "48 89 5c 24 18 48 89 4c 24 08 55 56 57 41 54 41 55 41 56 41 57 48 83 ec 20 48 8b ea 48 8b f1 c7 41 08 65 01", "scope copy"),
     ]

@@ -56,8 +56,9 @@ use eu4_harmony_core_native::hooks::Call;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::text::{self as objects, font::OWN_GLYPHS, textures};
 use eu4_harmony_core_native::points::Point;
+use std::collections::HashMap;
 use std::ffi::c_void;
-use std::sync::LazyLock;
+use std::sync::{LazyLock, RwLock};
 use windows::core::Interface;
 use windows::Win32::Foundation::{POINT, RECT};
 use windows::Win32::Graphics::Direct3D9::*;
@@ -138,6 +139,24 @@ static SYSTEM: LazyLock<Option<SystemFonts>> = LazyLock::new(|| match SystemFont
     }
 });
 static PAGES: LazyLock<Shared<PageTexture, Look>> = LazyLock::new(Default::default);
+
+/// Read-mostly snapshot of filled `font -> page_wrapper` membership and the
+/// live `IDirect3DDevice9` backing all system font pages. Always updated while
+/// holding `PAGES.lock()` (strict lock order: `PAGES` -> `FILLED_STATE`).
+/// Holding the read guard across `with_device` / `with_device_of` keeps the
+/// COM reference pinned without locking `PAGES` or bumping COM refcounts on
+/// the per-frame text hot path.
+#[derive(Default)]
+struct FilledState {
+    device: Option<IDirect3DDevice9>,
+    fonts: HashMap<usize, usize>,
+}
+
+// `IDirect3DDevice9` is verified `D3DCREATE_MULTITHREADED` in `device()`.
+unsafe impl Send for FilledState {}
+unsafe impl Sync for FilledState {}
+
+static FILLED_STATE: LazyLock<RwLock<FilledState>> = LazyLock::new(Default::default);
 
 /// The largest page: glyphs' places are read as signed 16-bit numbers.
 const LARGEST: u32 = 16384;
@@ -253,9 +272,30 @@ fn makes_mips(device: &IDirect3DDevice9) -> bool {
     check().unwrap_or(false)
 }
 
-/// `ink`, with the coverage as alpha, as 0xAARRGGBB pixels.
-fn inked(alpha: &[u8], ink: u32) -> Vec<u32> {
-    alpha.iter().map(|&a| (a as u32) << 24 | ink).collect()
+/// Bounded scratch buffer reused across map SDF glyph draws so `map_field`
+/// does not allocate per glyph. Only accessed under `PAGES.lock()` and released
+/// on `release_d3d9()` or after an unusually large glyph.
+static FIELD_SCRATCH: std::sync::Mutex<map_field::FieldScratch> = std::sync::Mutex::new(map_field::FieldScratch::new_const());
+/// Upper bound on glyph area (`width * height`) retained inside `FIELD_SCRATCH`
+/// after a draw so rare oversized glyphs do not hold multi-megabyte buffers.
+const MAX_RETAINED_FIELD_PIXELS: usize = 256 * 256;
+
+/// `ink`, with the coverage as alpha, as little-endian A8R8G8B8 bytes.
+fn inked_bytes(alpha: &[u8], ink: u32) -> Vec<u8> {
+    let mut out = Vec::with_capacity(alpha.len() * 4);
+    let [b, g, r, _] = ink.to_le_bytes();
+    for &a in alpha {
+        out.extend_from_slice(&[b, g, r, a]);
+    }
+    out
+}
+
+fn pixels_to_bytes(pixels: &[u32]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(pixels.len() * 4);
+    for &p in pixels {
+        out.extend_from_slice(&p.to_le_bytes());
+    }
+    out
 }
 
 /// The ink color (0x00RRGGBB) and optional outline for a system page of `kind`.
@@ -304,14 +344,23 @@ fn draw(look: &Look, scalar: u32, tone: Tone) -> Option<Drawn> {
     tone.apply(&mut bitmap.alpha);
     let drawn = bitmap.width > 0 && bitmap.height > 0;
     let (bitmap, pixels) = match (look.field, &look.outline) {
-        (Some(spread), _) if drawn => map_field::field(&bitmap, spread),
-        (None, Some(outline)) if drawn => outline.around(&bitmap, look.ink),
+        (Some(spread), _) if drawn => {
+            let mut scratch = FIELD_SCRATCH.lock().unwrap_or_else(|e| e.into_inner());
+            let (out_bitmap, bytes) = map_field::field_bytes_with(&bitmap, spread, &mut scratch);
+            if (out_bitmap.width as usize) * (out_bitmap.height as usize) > MAX_RETAINED_FIELD_PIXELS {
+                scratch.release();
+            }
+            (out_bitmap, bytes)
+        }
+        (None, Some(outline)) if drawn => {
+            let (out_bitmap, argb) = outline.around(&bitmap, look.ink);
+            (out_bitmap, pixels_to_bytes(&argb))
+        }
         _ => {
-            let pixels = inked(&bitmap.alpha, look.ink);
-            (bitmap, pixels)
+            let bytes = inked_bytes(&bitmap.alpha, look.ink);
+            (bitmap, bytes)
         }
     };
-    let pixels = pixels.iter().flat_map(|p| p.to_le_bytes()).collect();
     Some(Drawn { glyph: record(&bitmap, (0, 0), look.base), pixels })
 }
 
@@ -332,9 +381,22 @@ pub fn glyph(font: usize, scalar: u32) -> *const Glyph {
     }
 }
 
-/// The device a filled font's page lives on; None for a font not filled.
-pub fn device_of(font: usize) -> Option<IDirect3DDevice9> {
-    PAGES.lock().texture_of(font).map(|texture| texture.device.clone())
+/// Borrows the live Direct3D 9 device backing filled font pages without locking
+/// `PAGES` or bumping COM reference counts. Returns `None` when `font` is not
+/// filled or no device is active.
+pub fn with_device_of<R>(font: usize, f: impl FnOnce(&IDirect3DDevice9) -> R) -> Option<R> {
+    let state = FILLED_STATE.read().unwrap_or_else(|e| e.into_inner());
+    if !state.fonts.contains_key(&font) {
+        return None;
+    }
+    Some(f(state.device.as_ref()?))
+}
+
+/// Borrows the cached Direct3D 9 device backing system font pages without
+/// calling `IDirect3DTexture9::GetDevice` (`AddRef`/`Release`).
+pub fn with_device<R>(f: impl FnOnce(&IDirect3DDevice9) -> R) -> Option<R> {
+    let state = FILLED_STATE.read().unwrap_or_else(|e| e.into_inner());
+    Some(f(state.device.as_ref()?))
 }
 
 /// The em size and baseline that fit `face` to a line of `line` pixels,
@@ -517,6 +579,31 @@ fn first_side(side: u32) -> u32 {
     (side / 2).next_multiple_of(256).min(side)
 }
 
+/// How wide and tall a page starts. Growable pages normally start at a quarter
+/// of their target square (`first_side × first_side`), except CJK map pages
+/// which always load >1,000 unique glyphs on startup: starting those at
+/// `first_side × min(first_side * 2, max_h)` avoids a guaranteed startup
+/// `StretchRect` growth, a transient +33.6 MiB peak, and a full startup
+/// `rebuild_map_names` pass.
+fn initial_page_size(side: u32, max: Option<(u32, u32)>, map: bool, language: eu4_harmony_loc::Language) -> (u32, u32) {
+    let Some((_, max_h)) = max else {
+        return (side, side);
+    };
+    let first = first_side(side);
+    let cjk = matches!(
+        language,
+        eu4_harmony_loc::Language::SimpChinese
+            | eu4_harmony_loc::Language::TradChinese
+            | eu4_harmony_loc::Language::Japanese
+            | eu4_harmony_loc::Language::Korean
+    );
+    if map && cjk {
+        (first, (first * 2).min(max_h))
+    } else {
+        (first, first)
+    }
+}
+
 /// The color, 0xRRGGBB, text of a font of `kind` shows in, drawn from a page
 /// whose ink is `ink` with the font's `color` (0xAARRGGBB, 0 when its `.gfx`
 /// files give none): the page's ink tinted with it, as the game draws
@@ -588,15 +675,15 @@ fn make_page(
     let side = page_side(line, growth, max);
     // A page grows by copying it into its next one, a texture to a texture.
     let max = (caps.DevCaps2 & D3DDEVCAPS2_CAN_STRETCHRECT_FROM_TEXTURES as u32 != 0).then_some(max);
-    let side = if max.is_some() { first_side(side) } else { side };
+    let (width, height) = initial_page_size(side, max, map, current.language());
     let mips = field.is_some() && makes_mips(device);
     let creating = eu4_harmony_core_base::heap::Change::begin();
-    let texture = page_texture(device, side, side, mips)?;
-    log!("fill: {side}x{side} page texture: creating it {}", creating.end());
+    let texture = page_texture(device, width, height, mips)?;
+    log!("fill: {width}x{height} page texture: creating it {}", creating.end());
     let shading = field.map(|spread| Shading { spread, ink, outline });
     let texture = PageTexture { device: device.clone(), texture, staging: None, mips };
     let look = Look { face, ink, outline, field, em: scaled.em, base: scaled.baseline, density, tones: Vec::new() };
-    Ok((Made { texture, size: (side, side), max, name, map }, look, shading))
+    Ok((Made { texture, size: (width, height), max, name, map }, look, shading))
 }
 
 fn is_invisible_slot(c: char) -> bool {
@@ -833,16 +920,25 @@ fn loaded(font: usize) -> bool {
         let framework_font = framework_fonts::named(&name);
         let name = String::from_utf8_lossy(&name);
         let mut host = FillHost { m: &m, font, manager, entry, wrapper, name: &name, kind, wanted: chosen_face(kind), shown_color: 0 };
-        match PAGES.lock().load_font(font, wrapper, &mut host)? {
-            LoadOutcome::KeptOriginal => {
-                log!("fill: font {name:?} ({kind:?}) keeps the game's original bitmap font");
-                return Ok(false);
+        {
+            let mut pages = PAGES.lock();
+            match pages.load_font(font, wrapper, &mut host)? {
+                LoadOutcome::KeptOriginal => {
+                    log!("fill: font {name:?} ({kind:?}) keeps the game's original bitmap font");
+                    return Ok(false);
+                }
+                LoadOutcome::FollowedOriginal => {
+                    log!("fill: font {name:?} ({kind:?}) keeps the game's original page shared with an earlier font");
+                    return Ok(false);
+                }
+                LoadOutcome::LoadedSystem => {
+                    let mut state = FILLED_STATE.write().unwrap_or_else(|e| e.into_inner());
+                    if state.device.is_none() {
+                        state.device = pages.texture_of(font).map(|t| t.device.clone());
+                    }
+                    state.fonts.insert(font, wrapper);
+                }
             }
-            LoadOutcome::FollowedOriginal => {
-                log!("fill: font {name:?} ({kind:?}) keeps the game's original page shared with an earlier font");
-                return Ok(false);
-            }
-            LoadOutcome::LoadedSystem => {}
         }
         if kind == Kind::Map && name.as_bytes() == map_field::MAP_FONT {
             let map_scale = settings::current().font_scale(settings::Role::Map);
@@ -968,19 +1064,37 @@ pub fn drain_pending_own_pages() {
 }
 
 fn destroy_before(call: &mut Call) {
-    PAGES.lock().destroyed(call.arg(0));
+    let wrapper = call.arg(0);
+    super::pixels::texture_destroyed(wrapper);
+    let mut pages = PAGES.lock();
+    if pages.destroyed(wrapper) {
+        let mut state = FILLED_STATE.write().unwrap_or_else(|e| e.into_inner());
+        state.fonts.retain(|_, w| *w != wrapper);
+        if pages.is_empty() {
+            state.device = None;
+        }
+    }
 }
 
 /// Drops any font pages and Direct3D 9 COM references still held at shutdown,
 /// before the game releases its Direct3D 9 device. Returns how many leftover
 /// pages were cleared.
 pub fn release_d3d9() -> usize {
-    PAGES.clear()
+    let cleared = PAGES.clear_with(|| {
+        let mut state = FILLED_STATE.write().unwrap_or_else(|e| e.into_inner());
+        state.fonts.clear();
+        state.device = None;
+    });
+    super::pixels::clear_caches();
+    FIELD_SCRATCH.lock().unwrap_or_else(|e| e.into_inner()).release();
+    cleared
 }
 
 /// The font is being destroyed.
 fn forget(font: usize) {
-    PAGES.lock().forget(font);
+    let mut pages = PAGES.lock();
+    pages.forget(font);
+    FILLED_STATE.write().unwrap_or_else(|e| e.into_inner()).fonts.remove(&font);
 }
 
 fn font_load_after(call: &mut Call) {
@@ -1159,5 +1273,21 @@ mod tests {
         commit_own_glyphs(&m, font.at(), &prepared_without_q, &mut deferred_with_q).unwrap();
         assert!(deferred_with_q.contains(&(0x8a, '?' as u32)));
         assert!(!deferred_with_q.iter().any(|&(b, _)| b == 0xa0 || b == 0xad || b == 0x7f));
+    }
+
+    #[test]
+    fn cjk_map_pages_start_tall_enough_to_avoid_startup_growth() {
+        use super::initial_page_size;
+        use eu4_harmony_loc::Language;
+        // Map page for CJK starts at 2560x5120 instead of 2560x2560.
+        assert_eq!(initial_page_size(4864, Some((16384, 16384)), true, Language::SimpChinese), (2560, 5120));
+        assert_eq!(initial_page_size(4864, Some((16384, 16384)), true, Language::Japanese), (2560, 5120));
+        // Respects smaller max texture height.
+        assert_eq!(initial_page_size(4864, Some((4096, 4096)), true, Language::SimpChinese), (2560, 4096));
+        // Non-CJK map pages and UI pages keep quarter-square initial size.
+        assert_eq!(initial_page_size(4864, Some((16384, 16384)), true, Language::English), (2560, 2560));
+        assert_eq!(initial_page_size(1024, Some((16384, 16384)), false, Language::SimpChinese), (512, 512));
+        // Non-growable pages keep target square.
+        assert_eq!(initial_page_size(4864, None, true, Language::SimpChinese), (4864, 4864));
     }
 }

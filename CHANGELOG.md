@@ -2,6 +2,36 @@
 
 What changed in each version of Harmony that players and mod authors notice. Merging a version PR automatically publishes its section as the GitHub Release notes; a local Steam Workshop upload uses the same section as its change note (`cargo xtask workshop-upload`).
 
+## 1.4.0
+
+**New features & improvements**
+
+- **Faster startup (especially for large mods)**: Sped up script, font, and localisation loading during startup, switched 3D models to load on demand, and cached background music loudness analysis results so the game reaches the main menu noticeably faster.
+- **Faster save loading, local saving, and save-list opening**: Sped up save extraction, parsing, local saving, and Saved Games list scanning and sorting, cutting wait times when loading, saving, or opening the Load Game screen.
+- **Faster in-game ticks and fewer action stutters**: Optimized war declarations and call-to-arms updates, top-bar alert refreshes, government-reform and province-name map updates, late-game AI and multi-core scheduling, and common large-mod bottlenecks.
+- **More responsive controls and continuous 3D animations at high speed**: Improved pointer responsiveness and camera smoothness while time is advancing, and kept 3D unit animations and particle effects advancing smoothly during fast ticks.
+- **Vertical sync toggle and full-coverage frame rate limit**: Added a Vertical sync toggle to the Display settings page; when vertical sync is off, the frame rate limit now applies to all rendered frames.
+- **Full-text tooltips for truncated read-only text and compact mercenary leader skills**: Hovering over read-only text boxes shortened with an ellipsis now shows the full text in the tooltip, and cramped mercenary leader skills automatically compact their layout to avoid truncation.
+- **Optical vertical text centering and streamlined UI**: System fonts, Harmony windows, and extension window titles now center vertically on their visual ink center; the bottom-right Harmony bar is now a compact two-row card, and the dimmed overlay notices during in-game loads and returns to the main menu have been removed.
+- **Lower framework memory usage**: Trimmed Harmony's own caches and ensured temporary buffers are reclaimed promptly on save switches and idle periods.
+- **Reduced antivirus false positives**: Added standard Windows version metadata to shipped Harmony binaries and updated low-level internals to reduce antivirus heuristic triggers.
+
+**Base-game fixes**
+
+- **Memory leak from dismissed or expired message items**: Fixed a base-game issue where right-clicking a message list item, letting it expire after 90 days, or loading a save in-game leaked its hidden message popup instead of freeing it.
+- **Repeated error-log spam for missing font colors**: Fixed a base-game issue where fonts lacking a color code repeatedly wrote large numbers of duplicate entries to `error.log`.
+
+**Harmony fixes**
+
+- **Province header text peeking through the State tab**: Fixed an issue where switching a province window to the State tab could let edges of the province title text show through the transparent top border and intercept clicks.
+- **Background music analyzed while loudness normalization was off**: Fixed an issue where switching music tracks still read and analyzed audio files in the background even when music loudness normalization was disabled.
+
+**For mod authors**
+
+- **Warnings for deep or cyclic event scope chains**: Harmony now logs a rate-limited warning to `core.log` when an event triggers with a deep or cyclic scope chain (`ROOT` / `FROM` / `PREV`), helping mod authors locate recursive event loops before a crash or memory exhaustion.
+
+The core updates through Steam Workshop automatically on launch (and `version.dll` self-updates automatically when newer). Manual framework downloads include the updated core, proxy and bundled fonts in the same layout as 1.3.14.
+
 ## 1.3.14
 
 **Harmony fixes**

@@ -4,11 +4,11 @@
 //! holds the lock and the frame's update has finished: a text floating on the
 //! map, a message dispatched to the interface (its popup, message-list icon,
 //! map text, and message-log row), an event window shown to the player, the
-//! interface's daily and monthly refreshes,
-//! the map told of a province's new owner, the map's province and sea names
-//! rebuilt, the minimap drawn again, a mesh object let go; and, from the
-//! day's and the commands' code, the map mode set, a port's model, and a
-//! province's flag model. Until then the drawing thread draws on, as
+//! interface's daily and monthly refreshes, the map told of a province's new
+//! owner, the map's province and sea names rebuilt, the minimap drawn again,
+//! a mesh object let go; and, from the day's and the commands' code, the map
+//! mode set, a port's model, and a province's flag model. Until then the
+//! drawing thread draws on, as
 //! nothing changed. Done anywhere else, each would be a crossing, which holds
 //! the frame prepared back to the next update: from the commands' step before
 //! a day, through the whole day.

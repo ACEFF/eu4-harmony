@@ -4,12 +4,19 @@
 //!    `zoom_step`, `zoom_smoothing`, reversal, min-height no-drift);
 //! 2. Custom game speeds 1–5 (`game_speed_1..5`) including pacing verification
 //!    and crossing the `<= 10` / `> 10` days/s smoothing threshold;
-//! 3. `frame_rate_limit` (`30` and `unlimited`) stability;
+//! 3. `frame_rate_limit` (`30` and `unlimited`) and game-stored `vsync`
+//!    (`no` and `yes` via the game's own `settings.txt`, verifying Harmony
+//!    hydrates it into D3D9 `PresentationInterval` without writing `vsync=`
+//!    to `eu4-harmony/settings.txt`);
 //! 4. Map-mode preservation across in-game loads (regular political/trade
 //!    modes preserved via `map: restored map mode`);
 //! 5. Sound/music loudness & leveling settings (`music_loudness`,
 //!    `music_leveling`) initialization and mixing path.
-use super::{game::set_setting, logs::Mark, text, visual, Build, Game, Parameter, Parameters, Played, Scenario};
+use super::{
+    game::{set_graphics_setting, set_setting},
+    logs::Mark,
+    text, visual, Build, Game, Parameter, Parameters, Played, Scenario,
+};
 use eu4_harmony_remote::{
     camera::{Camera, CameraRequest},
     input::{Direction, InputRequest, Keys},
@@ -47,13 +54,18 @@ impl Scenario for Features {
     fn play(&self, game: &mut Game, _: &Parameters, record: &mut Value) -> Played<()> {
         let user = game.user()?;
         let harmony_settings = user.harmony().join("settings.txt");
+        let game_settings = user.path().join("settings.txt");
+        let pdx_settings = user.path().join("pdx_settings.txt");
         let fra = CountryTag(*b"FRA");
         let paris = ProvinceId(183);
         *record = json!({});
 
         // Phase 1: cursor-anchored zoom, large step (1.60x), instant smoothing (0%),
-        // 30 FPS limit, custom speeds 1..5, music loudness & leveling enabled.
+        // 30 FPS limit, game-stored vsync=no inside `graphics={ ... }`, custom speeds 1..5,
+        // music loudness & leveling enabled.
         game.end();
+        let _ = std::fs::remove_file(&pdx_settings);
+        set_graphics_setting(&game_settings, "vsync", "no")?;
         set_setting(&harmony_settings, "zoom_in_center", "cursor")?;
         set_setting(&harmony_settings, "zoom_out_center", "cursor")?;
         set_setting(&harmony_settings, "zoom_step", "1.60")?;
@@ -71,6 +83,21 @@ impl Scenario for Features {
         let log_mark = Mark::of(&user);
         let _: Session = game.ask(&MenuRequest::Start { country: Some(fra) })?;
         let () = game.ask(&TimeRequest::Pause {})?;
+
+        // Verify VSync off loaded from the game's settings, applied to D3D9
+        // PresentationInterval, and kept out of eu4-harmony/settings.txt.
+        let startup_log = std::fs::read_to_string(user.core_log()).unwrap_or_default();
+        let vsync_off_hydrated = startup_log.contains("render: vsync off (from game settings)");
+        let vsync_off_d3d9 = startup_log.contains("D3D9 device created with PresentationInterval=0x80000000 (vsync off)");
+        let harmony_omits_vsync = !std::fs::read_to_string(&harmony_settings).unwrap_or_default().contains("vsync=");
+        record["vsync_off"] = json!({
+            "hydrated": vsync_off_hydrated,
+            "d3d9_immediate": vsync_off_d3d9,
+            "harmony_file_omits_vsync": harmony_omits_vsync,
+        });
+        game.check(vsync_off_hydrated, "expected Harmony to hydrate vsync off from game settings")?;
+        game.check(vsync_off_d3d9, "expected D3D9 device created with PresentationInterval=0x80000000 when game vsync=no")?;
+        game.check(harmony_omits_vsync, "expected eu4-harmony/settings.txt to omit game-stored vsync")?;
 
         // Verify rendering is live at frame_rate_limit = 30.
         let frame_30 = visual::capture(game, Some(25))?;
@@ -175,8 +202,11 @@ impl Scenario for Features {
         )?;
 
         // Phase 2: screen-centered zoom, small step (1.20x), max smoothing (100%),
-        // unlimited frame rate limit.
+        // unlimited frame rate limit, and launcher-style `pdx_settings.txt` overriding
+        // `settings.txt` (`vsync=no` -> `"vsync"={ value="yes" }`).
         game.end();
+        std::fs::write(&pdx_settings, "\"Graphics\"={\n\t\"vsync\"={\n\t\tversion=0\n\t\tvalue=\"yes\"\n\t}\n}\n")
+            .map_err(|e| super::Stop::Failed(format!("write {}: {e}", pdx_settings.display())))?;
         set_setting(&harmony_settings, "zoom_in_center", "screen")?;
         set_setting(&harmony_settings, "zoom_out_center", "screen")?;
         set_setting(&harmony_settings, "zoom_step", "1.20")?;
@@ -186,6 +216,12 @@ impl Scenario for Features {
 
         let _: Session = game.ask(&MenuRequest::Start { country: Some(fra) })?;
         let () = game.ask(&TimeRequest::Pause {})?;
+        let startup_log_on = std::fs::read_to_string(user.core_log()).unwrap_or_default();
+        let vsync_on_hydrated = startup_log_on.contains("render: vsync on (from game settings)");
+        let vsync_on_d3d9 = startup_log_on.contains("D3D9 device created with PresentationInterval=0x1 (vsync on)");
+        record["vsync_on"] = json!({ "hydrated": vsync_on_hydrated, "d3d9_one": vsync_on_d3d9 });
+        game.check(vsync_on_hydrated, "expected Harmony to hydrate vsync on from game settings")?;
+        game.check(vsync_on_d3d9, "expected D3D9 device created with PresentationInterval=0x1 when game vsync=yes")?;
         let frame_unlim = visual::capture(game, Some(25))?;
         frame_unlim.assert_not_blank(game, "features frame at unlimited FPS limit")?;
 
@@ -226,7 +262,12 @@ impl Scenario for Features {
                 text(&record["screen_zoom"]["lateral_drift"]),
             ),
             format!(
-                "Custom speeds days advanced: speed1={}, speed2={}, speed3={}, speed5={}. Political map mode restored: {}. Music logs: {}.",
+                "VSync off (hydrated={}, 0x80000000={}, harmony omits={}), on (hydrated={}, 0x1={}). Custom speeds days advanced: speed1={}, speed2={}, speed3={}, speed5={}. Political map mode restored: {}. Music logs: {}.",
+                text(&record["vsync_off"]["hydrated"]),
+                text(&record["vsync_off"]["d3d9_immediate"]),
+                text(&record["vsync_off"]["harmony_file_omits_vsync"]),
+                text(&record["vsync_on"]["hydrated"]),
+                text(&record["vsync_on"]["d3d9_one"]),
                 text(&record["custom_speeds"]["speed_1_days"]),
                 text(&record["custom_speeds"]["speed_2_days"]),
                 text(&record["custom_speeds"]["speed_3_days"]),

@@ -4,8 +4,8 @@
 //!
 //! All session-transition hooks and state machines live here beside
 //! [`super::sessions`] so `capabilities::game::menu` stays a thin capability
-//! front-end and `session` stays decoupled from `repairs`, `render`,
-//! `framework_ui`, and `capabilities`.
+//! front-end and `session` stays decoupled from `repairs`, `render`, and
+//! `capabilities`.
 mod course;
 mod leave;
 
@@ -55,9 +55,9 @@ const START: GameFunction<1> = GameFunction::at(0x1120280);
 pub type AroundInProcessReset = fn(&Memory, usize, &mut dyn FnMut() -> Result<()>) -> Result<()>;
 
 /// Callbacks wired once by `app` so `session::transition` never depends on
-/// `framework_ui`, `render`, `repairs`, or `capabilities`.
+/// `render`, `repairs`, or `capabilities`.
 pub struct TransitionHooks {
-    pub ui_still: fn(&'static str),
+    pub before_transition: fn(),
     pub hold_present: fn(),
     pub release_present: fn() -> u64,
     pub around_in_process_reset: AroundInProcessReset,

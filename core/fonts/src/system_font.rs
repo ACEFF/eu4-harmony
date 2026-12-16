@@ -16,7 +16,7 @@ use eu4_harmony_core_base::Result;
 use eu4_harmony_loc::Language;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, Once};
+use std::sync::{Mutex, Once, OnceLock};
 use windows::core::{Interface, HSTRING};
 use windows::Win32::Graphics::DirectWrite::*;
 
@@ -288,6 +288,10 @@ fn weight_for(have: &[u16], wanted: u16) -> Option<usize> {
     have.iter().rposition(|&w| w <= wanted).or((!have.is_empty()).then_some(0))
 }
 
+fn weight_index_for(have: &[Weight], wanted: u16) -> Option<usize> {
+    have.iter().rposition(|w| w.weight <= wanted).or((!have.is_empty()).then_some(0))
+}
+
 /// `face` as a family with the weights `have`, lightest first, draws it: in
 /// the weight [`weight_for`] picks; None when it has none.
 pub fn drawn_in(have: &[u16], face: &Face) -> Option<Face> {
@@ -359,6 +363,28 @@ struct Weight {
     /// What the font calls it in English.
     name: String,
     font: IDWriteFont,
+    /// Lazily created font face and design metrics, reused across every glyph
+    /// rasterization instead of calling `CreateFontFace` + `GetMetrics` per glyph.
+    /// Stores only `Ok` results so transient failures are not permanently latched.
+    face: OnceLock<(IDWriteFontFace, DWRITE_FONT_METRICS)>,
+}
+
+impl Weight {
+    fn font_face(&self) -> Result<(IDWriteFontFace, DWRITE_FONT_METRICS)> {
+        if let Some(cached) = self.face.get() {
+            return Ok(cached.clone());
+        }
+        let created = unsafe {
+            let face = self.font.CreateFontFace().map_err(|e| format!("font face: {e}"))?;
+            let mut design = DWRITE_FONT_METRICS::default();
+            face.GetMetrics(&mut design);
+            if design.designUnitsPerEm == 0 {
+                return Err("font has zero designUnitsPerEm".into());
+            }
+            (face, design)
+        };
+        Ok(self.face.get_or_init(|| created).clone())
+    }
 }
 
 /// Cache key for optically calibrated line metrics.
@@ -497,7 +523,7 @@ fn load_from(collection: &IDWriteFontCollection, family: &str) -> Option<Vec<Wei
                 continue;
             }
             let name = font.GetFaceNames().ok().and_then(|names| localized(&names, "en-us")).unwrap_or_else(|| weight_name(weight).to_string());
-            weights.push(Weight { weight, name, font });
+            weights.push(Weight { weight, name, font, face: OnceLock::new() });
         }
         weights.sort_by_key(|w| w.weight);
         (!weights.is_empty()).then_some(weights)
@@ -616,10 +642,24 @@ impl SystemFonts {
     /// The weight of `face`'s family that draws it (see [`weight_for`]).
     fn font(&self, face: &Face) -> Option<IDWriteFont> {
         self.with_weights(&face.family, |weights| {
-            let have: Vec<u16> = weights.iter().map(|w| w.weight).collect();
-            weight_for(&have, face.weight).map(|i| weights[i].font.clone())
+            let i = weight_index_for(weights, face.weight)?;
+            Some(weights[i].font.clone())
         })
         .flatten()
+    }
+
+    /// The cached DirectWrite font face and design metrics for `face`.
+    fn font_face(&self, face: &Face) -> Result<(IDWriteFontFace, DWRITE_FONT_METRICS)> {
+        let weight = self
+            .with_weights(&face.family, |weights| {
+                let i = weight_index_for(weights, face.weight)?;
+                Some(weights[i].font_face())
+            })
+            .flatten();
+        match weight {
+            Some(res) => res,
+            None => Err(format!("no font family {:?}", face.family)),
+        }
     }
 
     /// Whether `family` is available (bundled or installed in Windows).
@@ -859,16 +899,10 @@ impl SystemFonts {
         if !em.is_finite() || em <= 0.0 {
             return Err(format!("invalid font em size: {em}"));
         }
-        let font = self.font(face).ok_or_else(|| format!("no font family {:?}", face.family))?;
+        let (face, design) = self.font_face(face)?;
         unsafe {
-            let face = font.CreateFontFace().map_err(|e| format!("font face: {e}"))?;
             let mut index = 0u16;
             face.GetGlyphIndices(&scalar, 1, &mut index).map_err(|e| format!("glyph index: {e}"))?;
-            let mut design = DWRITE_FONT_METRICS::default();
-            face.GetMetrics(&mut design);
-            if design.designUnitsPerEm == 0 {
-                return Err("font has zero designUnitsPerEm".into());
-            }
             let mut metrics = DWRITE_GLYPH_METRICS::default();
             face.GetDesignGlyphMetrics(&index, 1, &mut metrics, false).map_err(|e| format!("glyph metrics: {e}"))?;
             let advance = metrics.advanceWidth as f32 * em / design.designUnitsPerEm as f32;

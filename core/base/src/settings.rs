@@ -15,6 +15,7 @@
 //! file, so that it changes with the language.
 use eu4_harmony_loc::Language;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 /// The weight a font's regular face has.
@@ -293,6 +294,12 @@ pub struct Settings {
     /// The frame rate limit for the drawing thread (GLOSSARY): the display's
     /// refresh rate, a chosen cap in frames a second, or unlimited.
     pub frame_rate_limit: FrameRateLimit,
+    /// Whether Direct3D presentation synchronizes with vertical blank (VSync).
+    /// Stored in the game's own `pdx_settings.txt` / `settings.txt`
+    /// ([`Storage::Game`]); hydrated from the game at startup and saved back
+    /// through the game when changed in the main menu. Takes effect at the
+    /// next start.
+    pub vsync: bool,
     /// How smooth the camera glide is during mouse-wheel map zoom (`0..=100`).
     pub zoom_smoothing: u32,
     /// How much one mouse-wheel notch scales the camera's height above the map,
@@ -325,6 +332,20 @@ pub struct Setting {
     pub shows: Shows,
     /// When a change to it takes effect.
     pub effect: Effect,
+    /// Where this setting is persisted on disk.
+    pub storage: Storage,
+}
+
+/// Where a [`Setting`] is persisted on disk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Storage {
+    /// Stored in Harmony's own `eu4-harmony/settings.txt`.
+    Harmony,
+    /// Stored in the game's own settings (`pdx_settings.txt` and
+    /// `settings.txt`): hydrated from the game at startup, omitted from
+    /// `eu4-harmony/settings.txt`, and saved back through the game when
+    /// changed in the main menu.
+    Game,
 }
 
 /// A field of [`Settings`], read and written.
@@ -398,9 +419,16 @@ pub enum Listener {
 }
 
 static LISTENER_HOOK: OnceLock<fn(Listener, &Settings)> = OnceLock::new();
+static GAME_SETTINGS_SAVER: OnceLock<fn(&Settings) -> crate::Result<()>> = OnceLock::new();
 
 pub fn set_listener(hook: fn(Listener, &Settings)) {
     let _ = LISTENER_HOOK.set(hook);
+}
+
+/// Registers the hook that persists [`Storage::Game`] settings back into the
+/// game's own settings when saved from the main menu.
+pub fn set_game_settings_saver(hook: fn(&Settings) -> crate::Result<()>) {
+    let _ = GAME_SETTINGS_SAVER.set(hook);
 }
 
 impl Listener {
@@ -431,6 +459,10 @@ impl Page {
         [Page::LanguageFonts, Page::Sessions, Page::GameSpeed, Page::Achievements, Page::Display, Page::Sound, Page::Advanced, Page::About];
 
     /// Whether the player can use or change this page during a session.
+    ///
+    /// An editable page may still contain individual main-menu-only settings
+    /// (for example `vsync` on [`Page::Display`]); check
+    /// [`Setting::editable_in_game`] per row.
     pub fn editable_in_game(self) -> bool {
         !matches!(self, Page::LanguageFonts | Page::Achievements | Page::Advanced)
     }
@@ -453,66 +485,76 @@ impl Page {
 /// Every [`Setting`], in the order the file writes them and each page of
 /// the settings window shows them; those on the language and fonts page show
 /// after the map's font. Their defaults are [`Settings::default`]'s.
-pub static SETTINGS: [Setting; 18] = [
+pub static SETTINGS: [Setting; 19] = [
     Setting {
         key: "map_outline",
         page: Page::LanguageFonts,
         shows: Shows::Toggle { label: "EU4HARMONY_SETTINGS_MAP_OUTLINE", field: field!(map_outline) },
         effect: Effect::NextStart,
+        storage: Storage::Harmony,
     },
     Setting {
         key: "return_without_restart",
         page: Page::Sessions,
         shows: Shows::Toggle { label: "EU4HARMONY_SETTINGS_RETURN_WITHOUT_RESTART", field: field!(return_without_restart) },
         effect: Effect::WhenSaved { tells: None },
+        storage: Storage::Harmony,
     },
     Setting {
         key: "save_ironman_before_load",
         page: Page::Sessions,
         shows: Shows::Toggle { label: "EU4HARMONY_SETTINGS_SAVE_IRONMAN_BEFORE_LOAD", field: field!(save_ironman_before_load) },
         effect: Effect::WhenSaved { tells: None },
+        storage: Storage::Harmony,
     },
     Setting {
         key: "game_speed_1",
         page: Page::GameSpeed,
         shows: Shows::GameSpeed { label: "EU4HARMONY_SETTINGS_GAME_SPEED_1", field: field!(game_speed_1) },
         effect: Effect::WhenSaved { tells: Some(Listener::GameSpeed) },
+        storage: Storage::Harmony,
     },
     Setting {
         key: "game_speed_2",
         page: Page::GameSpeed,
         shows: Shows::GameSpeed { label: "EU4HARMONY_SETTINGS_GAME_SPEED_2", field: field!(game_speed_2) },
         effect: Effect::WhenSaved { tells: Some(Listener::GameSpeed) },
+        storage: Storage::Harmony,
     },
     Setting {
         key: "game_speed_3",
         page: Page::GameSpeed,
         shows: Shows::GameSpeed { label: "EU4HARMONY_SETTINGS_GAME_SPEED_3", field: field!(game_speed_3) },
         effect: Effect::WhenSaved { tells: Some(Listener::GameSpeed) },
+        storage: Storage::Harmony,
     },
     Setting {
         key: "game_speed_4",
         page: Page::GameSpeed,
         shows: Shows::GameSpeed { label: "EU4HARMONY_SETTINGS_GAME_SPEED_4", field: field!(game_speed_4) },
         effect: Effect::WhenSaved { tells: Some(Listener::GameSpeed) },
+        storage: Storage::Harmony,
     },
     Setting {
         key: "game_speed_5",
         page: Page::GameSpeed,
         shows: Shows::GameSpeed { label: "EU4HARMONY_SETTINGS_GAME_SPEED_5", field: field!(game_speed_5) },
         effect: Effect::WhenSaved { tells: Some(Listener::GameSpeed) },
+        storage: Storage::Harmony,
     },
     Setting {
         key: "achievements_outside_ironman",
         page: Page::Achievements,
         shows: Shows::Toggle { label: "EU4HARMONY_SETTINGS_ACHIEVEMENTS_OUTSIDE_IRONMAN", field: field!(achievements_outside_ironman) },
         effect: Effect::NextSession { tells: Some(Listener::Achievements) },
+        storage: Storage::Harmony,
     },
     Setting {
         key: "achievements_with_changed_checksum",
         page: Page::Achievements,
         shows: Shows::Toggle { label: "EU4HARMONY_SETTINGS_ACHIEVEMENTS_CHANGED_CHECKSUM", field: field!(achievements_with_changed_checksum) },
         effect: Effect::NextSession { tells: Some(Listener::Achievements) },
+        storage: Storage::Harmony,
     },
     Setting {
         key: "frame_rate_limit",
@@ -523,6 +565,14 @@ pub static SETTINGS: [Setting; 18] = [
             field: field!(frame_rate_limit),
         },
         effect: Effect::WhenSaved { tells: Some(Listener::Drawing) },
+        storage: Storage::Harmony,
+    },
+    Setting {
+        key: "vsync",
+        page: Page::Display,
+        shows: Shows::Toggle { label: "EU4HARMONY_SETTINGS_VSYNC", field: field!(vsync) },
+        effect: Effect::NextStart,
+        storage: Storage::Game,
     },
     Setting {
         key: "zoom_smoothing",
@@ -536,6 +586,7 @@ pub static SETTINGS: [Setting; 18] = [
             field: field!(zoom_smoothing),
         },
         effect: Effect::WhenSaved { tells: Some(Listener::CameraZoom) },
+        storage: Storage::Harmony,
     },
     Setting {
         key: "zoom_step",
@@ -549,36 +600,42 @@ pub static SETTINGS: [Setting; 18] = [
             field: field!(zoom_step),
         },
         effect: Effect::WhenSaved { tells: Some(Listener::CameraZoom) },
+        storage: Storage::Harmony,
     },
     Setting {
         key: "zoom_in_center",
         page: Page::Display,
         shows: Shows::ZoomCenter { label: "EU4HARMONY_SETTINGS_ZOOM_IN_CENTER", field: field!(zoom_in_center) },
         effect: Effect::WhenSaved { tells: Some(Listener::CameraZoom) },
+        storage: Storage::Harmony,
     },
     Setting {
         key: "zoom_out_center",
         page: Page::Display,
         shows: Shows::ZoomCenter { label: "EU4HARMONY_SETTINGS_ZOOM_OUT_CENTER", field: field!(zoom_out_center) },
         effect: Effect::WhenSaved { tells: Some(Listener::CameraZoom) },
+        storage: Storage::Harmony,
     },
     Setting {
         key: "music_loudness",
         page: Page::Sound,
         shows: Shows::Toggle { label: "EU4HARMONY_SETTINGS_MUSIC_LOUDNESS", field: field!(music_loudness) },
         effect: Effect::WhenSaved { tells: Some(Listener::Sound) },
+        storage: Storage::Harmony,
     },
     Setting {
         key: "music_leveling",
         page: Page::Sound,
         shows: Shows::Toggle { label: "EU4HARMONY_SETTINGS_MUSIC_LEVELING", field: field!(music_leveling) },
         effect: Effect::WhenSaved { tells: Some(Listener::Sound) },
+        storage: Storage::Harmony,
     },
     Setting {
         key: "remote_control",
         page: Page::Advanced,
         shows: Shows::Toggle { label: "EU4HARMONY_SETTINGS_REMOTE_CONTROL", field: field!(remote_control) },
         effect: Effect::NextStart,
+        storage: Storage::Harmony,
     },
 ];
 
@@ -597,8 +654,12 @@ impl Setting {
         }
     }
 
-    /// Its value in `settings` as the file keeps it, when present.
+    /// Its value in `settings` as Harmony's settings file keeps it, when present.
+    /// Settings stored in the game's own files ([`Storage::Game`]) are omitted.
     fn render(&self, settings: &Settings) -> Option<String> {
+        if self.storage == Storage::Game {
+            return None;
+        }
         match self.shows {
             Shows::Toggle { field, .. } => Some(if (field.get)(settings) { "yes" } else { "no" }.to_string()),
             Shows::FrameRate { field, .. } => match (field.get)(settings) {
@@ -668,7 +729,7 @@ impl Setting {
     }
 
     /// Copies its value from `from` into `to`.
-    fn copy(&self, from: &Settings, to: &mut Settings) {
+    pub fn copy(&self, from: &Settings, to: &mut Settings) {
         match self.shows {
             Shows::Toggle { field, .. } => (field.set)(to, (field.get)(from)),
             Shows::FrameRate { field, .. } => (field.set)(to, (field.get)(from)),
@@ -872,6 +933,7 @@ impl Default for Settings {
             achievements_outside_ironman: false,
             achievements_with_changed_checksum: false,
             frame_rate_limit: FrameRateLimit::Display,
+            vsync: true,
             zoom_smoothing: DEFAULT_ZOOM_SMOOTHING,
             zoom_step: DEFAULT_ZOOM_STEP,
             zoom_in_center: ZoomCenter::Cursor,
@@ -1022,7 +1084,7 @@ impl Settings {
                     Some(lang) => settings.language = Some(lang),
                     None => warnings.push(format!("ignoring unknown language {value:?}")),
                 }
-            } else if let Some(setting) = SETTINGS.iter().find(|s| s.key == key) {
+            } else if let Some(setting) = SETTINGS.iter().find(|s| s.key == key && s.storage == Storage::Harmony) {
                 if !setting.parse(&mut settings, value) {
                     warnings.push(format!("ignoring invalid value {value:?} for {key:?}"));
                 }
@@ -1219,12 +1281,39 @@ pub fn read(user_dir: &Path) -> Settings {
     }
 }
 
+/// Lock-free mirror of [`current`]'s `game_speed_1..=5` (`0` encodes
+/// [`GameSpeed::Unlimited`]; nonzero encodes `f32::to_bits()` for finite rates)
+/// so hot main-loop frame pacing reads game speeds without locking [`STORE`] or
+/// cloning [`Settings`].
+static GAME_SPEEDS_BITS: [AtomicU32; 5] =
+    [AtomicU32::new(0.5f32.to_bits()), AtomicU32::new(1.0f32.to_bits()), AtomicU32::new(2.0f32.to_bits()), AtomicU32::new(5.0f32.to_bits()), AtomicU32::new(0)];
+
+fn store_game_speeds(speeds: [GameSpeed; 5]) {
+    for (slot, speed) in GAME_SPEEDS_BITS.iter().zip(speeds) {
+        let bits = match speed {
+            GameSpeed::DaysPerSecond(b) => b,
+            GameSpeed::Unlimited => 0,
+        };
+        slot.store(bits, Ordering::Relaxed);
+    }
+}
+
+/// Current session's configured game speeds 1–5, read lock-free with zero heap
+/// allocation.
+pub fn current_game_speeds() -> [GameSpeed; 5] {
+    std::array::from_fn(|i| match GAME_SPEEDS_BITS[i].load(Ordering::Relaxed) {
+        0 => GameSpeed::Unlimited,
+        bits => GameSpeed::DaysPerSecond(bits),
+    })
+}
+
 /// Reads the settings for this session from the user directory. The first
 /// time, when they name no language, the language Windows displays is
 /// chosen and written to the file. Every [`Listener`] is told them.
 pub fn load(user_dir: &Path) -> Settings {
     let path = path(user_dir);
     let current = read_for_session(&path, crate::lang::from_windows);
+    store_game_speeds(current.game_speeds());
     let _ = STORE.set(Mutex::new(Store { path, current: current.clone(), next: current.clone() }));
     tell_listeners(&current, false);
     current
@@ -1297,16 +1386,50 @@ pub fn next() -> Settings {
     store().map(|s| s.next.clone()).unwrap_or_default()
 }
 
+/// Populates [`Storage::Game`] fields in both [`current`] and [`next`] from
+/// the game's live settings once the game has loaded `settings.txt` and
+/// `pdx_settings.txt` at startup. Does not write `eu4-harmony/settings.txt`.
+pub fn hydrate_game_settings(hydrate: impl FnOnce(&mut Settings)) {
+    if let Some(mut store) = store() {
+        let mut hydrated = store.current.clone();
+        hydrate(&mut hydrated);
+        for setting in SETTINGS.iter().filter(|s| s.storage == Storage::Game) {
+            setting.copy(&hydrated, &mut store.current);
+            setting.copy(&hydrated, &mut store.next);
+        }
+    }
+}
+
+/// Whether `a` and `b` differ on any [`Storage::Game`] setting.
+fn game_settings_differ(a: &Settings, b: &Settings) -> bool {
+    let mut probe = a.clone();
+    for setting in SETTINGS.iter().filter(|s| s.storage == Storage::Game) {
+        setting.copy(b, &mut probe);
+    }
+    probe != *a
+}
+
 /// Saves settings: those that take effect when saved ([`Effect`]) do now,
 /// and every applicable [`Listener`] is told. When `in_game` is true, only
 /// settings editable in a session are merged and saved; main-menu-only and
 /// next-start choices already queued in [`next`] are preserved unchanged.
+/// Changes to [`Storage::Game`] settings are persisted via the registered
+/// game-settings saver rather than `eu4-harmony/settings.txt`.
 pub fn save(settings: Settings, in_game: bool) -> crate::Result<()> {
     let (current, saved_language) = {
         let mut store = store().ok_or("settings not loaded")?;
         let to_write = merge_for_save(&store.next, &settings, in_game);
-        write(&store.path, &to_write)?;
+        let game_changed = !in_game && game_settings_differ(&store.next, &to_write);
+        if !game_changed || to_write.render() != store.next.render() {
+            write(&store.path, &to_write)?;
+        }
+        if game_changed {
+            if let Some(saver) = GAME_SETTINGS_SAVER.get() {
+                saver(&to_write)?;
+            }
+        }
         store.current.take_immediate(&to_write, in_game);
+        store_game_speeds(store.current.game_speeds());
         let saved_language = (!in_game).then_some(to_write.language).flatten();
         store.next = to_write;
         (store.current.clone(), saved_language)
@@ -1408,6 +1531,7 @@ mod tests {
             achievements_outside_ironman: true,
             achievements_with_changed_checksum: true,
             frame_rate_limit: FrameRateLimit::Hz(120),
+            vsync: true,
             zoom_smoothing: 75,
             zoom_step: 145,
             zoom_in_center: ZoomCenter::Screen,
@@ -1421,6 +1545,7 @@ mod tests {
         assert!(custom.render().ends_with(
             "\nachievements_with_changed_checksum=yes\nframe_rate_limit=120\nzoom_smoothing=75\nzoom_step=1.45\nzoom_in_center=screen\nzoom_out_center=screen\nmusic_loudness=no\nmusic_leveling=yes\nremote_control=yes\n"
         ));
+        assert!(!custom.render().contains("vsync="));
         assert!(custom.render().contains("\nheading_font=\"Microsoft YaHei\"\nheading_weight=700\nheading_size=90\n"));
         assert!(custom.render().contains("\nmap_font=\"KaiTi\"\nmap_weight=290\nmap_size=80\n"));
         assert!(custom
@@ -1437,6 +1562,7 @@ mod tests {
             following.render(),
             "language=\"english\"\nmap_outline=yes\nreturn_without_restart=yes\nsave_ironman_before_load=yes\ngame_speed_1=0.5\ngame_speed_2=1\ngame_speed_3=2\ngame_speed_4=5\ngame_speed_5=unlimited\nachievements_outside_ironman=no\nachievements_with_changed_checksum=no\nzoom_smoothing=50\nzoom_step=1.30\nzoom_in_center=cursor\nzoom_out_center=cursor\nmusic_loudness=yes\nmusic_leveling=no\nremote_control=no\n"
         );
+        assert!(!following.render().contains("vsync"));
         assert!(!following.render().contains("_font"));
         assert!(!following.render().contains("_size"));
         assert!(!following.render().contains("frame_rate_limit"));
@@ -1602,7 +1728,13 @@ mod tests {
                     }
                 }
             }
-            assert_eq!(setting.page.editable_in_game(), setting.editable_in_game(), "{}", setting.key);
+            if setting.editable_in_game() {
+                assert!(setting.page.editable_in_game(), "{}", setting.key);
+            }
+        }
+        // Every settings page is editable in-game iff at least one setting on it is.
+        for page in Page::ALL.into_iter().filter(|&p| p != Page::About) {
+            assert_eq!(page.editable_in_game(), SETTINGS.iter().any(|s| s.page == page && s.editable_in_game()), "{page:?}");
         }
         // The language and the fonts wait for the next start.
         let mut current = Settings::default();
@@ -1626,6 +1758,7 @@ mod tests {
             achievements_outside_ironman: false,
             music_leveling: true,
             frame_rate_limit: FrameRateLimit::Hz(120),
+            vsync: false,
             zoom_smoothing: 20,
             ..Settings::default()
         };
@@ -1638,21 +1771,35 @@ mod tests {
     #[test]
     fn every_setting_round_trips_through_the_file() {
         for setting in &SETTINGS {
-            let mut changed = Settings { language: Some(Language::English), ..Settings::default() };
+            let base = Settings { language: Some(Language::English), ..Settings::default() };
+            let mut changed = base.clone();
             setting.change(&mut changed);
-            assert_ne!(changed, Settings { language: Some(Language::English), ..Settings::default() }, "{}", setting.key);
-            assert_eq!(Settings::parse(&changed.render()), changed, "{}", setting.key);
+            assert_ne!(changed, base, "{}", setting.key);
+            match setting.storage {
+                Storage::Harmony => {
+                    assert_eq!(Settings::parse(&changed.render()), changed, "{}", setting.key);
+                }
+                Storage::Game => {
+                    // Game-stored settings are omitted from Harmony's file and
+                    // ignored if manually added there.
+                    assert_eq!(changed.render(), base.render(), "{}", setting.key);
+                    assert_eq!(Settings::parse(&format!("{}=no\n", setting.key)), Settings::default(), "{}", setting.key);
+                }
+            }
         }
-        let mut every = Settings::default();
-        for setting in &SETTINGS {
-            setting.change(&mut every);
+        let mut every_harmony = Settings::default();
+        for setting in SETTINGS.iter().filter(|s| s.storage == Storage::Harmony) {
+            setting.change(&mut every_harmony);
         }
-        assert_eq!(Settings::parse(&every.render()), every);
+        assert_eq!(Settings::parse(&every_harmony.render()), every_harmony);
+        // `game_settings_differ` detects changes exclusively on `Storage::Game` fields.
+        assert!(!game_settings_differ(&Settings::default(), &every_harmony));
+        assert!(game_settings_differ(&Settings::default(), &Settings { vsync: false, ..Settings::default() }));
     }
 
     #[test]
     fn an_unknown_or_unreadable_value_keeps_the_default() {
-        for setting in &SETTINGS {
+        for setting in SETTINGS.iter().filter(|s| s.storage == Storage::Harmony) {
             for value in ["maybe", "\"maybe\"", "", "-1", "1001", "YES"] {
                 assert_eq!(Settings::parse(&format!("{}={value}\n", setting.key)), Settings::default(), "{}={value}", setting.key);
             }

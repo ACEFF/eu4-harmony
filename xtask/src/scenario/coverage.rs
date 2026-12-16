@@ -65,6 +65,7 @@ mod tests {
             achievements_outside_ironman: _,
             achievements_with_changed_checksum: _,
             frame_rate_limit: _,
+            vsync: _,
             zoom_smoothing: _,
             zoom_step: _,
             zoom_in_center: _,
@@ -95,6 +96,7 @@ mod tests {
             "achievements_outside_ironman",
             "achievements_with_changed_checksum",
             "frame_rate_limit",
+            "vsync",
             "zoom_smoothing",
             "zoom_step",
             "zoom_in_center",
@@ -144,6 +146,7 @@ mod tests {
             ("achievements_outside_ironman", Target::Scenario("achievements")),
             ("achievements_with_changed_checksum", Target::Scenario("achievements")),
             ("frame_rate_limit", Target::Scenario("features")),
+            ("vsync", Target::Scenario("features")),
             ("zoom_smoothing", Target::Scenario("features")),
             ("zoom_step", Target::Scenario("features")),
             ("zoom_in_center", Target::Scenario("features")),
@@ -172,6 +175,12 @@ mod tests {
         const REGISTRY: &[(&str, Target)] = &[
             ("save_checksum", Target::Scenario("achievements")),
             ("canal_text", Target::Scenario("repairs")),
+            (
+                "event_scope_log",
+                Target::Exempt(
+                    "warning path requires a mod whose events chain ROOT/FROM/PREV past 32 levels or form a cycle; chain traversal, cycle detection, target formatting, and rate limiting are unit-tested, the dependency points are verified by offline-check, and normal event firing runs in `campaign`",
+                ),
+            ),
             (
                 "font_color_log",
                 Target::Exempt(

@@ -77,6 +77,7 @@ fn wire_all() {
             tweaks::camera_zoom::configure(current.zoom_smoothing, current.zoom_step, current.zoom_in_center, current.zoom_out_center)
         }
     });
+    settings::set_game_settings_saver(|saved| render::vsync::save_from_main_menu(saved.vsync));
 
     // 2. Game-hook entrypoints (IoC): startup, frame presentation, window input,
     //    safe frames, main menu, and host queries.
@@ -109,6 +110,7 @@ fn wire_all() {
         mod_id: lua::mod_id,
         on_main_menu_frame: |frontend, show_corner| {
             base::guarded("font pages", text::unicode::grow_pages);
+            base::guarded("game settings vsync sync", render::vsync::flush_game_settings_save);
             text::unicode::log_once();
             safe_point::main_menu_frame(frontend);
             speed::loading_times::log_main_menu();
@@ -153,7 +155,7 @@ fn wire_all() {
                 base::log::checkpoint();
             }
             Happening::CampaignChanges => {
-                render::drawing::pause_for_main_draw();
+                render::drawing::quiesce_for_transition();
                 speed::on_world_reset();
                 capabilities::game::signals::load_begin();
                 capabilities::game::orders::world_replaced();
@@ -161,7 +163,7 @@ fn wire_all() {
             }
             Happening::WorldReset(world_ptr) => {
                 session::saves::clear_session();
-                render::drawing::pause_for_main_draw();
+                render::drawing::quiesce_for_transition();
                 speed::on_world_reset();
                 repairs::world_reset(&native::hooked_memory(), world_ptr);
                 dev::world_reset();
@@ -177,7 +179,7 @@ fn wire_all() {
                 repairs::after_history(&native::hooked_memory());
             }
             Happening::Restarting => {
-                render::drawing::pause_for_main_draw();
+                render::drawing::quiesce_for_transition();
                 speed::saving::background::wait();
                 remote::restarting();
             }
@@ -211,10 +213,7 @@ fn wire_all() {
         },
     });
     session::transition::set_hooks(session::transition::TransitionHooks {
-        ui_still: |key| {
-            render::drawing::pause_for_main_draw();
-            framework_ui::still(key);
-        },
+        before_transition: render::drawing::quiesce_for_transition,
         hold_present: render::present::hold,
         release_present: render::present::let_go,
         around_in_process_reset: repairs::around_in_process_reset,
@@ -224,14 +223,14 @@ fn wire_all() {
     debug_assert!(render::is_wired(), "render hooks must be wired during bootstrap");
 }
 
-unsafe fn before_any_present(renderer: usize, device: Option<*mut std::ffi::c_void>) {
+unsafe fn before_any_present(renderer: usize, device: Option<*mut std::ffi::c_void>, frame: Option<render::input::FrameSize>) {
     base::guarded("framework UI frame", || {
         if let Some(device) = device {
             // The framework UI is as large as the game's own, whatever its scale.
             let mem = native::memory();
             let scale = mem.and_then(native::objects::gui_scale).map_or(1.0, |(across, _)| across.clamp(0.5, 4.0));
             let in_game_menu = mem.is_some_and(session::sessions::in_game_menu_open);
-            unsafe { framework_ui::frame(device, scale, in_game_menu) }
+            unsafe { framework_ui::frame(device, scale, in_game_menu, frame) }
         }
     });
     base::guarded("native tooltip over framework UI", || interface::tooltips::draw_late(renderer));

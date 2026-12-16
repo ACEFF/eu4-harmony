@@ -57,7 +57,7 @@ crash = false
 panic = false
 # The speed-ups left to the game, so that its own code can be measured against
 # them: their points are not installed. Each is named by its name, its group or
-# "all": pops-polling, drawing-thread, modifier-sums, regiment-upkeep,
+# "all": pops-polling, parallel-wait, drawing-thread, modifier-sums, regiment-upkeep,
 # daily-strength, country-knowledge, opinion-cache, trade-range,
 # mercenary-checks, country-modifier-reset, trade-node-presence,
 # nationalism-timeout, relation-monthly-fast, army-upkeep-cache,

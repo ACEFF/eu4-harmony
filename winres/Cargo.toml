@@ -1,0 +1,13 @@
+[package]
+name = "eu4-harmony-winres"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Builds and links Windows RT_VERSION (VS_VERSION_INFO) resources for EU4 Harmony binaries"
+
+[lib]
+name = "eu4_harmony_winres"
+
+[lints]
+workspace = true

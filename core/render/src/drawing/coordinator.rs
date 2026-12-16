@@ -102,6 +102,8 @@ pub(super) trait FrameHost {
     fn current_idler(&self) -> usize;
     fn crossing_held_back(&self) -> Option<usize>;
     fn display_refresh_rate(&self) -> u32;
+    fn vsync_active(&self) -> bool;
+    fn screenshot_active(&self) -> bool;
     fn wait_for_l1_deadline(&mut self, until: Instant, wake_mode: MsgWakeMode) -> DeadlineWake;
     fn read_l1_camera_state(&self, idler: usize, can_live_hit_test: bool) -> Option<L1CameraState>;
     fn reset_camera_dt(&mut self);
@@ -268,6 +270,19 @@ impl FrameTurnCoordinator {
         if let Some(perf_rate) = self.pacing.borrow_mut().note_presented(chosen, draw_started, host.now(), held_back, || host.display_refresh_rate()) {
             config.set_target_rate(perf_rate);
         }
+    }
+
+    /// Plans a software wait after an idle normal application frame (main menu,
+    /// paused, Speed 1–4 between days, or simulation on the main thread).
+    pub(super) fn plan_idle_frame_wait(
+        &self,
+        config: &FrameRateConfig,
+        now: Instant,
+        vsync_active: bool,
+        next_day_due: Option<Instant>,
+        query_display: impl FnOnce() -> u32,
+    ) -> Option<Instant> {
+        self.pacing.borrow_mut().plan_idle_frame_wait(config.chosen_limit(), now, vsync_active, next_day_due, query_display)
     }
 
     fn refresh_hints(&self, host: &impl FrameHost) {
@@ -448,12 +463,20 @@ impl FrameTurnCoordinator {
             host.complete_prepared_full_frame();
         }
 
+        let paused = host.is_game_paused(idler);
         host.end_main_turn(MainWorldTurn::Idle, dispatch);
 
         if can_draw_staged {
             let draw_started = host.now();
-            host.draw_staged_full(staged_idler, draw_started);
-            self.note_presented(host, config, draw_started, false);
+            let skip_draw = !paused
+                && self
+                    .pacing
+                    .borrow_mut()
+                    .should_skip_full_draw(config.chosen_limit(), draw_started, host.vsync_active(), host.screenshot_active(), || host.display_refresh_rate());
+            if !skip_draw {
+                host.draw_staged_full(staged_idler, draw_started);
+                self.note_presented(host, config, draw_started, false);
+            }
         }
     }
 
@@ -527,6 +550,8 @@ mod tests {
         current_idler: usize,
         crossing_held: Option<usize>,
         display_hz: u32,
+        vsync_active: bool,
+        screenshot_active: bool,
         display_queries: Cell<usize>,
         l1_locks_held: Cell<bool>,
         wait_result: DeadlineWake,
@@ -567,6 +592,8 @@ mod tests {
                 current_idler: 0x900,
                 crossing_held: None,
                 display_hz: 60,
+                vsync_active: true,
+                screenshot_active: false,
                 display_queries: Cell::new(0),
                 l1_locks_held: Cell::new(false),
                 wait_result: DeadlineWake::Reached,
@@ -655,6 +682,12 @@ mod tests {
             assert!(!self.l1_locks_held.get(), "display_refresh_rate must never be queried while holding L1 presentation locks");
             self.display_queries.set(self.display_queries.get() + 1);
             self.display_hz
+        }
+        fn vsync_active(&self) -> bool {
+            self.vsync_active
+        }
+        fn screenshot_active(&self) -> bool {
+            self.screenshot_active
         }
         fn wait_for_l1_deadline(&mut self, until: Instant, wake_mode: MsgWakeMode) -> DeadlineWake {
             self.wait_calls.push((until, wake_mode));
@@ -1093,5 +1126,49 @@ mod tests {
         let mut host = MockHost::new(&turn, t0);
         turn.finish_stop(&mut host, true);
         assert_eq!(host.events, ["cleanup_after_quiesce_discard"]);
+    }
+
+    #[test]
+    fn idle_full_skips_redundant_gpu_draw_during_fast_days_without_throttling_dispatch() {
+        let t0 = Instant::now();
+        let turn = FrameTurnCoordinator::new(t0);
+        let cfg = config(FrameRateLimit::Hz(60), 144);
+        let mut host = MockHost::new(&turn, t0);
+        host.vsync_active = false;
+        host.display_hz = 144;
+        host.next_turn = MainWorldTurn::Idle;
+
+        // First day boundary draws and advances next_l1 by 1/60 s (~16.67 ms).
+        turn.run_main_turn(&mut host, &cfg, 0x900);
+        assert!(host.dispatched.is_some());
+        assert!(host.events.contains(&"draw_staged_full"));
+
+        // Second day finishes 3 ms later (< 16.67 ms): dispatches next day and
+        // completes safe point, but skips redundant GPU draw.
+        host.clock = t0 + Duration::from_millis(3);
+        host.queue_before_frame = false;
+        host.events.clear();
+        host.dispatched = None;
+        turn.run_main_turn(&mut host, &cfg, 0x900);
+        assert!(host.dispatched.is_some());
+        assert!(host.events.contains(&"complete_prepared_full_frame"));
+        assert!(!host.events.contains(&"draw_staged_full"));
+
+        // Active screenshot forces presenting even before the deadline.
+        host.clock = t0 + Duration::from_millis(6);
+        host.queue_before_frame = false;
+        host.screenshot_active = true;
+        host.events.clear();
+        turn.run_main_turn(&mut host, &cfg, 0x900);
+        assert!(host.events.contains(&"draw_staged_full"));
+
+        // Pausing forces presenting immediately even before the deadline.
+        host.clock = t0 + Duration::from_millis(9);
+        host.queue_before_frame = false;
+        host.screenshot_active = false;
+        host.paused_after = Some(true);
+        host.events.clear();
+        turn.run_main_turn(&mut host, &cfg, 0x900);
+        assert!(host.events.contains(&"draw_staged_full"));
     }
 }

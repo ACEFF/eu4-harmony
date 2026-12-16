@@ -1,28 +1,73 @@
 //! Direct3D 9 device primitives owned by the `render` node: viewport query,
-//! explicit `Present`, and the last presented device handle for still notices.
+//! explicit `Present`, and the last presented device handle.
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicPtr, AtomicU8, Ordering};
 use windows::core::Interface;
-use windows::Win32::Graphics::Direct3D9::{IDirect3DDevice9, D3DVIEWPORT9};
+use windows::Win32::Graphics::Direct3D9::{IDirect3DDevice9, D3DPRESENT_INTERVAL_IMMEDIATE, D3DPRESENT_PARAMETERS, D3DVIEWPORT9};
 
-/// The device the game presented its last frame with, for still notices.
+/// The device the game presented its last frame with.
 static DEVICE: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+/// Cached Direct3D 9 VSync state queried once per live device (`0` = unqueried,
+/// `1` = off / immediate, `2` = on, `3` = unavailable so failures do not retry
+/// on every `Present`).
+static VSYNC_STATE: AtomicU8 = AtomicU8::new(0);
+const VSYNC_UNQUERIED: u8 = 0;
+const VSYNC_OFF: u8 = 1;
+const VSYNC_ON: u8 = 2;
+const VSYNC_UNAVAILABLE: u8 = 3;
 
-/// Records the live `IDirect3DDevice9*` observed during a frame present.
-pub fn record_device(device: *mut c_void) {
+/// Records the live `IDirect3DDevice9*` observed during a frame present and
+/// caches its presentation interval (VSync) once per live device.
+///
+/// # Safety
+/// `device` is null or a live `IDirect3DDevice9*`.
+pub(crate) unsafe fn record_device(device: *mut c_void) {
     if !device.is_null() {
-        DEVICE.store(device, Ordering::Relaxed);
+        let prev = DEVICE.swap(device, Ordering::Relaxed);
+        if prev != device || VSYNC_STATE.load(Ordering::Relaxed) == VSYNC_UNQUERIED {
+            let state = unsafe { query_vsync(device) };
+            VSYNC_STATE.store(state, Ordering::Relaxed);
+        }
     }
 }
 
 /// Clears the cached device pointer before a device reset.
 pub fn clear_device() {
     DEVICE.store(std::ptr::null_mut(), Ordering::Relaxed);
+    VSYNC_STATE.store(VSYNC_UNQUERIED, Ordering::Relaxed);
+}
+
+/// Cached Direct3D 9 VSync state (`Some(true)` = on, `Some(false)` = off,
+/// `None` = not yet queried or unavailable).
+pub fn vsync_enabled() -> Option<bool> {
+    match VSYNC_STATE.load(Ordering::Relaxed) {
+        VSYNC_OFF => Some(false),
+        VSYNC_ON => Some(true),
+        _ => None,
+    }
+}
+
+unsafe fn query_vsync(device: *mut c_void) -> u8 {
+    let Some(device) = IDirect3DDevice9::from_raw_borrowed(&device) else {
+        return VSYNC_UNAVAILABLE;
+    };
+    let Ok(swap_chain) = device.GetSwapChain(0) else {
+        return VSYNC_UNAVAILABLE;
+    };
+    let mut pp = D3DPRESENT_PARAMETERS::default();
+    if swap_chain.GetPresentParameters(&mut pp).is_err() {
+        return VSYNC_UNAVAILABLE;
+    }
+    if pp.PresentationInterval == D3DPRESENT_INTERVAL_IMMEDIATE as u32 {
+        VSYNC_OFF
+    } else {
+        VSYNC_ON
+    }
 }
 
 /// The last device the game presented with, or null before the first frame or
 /// after a device reset.
-pub fn last_device() -> *mut c_void {
+pub(crate) fn last_device() -> *mut c_void {
     DEVICE.load(Ordering::Relaxed)
 }
 
@@ -40,12 +85,12 @@ pub unsafe fn screen(device: *mut c_void) -> (f32, f32) {
     (viewport.Width as f32, viewport.Height as f32)
 }
 
-/// Presents what was drawn, as the game's Present wrapper does, outside
-/// the game's frame (for still notices and hidden-start occlusion handling).
+/// Calls `IDirect3DDevice9::Present` directly so unattended / hidden-start
+/// runs can handle `S_PRESENT_OCCLUDED` without stalling.
 ///
 /// # Safety
 /// `device` is null or the game's live `IDirect3DDevice9*`.
-pub unsafe fn present(device: *mut c_void) -> windows::core::Result<()> {
+pub(crate) unsafe fn present(device: *mut c_void) -> windows::core::Result<()> {
     let Some(device) = IDirect3DDevice9::from_raw_borrowed(&device) else { return Ok(()) };
     device.Present(std::ptr::null(), std::ptr::null(), windows::Win32::Foundation::HWND::default(), std::ptr::null())
 }

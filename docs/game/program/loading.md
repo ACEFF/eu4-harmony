@@ -86,6 +86,17 @@ All 48 direct call sites of dynamic token creation (`0x170d410`) reside in earli
 
 Inside `0x10a2e40`, `0x10a8930` creates the ~4,940 province graphics entries and calls `0x11bb4f0` once up front (`CREATING_PROVINCE`) and again every 100 provinces (`i == (i / 100) * 100`), producing ~52 synchronous presents (~1.57 s hidden / ~1 s visible) around ~15 ms of actual object creation. `0x12db850` adds 7–8 further presents across its map graphics sub-steps.
 
+### Pre-`ENGINE_INIT` startup stages (`0x8757e0` → `0x14c02b0`)
+
+Before `CApplication::Init` (`0x14c02b0`), `main` (`0x8757e0`) runs six sequential setup stages observed by `speed/loading_times.rs`:
+
+1. `0x1564830` (`CContextOwner` constructor, 3 args): initializes platform context, Steam/EOS/POPS bridges, and audio subsystem.
+2. `0x1506d30` (`CDLCManager::Init`, 2 args): scans installed `.dlc` and `.mod` descriptors and resolves the active playset.
+3. `0x150b8d0` (`CDLCManager::VerifyDLCs`, 2 args): checks `dlc_signature` and verifies DLC archives against the store backend (see below).
+4. `0x873be0` (PhysFS search-path rebuild, 3 args): mounts the game directory, user directory, enabled mods, and verified DLC archives.
+5. `0x872bd0` (directory listings, 0 args): pre-lists game/mod asset directories before localisation and graphics setup.
+6. `0x873fc0` (localisation load, 4 args): loads `localisation/` YAML files into the localisation database.
+
 ### DLC signature verification (`0x150b8d0`, `0x15098b0`, `0x150ae80`, `0x166c150`)
 
 When Steam AppID detection (`0x1564660`) activates DLC verification (`[dlc_manager+0xe0] == 0`), `0x150b8d0` verifies installed DLCs before the PhysFS search path is rebuilt (`0x873be0`):

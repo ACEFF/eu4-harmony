@@ -27,6 +27,8 @@ native_object! {
 native_object! {
     /// A game event definition.
     pub struct Event {
+        /// Numeric event ID (`u32`), used in event logs and trigger counters.
+        number: u32 @ 0x14,
         /// Event ID in script files (`std::string`, e.g. `flavor_fra.1`).
         sub name: NativeString @ 0x20,
         /// Embedded event trigger (`game::conditions`).
@@ -345,6 +347,8 @@ native_object! {
         date: i32 @ 0x1dd0,
         /// Nonzero once the player chose to play past [`globals::END_DATE`].
         mut play_on: bool @ 0x1dd8,
+        /// Frame-time accumulator (`f32` seconds since last posted `DailyTick`).
+        day_accumulator: f32 @ 0x1df8,
         /// The in-game map manager / idler (`CInGameIdler*`).
         map_manager: Option<InGameIdler> @ 0x1e00,
         /// Current game speed (`0` for speed 1 .. `4` for speed 5).

@@ -255,6 +255,8 @@ pub struct Descriptor {
     pub version: Option<String>,
     pub path: Option<PathBuf>,
     pub archive: Option<String>,
+    /// Steam Workshop item ID (`remote_file_id`), when present.
+    pub remote_file_id: Option<String>,
 }
 
 /// `path` written with `/`, without Windows' `\\?\` prefix.
@@ -270,6 +272,7 @@ impl Descriptor {
         let mut version = None;
         let mut path = None;
         let mut archive = None;
+        let mut remote_file_id = None;
         for (key, value) in line_entries(text) {
             let value = value.replace('\\', "/");
             match key {
@@ -280,10 +283,16 @@ impl Descriptor {
                     path = Some(if p.is_absolute() { p } else { user_dir.join(p) });
                 }
                 "archive" => archive = Some(value),
+                "remote_file_id" => {
+                    let id = value.trim();
+                    if !id.is_empty() {
+                        remote_file_id = Some(id.to_string());
+                    }
+                }
                 _ => {}
             }
         }
-        Self { name, version, path, archive }
+        Self { name, version, path, archive, remote_file_id }
     }
 
     /// Descriptor text without the `path=` and `archive=` lines the launcher adds.

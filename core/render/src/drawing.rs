@@ -36,6 +36,7 @@ mod prepare;
 mod sim;
 mod slides;
 mod staged;
+mod stats;
 mod tooltip;
 
 use coordinator::{AutosaveCheckAction, FrameHost, FrameTurnCoordinator, GuiHintsSnapshot, L1CameraState, MidDayYieldState};
@@ -195,9 +196,6 @@ const APP_SESSION: usize = 0x370;
 const GRAPHICS_PRESENT_OK: usize = 0x530;
 /// The console's debug country, whose values the debug text works out.
 const DEBUG_COUNTRY: usize = 0x2340040;
-/// The application's frame: the application and whether it is a normal one
-/// (0 for a frame inside a day).
-const APP_FRAME: usize = 0x14c25a0;
 /// First GUI scene pass walk gate (`0x14dd049`).
 const GUI_WALK_GATE: usize = 0x14dd049;
 const GUI_DRAW_LIST_CALL: usize = 0x14dd2b2;
@@ -226,6 +224,19 @@ pub fn main_draw_point(before: fn(&mut Call)) -> Point {
     Point::observe(DRAWING, "48 8b c4 48 89 58 08 55 56 57 41 54 41 55 41 56 41 57", "performance: main-thread drawing", 1, Some(before), None)
 }
 
+/// Dependency points required by [`on_app_frame_after`] and
+/// [`next_unpaused_day_due`], installed unconditionally via [`super::present`]
+/// even when the `drawing-thread` speed-up is routed to the game path.
+pub(super) fn frame_pacing_points() -> Vec<Point> {
+    vec![
+        Point::keep(0x769fb7, "48 8b 87 70 03 00 00 48 8b 48 58", "session command handler pointer").uses(&[APP_SESSION, SESSION_HANDLER]),
+        Point::method(LOCAL_HANDLER_VTABLE, 0x0, 0x15800d0, "local command handler vtable"),
+        Point::keep(0x14c2692, "80 bf f9 02 00 00 00 74 18", "the frame's minimized check").uses(&[APP_MINIMIZED]),
+        Point::keep(0x14c2dd0, "44 38 b6 f8 02 00 00 75 48", "the run's loop, the pump's quit").uses(&[APP_PUMP_QUITS]),
+        Point::keep(0x14c2e18, "44 38 b6 83 00 00 00 74 af", "the run's loop, the quit").uses(&[APP_QUITS]),
+    ]
+}
+
 fn points() -> Vec<Point> {
     vec![
         Point::method(MAP_MANAGER, INGAME_FRAME_SLOT, INGAME_FRAME, "in-game idler frame")
@@ -252,7 +263,6 @@ fn points() -> Vec<Point> {
         )
         .uses(&[SESSION_CALLBACK_CTX, SESSION_COMMAND_CALLBACK, SESSION_CALLBACK_FN]),
         Point::keep(0x769efb, "c6 81 18 1e 00 00 01", "world mid-day frame flag").uses(&[WORLD_IN_MID_DAY]),
-        Point::keep(0x769fb7, "48 8b 87 70 03 00 00 48 8b 48 58", "session command handler pointer").uses(&[APP_SESSION, SESSION_HANDLER]),
         Point::keep(0x831005, "4c 8d b9 08 12 00 00 49 8b 17", "in-game idler event list").uses(&[IDLER_EVENTS]),
         Point::keep(0x109e7a1, "8b 43 50 85 c0 75 3d 8b 43 18 83 f8 04", "camera input event kind and wheel subtype").uses(&[EVENT_KIND, EVENT_SUBTYPE]),
         Point::keep(
@@ -268,7 +278,6 @@ fn points() -> Vec<Point> {
         Point::keep(0x1580200, "48 8b 82 10 01 00 00 90 49 03 c0 48 3b c8", "local command handler concurrent queue invalid count")
             .uses(&[TBB_QUEUE_INVALID]),
         Point::keep(0x158030b, "8b 95 d8 00 00 00 48 89 85 d0 00 00", "local command handler queued list count").uses(&[LOCAL_HANDLER_LIST_COUNT]),
-        Point::method(LOCAL_HANDLER_VTABLE, 0x0, 0x15800d0, "local command handler vtable"),
         Point::replace(
             AUTOSAVE_CHECK,
             "48 8b 81 30 03 00 00 48 8b 90 70 03 00 00 80 7a 54 00 75 15 80 7a 55 00",
@@ -310,16 +319,12 @@ fn points() -> Vec<Point> {
         Point::keep(0x831137, "49 8b 8e 80 1b 00 00 80 79 18 00", "what holds the camera, first").uses(&[IDLER_HOLDS_CAMERA]),
         Point::keep(0x831144, "49 8b 86 b0 03 00 00 80 b8 c8 00 00 00 00", "what holds the camera, second").uses(&[IDLER_HOLDS_CAMERA_2]),
         Point::keep(0x831154, "80 3d f4 ed b0 01 00", "the other camera's switch").uses(&[OTHER_CAMERA]),
-        Point::observe(APP_FRAME, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18", "the application's frame", 2, None, Some(app_frame_after)),
-        Point::keep(0x14c2692, "80 bf f9 02 00 00 00 74 18", "the frame's minimized check").uses(&[APP_MINIMIZED]),
         Point::keep(
             0x14c26b3,
             "48 8b 0d fe 6d e8 00 b0 01 0f 29 7c 24 50 48 85 c9 74 07 0f b6 81 30 05 00 00",
             "the frame's Present status check",
         )
         .uses(&[GRAPHICS_GLOBAL, GRAPHICS_PRESENT_OK]),
-        Point::keep(0x14c2dd0, "44 38 b6 f8 02 00 00 75 48", "the run's loop, the pump's quit").uses(&[APP_PUMP_QUITS]),
-        Point::keep(0x14c2e18, "44 38 b6 83 00 00 00 74 af", "the run's loop, the quit").uses(&[APP_QUITS]),
         Point::mid_hook(IDLER_SWITCH, "48 8d 5f 78 48 3b de", "the application switches its idler", &IDLER_SWITCH_HOOK),
         Point::keep(IDLER_SWITCH_GOES_ON, "74 19 48 8b 06", "the idler switch goes on"),
         Point::mid_hook(GUI_WALK_GATE, "49 8b ce e8 3f ff ff ff", "the first GUI scene's list walk gate", &GUI_WALK_GATE_HOOK),
@@ -382,12 +387,13 @@ struct MainLoopState {
     logged: Instant,
     last_l1_drawn: u64,
     last_full_drawn: u64,
+    frame_times: stats::FrameTimeStats,
 }
 
 impl MainLoopState {
     fn new() -> Self {
         let now = Instant::now();
-        Self { last_frame: now, logged: now, last_l1_drawn: 0, last_full_drawn: 0 }
+        Self { last_frame: now, logged: now, last_l1_drawn: 0, last_full_drawn: 0, frame_times: stats::FrameTimeStats::new() }
     }
 }
 
@@ -500,6 +506,23 @@ impl DrawingStats {
 }
 
 static STATS: DrawingStats = DrawingStats::new();
+static PRESENT_TIMING: stats::PresentTiming = stats::PresentTiming::new();
+
+/// Records the wall-clock duration of one main-thread Direct3D 9 `Present`
+/// call for the periodic `drawing:` log summary.
+pub(super) fn record_present_duration(elapsed: Duration) {
+    PRESENT_TIMING.record(elapsed);
+}
+
+/// Records the completion timestamp of one main-thread `Present` call into the
+/// zero-allocation frame-interval histogram.
+pub(super) fn note_main_present(now: Instant) {
+    MAIN_LOOP.with(|s| {
+        if let Ok(mut state) = s.try_borrow_mut() {
+            state.frame_times.note_present(now);
+        }
+    });
+}
 
 fn sim_holds() -> bool {
     GATE.sim_holds_presentation()
@@ -820,12 +843,8 @@ pub fn set_log_renderer_fallbacks(enabled: bool) {
 }
 
 /// Checks whether the current session is single-player with the native local
-/// command handler (`0x1d96178`), and returns `(app, session)`.
-fn single_player_session(m: &Memory, idler: usize) -> Option<(usize, usize)> {
-    #[cfg(feature = "dev")]
-    if DISABLE_SIM_OFFLOAD.load(Ordering::Acquire) {
-        return None;
-    }
+/// command handler (`0x1d96178`), returning `(app, session)`.
+fn live_single_player_session(m: &Memory, idler: usize) -> Option<(usize, usize)> {
     let world = m.ptr(m.at(WORLD)).ok().filter(|&w| w != 0)?;
     if m.i32(world + World::MULTIPLAYER).ok()? != 0 {
         return None;
@@ -844,6 +863,16 @@ fn single_player_session(m: &Memory, idler: usize) -> Option<(usize, usize)> {
         return None;
     }
     Some((app, session))
+}
+
+/// Checks whether the current single-player session may offload simulation work
+/// off the main thread.
+fn single_player_session(m: &Memory, idler: usize) -> Option<(usize, usize)> {
+    #[cfg(feature = "dev")]
+    if DISABLE_SIM_OFFLOAD.load(Ordering::Acquire) {
+        return None;
+    }
+    live_single_player_session(m, idler)
 }
 
 /// Whether the single-player session is currently paused (player pause or
@@ -981,6 +1010,14 @@ impl FrameHost for LiveHost<'_> {
 
     fn display_refresh_rate(&self) -> u32 {
         super::d3d9::display_refresh_rate()
+    }
+
+    fn vsync_active(&self) -> bool {
+        super::vsync::active()
+    }
+
+    fn screenshot_active(&self) -> bool {
+        super::screenshot::is_active()
     }
 
     fn wait_for_l1_deadline(&mut self, until: Instant, wake_mode: MsgWakeMode) -> DeadlineWake {
@@ -1137,7 +1174,8 @@ impl FrameHost for LiveHost<'_> {
     fn run_ingame_frame(&mut self, idler: usize, is_normal: u8) {
         if let Some(orig) = self.orig {
             refresh_gui_hits_for_wheel(self.m, idler);
-            let _dt = staged::enter_frame_dt_guards(&CAMERA_LENGTH_OVERRIDE, &CAMERA_LENGTH_VALUE);
+            let capture_for_l1 = TURN.with(FrameTurnCoordinator::should_stage_draw);
+            let _dt = staged::enter_frame_dt_guards(&CAMERA_LENGTH_OVERRIDE, &CAMERA_LENGTH_VALUE, capture_for_l1);
             unsafe { orig(idler, is_normal) };
         }
     }
@@ -1386,17 +1424,53 @@ pub(super) fn note_forwarded_input(message: u32, forwarded_wparam: usize, lparam
     }
 }
 
-fn wait_for_l1_deadline(until: Instant, wake_mode: MsgWakeMode) -> DeadlineWake {
-    use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
-    use windows_sys::Win32::System::Threading::{CreateWaitableTimerExW, SetWaitableTimer, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, INFINITE, TIMER_ALL_ACCESS};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        MsgWaitForMultipleObjectsEx, MWMO_INPUTAVAILABLE, QS_ALLINPUT, QS_HOTKEY, QS_KEY, QS_MOUSEBUTTON, QS_SENDMESSAGE,
-    };
+fn high_res_timer() -> isize {
+    use windows_sys::Win32::System::Threading::{CreateWaitableTimerExW, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS};
     thread_local! {
         static TIMER: isize = unsafe { CreateWaitableTimerExW(std::ptr::null(), std::ptr::null(), CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS) } as isize;
     }
+    TIMER.with(|t| *t)
+}
+
+fn wait_for_frame_deadline(until: Instant) {
+    use windows_sys::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Threading::{SetWaitableTimer, INFINITE};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MsgWaitForMultipleObjectsEx, PeekMessageW, MSG, PM_NOREMOVE, QS_SENDMESSAGE};
+    while let Some(remaining) = until.checked_duration_since(Instant::now()) {
+        if remaining.is_zero() {
+            break;
+        }
+        let timer = high_res_timer();
+        if timer == 0 {
+            std::thread::sleep(remaining.min(Duration::from_millis(1)));
+            continue;
+        }
+        let due = -((remaining.as_nanos() as i64 / 100).max(1));
+        let ok = unsafe { SetWaitableTimer(timer as _, &due, 0, None, std::ptr::null(), 0) } != 0;
+        if !ok {
+            std::thread::sleep(remaining.min(Duration::from_millis(1)));
+            continue;
+        }
+        let handle = timer as HANDLE;
+        let result = unsafe { MsgWaitForMultipleObjectsEx(1, &handle, INFINITE, QS_SENDMESSAGE, 0) };
+        if result == WAIT_OBJECT_0 + 1 {
+            // Dispatch incoming synchronous `SendMessage` traffic (DWM,
+            // activation, DPI/display changes) without dequeuing posted input
+            // or breaking the frame-rate cap early.
+            let mut msg = std::mem::MaybeUninit::<MSG>::zeroed();
+            let _ = unsafe { PeekMessageW(msg.as_mut_ptr(), std::ptr::null_mut(), 0, 0, PM_NOREMOVE) };
+        }
+    }
+}
+
+fn wait_for_l1_deadline(until: Instant, wake_mode: MsgWakeMode) -> DeadlineWake {
+    use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+    use windows_sys::Win32::System::Threading::{SetWaitableTimer, INFINITE};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        MsgWaitForMultipleObjectsEx, MWMO_INPUTAVAILABLE, QS_ALLINPUT, QS_HOTKEY, QS_KEY, QS_MOUSEBUTTON, QS_SENDMESSAGE,
+    };
     let idle_event = GATE.idle_event_handle();
-    let timer = TIMER.with(|t| *t);
+    let timer = high_res_timer();
     let (wake_mask, wait_flags) = match wake_mode {
         MsgWakeMode::AllInput => (QS_ALLINPUT, MWMO_INPUTAVAILABLE),
         MsgWakeMode::AllNewInput => (QS_ALLINPUT, 0),
@@ -1457,6 +1531,19 @@ fn quiesce_simulation(drain_deferred: bool) {
 fn idler_switches() {
     let m = eu4_harmony_core_native::hooked_memory();
     quiesce_simulation(true);
+    PRESENT_TIMING.reset();
+    STATS.inline_drawn.store(0, Ordering::Relaxed);
+    STATS.l1_skipped.store(0, Ordering::Relaxed);
+    STATS.l1_held_no_draw.store(0, Ordering::Relaxed);
+    STATS.async_saves.store(0, Ordering::Relaxed);
+    MAIN_LOOP.with(|s| {
+        if let Ok(mut state) = s.try_borrow_mut() {
+            state.frame_times.reset();
+            state.logged = Instant::now();
+            state.last_l1_drawn = STATS.l1_drawn.load(Ordering::Relaxed);
+            state.last_full_drawn = STATS.full_drawn.load(Ordering::Relaxed);
+        }
+    });
     eu4_harmony_core_base::threads::clear_work_sets(eu4_harmony_core_base::WorkSetDomain::Main);
     #[cfg(feature = "dev")]
     crossings::flush_seen_for_dev(m.at(0usize));
@@ -1464,9 +1551,9 @@ fn idler_switches() {
 }
 
 /// Quiesces any in-flight simulation day and flushes deferred main-thread calls
-/// before the OS main thread draws directly (such as a transition notice or
-/// in-game load).
-pub fn pause_for_main_draw() {
+/// before a session transition, world reset, or in-game load on the OS main
+/// thread.
+pub fn quiesce_for_transition() {
     quiesce_simulation(true);
 }
 
@@ -1491,8 +1578,39 @@ pub fn guarded_crossing_ranges() -> &'static [(u32, u32)] {
     deferred::guarded_ranges()
 }
 
-fn app_frame_after(call: &mut Call) {
-    if !on_main() {
+/// Earliest wall-clock instant by which the next unpaused single-player day is
+/// due to be posted by `0x757ad0`, or `None` when paused or outside single
+/// player. Keeps a low `frame_rate_limit` from sleeping past a faster custom
+/// game speed.
+fn next_unpaused_day_due(m: &Memory, app: usize, now: Instant) -> Option<Instant> {
+    let idler = m.ptr(app + APP_IDLER).ok().filter(|&p| p != 0)?;
+    let world = m.ptr(m.at(WORLD)).ok().filter(|&w| w != 0)?;
+    if m.u8(world + World::CLEARING).ok()? != 0 {
+        return None;
+    }
+    if m.ptr(world + World::MAP_MANAGER).ok()? != idler || m.ptr(idler).ok()? != m.at(MAP_MANAGER) {
+        return None;
+    }
+    let _ = live_single_player_session(m, idler)?;
+    if is_game_paused(m, idler) {
+        return None;
+    }
+    let speed_idx = m.i32(world + World::SPEED).ok()?;
+    let speeds = eu4_harmony_core_base::settings::current_game_speeds();
+    let speed = speeds.get(speed_idx.clamp(0, 4) as usize).copied()?;
+    let threshold = match speed.rate() {
+        Some(rate) if rate.is_finite() && rate > 0.0 => 1.0 / rate,
+        _ => return Some(now),
+    };
+    let accum = f32::from_bits(m.u32(world + World::DAY_ACCUMULATOR).ok()?);
+    let remaining = if accum.is_finite() { (threshold - accum).clamp(0.0, threshold) } else { threshold };
+    // Add 1 ms slack so EU4's f32 frame delta reliably crosses `threshold` on
+    // wake; any tiny overshoot carries over via `tweaks::game_speed`.
+    Some(now + Duration::from_secs_f32(remaining) + Duration::from_millis(1))
+}
+
+pub(super) fn on_app_frame_after(call: &mut Call) {
+    if call.faulted() || !on_main() {
         return;
     }
     let m = call.memory();
@@ -1500,6 +1618,23 @@ fn app_frame_after(call: &mut Call) {
     let quits = [APP_QUITS, APP_PUMP_QUITS].iter().any(|&at| m.u8(app + at).is_ok_and(|b| b != 0));
     if quits {
         stop();
+        return;
+    }
+    let normal = (call.arg(1) & 0xff) != 0;
+    if !normal {
+        return;
+    }
+    // When simulation is running off the main thread, `run_l1` paces the loop
+    // interruptibly on `[timer, idle_event]` so the main thread wakes the
+    // instant a day ends or discrete L2 input arrives.
+    if drawing_on() && GATE.is_sim_busy() {
+        return;
+    }
+    let now = Instant::now();
+    let next_day_due = next_unpaused_day_due(&m, app, now);
+    let until = TURN.with(|t| t.plan_idle_frame_wait(&PACING, now, super::vsync::active(), next_day_due, super::d3d9::display_refresh_rate));
+    if let Some(until) = until {
+        wait_for_frame_deadline(until);
     }
 }
 
@@ -1582,8 +1717,32 @@ fn maybe_log_stats(base: usize) {
         let full = STATS.full_drawn.load(Ordering::Relaxed);
         let inline = STATS.inline_drawn.swap(0, Ordering::Relaxed);
         let async_saves = STATS.async_saves.swap(0, Ordering::Relaxed);
-        let l1_fps = (l1 - s.last_l1_drawn) as f64 / elapsed.as_secs_f64();
-        let full_fps = (full - s.last_full_drawn) as f64 / elapsed.as_secs_f64();
+        let secs = elapsed.as_secs_f64();
+        let l1_fps = (l1 - s.last_l1_drawn) as f64 / secs;
+        let full_fps = (full - s.last_full_drawn) as f64 / secs;
+        let inline_fps = inline as f64 / secs;
+        let frame_dt = match s.frame_times.take_summary() {
+            Some(ft) => format!(
+                "; frame dt p50 {:.1} / p95 {:.1} / max {:.1} ms ({} >16.7ms, {} >33.3ms)",
+                ft.p50_ms, ft.p95_ms, ft.max_ms, ft.over_16_7ms, ft.over_33_3ms
+            ),
+            None => String::new(),
+        };
+        let present = match PRESENT_TIMING.take_summary() {
+            Some(pt) => format!("; present avg {:.1} / max {:.1} ms", pt.avg_ms, pt.max_ms),
+            None => String::new(),
+        };
+        let display_hz = super::d3d9::display_refresh_rate();
+        let vsync = match super::d3d9::vsync_enabled() {
+            Some(true) => "on",
+            Some(false) => "off",
+            None => "?",
+        };
+        let cap = match PACING.chosen_limit() {
+            0 => format!("display({display_hz})"),
+            pacing::UNLIMITED => "unlimited".to_string(),
+            rate => format!("{rate}"),
+        };
         let crossings_log = crossings::logged(base);
         let (sim_waited, draw_waited) = GATE.swap_presentation_waits();
         let (yields, yield_wait) = GATE.take_yield_stats();
@@ -1593,9 +1752,10 @@ fn maybe_log_stats(base: usize) {
             format!("; other crossings by count: {}", crossings_log.other_by_count)
         };
         log!(
-            "drawing: {:.1} L1 fps + {:.1} full fps ({inline} inline, {skipped} skipped, {held_no_draw} held); L2 yields {yields} ({:.1} ms total); async saves {async_saves}; presentation wait sim {:.0} ms / main {:.0} ms; {} crossing(s), {} deferred, held back longest by {}{other}",
+            "drawing: {:.1} L1 fps + {:.1} full fps + {:.1} inline fps ({inline} inline, {skipped} skipped, {held_no_draw} held){frame_dt}{present}; display {display_hz}Hz vsync={vsync} cap={cap}; L2 yields {yields} ({:.1} ms total); async saves {async_saves}; presentation wait sim {:.0} ms / main {:.0} ms; {} crossing(s), {} deferred, held back longest by {}{other}",
             l1_fps,
             full_fps,
+            inline_fps,
             yield_wait.as_secs_f64() * 1000.0,
             sim_waited as f64 / 1000.0,
             draw_waited as f64 / 1000.0,

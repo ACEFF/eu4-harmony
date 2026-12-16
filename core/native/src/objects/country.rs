@@ -400,6 +400,8 @@ impl Unit {
     pub const ABOARD: usize = Self::FLEET;
     /// Vtable offset of the maintenance cost method `(unit, out)` on `ARMY` and `FLEET`.
     pub const MAINTENANCE: usize = 0xb8;
+    /// Vtable offset of `CUnit::IsLockedInMovement` on `ARMY`.
+    pub const LOCKED_IN_MOVE_SLOT: usize = 0x118;
     /// Vtable offset of `CArmy::CanEnter` on `ARMY`.
     pub const CAN_ENTER: usize = 0x120;
     /// Vtable offset of `CArmy::GetMilitaryTag` on `ARMY`.

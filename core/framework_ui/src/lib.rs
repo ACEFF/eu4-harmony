@@ -49,10 +49,6 @@ pub fn set_hooks(hooks: FrameworkUiHooks) {
     let _ = HOOKS.set(hooks);
 }
 
-fn words(key: &str) -> String {
-    loc::framework(lang::ui(), key, &[])
-}
-
 fn words_with(key: &str, args: &[(&str, &str)]) -> String {
     loc::framework(lang::ui(), key, args)
 }
@@ -302,7 +298,7 @@ static FRAME: AtomicU64 = AtomicU64::new(0);
 static MAIN_MENU_FRAME: AtomicU64 = AtomicU64::new(u64::MAX);
 static MODAL: AtomicBool = AtomicBool::new(false);
 
-/// The main menu drew this frame; its corner bar shows while it does.
+/// The main menu drew this frame; its corner card shows while it does.
 pub fn main_menu_frame() {
     MAIN_MENU_FRAME.store(FRAME.load(Ordering::Relaxed), Ordering::Relaxed);
 }
@@ -320,15 +316,27 @@ enum Opens {
     Settings,
 }
 
-/// One segment inside the unified Scheme A bottom-right corner bar.
+/// One interactive target inside the compact Scheme A bottom-right corner card.
 struct CornerItem {
     rect: Rect,
+    /// Full semantic label (used by debug inspection and tests).
+    #[cfg(any(feature = "dev", test))]
     label: String,
+    /// Primary rendered line (brand header or action button label).
+    primary: String,
+    /// Optional secondary line under the brand header (codename and/or beta tag).
+    subtitle: Option<String>,
     opens: Opens,
     is_brand: bool,
 }
 
-const CORNER_TEXT_SIZE: f32 = 18.0;
+const CORNER_BRAND_SIZE: f32 = 15.5;
+const CORNER_SUBTITLE_SIZE: f32 = 12.0;
+const CORNER_ACTION_SIZE: f32 = 15.0;
+const CORNER_BRAND_LEFT_INSET: f32 = 21.0;
+const CORNER_MIN_WIDTH: f32 = 176.0;
+const CORNER_MARGIN_RIGHT: f32 = 14.0;
+const CORNER_MARGIN_BOTTOM: f32 = 10.0;
 
 /// Formats a version badge with its optional localized city codename and beta
 /// channel label (for example `v1.0.0 "Constantinople"` or
@@ -384,39 +392,109 @@ fn about_version_badge(words_with: mods_window::Words) -> String {
     )
 }
 
-/// The unified corner bar at the bottom right of the main menu and in-game
-/// menu (`Harmony vX.Y.Z ["Codename"] [Beta] | Mods | Settings`), ordered
-/// left-to-right.
+/// Formats the two lines shown in the compact corner card's brand header:
+/// primary `Harmony vX.Y.Z` plus an optional secondary line carrying the
+/// localized codename and/or beta label so the card stays narrow enough to fit
+/// beside the main menu's `PersistentSocialButtons` at 1080p 1.0x.
+fn corner_brand_lines(
+    version: &str,
+    codename: Option<&str>,
+    channel: eu4_harmony_folders::InstallChannel,
+    words_with: mods_window::Words,
+) -> (String, Option<String>) {
+    let primary = format!("Harmony v{version}");
+    let quoted_codename = codename.map(str::trim).filter(|c| !c.is_empty()).map(|name| {
+        let key = format!("EU4HARMONY_CODENAME_{}", name.to_ascii_uppercase().replace([' ', '-'], "_"));
+        let translated = words_with(&key, &[]);
+        let shown = if translated == key { name } else { translated.as_str() };
+        let formatted = words_with("EU4HARMONY_VERSION_CODENAME_FORMAT", &[("VERSION", ""), ("CODENAME", shown)]);
+        let trimmed = formatted.trim();
+        if trimmed.is_empty() || trimmed == "EU4HARMONY_VERSION_CODENAME_FORMAT" {
+            shown.to_string()
+        } else {
+            trimmed.to_string()
+        }
+    });
+    let beta = (channel == eu4_harmony_folders::InstallChannel::Beta).then(|| words_with("EU4HARMONY_CHANNEL_BETA", &[]));
+    let subtitle = match (quoted_codename, beta) {
+        (Some(code), Some(beta)) => Some(format!("{code} {beta}")),
+        (Some(code), None) => Some(code),
+        (None, Some(beta)) => Some(beta),
+        (None, None) => None,
+    };
+    (primary, subtitle)
+}
+
+/// The compact two-row corner card at the bottom right of the main menu and
+/// in-game menu: brand/version header on top (`About`), `Mods | Settings` side
+/// by side below. Narrow enough to sit beside the main menu's
+/// `PersistentSocialButtons` at 1080p 1.0x.
 fn corner(context: CornerContext, screen: (f32, f32), measure: &dyn Measure, words_with: mods_window::Words) -> Vec<CornerItem> {
     if context == CornerContext::None {
         return Vec::new();
     }
-    let version = format!("Harmony {}", active_version_badge(words_with));
-    let entries = vec![
-        (version, Opens::About, true),
-        (words_with("EU4HARMONY_MODS_BUTTON", &[]), Opens::Mods, false),
-        (words_with("EU4HARMONY_SETTINGS_BUTTON", &[]), Opens::Settings, false),
-    ];
+    #[cfg(any(feature = "dev", test))]
+    let full_brand = format!("Harmony {}", active_version_badge(words_with));
+    let (brand_primary, brand_subtitle) =
+        corner_brand_lines(env!("CARGO_PKG_VERSION"), eu4_harmony_folders::VERSION_CODENAME, eu4_harmony_core_base::paths::install_channel(), words_with);
+    let mods_label = words_with("EU4HARMONY_MODS_BUTTON", &[]);
+    let settings_label = words_with("EU4HARMONY_SETTINGS_BUTTON", &[]);
 
-    let pad_x = 16.0;
-    let brand_extra = 14.0;
-    let h = 38.0;
-    let y = screen.1 - 54.0;
-    let widths: Vec<f32> = entries
-        .iter()
-        .map(|(label, _, is_brand)| (measure.width(label, CORNER_TEXT_SIZE) + 2.0 * pad_x + if *is_brand { brand_extra } else { 0.0 }).round())
-        .collect();
-    let total_w: f32 = widths.iter().sum();
-    let mut x = (screen.0 - 18.0 - total_w).max(8.0).round();
-    entries
-        .into_iter()
-        .zip(widths)
-        .map(|((label, opens, is_brand), w)| {
-            let rect = Rect { x, y, w, h };
-            x += w;
-            CornerItem { rect, label, opens, is_brand }
-        })
-        .collect()
+    let brand_right_pad = 12.0;
+    let brand_text_w =
+        measure.width(&brand_primary, CORNER_BRAND_SIZE).max(brand_subtitle.as_deref().map_or(0.0, |sub| measure.width(sub, CORNER_SUBTITLE_SIZE)));
+    let brand_min_w = (CORNER_BRAND_LEFT_INSET + brand_text_w + brand_right_pad).ceil();
+
+    let action_pad_x = 11.0;
+    let mods_min_w = (measure.width(&mods_label, CORNER_ACTION_SIZE) + 2.0 * action_pad_x).ceil();
+    let settings_min_w = (measure.width(&settings_label, CORNER_ACTION_SIZE) + 2.0 * action_pad_x).ceil();
+
+    let card_w = brand_min_w.max(mods_min_w + settings_min_w).max(CORNER_MIN_WIDTH).round();
+    let half = (card_w / 2.0).round();
+    let mods_w = if mods_min_w <= half && settings_min_w <= card_w - half {
+        half
+    } else {
+        let extra = (card_w - mods_min_w - settings_min_w).max(0.0);
+        (mods_min_w + extra * 0.5).round()
+    };
+    let settings_w = card_w - mods_w;
+
+    let brand_h = if brand_subtitle.is_some() { 44.0 } else { 30.0 };
+    let action_h = 32.0;
+    let card_h = brand_h + action_h;
+
+    let x = (screen.0 - CORNER_MARGIN_RIGHT - card_w).max(8.0).round();
+    let y = (screen.1 - CORNER_MARGIN_BOTTOM - card_h).max(8.0).round();
+
+    vec![
+        CornerItem {
+            rect: Rect { x, y, w: card_w, h: brand_h },
+            #[cfg(any(feature = "dev", test))]
+            label: full_brand,
+            primary: brand_primary,
+            subtitle: brand_subtitle,
+            opens: Opens::About,
+            is_brand: true,
+        },
+        CornerItem {
+            rect: Rect { x, y: y + brand_h, w: mods_w, h: action_h },
+            #[cfg(any(feature = "dev", test))]
+            label: mods_label.clone(),
+            primary: mods_label,
+            subtitle: None,
+            opens: Opens::Mods,
+            is_brand: false,
+        },
+        CornerItem {
+            rect: Rect { x: x + mods_w, y: y + brand_h, w: settings_w, h: action_h },
+            #[cfg(any(feature = "dev", test))]
+            label: settings_label.clone(),
+            primary: settings_label,
+            subtitle: None,
+            opens: Opens::Settings,
+            is_brand: false,
+        },
+    ]
 }
 
 /// Renders a Scheme A floating tooltip card near the cursor, flipping left or
@@ -985,35 +1063,64 @@ impl<H: UiHost> Shell<H> {
         if ctx != CornerContext::None && !self.modal() {
             let w = |key: &str, args: &[(&str, &str)]| self.host.words(key, args);
             let items = corner(ctx, self.screen, measure, &w);
-            if let (Some(first), Some(last)) = (items.first(), items.last()) {
-                let bar = Rect { x: first.rect.x, y: first.rect.y, w: last.rect.x + last.rect.w - first.rect.x, h: first.rect.h };
-                out.push(Command::RoundFill { rect: bar, color: widgets::BACKGROUND, radius: 6.0 });
-                for (i, item) in items.iter().enumerate() {
+            if let (Some(brand), Some(mods), Some(settings)) = (items.first(), items.get(1), items.get(2)) {
+                let card = Rect { x: brand.rect.x, y: brand.rect.y, w: brand.rect.w, h: brand.rect.h + mods.rect.h };
+                out.push(Command::RoundFill { rect: card, color: widgets::BACKGROUND, radius: 6.0 });
+                for item in &items {
                     let r = item.rect;
-                    if i > 0 {
-                        out.push(Command::Fill { rect: Rect { x: r.x, y: r.y + 8.0, w: 1.0, h: r.h - 16.0 }, color: widgets::BORDER_SUBTLE });
-                    }
-                    let hover = r.contains(self.mouse.0, self.mouse.1);
-                    if hover {
+                    if r.contains(self.mouse.0, self.mouse.1) {
                         out.push(Command::RoundFill {
                             rect: Rect { x: r.x + 3.0, y: r.y + 3.0, w: (r.w - 6.0).max(0.0), h: (r.h - 6.0).max(0.0) },
                             color: widgets::NAV_HOVER,
                             radius: 4.0,
                         });
                     }
-                    let ty = r.y + ((r.h - CORNER_TEXT_SIZE) / 2.0).round();
                     if item.is_brand {
-                        out.push(Command::RoundFill {
-                            rect: Rect { x: r.x + 14.0, y: r.y + ((r.h - 14.0) / 2.0).round(), w: 3.5, h: 14.0 },
-                            color: widgets::BORDER,
-                            radius: 1.75,
-                        });
-                        out.push(Command::text(r.x + 25.0, ty, item.label.clone(), CORNER_TEXT_SIZE, widgets::TITLE_TEXT));
+                        if let Some(sub) = &item.subtitle {
+                            let bar_h = 26.0;
+                            out.push(Command::RoundFill {
+                                rect: Rect { x: r.x + 11.0, y: r.y + ((r.h - bar_h) / 2.0).round(), w: 3.0, h: bar_h },
+                                color: widgets::BORDER,
+                                radius: 1.5,
+                            });
+                            let block_h = CORNER_BRAND_SIZE + 3.0 + CORNER_SUBTITLE_SIZE;
+                            let top = r.y + ((r.h - block_h) / 2.0).round();
+                            out.push(Command::text(r.x + CORNER_BRAND_LEFT_INSET, top, item.primary.clone(), CORNER_BRAND_SIZE, widgets::TITLE_TEXT));
+                            out.push(Command::text(
+                                r.x + CORNER_BRAND_LEFT_INSET,
+                                top + CORNER_BRAND_SIZE + 3.0,
+                                sub.clone(),
+                                CORNER_SUBTITLE_SIZE,
+                                widgets::MUTED_TEXT,
+                            ));
+                        } else {
+                            let bar_h = 13.0;
+                            out.push(Command::RoundFill {
+                                rect: Rect { x: r.x + 11.0, y: r.y + ((r.h - bar_h) / 2.0).round(), w: 3.0, h: bar_h },
+                                color: widgets::BORDER,
+                                radius: 1.5,
+                            });
+                            let ty = r.y + ((r.h - CORNER_BRAND_SIZE) / 2.0).round();
+                            out.push(Command::text(r.x + CORNER_BRAND_LEFT_INSET, ty, item.primary.clone(), CORNER_BRAND_SIZE, widgets::TITLE_TEXT));
+                        }
                     } else {
-                        out.push(Command::text(r.x + 16.0, ty, item.label.clone(), CORNER_TEXT_SIZE, widgets::TEXT));
+                        let tw = measure.width(&item.primary, CORNER_ACTION_SIZE);
+                        let tx = r.x + ((r.w - tw) / 2.0).round();
+                        let ty = r.y + ((r.h - CORNER_ACTION_SIZE) / 2.0).round();
+                        out.push(Command::text(tx, ty, item.primary.clone(), CORNER_ACTION_SIZE, widgets::TEXT));
                     }
                 }
-                out.push(Command::RoundStroke { rect: bar, color: widgets::BORDER_WINDOW, radius: 6.0, thickness: 1.0 });
+                // Subtle horizontal divider between the brand row and action row.
+                out.push(Command::Fill {
+                    rect: Rect { x: card.x + 6.0, y: brand.rect.y + brand.rect.h, w: (card.w - 12.0).max(0.0), h: 1.0 },
+                    color: widgets::BORDER_SUBTLE,
+                });
+                // Subtle vertical divider between Mods and Settings.
+                out.push(Command::Fill {
+                    rect: Rect { x: settings.rect.x, y: settings.rect.y + 6.0, w: 1.0, h: (settings.rect.h - 12.0).max(0.0) },
+                    color: widgets::BORDER_SUBTLE,
+                });
+                out.push(Command::RoundStroke { rect: card, color: widgets::BORDER_WINDOW, radius: 6.0, thickness: 1.0 });
             }
         }
         if let Some((_, w)) = &self.notice {
@@ -1061,18 +1168,6 @@ impl<H: UiHost> Shell<H> {
         None
     }
 
-    /// The still notice: `text` in a box in the middle of the screen, which
-    /// is dimmed.
-    fn still_commands(&self, measure: &dyn Measure, text: String) -> Vec<Command> {
-        let (w, h) = (measure.width(&text, widgets::TEXT_SIZE) + 48.0, widgets::TEXT_SIZE + 32.0);
-        let r = Rect { x: ((self.screen.0 - w) / 2.0).round(), y: ((self.screen.1 - h) / 2.0).round(), w, h };
-        vec![
-            Command::Fill { rect: Rect { x: 0.0, y: 0.0, w: self.screen.0, h: self.screen.1 }, color: 0x80000000 },
-            Command::RoundFill { rect: r, color: widgets::BACKGROUND, radius: 6.0 },
-            Command::RoundStroke { rect: r, color: widgets::BORDER_WINDOW, radius: 6.0, thickness: 1.0 },
-            Command::text(r.x + 24.0, r.y + ((r.h - widgets::TEXT_SIZE) / 2.0).round(), text, widgets::TEXT_SIZE, widgets::TITLE_TEXT),
-        ]
-    }
     /// Projects the live framework UI layout and topmost modal stack state for
     /// read-only developer inspection (`dev` feature).
     #[cfg(feature = "dev")]
@@ -1178,33 +1273,6 @@ pub fn tooltip_at() -> Option<Vec<u8>> {
     ui.shell.tooltip_content(&ui.font).map(|_| Vec::new())
 }
 
-/// Shows the framework's words for `key` over the frame the game presented
-/// last, and presents that at once: on the main thread, just before work
-/// that keeps it from drawing for seconds, such as leaving a session. The
-/// game's window shows it until the game presents its next frame.
-pub fn still(key: &str) {
-    if eu4_harmony_core_base::thread_id() != eu4_harmony_core_base::main_thread() || FAILED.load(Ordering::Relaxed) {
-        return;
-    }
-    let device = eu4_harmony_core_render::d3d9::last_device();
-    let mut guard = UI.lock().unwrap_or_else(|e| e.into_inner());
-    let (Some(ui), false) = (guard.as_mut(), device.is_null()) else {
-        log!("framework UI: cannot show still notice {key}: ui_ready={}, device_null={}", guard.is_some(), device.is_null());
-        return;
-    };
-    ui.sync_font_language();
-    let commands = ui.shell.still_commands(&ui.font, words(key));
-    let shown =
-        unsafe { ui.backend.draw(device, &ui.font, &commands, ui.shell.scale) }.and_then(|()| unsafe { eu4_harmony_core_render::d3d9::present(device) });
-    match shown {
-        Ok(()) => log!("framework UI: still notice {key}"),
-        Err(e) => {
-            log!("framework UI: no still notice {key}: {e}");
-            ui.backend.release();
-        }
-    }
-}
-
 pub fn handle_input(event: input::Event) -> bool {
     let mut guard = UI.lock().unwrap_or_else(|e| e.into_inner());
     let Some(ui) = guard.as_mut() else { return false };
@@ -1222,7 +1290,7 @@ pub fn handle_input(event: input::Event) -> bool {
 ///
 /// # Safety
 /// `device` is null or the game's live device.
-pub unsafe fn frame(device: *mut c_void, scale: f32, in_game_menu: bool) {
+pub unsafe fn frame(device: *mut c_void, scale: f32, in_game_menu: bool, frame: Option<eu4_harmony_core_render::input::FrameSize>) {
     let frame_number = FRAME.fetch_add(1, Ordering::Relaxed) + 1;
     if FAILED.load(Ordering::Relaxed) || device.is_null() {
         return;
@@ -1241,7 +1309,7 @@ pub unsafe fn frame(device: *mut c_void, scale: f32, in_game_menu: bool) {
         }
     }
     let ui = guard.as_mut().expect("just made");
-    let pixels = unsafe { eu4_harmony_core_render::d3d9::screen(device) };
+    let pixels = frame.map_or_else(|| unsafe { eu4_harmony_core_render::d3d9::screen(device) }, |f| (f.width as f32, f.height as f32));
     if pixels.0 <= 0.0 || pixels.1 <= 0.0 {
         return;
     }
@@ -1378,12 +1446,13 @@ mod tests {
         for (page, widgets) in Page::ALL.into_iter().zip(&pages) {
             let content: Vec<&Widget> = widgets.iter().filter(|w| !matches!(w, Widget::PageHeader(_) | Widget::Divider)).collect();
             if page == Page::Display {
-                assert_eq!(content.len(), 5);
+                assert_eq!(content.len(), 6);
                 assert!(matches!(content[0], Widget::Labeled { control, .. } if matches!(control.as_ref(), Widget::Choice { id: "frame_rate_limit", .. })));
-                assert!(matches!(content[1], Widget::Labeled { control, .. } if matches!(control.as_ref(), Widget::Slider { id: "zoom_smoothing", .. })));
-                assert!(matches!(content[2], Widget::Labeled { control, .. } if matches!(control.as_ref(), Widget::Slider { id: "zoom_step", .. })));
-                assert!(matches!(content[3], Widget::Labeled { control, .. } if matches!(control.as_ref(), Widget::Choice { id: "zoom_in_center", .. })));
-                assert!(matches!(content[4], Widget::Labeled { control, .. } if matches!(control.as_ref(), Widget::Choice { id: "zoom_out_center", .. })));
+                assert!(matches!(content[1], Widget::Toggle { id: "vsync", .. }));
+                assert!(matches!(content[2], Widget::Labeled { control, .. } if matches!(control.as_ref(), Widget::Slider { id: "zoom_smoothing", .. })));
+                assert!(matches!(content[3], Widget::Labeled { control, .. } if matches!(control.as_ref(), Widget::Slider { id: "zoom_step", .. })));
+                assert!(matches!(content[4], Widget::Labeled { control, .. } if matches!(control.as_ref(), Widget::Choice { id: "zoom_in_center", .. })));
+                assert!(matches!(content[5], Widget::Labeled { control, .. } if matches!(control.as_ref(), Widget::Choice { id: "zoom_out_center", .. })));
             } else if page == Page::GameSpeed {
                 assert_eq!(content.len(), 5);
                 for (i, widget) in content.iter().enumerate() {
@@ -1525,6 +1594,7 @@ mod tests {
         let short_words = |key: &str| match key {
             "EU4HARMONY_SETTINGS_PAGE_DISPLAY" => "Display".to_string(),
             "EU4HARMONY_SETTINGS_FRAME_RATE_LIMIT" => "Frame rate limit".to_string(),
+            "EU4HARMONY_SETTINGS_VSYNC" => "Vertical sync".to_string(),
             "EU4HARMONY_SETTINGS_ZOOM_SMOOTHING" => "Map zoom smoothing".to_string(),
             "EU4HARMONY_SETTINGS_ZOOM_STEP" => "Map zoom step".to_string(),
             "EU4HARMONY_SETTINGS_ZOOM_IN_CENTER" => "Map zoom-in center".to_string(),
@@ -1580,6 +1650,18 @@ mod tests {
 
         assert_eq!(window.mouse_down(&Mono, hx, hy), Some(Action::Chose("frame_rate_limit", 6)));
         assert_eq!(chosen_settings(window, &current, &page, 180, false).frame_rate_limit, FrameRateLimit::Display);
+
+        // VSync is a NextStart toggle on the Display page: toggling it in the
+        // main menu shows the restart notice.
+        let (vx, vy) = text_pos(window, "Vertical sync");
+        assert_eq!(window.mouse_down(&Mono, vx, vy), Some(Action::Switched("vsync", false)));
+        window.footer_mut()[RESTART_LINE] = footer_notice(window, &current, &current, &page, 180, false, &short_words);
+        assert_eq!(restart_shown(window), "EU4HARMONY_SETTINGS_RESTART");
+        assert!(!chosen_settings(window, &current, &page, 180, false).vsync);
+        assert_eq!(window.mouse_down(&Mono, vx, vy), Some(Action::Switched("vsync", true)));
+        window.footer_mut()[RESTART_LINE] = footer_notice(window, &current, &current, &page, 180, false, &short_words);
+        assert_eq!(restart_shown(window), "");
+        assert!(chosen_settings(window, &current, &page, 180, false).vsync);
 
         let slider_tracks: Vec<Rect> = window
             .draw(&Mono)
@@ -1707,6 +1789,61 @@ mod tests {
             format_about_version_badge("1.0.0", Some("Constantinople"), InstallChannel::Public, None, &in_lang(Language::English)),
             "v1.0.0 \"Constantinople\""
         );
+    }
+
+    #[test]
+    fn corner_brand_lines_splits_codename_and_beta_into_subtitle() {
+        use eu4_harmony_folders::InstallChannel;
+        let in_lang = |lang: Language| move |key: &str, args: &[(&str, &str)]| loc::framework(lang, key, args);
+        assert_eq!(corner_brand_lines("1.3.11", None, InstallChannel::Public, &in_lang(Language::English)), ("Harmony v1.3.11".into(), None));
+        assert_eq!(
+            corner_brand_lines("1.3.11", None, InstallChannel::Beta, &in_lang(Language::SimpChinese)),
+            ("Harmony v1.3.11".into(), Some("内测版".into()))
+        );
+        assert_eq!(
+            corner_brand_lines("1.0.0", Some("Constantinople"), InstallChannel::Public, &in_lang(Language::SimpChinese)),
+            ("Harmony v1.0.0".into(), Some("「君士坦丁堡」".into()))
+        );
+        assert_eq!(
+            corner_brand_lines("1.0.0", Some("Constantinople"), InstallChannel::Beta, &in_lang(Language::English)),
+            ("Harmony v1.0.0".into(), Some("\"Constantinople\" Beta".into()))
+        );
+    }
+
+    #[test]
+    fn compact_corner_card_fits_beside_social_panel_at_1080p() {
+        struct RealisticMeasure;
+        impl Measure for RealisticMeasure {
+            fn width(&self, text: &str, size: f32) -> f32 {
+                text.chars().map(|c| if c.is_ascii() { size * 0.55 } else { size }).sum()
+            }
+            fn wrap(&self, text: &str, _size: f32, _width: f32) -> Vec<String> {
+                vec![text.to_string()]
+            }
+        }
+        let card_bounds = |items: &[CornerItem]| -> Rect {
+            let b = &items[0].rect;
+            let m = &items[1].rect;
+            let s = &items[2].rect;
+            assert_eq!(b.x, m.x);
+            assert_eq!(m.y, b.y + b.h);
+            assert_eq!(s.x, m.x + m.w);
+            assert_eq!(s.y, m.y);
+            assert_eq!(m.w + s.w, b.w);
+            Rect { x: b.x, y: b.y, w: b.w, h: b.h + m.h }
+        };
+
+        // At 1920x1080 @ 1.0x, vanilla `PersistentSocialButtons`'s background
+        // (`CENTER_DOWN` +436 -100, width 392) ends at x = 1688. Every supported
+        // UI language must fit to its right with comfortable clearance.
+        const SOCIAL_RIGHT_1080: f32 = 960.0 + 436.0 - 100.0 + 392.0;
+        for lang in Language::ALL {
+            let ww = |key: &str, args: &[(&str, &str)]| loc::framework(lang, key, args);
+            let items = corner(CornerContext::MainMenu, (1920.0, 1080.0), &RealisticMeasure, &ww);
+            let card = card_bounds(&items);
+            assert_eq!(card.y, 1080.0 - CORNER_MARGIN_BOTTOM - card.h, "{lang:?}: {card:?}");
+            assert!(card.x >= SOCIAL_RIGHT_1080 + 10.0, "{lang:?} corner card {card:?} overlaps PersistentSocialButtons right edge {SOCIAL_RIGHT_1080}");
+        }
     }
 
     struct FixedMeasure;
@@ -2060,6 +2197,35 @@ mod tests {
         shell.tick(&FixedMeasure);
         assert!(!shell.modal());
         assert_eq!(shell.host.saved.len(), 1);
+    }
+
+    #[test]
+    fn shell_in_game_display_page_locks_vsync_and_preserves_it_on_page_reset() {
+        let initial = Settings { language: Some(Language::English), vsync: false, frame_rate_limit: FrameRateLimit::Hz(60), ..Settings::default() };
+        let host = FakeHost { current: initial.clone(), next: initial, ..Default::default() };
+        let mut shell = Shell::new(host);
+        shell.sync_frame(1, None, true, (1280.0, 720.0), 1.0);
+        shell.open_settings_at(&FixedMeasure, Some(Page::Display));
+
+        let window = settings_window_of(&shell);
+        assert_eq!(window.is_on("vsync"), Some(false));
+        assert_eq!(window.is_enabled("vsync"), Some(false));
+        assert_eq!(window.is_enabled("frame_rate_limit"), Some(true));
+
+        // Clicking disabled VSync does nothing.
+        let (vx, vy) = text_pos(settings_window_of(&shell), "EU4HARMONY_SETTINGS_VSYNC");
+        assert!(shell.event(&FixedMeasure, input::Event::Down(vx, vy)));
+        assert_eq!(settings_window_of(&shell).is_on("vsync"), Some(false));
+
+        // Resetting Display page in-game resets frame_rate_limit to Display
+        // while keeping the disabled vsync toggle off both visually and in draft.
+        let (rx, ry) = text_pos(settings_window_of(&shell), "EU4HARMONY_SETTINGS_RESET_PAGE");
+        assert!(shell.event(&FixedMeasure, input::Event::Down(rx, ry)));
+        assert_eq!(settings_window_of(&shell).is_on("vsync"), Some(false));
+        assert_eq!(settings_window_of(&shell).is_enabled("vsync"), Some(false));
+        let chosen = shell.modals.settings().unwrap().chosen();
+        assert!(!chosen.vsync);
+        assert_eq!(chosen.frame_rate_limit, FrameRateLimit::Display);
     }
 
     #[test]

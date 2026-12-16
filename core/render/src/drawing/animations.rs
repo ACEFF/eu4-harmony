@@ -276,8 +276,19 @@ pub(super) fn reset() {
 }
 
 /// Scopes wall-clock `dt` overrides for `0x169bd80` and `0x16b57b0` around
-/// `CInGameIdler::Update` (`0x8137c0`).
-pub(super) fn enter_dt_guard(now: Instant) -> AnimDtGuard {
+/// `CInGameIdler::Update` (`0x8137c0`). When `capture_for_l1` is false (paused
+/// or non-staged inline frames where no L1 presentation follows), skips arming
+/// the particle visibility snapshot and overrides so paused frames avoid
+/// walking the entire `CPdxParticleSystemManager` instance array.
+pub(super) fn enter_dt_guard(now: Instant, capture_for_l1: bool) -> AnimDtGuard {
+    if !capture_for_l1 {
+        ANIM_DT_OVERRIDE.store(0, Ordering::Release);
+        PARTICLE_FRAME_STATE.store(PARTICLE_GUARD_OFF, Ordering::Release);
+        ANIM_CLOCK.with(|c| c.borrow_mut().reset());
+        PARTICLE_CLOCK.with(|c| c.borrow_mut().reset());
+        VISIBLE_PARTICLES.with(|v| v.borrow_mut().clear());
+        return AnimDtGuard;
+    }
     let anim_dt = ANIM_CLOCK.with(|c| c.borrow_mut().take_full(now));
     if let Some(dt) = anim_dt {
         ANIM_DT_VALUE.store(dt.to_bits(), Ordering::Relaxed);
@@ -583,14 +594,20 @@ mod tests {
     fn dt_guard_drop_and_nested_reset_disarm_override_atomics() {
         reset();
         let t0 = Instant::now();
-        let guard1 = enter_dt_guard(t0);
+        // Paused / non-staged inline frames skip particle snapshotting entirely.
+        let guard_inline = enter_dt_guard(t0, false);
+        assert_eq!(ANIM_DT_OVERRIDE.load(Ordering::Acquire), 0);
+        assert_eq!(PARTICLE_FRAME_STATE.load(Ordering::Acquire), PARTICLE_GUARD_OFF);
+        drop(guard_inline);
+
+        let guard1 = enter_dt_guard(t0, true);
         assert_eq!(ANIM_DT_OVERRIDE.load(Ordering::Acquire), 0);
         assert_eq!(PARTICLE_FRAME_STATE.load(Ordering::Acquire), PARTICLE_GUARD_CAPTURE_ONLY);
         drop(guard1);
         assert_eq!(ANIM_DT_OVERRIDE.load(Ordering::Acquire), 0);
         assert_eq!(PARTICLE_FRAME_STATE.load(Ordering::Acquire), PARTICLE_GUARD_OFF);
 
-        let guard2 = enter_dt_guard(t0 + Duration::from_millis(10));
+        let guard2 = enter_dt_guard(t0 + Duration::from_millis(10), true);
         assert_eq!(ANIM_DT_OVERRIDE.load(Ordering::Acquire), 1);
         assert_eq!(PARTICLE_FRAME_STATE.load(Ordering::Acquire), PARTICLE_GUARD_OVERRIDE_DT);
 

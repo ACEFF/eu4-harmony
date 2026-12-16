@@ -27,6 +27,9 @@ windows-sys = { workspace = true, features = [
     "Win32_System_SystemInformation",
 ] }
 
+[build-dependencies]
+eu4-harmony-winres = { path = "../winres" }
+
 [dev-dependencies]
 # The pipe tests' own server, standing in for the game.
 eu4-harmony-client = { path = "../client", features = ["testing"] }

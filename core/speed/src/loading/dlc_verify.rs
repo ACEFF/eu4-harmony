@@ -35,7 +35,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex};
 
 /// `0x150b8d0(mgr, flag)`: top-level DLC verification pass.
-const VERIFY_ALL: usize = 0x150b8d0;
+pub(crate) const VERIFY_ALL: usize = 0x150b8d0;
 /// `0x150ae80(mgr, dlc, platform, flag) -> u32`: verifies one DLC's archive MD5
 /// and store ownership (`0` = verified, non-zero = failed).
 const VERIFY_ONE: usize = 0x150ae80;

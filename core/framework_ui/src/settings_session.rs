@@ -271,26 +271,22 @@ impl<F: FontSystem> SettingsSession<F> {
         let w = |key: &str| (words.words_with)(preview, key, &[]);
         let ww = |key: &str, args: &[(&str, &str)]| (words.words_with)(preview, key, args);
         let defaults = Settings::default();
+        let mut shown = if self.in_game { self.opened_next.clone() } else { defaults.clone() };
         for setting in settings::SETTINGS.iter().filter(|s| s.page == page && (!self.in_game || s.editable_in_game())) {
-            match setting.shows {
-                Shows::Toggle { field, .. } => (field.set)(&mut self.opened_next, (field.get)(&defaults)),
-                Shows::FrameRate { field, .. } => (field.set)(&mut self.opened_next, (field.get)(&defaults)),
-                Shows::Slider { field, .. } => (field.set)(&mut self.opened_next, (field.get)(&defaults)),
-                Shows::ZoomCenter { field, .. } => (field.set)(&mut self.opened_next, (field.get)(&defaults)),
-                Shows::GameSpeed { field, .. } => (field.set)(&mut self.opened_next, (field.get)(&defaults)),
-            }
+            setting.copy(&defaults, &mut self.opened_next);
+            setting.copy(&defaults, &mut shown);
         }
         match page {
             Page::LanguageFonts => {
                 self.fonts.reset_defaults(&mut self.window, &w, words.words_in);
             }
             Page::Advanced => {
-                let widgets = advanced_page(&defaults, self.display_hz, &self.dumps_status, self.in_game, &w, &ww);
+                let widgets = advanced_page(&shown, self.display_hz, &self.dumps_status, self.in_game, &w, &ww);
                 replace_page(&mut self.window, index, widgets);
             }
             Page::About => {}
             _ => {
-                let widgets = settings_page(page, &defaults, &self.opened_next, self.display_hz, self.in_game, &ww);
+                let widgets = settings_page(page, &shown, &self.opened_next, self.display_hz, self.in_game, &ww);
                 replace_page(&mut self.window, index, widgets);
             }
         }

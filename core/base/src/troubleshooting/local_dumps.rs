@@ -1,12 +1,17 @@
 //! Windows Error Reporting's per-application LocalDumps rule for eu4.exe.
 use std::ffi::OsString;
-use std::io;
-use std::os::windows::ffi::OsStringExt as _;
+use std::fmt::Write as _;
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read as _, Write as _};
+use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
+use std::os::windows::fs::OpenOptionsExt as _;
 use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicU64, Ordering};
 use windows_sys::core::{w, PCWSTR};
 use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, HWND, WAIT_OBJECT_0};
+use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
 use windows_sys::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows_sys::Win32::System::Registry::{
     RegCloseKey, RegGetValueW, RegOpenKeyExW, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_WOW64_64KEY, RRF_RT_REG_SZ, RRF_SUBKEY_WOW6464KEY,
@@ -17,6 +22,7 @@ use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_FLAG_NO_UI, SEE_MA
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
 
 const GLOBAL: &str = r"SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps";
+const DUMP_FOLDER_TEMPLATE: &str = r"%LOCALAPPDATA%\CrashDumps\eu4-harmony-wer";
 fn game_key() -> String {
     format!(r"{GLOBAL}\eu4.exe")
 }
@@ -113,15 +119,97 @@ fn system_directory() -> io::Result<Vec<u16>> {
     Ok(path)
 }
 
-/// Runs `reg.exe` twice in one elevated `cmd.exe` invocation so setting both
-/// `DumpFolder` and `DumpType = 1` (MiniDump) requires only a single UAC prompt.
-/// `%LOCALAPPDATA%` is unquoted with `^%` escapes so `cmd.exe` passes the
-/// literal `REG_EXPAND_SZ` placeholder to `reg.exe` instead of expanding it
-/// against the elevated administrator account's profile.
-fn enable_cmd_arguments(key: &str) -> Vec<u16> {
-    wide(&format!(
-        r#"/d /c reg.exe add "{key}" /v DumpFolder /t REG_EXPAND_SZ /d ^%LOCALAPPDATA^%\CrashDumps\eu4-harmony-wer /f /reg:64 && reg.exe add "{key}" /v DumpType /t REG_DWORD /d 1 /f /reg:64"#
-    ))
+/// Encodes a `REG_EXPAND_SZ` string as the comma-separated UTF-16LE byte list
+/// expected by `.reg` `hex(2):` values (including the terminating NUL unit).
+fn encode_reg_expand_sz(value: &str) -> String {
+    let mut out = String::new();
+    for (idx, byte) in value.encode_utf16().chain([0u16]).flat_map(u16::to_le_bytes).enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+/// Builds a UTF-16LE `.reg` script that sets both `DumpFolder` (`REG_EXPAND_SZ`
+/// with literal `%LOCALAPPDATA%` preserved across cross-account UAC elevation)
+/// and `DumpType = 1` (MiniDump) in one `reg.exe import` invocation so enabling
+/// requires only a single UAC prompt and never spawns `cmd.exe`.
+fn build_enable_reg_file(full_key: &str) -> Vec<u8> {
+    let hex_folder = encode_reg_expand_sz(DUMP_FOLDER_TEMPLATE);
+    let text = format!("Windows Registry Editor Version 5.00\r\n\r\n[{full_key}]\r\n\"DumpFolder\"=hex(2):{hex_folder}\r\n\"DumpType\"=dword:00000001\r\n");
+    let mut bytes = Vec::with_capacity(2 + text.len() * 2);
+    bytes.extend_from_slice(&[0xFF, 0xFE]);
+    for unit in text.encode_utf16() {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    bytes
+}
+
+struct TempRegFile {
+    path: PathBuf,
+    /// Shared read-only lock (`FILE_SHARE_READ` only, omitting write and delete
+    /// sharing) held across `ShellExecuteExW` so no same-user process can
+    /// modify, delete, or replace the `.reg` file while the UAC prompt waits,
+    /// while still letting elevated `reg.exe import` read it.
+    lock: Option<File>,
+}
+
+impl TempRegFile {
+    fn write(content: &[u8]) -> io::Result<Self> {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir();
+        let pid = std::process::id();
+        for _ in 0..64 {
+            let seq = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+            let path = dir.join(format!("eu4-harmony-wer-{pid}-{seq}.reg"));
+            let file = match OpenOptions::new().write(true).create_new(true).share_mode(0).open(&path) {
+                Ok(file) => file,
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            };
+            let mut guard = Self { path, lock: None };
+            // Close the exclusive write handle before reopening or running
+            // Drop so `remove_file` never hits a sharing violation on error.
+            let write_result = (|| {
+                let mut file = file;
+                file.write_all(content)?;
+                file.flush()
+            })();
+            write_result?;
+            // Reopen with read-only sharing and verify the exact bytes before
+            // passing the path to elevated `reg.exe`.
+            let mut lock = OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(&guard.path)?;
+            let mut verified = Vec::with_capacity(content.len());
+            lock.read_to_end(&mut verified)?;
+            if verified != content {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "temporary .reg file changed before import"));
+            }
+            guard.lock = Some(lock);
+            return Ok(guard);
+        }
+        Err(io::Error::new(io::ErrorKind::AlreadyExists, "could not allocate temporary .reg file"))
+    }
+}
+
+impl Drop for TempRegFile {
+    fn drop(&mut self) {
+        self.lock.take();
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+fn import_arguments(reg_file: &Path) -> Vec<u16> {
+    let mut args: Vec<u16> = "import \"".encode_utf16().collect();
+    args.extend(reg_file.as_os_str().encode_wide());
+    args.extend("\" /reg:64\0".encode_utf16());
+    args
+}
+
+fn import_enable_rule(window: HWND, full_key: &str, verb: PCWSTR) -> io::Result<()> {
+    let temp = TempRegFile::write(&build_enable_reg_file(full_key))?;
+    run_system_tool(window, r"\reg.exe", verb, &import_arguments(&temp.path))
 }
 
 fn delete_key_arguments(key: &str) -> Vec<u16> {
@@ -129,7 +217,9 @@ fn delete_key_arguments(key: &str) -> Vec<u16> {
 }
 
 /// Only a system tool from `System32` runs elevated, from its own directory.
-/// The tool name, verb, key, value and arguments are fixed at the call site.
+/// The tool name, verb, key, value and arguments are fixed at the call site;
+/// `enable` passes a temporary `.reg` file whose bytes are verified and held
+/// under a `FILE_SHARE_READ`-only handle for the lifetime of the call.
 fn run_system_tool(window: HWND, tool: &str, verb: PCWSTR, parameters: &[u16]) -> io::Result<()> {
     let hr = unsafe { CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32) };
     if hr < 0 {
@@ -179,7 +269,7 @@ pub fn enable() -> io::Result<Configuration> {
     if current != Configuration::NotConfigured {
         return Ok(current);
     }
-    run_system_tool(crate::game_window().unwrap_or(null_mut()), r"\cmd.exe", w!("runas"), &enable_cmd_arguments(&format!(r"HKLM\{}", game_key())))?;
+    import_enable_rule(crate::game_window().unwrap_or(null_mut()), &format!(r"HKEY_LOCAL_MACHINE\{}", game_key()), w!("runas"))?;
     let expected = harmony_wer_folder();
     let after = status()?;
     let matches_expected = matches!((dump_folder()?, expected.as_ref()), (Some(actual), Some(exp)) if same_folder(&actual, exp));
@@ -279,7 +369,7 @@ mod tests {
         let _base = Scratch(base.clone());
         let _game = Scratch(game.clone());
         assert_eq!(read_folder(HKEY_CURRENT_USER, [&game, &base]).unwrap(), None);
-        run_system_tool(null_mut(), r"\cmd.exe", w!("open"), &enable_cmd_arguments(&format!(r"HKCU\{game}"))).unwrap();
+        import_enable_rule(null_mut(), &format!(r"HKEY_CURRENT_USER\{game}"), w!("open")).unwrap();
         assert_eq!(
             read_raw_expand_sz(HKEY_CURRENT_USER, &game, w!("DumpFolder")).unwrap().as_deref(),
             Some(r"%LOCALAPPDATA%\CrashDumps\eu4-harmony-wer"),
@@ -304,5 +394,26 @@ mod tests {
         std::fs::remove_file(dir.join("keep.txt")).unwrap();
         clear_wer_dumps_in(&dir);
         assert!(!dir.exists(), "empty folder removed");
+    }
+
+    #[test]
+    fn temp_reg_file_blocks_writes_and_deletes_until_dropped() {
+        let payload = b"Windows Registry Editor Version 5.00\r\n";
+        let temp = TempRegFile::write(payload).unwrap();
+        let path = temp.path.clone();
+
+        // While held, another handle cannot modify or delete the file,
+        // preventing UAC TOCTOU tampering, while shared reads succeed.
+        assert!(OpenOptions::new().write(true).open(&path).is_err());
+        assert!(std::fs::remove_file(&path).is_err());
+
+        let mut reader = OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(&path).unwrap();
+        let mut observed = Vec::new();
+        reader.read_to_end(&mut observed).unwrap();
+        assert_eq!(observed, payload);
+        drop(reader);
+
+        drop(temp);
+        assert!(!path.exists(), "temporary .reg file must be removed on drop");
     }
 }

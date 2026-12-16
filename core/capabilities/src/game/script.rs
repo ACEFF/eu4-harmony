@@ -13,7 +13,13 @@ use super::{conditions, countries, country, with_state, Country, GResult, Status
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{campaign::globals::WORLD, Event, Person, Province, RouteOptions};
+use eu4_harmony_core_native::objects::{
+    campaign::{
+        functions::{TRIGGER_EVENT, TRIGGER_EVENT_BYTES},
+        globals::WORLD,
+    },
+    Event, Person, Province, RouteOptions,
+};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::checks::script::{self as checks, Use};
 use eu4_harmony_remote::{
@@ -42,9 +48,6 @@ const CLEAR_FLAG: GameFunction<2> = GameFunction::at(0x7372f0);
 const SET_VARIABLE: GameFunction<3> = GameFunction::at(0xd7c450);
 /// `() -> manager`: the event manager.
 const EVENT_MANAGER: GameFunction<0> = GameFunction::at(0x6f2fa0);
-/// `(manager, event, scope)`: fires an event in a scope (eventmanager.cpp
-/// "TriggerEvent"; docs/game/diplomacy/questions-and-offers.md).
-const TRIGGER_EVENT: GameFunction<3> = GameFunction::at(0x6f4f40);
 
 /// The day every `set_*_flag` effect hands [`SET_FLAG`]: 1.1.1, before the
 /// game's start, which the flag set takes for today.
@@ -140,7 +143,7 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x661360usize, "4c 8b 70 18 4d 85 f6", "an event of the events").uses(&[events::EVENT]),
         Point::keep(0x661376usize, "49 8b 5e 48 49 63 46 54", "an event's trigger").uses(&[Event::TRIGGER + 8, Event::TRIGGER + 0x14]),
         Point::keep(EVENT_MANAGER, "48 89 5c 24 10 57 48 83 ec 20 48 8b 05 3f 8c d3 01 48 85 c0 0f 85 f8 00", "event manager"),
-        Point::keep(TRIGGER_EVENT, "48 89 5c 24 18 48 89 4c 24 08 55 56 57 41 54 41 55 41 56 41 57 48 83 ec 30 4d 8b f8 48 8b f2", "trigger event"),
+        Point::keep(TRIGGER_EVENT, TRIGGER_EVENT_BYTES, "trigger event"),
     ]
 }
 

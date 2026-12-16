@@ -1,6 +1,499 @@
 {
   "releases": [
     {
+      "version": "1.4.0",
+      "languages": {
+        "english": {
+          "summary": "Major speed-ups across startup, save loading/saving, and late-game ticks, smoother high-speed controls and 3D animations, a new vertical sync setting, optical text centering, lower memory usage, and base-game and Harmony fixes.",
+          "highlights": [
+            {
+              "title": "Faster startup (especially for large mods)",
+              "detail": "Sped up script, font, and localisation loading during startup, switched 3D models to load on demand, and cached background music loudness analysis results so the game reaches the main menu noticeably faster."
+            },
+            {
+              "title": "Faster save loading, local saving, and save-list opening",
+              "detail": "Sped up save extraction, parsing, local saving, and Saved Games list scanning and sorting, cutting wait times when loading, saving, or opening the Load Game screen."
+            },
+            {
+              "title": "Faster in-game ticks and fewer action stutters",
+              "detail": "Optimized war declarations and call-to-arms updates, top-bar alert refreshes, government-reform and province-name map updates, late-game AI and multi-core scheduling, and common large-mod bottlenecks."
+            },
+            {
+              "title": "More responsive controls and continuous 3D animations at high speed",
+              "detail": "Improved pointer responsiveness and camera smoothness while time is advancing, and kept 3D unit animations and particle effects advancing smoothly during fast ticks."
+            },
+            {
+              "title": "Vertical sync toggle and full-coverage frame rate limit",
+              "detail": "Added a Vertical sync toggle to the Display settings page; when vertical sync is off, the frame rate limit now applies to all rendered frames."
+            },
+            {
+              "title": "Full-text tooltips for truncated read-only text and compact mercenary leader skills",
+              "detail": "Hovering over read-only text boxes shortened with an ellipsis now shows the full text in the tooltip, and cramped mercenary leader skills automatically compact their layout to avoid truncation."
+            },
+            {
+              "title": "Optical vertical text centering and streamlined UI",
+              "detail": "System fonts, Harmony windows, and extension window titles now center vertically on their visual ink center; the bottom-right Harmony bar is now a compact two-row card, and the dimmed overlay notices during in-game loads and returns to the main menu have been removed."
+            },
+            {
+              "title": "Lower framework memory usage",
+              "detail": "Trimmed Harmony's own caches and ensured temporary buffers are reclaimed promptly on save switches and idle periods."
+            },
+            {
+              "title": "Reduced antivirus false positives",
+              "detail": "Added standard Windows version metadata to shipped Harmony binaries and updated low-level internals to reduce antivirus heuristic triggers."
+            },
+            {
+              "title": "Base-game fix: memory leak from dismissed or expired message items",
+              "detail": "Fixed a base-game issue where right-clicking a message list item, letting it expire after 90 days, or loading a save in-game leaked its hidden message popup instead of freeing it."
+            },
+            {
+              "title": "Base-game fix: repeated error-log spam for missing font colors",
+              "detail": "Fixed a base-game issue where fonts lacking a color code repeatedly wrote large numbers of duplicate entries to error.log."
+            },
+            {
+              "title": "Harmony fix: province header text peeking through the State tab",
+              "detail": "Fixed an issue where switching a province window to the State tab could let edges of the province title text show through the transparent top border and intercept clicks."
+            },
+            {
+              "title": "Harmony fix: background music analyzed while loudness normalization was off",
+              "detail": "Fixed an issue where switching music tracks still read and analyzed audio files in the background even when music loudness normalization was disabled."
+            },
+            {
+              "title": "For mod authors: warnings for deep or cyclic event scope chains",
+              "detail": "Harmony now logs a rate-limited warning to core.log when an event triggers with a deep or cyclic scope chain (ROOT / FROM / PREV), helping locate recursive event loops before a crash or memory exhaustion."
+            }
+          ]
+        },
+        "french": {
+          "summary": "Accélérations majeures au démarrage, au chargement et à la sauvegarde, et en fin de partie ; commandes et animations 3D plus fluides à grande vitesse, nouvelle option de synchronisation verticale, centrage optique du texte, mémoire réduite et corrections.",
+          "highlights": [
+            {
+              "title": "Démarrage accéléré (surtout avec de gros mods)",
+              "detail": "Accélération du chargement des scripts, polices et localisations au démarrage, chargement à la demande des modèles 3D et mise en cache de l'analyse de volume musical pour atteindre le menu principal bien plus vite."
+            },
+            {
+              "title": "Chargement, sauvegarde locale et liste des sauvegardes plus rapides",
+              "detail": "Accélération de l'extraction, de l'analyse, de la sauvegarde locale ainsi que du parcours et du tri de la liste des sauvegardes, réduisant nettement les temps d'attente."
+            },
+            {
+              "title": "Progression en jeu plus rapide et moins de saccades",
+              "detail": "Optimisation des déclarations de guerre et appels aux alliés, des alertes supérieures, des mises à jour de carte, de l'IA en fin de partie, de l'ordonnancement multicœur et des goulots d'étranglement des gros mods."
+            },
+            {
+              "title": "Commandes plus réactives et animations 3D fluides à grande vitesse",
+              "detail": "Amélioration de la réactivité du pointeur et de la fluidité de la caméra pendant l'avancement du temps, tout en maintenant des animations d'unités 3D et effets de particules fluides."
+            },
+            {
+              "title": "Option de synchronisation verticale et limite d'images complète",
+              "detail": "Ajout d'un bouton Synchronisation verticale dans les paramètres d'affichage ; lorsqu'elle est désactivée, la limite d'images s'applique désormais à toutes les images rendues."
+            },
+            {
+              "title": "Infobulles complètes pour le texte tronqué et compétences de chefs mercenaires compactées",
+              "detail": "Survoler un champ de texte en lecture seule tronqué par des points de suspension affiche désormais le texte complet en infobulle, et les compétences trop serrées des chefs mercenaires sont compactées automatiquement."
+            },
+            {
+              "title": "Centrage optique du texte et interface allégée",
+              "detail": "Les polices système, fenêtres Harmony et titres de fenêtres d'extension sont désormais centrés verticalement selon leur centre visuel ; la barre en bas à droite devient une carte compacte sur deux lignes et les bandeaux assombris lors des chargements ou retours au menu ont été retirés."
+            },
+            {
+              "title": "Empreinte mémoire réduite du framework",
+              "detail": "Réduction des caches internes de Harmony et libération rapide des tampons temporaires lors des changements de sauvegarde et des périodes d'inactivité."
+            },
+            {
+              "title": "Moins de faux positifs d'antivirus",
+              "detail": "Ajout des métadonnées de version Windows standard aux binaires distribués et ajustement des mécanismes bas niveau pour réduire les alertes heuristiques des antivirus."
+            },
+            {
+              "title": "Correction du jeu de base : fuite mémoire des messages fermés ou expirés",
+              "detail": "Correction d'un problème du jeu de base où fermer un message par clic droit, le laisser expirer après 90 jours ou charger une sauvegarde en partie ne libérait pas sa fenêtre contextuelle cachée."
+            },
+            {
+              "title": "Correction du jeu de base : journaux répétés pour couleurs de police manquantes",
+              "detail": "Correction d'un problème du jeu de base où des polices dépourvues d'un code couleur écrivaient en boucle de nombreuses entrées identiques dans error.log."
+            },
+            {
+              "title": "Correction de Harmony : titre de province visible dans l'onglet État",
+              "detail": "Correction d'un problème où l'ouverture de l'onglet État dans la fenêtre de province laissait dépasser le bord du titre de province à travers la bordure supérieure transparente et captait les clics."
+            },
+            {
+              "title": "Correction de Harmony : musique analysée malgré la normalisation désactivée",
+              "detail": "Correction d'un problème où le changement de piste continuait de lire et d'analyser les fichiers audio en arrière-plan même lorsque la normalisation du volume musical était désactivée."
+            },
+            {
+              "title": "Pour les auteurs de mods : avertissements sur les chaînes de portées d'événements profondes ou cycliques",
+              "detail": "Harmony journalise désormais un avertissement à fréquence limitée dans core.log lorsqu'un événement se déclenche avec une chaîne de portées (ROOT / FROM / PREV) profonde ou cyclique afin de repérer les boucles récursives avant un plantage."
+            }
+          ]
+        },
+        "german": {
+          "summary": "Deutliche Beschleunigungen bei Spielstart, Laden/Speichern und spätem Spielverlauf, flüssigere Steuerung und 3D-Animationen bei hohem Tempo, neue VSync-Option, optische Textzentrierung, geringerer Speicherbedarf und Fehlerbehebungen.",
+          "highlights": [
+            {
+              "title": "Schnellerer Spielstart (besonders bei großen Mods)",
+              "detail": "Skript-, Schriftart- und Lokalisierungsladen beim Start beschleunigt, 3D-Modelle auf Bedarfsladen umgestellt und Ergebnisse der Musiklautstärke-Analyse zwischengespeichert, sodass das Hauptmenü deutlich schneller erreicht wird."
+            },
+            {
+              "title": "Schnelleres Laden, lokales Speichern und Öffnen der Spielstandsliste",
+              "detail": "Entpacken, Einlesen und lokales Speichern von Spielständen sowie Scannen und Sortieren der Spielstandsliste wurden beschleunigt, was Wartezeiten spürbar verkürzt."
+            },
+            {
+              "title": "Schnellerer Spielverlauf und weniger Ruckler bei Aktionen",
+              "detail": "Kriegserklärungen und Bündnisrufe, obere Benachrichtigungen, Kartenaktualisierungen bei Regierungsreformen und Provinznamen, KI-Berechnungen im Spätspiel, Mehrkern-Koordination sowie häufige Engpässe großer Mods wurden optimiert."
+            },
+            {
+              "title": "Direktere Steuerung und flüssige 3D-Animationen bei hohem Tempo",
+              "detail": "Verbesserte Mausreaktion und Kamerabewegung während laufender Zeit; 3D-Einheitenanimationen und Partikeleffekte laufen auch bei schnellem Zeitfortschritt flüssig weiter."
+            },
+            {
+              "title": "Vertikale Synchronisation und vollständiges Bildratenlimit",
+              "detail": "In den Anzeigeeinstellungen wurde ein Schalter für Vertikale Synchronisation ergänzt; bei deaktivierter Synchronisation greift das Bildratenlimit nun für alle gerenderten Frames."
+            },
+            {
+              "title": "Volltext-Tooltips für gekürzte Felder und kompakte Söldneranführer-Werte",
+              "detail": "Beim Überfahren von schreibgeschützten Textfeldern mit Auslassungspunkten zeigt der Tooltip nun den vollständigen Text, und enge Söldneranführer-Werte werden automatisch kompakter dargestellt."
+            },
+            {
+              "title": "Optische vertikale Textzentrierung und aufgeräumte Oberfläche",
+              "detail": "Systemschriften, Harmony-Fenster und Erweiterungs-Fenstertitel werden nun vertikal an ihrer optischen Mitte ausgerichtet; die Leiste unten rechts ist jetzt eine kompakte zweizeilige Karte, und abgedunkelte Hinweise beim Laden oder Rückkehren ins Hauptmenü wurden entfernt."
+            },
+            {
+              "title": "Geringerer Arbeitsspeicherbedarf des Frameworks",
+              "detail": "Interne Caches von Harmony wurden verkleinert und temporäre Puffer werden beim Spielstandwechsel sowie im Leerlauf zeitnah freigegeben."
+            },
+            {
+              "title": "Weniger Fehlalarme durch Antivirenprogramme",
+              "detail": "Die ausgelieferten Harmony-Binärdateien enthalten nun reguläre Windows-Versionsmetadaten und angepasste interne Abläufe, um heuristische Fehlalarme zu verringern."
+            },
+            {
+              "title": "Grundspiel-Korrektur: Speicherleck durch geschlossene oder abgelaufene Nachrichten",
+              "detail": "Ein Problem des Grundspiels wurde behoben, bei dem das Schließen per Rechtsklick, das Ablaufen nach 90 Tagen oder das Laden eines Spielstands im Spiel das zugehörige versteckte Nachrichtenfenster nicht freigab."
+            },
+            {
+              "title": "Grundspiel-Korrektur: wiederholte Protokolleinträge bei fehlenden Schriftfarben",
+              "detail": "Ein Problem des Grundspiels wurde behoben, bei dem Schriftarten ohne bestimmten Farbcode wiederholt große Mengen doppelter Einträge in error.log schrieben."
+            },
+            {
+              "title": "Harmony-Korrektur: Provinzüberschrift im Staat-Tab sichtbar",
+              "detail": "Ein Problem wurde behoben, bei dem beim Wechsel in den Staat-Tab der Provinzansicht Ränder des Provinztitels durch den transparenten oberen Rand sichtbar blieben und Klicks abfingen."
+            },
+            {
+              "title": "Harmony-Korrektur: Hintergrundmusik trotz deaktivierter Lautstärkeanpassung analysiert",
+              "detail": "Ein Problem wurde behoben, bei dem beim Titelwechsel weiterhin Audiodateien im Hintergrund gelesen und analysiert wurden, obwohl die Musiklautstärke-Normalisierung ausgeschaltet war."
+            },
+            {
+              "title": "Für Mod-Autoren: Warnungen bei tiefen oder zyklischen Ereignis-Scope-Ketten",
+              "detail": "Harmony schreibt nun eine ratenbegrenzte Warnung in core.log, wenn ein Ereignis mit einer tiefen oder zyklischen Scope-Kette (ROOT / FROM / PREV) ausgelöst wird, um rekursive Ereignisschleifen vor einem Absturz zu erkennen."
+            }
+          ]
+        },
+        "spanish": {
+          "summary": "Grandes mejoras de velocidad al iniciar, cargar y guardar partidas y en fases avanzadas, controles y animaciones 3D más fluidos a alta velocidad, nueva opción de sincronización vertical, centrado óptico del texto, menor uso de memoria y correcciones.",
+          "highlights": [
+            {
+              "title": "Inicio más rápido (especialmente con mods grandes)",
+              "detail": "Se aceleró la lectura de scripts, fuentes y localización al iniciar, los modelos 3D ahora se cargan bajo demanda y se guarda en caché el análisis de volumen musical para llegar antes al menú principal."
+            },
+            {
+              "title": "Carga, guardado local y lista de partidas más rápidos",
+              "detail": "Se optimizaron la descompresión, el análisis y el guardado local de partidas, así como el escaneo y ordenamiento de la lista de partidas guardadas, reduciendo notablemente las esperas."
+            },
+            {
+              "title": "Avance de partida más rápido y menos tirones",
+              "detail": "Se optimizaron las declaraciones de guerra y llamadas a aliados, las alertas superiores, las actualizaciones del mapa, la IA tardía, la planificación multinúcleo y los cuellos de botella habituales en mods grandes."
+            },
+            {
+              "title": "Controles más ágiles y animaciones 3D continuas a alta velocidad",
+              "detail": "Se mejoró la respuesta del puntero y la suavidad de la cámara mientras avanza el tiempo, manteniendo fluidas las animaciones 3D de unidades y los efectos de partículas."
+            },
+            {
+              "title": "Opción de sincronización vertical y límite de FPS para todos los fotogramas",
+              "detail": "Se añadió el interruptor de Sincronización vertical en los ajustes de pantalla; al desactivarla, el límite de fotogramas se aplica ahora a todos los fotogramas renderizados."
+            },
+            {
+              "title": "Texto completo en descripciones truncadas y habilidades de líderes mercenarios compactas",
+              "detail": "Al pasar el cursor sobre cuadros de texto de solo lectura acortados con puntos suspensivos se muestra ahora el texto completo, y las habilidades apretadas de líderes mercenarios se compactan automáticamente."
+            },
+            {
+              "title": "Centrado óptico vertical del texto e interfaz más limpia",
+              "detail": "Las fuentes del sistema, las ventanas de Harmony y los títulos de ventanas de extensiones se centran verticalmente según su centro visual; la barra inferior derecha es ahora una tarjeta compacta de dos filas y se eliminaron los avisos atenuados al cargar o volver al menú principal."
+            },
+            {
+              "title": "Menor consumo de memoria del framework",
+              "detail": "Se redujo el tamaño de las cachés internas de Harmony y los búferes temporales se liberan con prontitud al cambiar de partida o en reposo."
+            },
+            {
+              "title": "Menos falsos positivos de antivirus",
+              "detail": "Se añadieron metadatos estándar de versión de Windows a los binarios distribuidos y se ajustaron mecanismos internos para reducir alertas heurísticas de antivirus."
+            },
+            {
+              "title": "Corrección del juego base: fuga de memoria al cerrar o caducar mensajes",
+              "detail": "Se corrigió un problema del juego base por el que cerrar un elemento de la lista de mensajes con clic derecho, dejarlo caducar tras 90 días o cargar una partida dejaba sin liberar su ventana emergente oculta."
+            },
+            {
+              "title": "Corrección del juego base: registros repetidos por colores de fuente faltantes",
+              "detail": "Se corrigió un problema del juego base por el que las fuentes sin un código de color escribían repetidamente grandes cantidades de entradas duplicadas en error.log."
+            },
+            {
+              "title": "Corrección de Harmony: texto de cabecera de provincia visible en la pestaña Estado",
+              "detail": "Se corrigió un problema por el que al cambiar la ventana de provincia a la pestaña Estado podían asomar bordes del título de la provincia por el borde superior transparente e interceptar clics."
+            },
+            {
+              "title": "Corrección de Harmony: música analizada con la normalización desactivada",
+              "detail": "Se corrigió un problema por el que al cambiar de pista se seguían leyendo y analizando archivos de audio en segundo plano aunque la normalización de volumen estuviera desactivada."
+            },
+            {
+              "title": "Para autores de mods: avisos por cadenas de ámbitos de eventos profundas o cíclicas",
+              "detail": "Harmony registra ahora un aviso con límite de frecuencia en core.log cuando un evento se dispara con una cadena de ámbitos (ROOT / FROM / PREV) profunda o cíclica, facilitando detectar bucles recursivos antes de un cierre inesperado."
+            }
+          ]
+        },
+        "simp_chinese": {
+          "summary": "大幅提升启动、存档读写与中后期推进速度，优化高速推进时的交互与 3D 动画流畅度，新增「垂直同步」开关、文字视觉居中、内存占用优化及多项本体与和鸣修复。",
+          "highlights": [
+            {
+              "title": "加快游戏启动速度（大型 Mod 尤为明显）",
+              "detail": "优化启动阶段的脚本、字体与文本读取，3D 模型改为按需加载，并缓存背景音乐响度分析结果，显著缩短进入主菜单的等待时间。"
+            },
+            {
+              "title": "加快读取存档、保存本地存档与加载存档列表",
+              "detail": "大幅优化存档解压、解析、本地存盘以及存档列表的扫描与排序，读档、存盘和打开「读取游戏」界面均明显提速。"
+            },
+            {
+              "title": "提升局内推进速度并减少操作卡顿",
+              "detail": "优化宣战与召集盟友、顶部提醒刷新、政府改革与地图省名更新、中后期 AI 运算与多核调度，以及大型 Mod 常见的局内性能瓶颈。"
+            },
+            {
+              "title": "高速推进期间操作更跟手、地图动画保持流畅",
+              "detail": "提升高速推进时的鼠标响应与地图视角平滑度，并让地图上的 3D 单位动作与粒子特效持续顺滑播放。"
+            },
+            {
+              "title": "新增「垂直同步」设置并完善帧率上限",
+              "detail": "在显示设置页新增「垂直同步」开关；关闭垂直同步时，帧率上限现已覆盖全部画面帧。"
+            },
+            {
+              "title": "截断文本框悬停查看全文与佣兵将领属性排版优化",
+              "detail": "鼠标悬停在因空间不足显示省略号的只读文本上时，工具提示将显示完整内容；拥挤的佣兵将领属性也会自动紧凑排版以避免被截断。"
+            },
+            {
+              "title": "文字视觉垂直居中与界面精简",
+              "detail": "系统字体、和鸣界面及扩展窗口标题现按字形视觉中心垂直居中；右下角和鸣入口改为更紧凑的双行卡片，并移除局内读档与返回主菜单时的遮罩提示。"
+            },
+            {
+              "title": "降低框架自身内存占用",
+              "detail": "精简框架缓存体积，并在换档或空闲时及时释放临时内存。"
+            },
+            {
+              "title": "降低安全软件误报概率",
+              "detail": "为发布的框架程序补充规范的文件版本信息并改进底层实现，减少杀毒软件的启发式误报。"
+            },
+            {
+              "title": "本体修复：关闭或过期消息条目导致的内存泄漏",
+              "detail": "修复了游戏本体的一个问题，曾导致消息列表中的条目被右键关闭、90 天过期或局内读档时，其关联的隐藏消息弹窗未被释放而持续泄漏内存。"
+            },
+            {
+              "title": "本体修复：字体缺失颜色代码时的日志刷屏",
+              "detail": "修复了游戏本体的一个问题，曾导致某些字体缺少颜色代码时向 error.log 反复写入大量重复日志。"
+            },
+            {
+              "title": "和鸣修复：直辖州界面顶部透出省份标题文字",
+              "detail": "修复了一个问题，曾导致切换到省份界面的直辖州标签页时，后方的省份标题文字边缘可能从顶部透明区域露出来并响应点击。"
+            },
+            {
+              "title": "和鸣修复：关闭响度标准化时仍在后台分析音乐",
+              "detail": "修复了一个问题，曾导致即使关闭了「背景音乐响度标准化」，切换曲目时仍会在后台读取并分析音频文件。"
+            },
+            {
+              "title": "面向 Mod 作者：深层或循环事件作用域链日志告警",
+              "detail": "当事件触发检测到过深或循环的作用域链（ROOT / FROM / PREV）时，会在 core.log 中记录限频警告，便于在崩溃或内存耗尽前定位递归事件。"
+            }
+          ]
+        },
+        "trad_chinese": {
+          "summary": "大幅提升啟動、存檔讀寫與中後期推進速度，優化高速推進時的互動與 3D 動畫流暢度，新增「垂直同步」開關、文字視覺置中、記憶體佔用優化及多項本體與和鳴修復。",
+          "highlights": [
+            {
+              "title": "加快遊戲啟動速度（大型 Mod 尤為明顯）",
+              "detail": "優化啟動階段的腳本、字體與文字讀取，3D 模型改為按需載入，並快取背景音樂響度分析結果，顯著縮短進入主選單的等待時間。"
+            },
+            {
+              "title": "加快載入存檔、儲存本地存檔與開啟存檔清單",
+              "detail": "大幅優化存檔解壓、解析、本地存檔以及存檔清單的掃描與排序，讀檔、存檔與開啟「載入遊戲」介面皆明顯提速。"
+            },
+            {
+              "title": "提升局內推進速度並減少操作卡頓",
+              "detail": "優化宣戰與召集盟友、頂部提醒更新、政府改革與地圖省名更新、中後期 AI 運算與多核排程，以及大型 Mod 常見的局內效能瓶頸。"
+            },
+            {
+              "title": "高速推進期間操作更跟手、地圖動畫保持流暢",
+              "detail": "提升高速推進時的滑鼠回應與地圖視角平滑度，並讓地圖上的 3D 單位動作與粒子特效持續順暢播放。"
+            },
+            {
+              "title": "新增「垂直同步」設定並完善影格率上限",
+              "detail": "在顯示設定頁新增「垂直同步」開關；關閉垂直同步時，影格率上限現已涵蓋全部畫面影格。"
+            },
+            {
+              "title": "截斷文字框懸停檢視全文與傭兵將領屬性排版優化",
+              "detail": "滑鼠懸停在因空間不足顯示省略號的唯讀文字上時，提示框將顯示完整內容；擁擠的傭兵將領屬性也會自動緊湊排版以避免遭到截斷。"
+            },
+            {
+              "title": "文字視覺垂直置中與介面精簡",
+              "detail": "系統字體、和鳴介面與擴充視窗標題現按字形視覺中心垂直置中；右下角和鳴入口改為更緊湊的雙行卡片，並移除局內讀檔與返回主選單時的遮罩提示。"
+            },
+            {
+              "title": "降低框架自身記憶體佔用",
+              "detail": "精簡框架快取體積，並在換檔或閒置時及時釋放暫存記憶體。"
+            },
+            {
+              "title": "降低防毒軟體誤報機率",
+              "detail": "為發布的框架程式補充規範的檔案版本資訊並改進底層實作，減少防毒軟體的啟發式誤報。"
+            },
+            {
+              "title": "本體修復：關閉或過期訊息項目導致的記憶體洩漏",
+              "detail": "修復了遊戲本體的一個問題，曾導致訊息清單中的項目被右鍵關閉、90 天過期或局內讀檔時，其關聯的隱藏訊息彈窗未被釋放而持續洩漏記憶體。"
+            },
+            {
+              "title": "本體修復：字體缺少顏色代碼時的日誌洗版",
+              "detail": "修復了遊戲本體的一個問題，曾導致某些字體缺少顏色代碼時向 error.log 反覆寫入大量重複日誌。"
+            },
+            {
+              "title": "和鳴修復：直轄州介面頂部透出省份標題文字",
+              "detail": "修復了一個問題，曾導致切換到省份介面的直轄州分頁時，後方的省份標題文字邊緣可能從頂部透明區域露出來並回應點擊。"
+            },
+            {
+              "title": "和鳴修復：關閉響度標準化時仍在背景分析音樂",
+              "detail": "修復了一個問題，曾導致即使關閉了「背景音樂響度標準化」，切換曲目時仍會在背景讀取並分析音訊檔案。"
+            },
+            {
+              "title": "面向 Mod 作者：深層或循環事件作用域鏈日誌警告",
+              "detail": "當事件觸發偵測到過深或循環的作用域鏈（ROOT / FROM / PREV）時，會在 core.log 中記錄限頻警告，便於在崩潰或記憶體耗盡前定位遞迴事件。"
+            }
+          ]
+        },
+        "japanese": {
+          "summary": "起動・セーブ読込/保存・後半進行の大幅高速化、高速進行時の操作性と 3D アニメーションの改善、垂直同期設定の追加、テキストの光学的中央揃え、メモリ削減、各種不具合修正を行いました。",
+          "highlights": [
+            {
+              "title": "ゲーム起動の高速化（大規模 Mod で特に顕著）",
+              "detail": "起動時のスクリプト・フォント・ローカライズ読み込みを高速化し、3D モデルをオンデマンド読み込みに変更、BGM ラウドネス解析結果もキャッシュすることでメインメニュー到達までの待ち時間を大幅に短縮しました。"
+            },
+            {
+              "title": "セーブ読込・ローカル保存・セーブ一覧表示の高速化",
+              "detail": "セーブデータの展開・解析・ローカル保存およびセーブ一覧の走査と並び替えを最適化し、ロード・セーブ・一覧画面の表示を大幅に高速化しました。"
+            },
+            {
+              "title": "ゲーム進行の高速化と操作時カクつきの軽減",
+              "detail": "宣戦布告や同盟参戦処理、上部アラート更新、政府改革やマップ州名更新、後半の AI 処理やマルチコア連携、大規模 Mod 特有のボトルネックを最適化しました。"
+            },
+            {
+              "title": "高速進行時の操作応答性と 3D アニメーションの向上",
+              "detail": "時間進行中のマウス応答とカメラ移動を滑らかにし、高速進行中でもマップ上の 3D ユニットアニメーションとパーティクルが途切れず再生されるようにしました。"
+            },
+            {
+              "title": "垂直同期（VSync）設定の追加とフレームレート上限の全フレーム適用",
+              "detail": "表示設定に垂直同期の切り替えを追加しました。垂直同期がオフのとき、フレームレート上限がすべての描画フレームに適用されます。"
+            },
+            {
+              "title": "省略された読み取り専用テキストの全文ツールチップと傭兵将軍能力の省スペース化",
+              "detail": "幅不足で省略記号になった読み取り専用テキストにカーソルを合わせると全文がツールチップに表示され、窮屈な傭兵将軍の能力表示も自動でコンパクトに整列されます。"
+            },
+            {
+              "title": "文字の視覚的な上下中央揃えと UI の整理",
+              "detail": "システムフォント・Harmony 画面・拡張ウィンドウタイトルを字形の視覚中心で上下中央揃えにし、右下の Harmony バーをコンパクトな 2 行カードに変更、ゲーム内ロードやメニュー復帰時の暗転通知を削除しました。"
+            },
+            {
+              "title": "フレームワーク自身のメモリ使用量削減",
+              "detail": "Harmony 内部キャッシュをスリム化し、セーブ切替時や待機中に一時バッファを速やかに解放するようにしました。"
+            },
+            {
+              "title": "セキュリティソフトによる誤検知の軽減",
+              "detail": "配布バイナリに標準の Windows バージョン情報を付与し、低レベル処理を見直すことでウイルス対策ソフトのヒューリスティック誤検知を減らしました。"
+            },
+            {
+              "title": "ゲーム本体の修正：閉じたり期限切れになったメッセージによるメモリリーク",
+              "detail": "メッセージ一覧の項目を右クリックで閉じる・90 日経過で失効する・ゲーム内ロードを行う際、紐づく非表示メッセージポップアップが解放されずメモリリークし続けていたゲーム本体の問題を修正しました。"
+            },
+            {
+              "title": "ゲーム本体の修正：フォント色コード欠落時の大量重複ログ",
+              "detail": "特定の色コードを持たないフォント使用時に error.log へ大量の重複ログが繰り返し書き込まれていたゲーム本体の問題を修正しました。"
+            },
+            {
+              "title": "Harmony の修正：ステートタブ上部から州タイトル文字がはみ出す不具合",
+              "detail": "州画面をステートタブへ切り替えた際、背後の州タイトル文字の端が上部透過領域からはみ出してクリックを奪う問題を修正しました。"
+            },
+            {
+              "title": "Harmony の修正：音量正規化オフ時にも BGM をバックグラウンド解析していた不具合",
+              "detail": "BGM の音量正規化を無効にしていても、曲切り替え時に音声ファイルをバックグラウンドで読み込み解析していた問題を修正しました。"
+            },
+            {
+              "title": "Mod 作者向け：深い・循環するイベントスコープ連鎖の警告ログ",
+              "detail": "イベント発火時に深いまたは循環したスコープ連鎖（ROOT / FROM / PREV）を検出すると core.log に頻度制限付きの警告を出力し、クラッシュやメモリ枯渇前に再帰ループを特定しやすくしました。"
+            }
+          ]
+        },
+        "korean": {
+          "summary": "실행, 세이브 불러오기/저장 및 후반 진행 속도를 대폭 개선하고, 고속 진행 시 조작감과 3D 애니메이션을 부드럽게 다듬었으며, 수직 동기화 설정, 광학 텍스트 정렬, 메모리 절감 및 각종 버그 수정을 포함합니다.",
+          "highlights": [
+            {
+              "title": "게임 실행 속도 대폭 향상 (대형 모드에서 특히 체감)",
+              "detail": "시작 단계의 스크립트·글꼴·번역 읽기를 가속하고 3D 모델을 필요 시 로드하도록 전환했으며, 배경음악 음량 분석 결과를 캐시해 메인 메뉴 진입 시간을 크게 단축했습니다."
+            },
+            {
+              "title": "세이브 불러오기, 로컬 저장 및 세이브 목록 열기 가속",
+              "detail": "세이브 압축 해제·파싱·로컬 저장과 세이브 목록 스캔 및 정렬을 최적화해 불러오기, 저장, 불러오기 창 열기 대기 시간을 크게 줄였습니다."
+            },
+            {
+              "title": "게임 진행 속도 향상 및 조작 시 끊김 감소",
+              "detail": "선전포고 및 동맹 호출, 상단 알림 갱신, 정부 개혁과 지도 프로빈스 이름 갱신, 후반 AI 연산과 멀티코어 스케줄링, 대형 모드의 주요 병목을 최적화했습니다."
+            },
+            {
+              "title": "고속 진행 중 더 빠른 조작 반응과 부드러운 3D 애니메이션",
+              "detail": "시간이 빠르게 흐를 때 포인터 반응성과 카메라 부드러움을 개선했으며, 지도의 3D 유닛 애니메이션과 파티클 효과가 끊김 없이 이어지도록 했습니다."
+            },
+            {
+              "title": "수직 동기화(VSync) 설정 추가 및 전체 프레임 속도 제한 적용",
+              "detail": "화면 설정에 수직 동기화 토글을 추가했습니다. 수직 동기화가 꺼져 있을 때 프레임 속도 제한이 이제 모든 렌더링 프레임에 적용됩니다."
+            },
+            {
+              "title": "줄임표로 잘린 읽기 전용 텍스트 전체 보기 및 용병 지휘관 능력치 정렬 개선",
+              "detail": "공간 부족으로 말줄임표 처리된 읽기 전용 텍스트에 마우스를 올리면 툴팁에 전체 내용이 표시되며, 좁은 용병 지휘관 능력치도 잘리지 않도록 자동으로 촘촘하게 배치됩니다."
+            },
+            {
+              "title": "광학 수직 중앙 정렬 및 UI 간소화",
+              "detail": "시스템 글꼴, Harmony 창, 확장 모드 창 제목을 글자 시각 중심 기준으로 수직 중앙 정렬하고, 우측 하단 Harmony 표시줄을 2줄 카드로 간결화했으며 게임 내 불러오기 및 메뉴 복귀 시 어두운 안내 오버레이를 제거했습니다."
+            },
+            {
+              "title": "프레임워크 자체 메모리 사용량 절감",
+              "detail": "Harmony 내부 캐시를 줄이고 세이브 전환이나 유휴 시 임시 버퍼를 신속히 회수하도록 개선했습니다."
+            },
+            {
+              "title": "백신 오탐 가능성 감소",
+              "detail": "배포 바이너리에 표준 Windows 버전 정보를 추가하고 내부 구현을 개선해 백신의 휴리스틱 오탐을 줄였습니다."
+            },
+            {
+              "title": "기본 게임 수정: 닫히거나 만료된 메시지 항목으로 인한 메모리 누수",
+              "detail": "메시지 목록 항목을 우클릭으로 닫거나 90일 만료 또는 게임 내 불러오기 시 숨겨진 메시지 팝업이 해제되지 않아 메모리가 계속 누수되던 기본 게임 문제를 수정했습니다."
+            },
+            {
+              "title": "기본 게임 수정: 글꼴 색상 코드 누락 시 중복 로그 도배",
+              "detail": "특정 색상 코드가 없는 글꼴 사용 시 error.log에 대량의 중복 항목이 반복 기록되던 기본 게임 문제를 수정했습니다."
+            },
+            {
+              "title": "Harmony 수정: 주(State) 탭 상단으로 프로빈스 제목 글자가 비치던 문제",
+              "detail": "프로빈스 창을 주 탭으로 전환했을 때 뒤쪽 프로빈스 제목 글자 가장자리가 상단 투명 테두리 위로 비치며 클릭을 가로채던 문제를 수정했습니다."
+            },
+            {
+              "title": "Harmony 수정: 음량 평준화 해제 상태에서도 배경음악을 분석하던 문제",
+              "detail": "배경음악 음량 평준화를 끈 상태에서도 트랙 전환 시 오디오 파일을 백그라운드에서 계속 읽고 분석하던 문제를 수정했습니다."
+            },
+            {
+              "title": "모드 제작자용: 깊거나 순환하는 이벤트 스코프 체인 경고 로그",
+              "detail": "이벤트 실행 시 깊거나 순환하는 스코프 체인(ROOT / FROM / PREV)이 감지되면 core.log에 빈도 제한 경고를 남겨 충돌이나 메모리 고갈 전에 재귀 이벤트 루프를 찾을 수 있도록 했습니다."
+            }
+          ]
+        }
+      }
+    },
+    {
       "version": "1.3.14",
       "languages": {
         "english": {

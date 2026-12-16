@@ -28,9 +28,6 @@ use eu4_harmony_core_native::objects::World;
 use eu4_harmony_core_native::points::Point;
 use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 
-/// World frame-time accumulator (`f32` seconds since last posted `DailyTick`).
-const WORLD_ACCUM: usize = 0x1df8;
-
 /// Vanilla daily-step threshold table (`[2.0, 1.0, 0.5, 0.2, 0.0]`).
 const VANILLA_STEP_TABLE: usize = 0x1c33e30;
 /// Vanilla mid-day frame interval table (`[0.02, 0.02, 0.02, 0.02, 0.05]`).
@@ -164,7 +161,7 @@ fn advance_accumulator(world_ptr: usize) {
             0
         }
     };
-    let accum = match m.u32(world_ptr + WORLD_ACCUM) {
+    let accum = match m.u32(world_ptr + World::DAY_ACCUMULATOR) {
         Ok(bits) => f32::from_bits(bits),
         Err(e) => {
             log_once!("game-speed: cannot read world accumulator: {e}");
@@ -172,7 +169,7 @@ fn advance_accumulator(world_ptr: usize) {
         }
     };
     let next = next_accumulator(accum, day_interval_at(speed));
-    if let Err(e) = m.write(world_ptr + WORLD_ACCUM, &next.to_le_bytes()) {
+    if let Err(e) = m.write(world_ptr + World::DAY_ACCUMULATOR, &next.to_le_bytes()) {
         log_once!("game-speed: cannot write world accumulator: {e}");
     }
 }
@@ -240,7 +237,7 @@ pub fn points() -> Vec<Point> {
         Point::mid_hook(STEP_THRESHOLD, "48 63 81 08 1e 00 00 48 8d 0d 19 c3 4d 01 f3 0f 10 04 81", "game speed daily step threshold", &STEP_THRESHOLD_HOOK)
             .uses(&[World::SPEED, VANILLA_STEP_TABLE]),
         Point::keep(STEP_COMPARE, "0f 2f c2 0f 87 fd 01 00 00", "game speed daily step compare"),
-        Point::mid_hook(STEP_RESET, "89 b5 f8 1d 00 00", "game speed accumulator reset", &STEP_RESET_HOOK).uses(&[WORLD_ACCUM]),
+        Point::mid_hook(STEP_RESET, "89 b5 f8 1d 00 00", "game speed accumulator reset", &STEP_RESET_HOOK).uses(&[World::DAY_ACCUMULATOR]),
         Point::keep(STEP_POST, "49 8b cc 49 8b 04 24", "game speed daily tick dispatch"),
         Point::keep(0x769f4busize, "48 63 86 08 1e 00 00", "mid-day frame check reads game speed").uses(&[World::SPEED]),
         Point::mid_hook(MID_DAY_INTERVAL, "f3 41 0f 59 b4 85 18 3e c3 01", "mid-day frame interval by speed", &MID_DAY_INTERVAL_HOOK)

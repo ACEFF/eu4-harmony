@@ -5,141 +5,10 @@
 //! version.dll export table.
 use std::{env, fmt::Write as _, fs, path::PathBuf};
 
-fn push_u16(buf: &mut Vec<u8>, v: u16) {
-    buf.extend_from_slice(&v.to_le_bytes());
-}
-
-fn push_u32(buf: &mut Vec<u8>, v: u32) {
-    buf.extend_from_slice(&v.to_le_bytes());
-}
-
-fn push_utf16_nul(buf: &mut Vec<u8>, s: &str) {
-    for unit in s.encode_utf16() {
-        push_u16(buf, unit);
-    }
-    push_u16(buf, 0);
-}
-
-fn pad4(buf: &mut Vec<u8>) {
-    while !buf.len().is_multiple_of(4) {
-        buf.push(0);
-    }
-}
-
-/// Aligns `buf` to a 4-byte boundary, writes a Win32 version-resource node
-/// header (`wLength`, `wValueLength`, `wType`, `szKey`, 4-byte padding), runs
-/// `body`, and patches `wLength` (excluding any inter-sibling padding before
-/// the next node, matching `rc.exe` and `VerQueryValueW`).
-fn version_node(buf: &mut Vec<u8>, key: &str, value_length: u16, node_type: u16, body: impl FnOnce(&mut Vec<u8>)) {
-    pad4(buf);
-    let start = buf.len();
-    push_u16(buf, 0);
-    push_u16(buf, value_length);
-    push_u16(buf, node_type);
-    push_utf16_nul(buf, key);
-    pad4(buf);
-    body(buf);
-    let len = u16::try_from(buf.len() - start).expect("version resource node fits in u16");
-    buf[start..start + 2].copy_from_slice(&len.to_le_bytes());
-}
-
-fn parse_version(version: &str) -> (u16, u16, u16) {
-    let core = version.split(['-', '+']).next().unwrap_or(version);
-    let mut parts = core.split('.').map(|p| p.parse::<u16>().unwrap_or(0));
-    (parts.next().unwrap_or(0), parts.next().unwrap_or(0), parts.next().unwrap_or(0))
-}
-
-/// Builds a 32-bit Windows `.res` binary containing one `RT_VERSION`
-/// (`VS_VERSION_INFO`) resource with standard metadata and
-/// `ProductName = "Harmony"`.
-fn build_version_res(pkg_version: &str) -> Vec<u8> {
-    let (major, minor, patch) = parse_version(pkg_version);
-    let ver_ms = (u32::from(major) << 16) | u32::from(minor);
-    let ver_ls = u32::from(patch) << 16;
-
-    let mut info = Vec::new();
-    // VS_VERSIONINFO (wValueLength = 52 bytes for VS_FIXEDFILEINFO, wType = 0 binary).
-    version_node(&mut info, "VS_VERSION_INFO", 52, 0, |buf| {
-        push_u32(buf, 0xFEEF_04BD); // dwSignature
-        push_u32(buf, 0x0001_0000); // dwStrucVersion
-        push_u32(buf, ver_ms); // dwFileVersionMS
-        push_u32(buf, ver_ls); // dwFileVersionLS
-        push_u32(buf, ver_ms); // dwProductVersionMS
-        push_u32(buf, ver_ls); // dwProductVersionLS
-        push_u32(buf, 0x0000_003F); // dwFileFlagsMask (VS_FFI_FILEFLAGSMASK)
-        push_u32(buf, 0); // dwFileFlags
-        push_u32(buf, 0x0004_0004); // dwFileOS (VOS_NT_WINDOWS32)
-        push_u32(buf, 0x0000_0002); // dwFileType (VFT_DLL)
-        push_u32(buf, 0); // dwFileSubtype
-        push_u32(buf, 0); // dwFileDateMS
-        push_u32(buf, 0); // dwFileDateLS
-
-        let strings = [
-            ("FileDescription", "Harmony for Europa Universalis IV"),
-            ("FileVersion", pkg_version),
-            ("InternalName", "version.dll"),
-            ("LegalCopyright", "MIT License"),
-            ("OriginalFilename", "version.dll"),
-            ("ProductName", "Harmony"),
-            ("ProductVersion", pkg_version),
-        ];
-
-        version_node(buf, "StringFileInfo", 0, 1, |buf| {
-            // English (US) 0x0409 + Unicode 0x04B0.
-            version_node(buf, "040904B0", 0, 1, |buf| {
-                for (key, value) in strings {
-                    let units = u16::try_from(value.encode_utf16().count() + 1).expect("string length fits in u16");
-                    version_node(buf, key, units, 1, |buf| {
-                        push_utf16_nul(buf, value);
-                    });
-                }
-            });
-        });
-
-        version_node(buf, "VarFileInfo", 0, 1, |buf| {
-            version_node(buf, "Translation", 4, 0, |buf| {
-                push_u16(buf, 0x0409); // en-US
-                push_u16(buf, 0x04B0); // Unicode (1200)
-            });
-        });
-    });
-
-    let mut res = Vec::with_capacity(64 + info.len() + 4);
-    // 32-byte empty header marking a 32-bit Windows .res file.
-    push_u32(&mut res, 0); // DataSize
-    push_u32(&mut res, 32); // HeaderSize
-    push_u16(&mut res, 0xFFFF);
-    push_u16(&mut res, 0); // TYPE = 0
-    push_u16(&mut res, 0xFFFF);
-    push_u16(&mut res, 0); // NAME = 0
-    push_u32(&mut res, 0); // DataVersion
-    push_u16(&mut res, 0); // MemoryFlags
-    push_u16(&mut res, 0); // LanguageId
-    push_u32(&mut res, 0); // Version
-    push_u32(&mut res, 0); // Characteristics
-
-    // RT_VERSION (16), ID 1 (VS_VERSION_INFO).
-    push_u32(&mut res, u32::try_from(info.len()).expect("version info fits in u32"));
-    push_u32(&mut res, 32); // HeaderSize
-    push_u16(&mut res, 0xFFFF);
-    push_u16(&mut res, 16); // RT_VERSION
-    push_u16(&mut res, 0xFFFF);
-    push_u16(&mut res, 1); // VS_VERSION_INFO
-    push_u32(&mut res, 0); // DataVersion
-    push_u16(&mut res, 0x0030); // MOVEABLE | PURE
-    push_u16(&mut res, 0x0409); // en-US
-    push_u32(&mut res, 0); // Version
-    push_u32(&mut res, 0); // Characteristics
-    res.extend_from_slice(&info);
-    pad4(&mut res);
-    res
-}
-
 fn main() {
     assert_eq!(env::var("CARGO_CFG_TARGET_OS").unwrap(), "windows");
     assert_eq!(env::var("CARGO_CFG_TARGET_ARCH").unwrap(), "x86_64");
     println!("cargo:rerun-if-changed=version-exports.txt");
-    println!("cargo:rerun-if-env-changed=CARGO_PKG_VERSION");
     let list = fs::read_to_string("version-exports.txt").expect("version-exports.txt");
     let mut names = Vec::new();
     for line in list.lines() {
@@ -205,7 +74,5 @@ eu4h_stub_{i}:
     .unwrap();
 
     let pkg_version = env::var("CARGO_PKG_VERSION").expect("CARGO_PKG_VERSION");
-    let res_path = out.join("version_info.res");
-    fs::write(&res_path, build_version_res(&pkg_version)).unwrap();
-    println!("cargo:rustc-cdylib-link-arg={}", res_path.display());
+    eu4_harmony_winres::emit_cdylib(&eu4_harmony_winres::VersionInfo::harmony(&pkg_version, "Harmony for Europa Universalis IV", "version.dll"));
 }

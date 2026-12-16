@@ -712,6 +712,70 @@ pub fn with_setting(text: &str, key: &str, value: &str) -> String {
     changed
 }
 
+/// Replaces or inserts `key=value` inside EU4's `graphics={ ... }` block in
+/// `settings.txt` (removing any stray top-level `key=...` lines).
+pub fn set_graphics_setting(path: &Path, key: &str, value: &str) -> Played<()> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(Stop::Failed(format!("cannot read {}: {e}", path.display()))),
+    };
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| Stop::Failed(format!("cannot make {}: {e}", parent.display())))?;
+    }
+    std::fs::write(path, with_graphics_setting(&text, key, value)).map_err(|e| Stop::Failed(format!("cannot write {}: {e}", path.display())))
+}
+
+pub fn with_graphics_setting(text: &str, key: &str, value: &str) -> String {
+    let prefix = format!("{key}=");
+    let mut out = Vec::new();
+    let mut in_graphics = false;
+    let mut depth = 0usize;
+    let mut wrote = false;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if !in_graphics && trimmed.starts_with("graphics={") {
+            in_graphics = true;
+            depth = 1;
+            out.push(line.to_string());
+            continue;
+        }
+        if in_graphics {
+            let opens = trimmed.chars().filter(|&c| c == '{').count();
+            let closes = trimmed.chars().filter(|&c| c == '}').count();
+            if depth == 1 && trimmed.starts_with(&prefix) {
+                out.push(format!("\t{key}={value}"));
+                wrote = true;
+                continue;
+            }
+            let next_depth = depth + opens;
+            if next_depth <= closes {
+                if !wrote {
+                    out.push(format!("\t{key}={value}"));
+                    wrote = true;
+                }
+                in_graphics = false;
+                depth = 0;
+                out.push(line.to_string());
+                continue;
+            }
+            depth = next_depth - closes;
+            out.push(line.to_string());
+            continue;
+        }
+        if trimmed.starts_with(&prefix) {
+            continue;
+        }
+        out.push(line.to_string());
+    }
+    if !wrote {
+        out.push(format!("graphics={{\n\t{key}={value}\n}}"));
+    }
+    let mut joined = out.join("\n");
+    joined.push('\n');
+    joined
+}
+
 /// Reads a `key=value` setting (at any indentation) from `path`, trimmed.
 pub fn read_setting(path: &Path, key: &str) -> Option<String> {
     let text = std::fs::read_to_string(path).ok()?;

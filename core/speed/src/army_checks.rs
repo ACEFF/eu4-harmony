@@ -24,7 +24,10 @@
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::game_heap::DELETE;
 use eu4_harmony_core_native::objects::{
-    campaign::{functions::ROUTE_QUERY, globals::WORLD},
+    campaign::{
+        functions::{PROVINCE_FORT_ZOC, ROUTE_QUERY, UNIT_HAS_MODIFIER},
+        globals::WORLD,
+    },
     Province, ProvinceGeometry, Unit, World,
 };
 use eu4_harmony_core_native::points::{Function, Point};
@@ -36,14 +39,11 @@ const ARMY_SEARCH: usize = 0x1022b0;
 
 const FORT_PASS_CALL: usize = 0xd45289;
 const FORT_PASS_DONE: usize = 0xd45296;
-const UNIT_HAS_MODIFIER: usize = 0xd40ae0;
 const MODIFIER_IGNORE_FORTS: u32 = 0xe0;
 
 const ROUTE_WALK_START: usize = 0xd4533a;
 const ROUTE_WALK_DONE: usize = 0xd45482;
 const COPY_ROUTE_LIST: usize = 0x1beba0;
-const PROVINCE_FORT_ZOC: usize = 0xa275d0;
-const UNIT_LOCKED_IN_MOVE_SLOT: usize = 0x118;
 const PROVINCE_ID_OFFSET: usize = 0x20;
 const PROVINCE_GEOMETRY_OFFSET: usize = 0x28;
 
@@ -164,7 +164,7 @@ unsafe extern "C" fn army_search(
 
 unsafe fn native_fort_pass(army: usize) -> bool {
     type HasMod = unsafe extern "C" fn(usize, u32, u8) -> u8;
-    let f: HasMod = unsafe { std::mem::transmute(eu4_harmony_core_native::hooked_memory().at(UNIT_HAS_MODIFIER)) };
+    let f: HasMod = unsafe { std::mem::transmute(eu4_harmony_core_native::hooked_memory().at(UNIT_HAS_MODIFIER.rva())) };
     unsafe { f(army, MODIFIER_IGNORE_FORTS, 0) != 0 }
 }
 
@@ -287,7 +287,7 @@ unsafe fn route_walk_for_stub(army: usize, current: usize, country_handle: usize
     let loc = unsafe { *((army + Unit::LOCATION) as *const usize) };
     let prepend_id = if loc != 0 {
         let vtable = unsafe { *(army as *const usize) };
-        let locked_fn: unsafe extern "C" fn(usize) -> u8 = unsafe { std::mem::transmute(*((vtable + UNIT_LOCKED_IN_MOVE_SLOT) as *const usize)) };
+        let locked_fn: unsafe extern "C" fn(usize) -> u8 = unsafe { std::mem::transmute(*((vtable + Unit::LOCKED_IN_MOVE_SLOT) as *const usize)) };
         if unsafe { locked_fn(army) } != 0 {
             let loc_id = unsafe { *((loc + PROVINCE_ID_OFFSET) as *const i32) };
             if count == 0 || unsafe { *(head as *const i32) } != loc_id {
@@ -307,7 +307,7 @@ unsafe fn route_walk_for_stub(army: usize, current: usize, country_handle: usize
         *((world + World::PROVINCES) as *const usize)
     };
     type FortZoc = unsafe extern "C" fn(usize, usize) -> usize;
-    let fort_zoc: FortZoc = unsafe { std::mem::transmute(m.at(PROVINCE_FORT_ZOC)) };
+    let fort_zoc: FortZoc = unsafe { std::mem::transmute(m.at(PROVINCE_FORT_ZOC.rva())) };
 
     let (r12, r13) = walk_route_history(
         tail,
@@ -344,7 +344,7 @@ unsafe fn native_route_walk(army: usize, current: usize, country_handle: usize, 
         *((world + World::PROVINCES) as *const usize)
     };
     type FortZoc = unsafe extern "C" fn(usize, usize) -> usize;
-    let fort_zoc: FortZoc = unsafe { std::mem::transmute(m.at(PROVINCE_FORT_ZOC)) };
+    let fort_zoc: FortZoc = unsafe { std::mem::transmute(m.at(PROVINCE_FORT_ZOC.rva())) };
     #[repr(C)]
     struct List {
         head: usize,
@@ -448,12 +448,10 @@ fn points() -> Vec<Point> {
         Point::replace(ARMY_SEARCH, "4c 89 4c 24 20 89 54 24 10 48 89 4c 24 08 55 53", "army search", army_search as ArmySearch, &ORIGINAL_ARMY_SEARCH),
         Point::mid_hook(FORT_PASS_CALL, "45 33 c0 ba e0 00 00 00 e8 4a b8 ff ff", "fort zone check asks whether army ignores forts", &FORT_PASS_HOOK),
         Point::keep(FORT_PASS_DONE, "84 c0 0f 85 57 06 00 00", "fort zone check branches on ignore-forts"),
-        Point::keep(UNIT_HAS_MODIFIER, "48 89 5c 24 08 48 89 74 24 10 4c 89 4c 24 20 55", "unit boolean modifier check"),
         Point::mid_hook(ROUTE_WALK_START, "48 8d 93 00 01 00 00 48 8d 4c 24 38 e8 55 98 47 ff", "fort zone check copies route history", &ROUTE_WALK_HOOK)
             .uses(&[Unit::PATH]),
         Point::keep(ROUTE_WALK_DONE, "49 8b 46 28 0f b6 88 2a 02 00 00 80 e1 01", "fort zone check after route history walk"),
         Point::keep(COPY_ROUTE_LIST, "48 89 5c 24 10 48 89 6c 24 18 48 89 4c 24 08 56", "route list copy constructor"),
-        Point::keep(PROVINCE_FORT_ZOC, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 48", "province fort zone of control"),
         Point::mid_hook(
             SPEED_MOD_CALL,
             "45 33 c9 41 b8 fb 00 00 00 48 8d 54 24 70 48 8b cd e8 03 9e b9 00",
