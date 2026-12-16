@@ -5794,7 +5794,7 @@
 "0x14dcd30" = { kind = "function", notes = ["game/day/frame-scheduling.md", "game/interface/map-drawing-reads.md", "game/program/loading.md"] }
 "0x14dcde0" = { kind = "function", notes = ["game/day/frame-scheduling.md", "game/interface/map-drawing-reads.md"] }
 "0x14dcf90" = { kind = "function", name = "set up native GUI drawing state", notes = ["game/interface/gui-drawing.md", "game/interface/panel-entry-text.md"] }
-"0x14dd010" = { kind = "function", name = "prepare and draw the first gui list", notes = ["game/interface/frame-lifecycle.md", "game/interface/gui-drawing.md", "game/interface/main-menu.md", "game/interface/map-drawing-reads.md", "game/interface/message-button-drawing.md", "game/interface/rendering-architecture.md", "game/interface/window-input-refresh.md", "game/interface/window-ordering.md"] }
+"0x14dd010" = { kind = "function", name = "prepare and draw the first gui list", notes = ["game/interface/frame-lifecycle.md", "game/interface/gui-drawing.md", "game/interface/main-menu.md", "game/interface/map-drawing-reads.md", "game/interface/message-button-drawing.md", "game/interface/panel-entry-text.md", "game/interface/rendering-architecture.md", "game/interface/window-input-refresh.md", "game/interface/window-ordering.md"] }
 "0x14dd049" = { kind = "code", notes = ["game/interface/gui-drawing.md"] }
 "0x14dd073" = { kind = "code", notes = ["game/interface/message-button-drawing.md"] }
 "0x14dd076" = { kind = "code", notes = ["game/interface/message-button-drawing.md"] }
@@ -5806,7 +5806,7 @@
 "0x14dd4c1" = { kind = "code", notes = ["game/interface/message-button-drawing.md"] }
 "0x14dd4e2" = { kind = "code", notes = ["game/interface/message-button-drawing.md"] }
 "0x14dd4ee" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
-"0x14dd540" = { kind = "function", name = "prepare and draw the second gui list", notes = ["game/interface/frame-lifecycle.md", "game/interface/gui-drawing.md", "game/interface/map-drawing-reads.md", "game/interface/message-button-drawing.md", "game/interface/rendering-architecture.md", "game/interface/window-ordering.md"] }
+"0x14dd540" = { kind = "function", name = "prepare and draw the second gui list", notes = ["game/interface/frame-lifecycle.md", "game/interface/gui-drawing.md", "game/interface/map-drawing-reads.md", "game/interface/message-button-drawing.md", "game/interface/panel-entry-text.md", "game/interface/rendering-architecture.md", "game/interface/window-ordering.md"] }
 "0x14dd566" = { kind = "code", notes = ["game/interface/message-button-drawing.md"] }
 "0x14dd56b" = { kind = "code", notes = ["game/interface/message-button-drawing.md"] }
 "0x14dd73d" = { kind = "code", notes = ["game/interface/message-button-drawing.md"] }
@@ -6194,8 +6194,8 @@
 "0x1562094" = { kind = "code", notes = ["game/interface/message-button-drawing.md"] }
 "0x1562120" = { kind = "leaf", name = "GUI scene node base destructor", notes = ["game/interface/window-input-refresh.md"] }
 "0x15621f0" = { kind = "function", notes = ["game/interface/window-elements.md"] }
-"0x1562390" = { kind = "leaf", name = "detach a GUI scene node", notes = ["game/interface/message-button-drawing.md", "game/interface/window-ordering.md", "game/interface/window-placement.md"] }
-"0x1562420" = { kind = "function", name = "append a GUI scene node to a parent", notes = ["game/interface/message-button-drawing.md", "game/interface/window-ordering.md", "game/interface/window-placement.md"] }
+"0x1562390" = { kind = "leaf", name = "detach a GUI scene node", notes = ["game/interface/message-button-drawing.md", "game/interface/panel-entry-text.md", "game/interface/window-ordering.md", "game/interface/window-placement.md"] }
+"0x1562420" = { kind = "function", name = "append a GUI scene node to a parent", notes = ["game/interface/message-button-drawing.md", "game/interface/panel-entry-text.md", "game/interface/window-ordering.md", "game/interface/window-placement.md"] }
 "0x1562480" = { kind = "function", name = "prepend a GUI scene node to a parent", notes = ["game/interface/message-button-drawing.md", "game/interface/window-ordering.md", "game/interface/window-placement.md"] }
 "0x15624e0" = { kind = "leaf", name = "insert a GUI scene node after a sibling", notes = ["game/interface/window-ordering.md", "game/interface/window-placement.md"] }
 "0x15625a0" = { kind = "leaf", name = "activate a text renderer", notes = ["game/interface/panel-entry-text.md", "game/interface/window-ordering.md", "game/interface/window-visibility.md"] }
@@ -6396,6 +6396,8 @@
 "0x15a0d20" = { kind = "function", name = "construct the tooltip text holder", notes = ["game/interface/panel-entry-text.md"] }
 "0x15a1240" = { kind = "function", name = "delete the tooltip text holder", notes = ["game/interface/panel-entry-text.md"] }
 "0x15a1540" = { kind = "function", name = "mark the tooltip text holder dead", notes = ["game/interface/panel-entry-text.md"] }
+"0x15a16d0" = { kind = "function", name = "attach the tooltip node to the second GUI scene", notes = ["game/interface/gui-drawing.md", "game/interface/panel-entry-text.md"] }
+"0x15a16f7" = { kind = "code", name = "tooltip second GUI scene root offset", notes = ["game/interface/panel-entry-text.md"] }
 "0x15a25d0" = { kind = "function", notes = ["game/interface/interface-bindings.md"] }
 "0x15a2658" = { kind = "code", notes = ["game/interface/interface-bindings.md"] }
 "0x15a26c0" = { kind = "function", notes = ["game/interface/interface-bindings.md"] }
