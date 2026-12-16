@@ -30,18 +30,12 @@
 //! hits and misses alike) against the game's original `0x3520d0`.
 use crate::campaign_cache::{province_has_core, subject_relation_type, tag_idx, tag_valid, FastMap, WorldEpoch, SUBJECT_TYPE_OBJ};
 use eu4_harmony_core_base::called_by_game;
-use eu4_harmony_core_native::objects::campaign::{
-    country::{
-        CAPITAL as COUNTRY_CAPITAL, OWNED as COUNTRY_OWNED_DATA, OWNED_COUNT as COUNTRY_OWNED_COUNT, RELATIONS as COUNTRY_RELATIONS,
-        RELATION_SIZE as COUNTRY_RELATION_STRIDE, TAG as COUNTRY_TAG,
+use eu4_harmony_core_native::objects::{
+    campaign::{
+        functions::MAP_DISTANCE_SQ as MAP_STRAIGHT_DIST,
+        globals::{MAP, WORLD},
     },
-    functions::MAP_DISTANCE_SQ as MAP_STRAIGHT_DIST,
-    globals::{MAP, WORLD},
-    province::{
-        CITY_BIT as PROVINCE_IS_CITY, CORES as PROVINCE_CORES_BEGIN, HIDDEN as PROVINCE_FLAGS, ID as PROVINCE_ID, OWNER as PROVINCE_OWNER,
-        SIZE as PROVINCE_SIZE, TRADE_NODE as PROVINCE_TRADE_NODE,
-    },
-    world::PROVINCES as WORLD_PROVINCES,
+    Country, Province, World,
 };
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
@@ -61,18 +55,16 @@ const SENTINEL_MIN_DIST: i32 = 99_999_000;
 /// Cap on per-thread witness entries so map-mode / trigger scans never grow unboundedly.
 const MAX_WITNESS_ENTRIES: usize = 32_768;
 
-const WORLD_PROVINCES_END: usize = WORLD_PROVINCES + 8;
-const WORLD_COUNTRY_ARRAY: usize = 0x1ce8;
-const WORLD_COUNTRY_ARRAY_END: usize = WORLD_COUNTRY_ARRAY + 8;
+const WORLD_PROVINCES_END: usize = World::PROVINCES + 8;
 
 const COUNTRY_GOV: usize = 0x1420;
-const COUNTRY_RELATIONS_END: usize = COUNTRY_RELATIONS + 8;
+const COUNTRY_RELATIONS_END: usize = Country::RELATIONS + 8;
 const SUBJECT_TYPE_LENDS_TRADE_RANGE: usize = 0x11f;
 const GOV_REFORM_FLAG_OFFSET: usize = 0x38;
 const DEFAULT_GOV_1_OFFSET: usize = 0x78;
 const DEFAULT_GOV_2_OFFSET: usize = 0x58;
 
-const PROVINCE_CORES_END: usize = PROVINCE_CORES_BEGIN + 8;
+const PROVINCE_CORES_END: usize = Province::CORES + 8;
 
 const MAP_WIDTH: usize = 0x28;
 const MAP_HEIGHT: usize = 0x2c;
@@ -114,19 +106,19 @@ thread_local! {
     static WITNESSES: RefCell<WitnessCache> = RefCell::new(WitnessCache::default());
 }
 
-/// Checks `PROVINCE_IS_CITY` (`+0x958 & 0x10`) and `CORES` (`+0x490..+0x498`),
+/// Checks `Province::CITY_BIT` (`+0x958 & 0x10`) and `CORES` (`+0x490..+0x498`),
 /// matching `0x3526b0`'s exact predicate for a province in a country's owned
 /// list.
 #[inline]
 unsafe fn has_city_and_core(prov: usize, owner_idx: i16) -> bool {
-    (unsafe { *((prov + PROVINCE_FLAGS) as *const u8) } & PROVINCE_IS_CITY) != 0 && unsafe { province_has_core(prov, owner_idx) }
+    (unsafe { *((prov + Province::HIDDEN) as *const u8) } & Province::CITY_BIT) != 0 && unsafe { province_has_core(prov, owner_idx) }
 }
 
 /// Verifies live ownership on `prov + 0x468` (including the tag validity byte
 /// so uncolonized `---` provinces never match `owner_idx == 0`).
 #[inline]
 unsafe fn is_owned_by(prov: usize, owner_idx: i16) -> bool {
-    let owner = unsafe { *((prov + PROVINCE_OWNER) as *const u64) };
+    let owner = unsafe { *((prov + Province::OWNER) as *const u64) };
     tag_valid(owner) && tag_idx(owner) == owner_idx
 }
 
@@ -180,14 +172,14 @@ unsafe fn province_trade_distance(
     target_prov: usize,
     divisor: i32,
 ) -> Option<i32> {
-    let owner_tag = unsafe { *((owner_country + COUNTRY_TAG) as *const u64) };
+    let owner_tag = unsafe { *((owner_country + Country::TAG) as *const u64) };
     let mut sea_dist = 0i32;
     type SeaDistFn = unsafe extern "C" fn(*mut i32, u64, usize, usize, usize, u32) -> *mut i32;
     let sea_fn: SeaDistFn = unsafe { std::mem::transmute(m.at(PROVINCE_SEA_DIST)) };
     unsafe { sea_fn(&mut sea_dist, owner_tag, from_prov, target_prov, 0, 1) };
 
-    let from_id = unsafe { *((from_prov + PROVINCE_ID) as *const i32) };
-    let target_id = unsafe { *((target_prov + PROVINCE_ID) as *const i32) };
+    let from_id = unsafe { *((from_prov + Province::ID) as *const i32) };
+    let target_id = unsafe { *((target_prov + Province::ID) as *const i32) };
     let straight_dist = if from_id == target_id {
         0
     } else {
@@ -225,16 +217,16 @@ unsafe fn province_trade_distance(
 
 #[inline]
 unsafe fn world_provinces_bounds(world: usize) -> Option<(usize, usize)> {
-    let base = unsafe { *((world + WORLD_PROVINCES) as *const usize) };
+    let base = unsafe { *((world + World::PROVINCES) as *const usize) };
     let end = unsafe { *((world + WORLD_PROVINCES_END) as *const usize) };
-    let count = end.saturating_sub(base) / PROVINCE_SIZE;
+    let count = end.saturating_sub(base) / Province::SIZE;
     (base != 0 && count > 0).then_some((base, count))
 }
 
 #[inline]
 unsafe fn world_countries_bounds(world: usize) -> Option<(*const usize, usize)> {
-    let base = unsafe { *((world + WORLD_COUNTRY_ARRAY) as *const usize) };
-    let end = unsafe { *((world + WORLD_COUNTRY_ARRAY_END) as *const usize) };
+    let base = unsafe { *((world + World::ALL_COUNTRIES_BEGIN) as *const usize) };
+    let end = unsafe { *((world + World::ALL_COUNTRIES_END) as *const usize) };
     let count = end.saturating_sub(base) / 8;
     (base != 0 && count > 0).then_some((base as *const usize, count))
 }
@@ -271,11 +263,11 @@ unsafe fn witness_proves_in_range(m: &eu4_harmony_core_native::memory::Memory, q
             if subj == 0 {
                 return false;
             }
-            let subj_idx = tag_idx(unsafe { *((subj + COUNTRY_TAG) as *const u64) });
+            let subj_idx = tag_idx(unsafe { *((subj + Country::TAG) as *const u64) });
             (subj, subj_idx, true)
         }
     };
-    let w_prov = q.provinces_base + (w.prov_id as usize) * PROVINCE_SIZE;
+    let w_prov = q.provinces_base + (w.prov_id as usize) * Province::SIZE;
     if !unsafe { is_owned_by(w_prov, owner_idx) } || !unsafe { has_city_and_core(w_prov, owner_idx) } {
         return false;
     }
@@ -308,8 +300,8 @@ enum WalkOutcome {
 /// `q.target_prov` is within `q.limit`, matching `0x3526b0`.
 unsafe fn find_witness(m: &eu4_harmony_core_native::memory::Memory, q: &TradeQuery) -> WalkOutcome {
     // 1. Own cored cities.
-    let owned_ptr = unsafe { *((q.country + COUNTRY_OWNED_DATA) as *const *const i32) };
-    let owned_count = unsafe { *((q.country + COUNTRY_OWNED_COUNT) as *const i32) };
+    let owned_ptr = unsafe { *((q.country + Country::OWNED) as *const *const i32) };
+    let owned_count = unsafe { *((q.country + Country::OWNED_COUNT) as *const i32) };
     if !owned_ptr.is_null() && owned_count > 0 {
         let mut divisor_opt: Option<i32> = None;
         for i in 0..(owned_count as usize) {
@@ -317,7 +309,7 @@ unsafe fn find_witness(m: &eu4_harmony_core_native::memory::Memory, q: &TradeQue
             if pid < 0 || (pid as usize) >= q.province_count {
                 return WalkOutcome::Fallback;
             }
-            let prov = q.provinces_base + (pid as usize) * PROVINCE_SIZE;
+            let prov = q.provinces_base + (pid as usize) * Province::SIZE;
             if !unsafe { has_city_and_core(prov, q.country_idx) } {
                 continue;
             }
@@ -342,9 +334,9 @@ unsafe fn find_witness(m: &eu4_harmony_core_native::memory::Memory, q: &TradeQue
     }
 
     // 2. Range-lending subjects (`+0x11f`).
-    let rel_begin = unsafe { *((q.country + COUNTRY_RELATIONS) as *const usize) };
+    let rel_begin = unsafe { *((q.country + Country::RELATIONS) as *const usize) };
     let rel_end = unsafe { *((q.country + COUNTRY_RELATIONS_END) as *const usize) };
-    let rel_count = rel_end.saturating_sub(rel_begin) / COUNTRY_RELATION_STRIDE;
+    let rel_count = rel_end.saturating_sub(rel_begin) / Country::RELATION_SIZE;
     if rel_begin != 0 && rel_count > 0 {
         let Some((country_arr, country_count)) = (unsafe { world_countries_bounds(q.world) }) else {
             return WalkOutcome::Fallback;
@@ -358,9 +350,9 @@ unsafe fn find_witness(m: &eu4_harmony_core_native::memory::Memory, q: &TradeQue
             if subj == 0 {
                 continue;
             }
-            let subj_idx = tag_idx(unsafe { *((subj + COUNTRY_TAG) as *const u64) });
-            let s_owned_ptr = unsafe { *((subj + COUNTRY_OWNED_DATA) as *const *const i32) };
-            let s_owned_count = unsafe { *((subj + COUNTRY_OWNED_COUNT) as *const i32) };
+            let subj_idx = tag_idx(unsafe { *((subj + Country::TAG) as *const u64) });
+            let s_owned_ptr = unsafe { *((subj + Country::OWNED) as *const *const i32) };
+            let s_owned_count = unsafe { *((subj + Country::OWNED_COUNT) as *const i32) };
             if s_owned_ptr.is_null() || s_owned_count <= 0 {
                 continue;
             }
@@ -370,7 +362,7 @@ unsafe fn find_witness(m: &eu4_harmony_core_native::memory::Memory, q: &TradeQue
                 if pid < 0 || (pid as usize) >= q.province_count {
                     return WalkOutcome::Fallback;
                 }
-                let prov = q.provinces_base + (pid as usize) * PROVINCE_SIZE;
+                let prov = q.provinces_base + (pid as usize) * Province::SIZE;
                 if !unsafe { has_city_and_core(prov, subj_idx) } {
                     continue;
                 }
@@ -403,8 +395,8 @@ unsafe extern "C" fn trade_range_check_hook(country: usize, target_prov: usize, 
     if country == 0 || target_prov == 0 || share_ptr.is_null() {
         return unsafe { ORIGINAL_TRADE_RANGE_CHECK.get()(country, target_prov, share_ptr) };
     }
-    let capital = unsafe { *((country + COUNTRY_CAPITAL) as *const usize) };
-    if capital != 0 && unsafe { *((capital + PROVINCE_TRADE_NODE) as *const usize) } == unsafe { *((target_prov + PROVINCE_TRADE_NODE) as *const usize) } {
+    let capital = unsafe { *((country + Country::CAPITAL) as *const usize) };
+    if capital != 0 && unsafe { *((capital + Province::TRADE_NODE) as *const usize) } == unsafe { *((target_prov + Province::TRADE_NODE) as *const usize) } {
         return 1;
     }
 
@@ -435,8 +427,8 @@ unsafe extern "C" fn trade_range_check_hook(country: usize, target_prov: usize, 
         return 1;
     }
 
-    let country_idx = tag_idx(unsafe { *((country + COUNTRY_TAG) as *const u64) });
-    let target_id = unsafe { *((target_prov + PROVINCE_ID) as *const i32) };
+    let country_idx = tag_idx(unsafe { *((country + Country::TAG) as *const u64) });
+    let target_id = unsafe { *((target_prov + Province::ID) as *const i32) };
     let key = (country_idx, target_id);
     let world_gen = super::world_generation();
 
@@ -513,8 +505,9 @@ fn points() -> Vec<Point> {
         Point::keep(GOV_REFORM_FLAG, "48 89 5c 24 08 57 48 83 ec 60 48 8b f9 80 3d 68", "government reform trading city check"),
         Point::keep(DEFAULT_GOV_1, "40 53 48 83 ec 40 48 8b 1d bb 70 ba 01 48 85 db", "default government lookup 1"),
         Point::keep(DEFAULT_GOV_2, "48 89 5c 24 20 55 56 57 48 83 ec 20 48 8b 05 ad", "default government lookup 2"),
-        Point::keep(0x352758, "f6 83 58 09 00 00 10 0f 84 6d 01 00 00", "trade distance province city flag").uses(&[PROVINCE_FLAGS, PROVINCE_IS_CITY as usize]),
-        Point::keep(0x3527bc, "e8 5f fd f7 ff 44 8b 4b 20 41 8b 45 20 44 3b c8", "trade distance own-province call").uses(&[PROVINCE_ID]),
+        Point::keep(0x352758, "f6 83 58 09 00 00 10 0f 84 6d 01 00 00", "trade distance province city flag")
+            .uses(&[Province::HIDDEN, Province::CITY_BIT as usize]),
+        Point::keep(0x3527bc, "e8 5f fd f7 ff 44 8b 4b 20 41 8b 45 20 44 3b c8", "trade distance own-province call").uses(&[Province::ID]),
         Point::keep(0x3527d5, "4c 8b 05 fc d6 fe 01 41 0f b6 58 31 49 8b 90 c0 06 00 00 0f bf c8 48 69 c1 30 02 00 00", "trade distance map province data")
             .uses(&[MAP, MAP_SPHERICAL, MAP_PROVINCE_DATA, MAP_PROVINCE_STRIDE]),
         Point::keep(0x87d29d, "48 8b b7 c8 06 00 00 48 8b 9f c0 06 00 00", "map static province data vector bounds")
@@ -527,10 +520,10 @@ fn points() -> Vec<Point> {
             "48 8b 40 40 80 b8 1f 01 00 00 00 0f 84 f2 01 00 00 49 8b 83 e8 1c 00 00",
             "subject trade range lending flag and world country array",
         )
-        .uses(&[SUBJECT_TYPE_OBJ, SUBJECT_TYPE_LENDS_TRADE_RANGE, WORLD_COUNTRY_ARRAY]),
+        .uses(&[SUBJECT_TYPE_OBJ, SUBJECT_TYPE_LENDS_TRADE_RANGE, World::ALL_COUNTRIES_BEGIN]),
         Point::keep(0x3529c2, "4c 8b 83 98 04 00 00 48 8b 8b 90 04 00 00", "trade distance province core vector bounds")
-            .uses(&[PROVINCE_CORES_END, PROVINCE_CORES_BEGIN]),
-        Point::keep(0x352a17, "e8 04 fb f7 ff 44 8b 4b 20 41 8b 45 20 44 3b c8", "trade distance subject-province call").uses(&[PROVINCE_ID]),
+            .uses(&[PROVINCE_CORES_END, Province::CORES]),
+        Point::keep(0x352a17, "e8 04 fb f7 ff 44 8b 4b 20 41 8b 45 20 44 3b c8", "trade distance subject-province call").uses(&[Province::ID]),
         Point::keep(
             0x352afa,
             "48 8d 4d 38 eb 14 48 85 c0 74 06 48 8d 48 78 eb 09 e8 b0 48 45 00 48 8d 48 58",

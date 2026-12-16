@@ -4,15 +4,12 @@
 use super::{
     action,
     power::{self, ADVANCE_TECH},
-    GResult, Session, Tag,
+    Country, GResult, Session, Tag,
 };
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{
-        campaign::{country, technology as levels},
-        gui::functions::ADD_MONTHS,
-    };
+use eu4_harmony_core_native::objects::{gui::functions::ADD_MONTHS, Technology};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::technology::args;
 use eu4_harmony_remote::{
@@ -45,7 +42,7 @@ pub fn points() -> Vec<Point> {
             "49 8b 87 40 24 00 00 49 89 86 50 01 00 00 4d 8b 86 40 01 00 00 45 8b 48 50 48 8b 80 28 01 00 00 42 8b 0c 88 49 8b 40 68 49 2b 40 60",
             "technology view's level",
         )
-        .uses(&[country::TECHNOLOGY, INDEX, levels::LEVELS, CATEGORY_LEVELS_END, CATEGORY_LEVELS]),
+        .uses(&[Country::TECHNOLOGY, INDEX, Technology::LEVELS, CATEGORY_LEVELS_END, CATEGORY_LEVELS]),
         Point::keep(0x9bdb3usize, "48 8b 1d 96 00 39 02 48 8b 43 20 48 2b 43 18", "technology categories").uses(&[CATEGORIES, CATEGORY_LIST]),
         Point::keep(MONTHS_UNTIL, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 20 57 48 83 ec 20 8b 1a 48 8b", "months until points"),
     ]
@@ -59,16 +56,18 @@ struct Category {
     last: i32,
 }
 
-fn categories(m: &Memory, country: usize) -> GResult<Vec<Category>> {
+fn categories(m: &Memory, country: Country) -> GResult<Vec<Category>> {
     let database = m.ptr(m.at(CATEGORIES))?;
     if database == 0 {
         return Err("no technology categories".to_string().into());
     }
     let begin = m.ptr(database + CATEGORY_LIST)?;
     let count = containers::span(begin, m.ptr(database + CATEGORY_LIST + 8)?, 8, MOST)?;
-    let technology = m.ptr(country + country::TECHNOLOGY)?;
-    let level_of = m.ptr(technology + levels::LEVELS)?;
-    let known = containers::span(level_of, m.ptr(technology + levels::LEVELS + 8)?, 4, MOST)?;
+    let Some(technology) = country.technology(m)? else {
+        return Err("no country technology".to_string().into());
+    };
+    let (level_of, end) = technology.levels().bounds(m)?;
+    let known = containers::span(level_of, end, 4, MOST)?;
     let mut found = Vec::new();
     for i in 0..count {
         let category = m.ptr(begin + i * 8)?;
@@ -88,7 +87,7 @@ fn categories(m: &Memory, country: usize) -> GResult<Vec<Category>> {
     Ok(found)
 }
 
-fn category(m: &Memory, country: usize, kind: PowerKind) -> GResult<Category> {
+fn category(m: &Memory, country: Country, kind: PowerKind) -> GResult<Category> {
     categories(m, country)?.into_iter().find(|c| c.kind == kind).ok_or_else(|| format!("no {kind:?} technology").into())
 }
 
@@ -96,13 +95,13 @@ fn category(m: &Memory, country: usize, kind: PowerKind) -> GResult<Category> {
 /// view's button says: at the last level it cannot, in the framework's words,
 /// as research refuses it; with too few points the reasons are the tooltip's
 /// lines saying so and when it will have them.
-fn choice(m: &Memory, player: Tag, country: usize, date: i32, category: &Category) -> GResult<Choice> {
+fn choice(m: &Memory, player: Tag, country: Country, date: i32, category: &Category) -> GResult<Choice> {
     if category.level >= category.last {
         return Ok(Choice::cannot(vec![checks::last_level(key(category.kind)).message], Vec::new()));
     }
     let cost = power::cost(m, player, ADVANCE_TECH, category.kind, category.index)?;
     let price = vec![Amount::new(category.kind.resource(), cost as f64)];
-    let have = power::points_of(m, country, category.kind)?;
+    let have = power::points_of(m, country.addr(), category.kind)?;
     if cost <= have {
         return Ok(Choice::can(price));
     }
@@ -125,9 +124,9 @@ fn power_name(kind: PowerKind) -> &'static std::ffi::CStr {
 
 /// The technology view's line of when the country will have `cost` points
 /// of `kind`: the date at its monthly gain, or that it gains none.
-fn when(m: &Memory, country: usize, date: i32, cost: i32, kind: PowerKind) -> GResult<Vec<String>> {
+fn when(m: &Memory, country: Country, date: i32, cost: i32, kind: PowerKind) -> GResult<Vec<String>> {
     let thousandths = cost.saturating_mul(1000);
-    let months = MONTHS_UNTIL.call(m, [country, &thousandths as *const i32 as usize, kind as usize])? as i32;
+    let months = MONTHS_UNTIL.call(m, [country.addr(), &thousandths as *const i32 as usize, kind as usize])? as i32;
     if months <= 0 {
         return power::tooltip(m, c"RESEARCH_NEVER", &[]);
     }
@@ -215,8 +214,8 @@ mod tests {
         let database = Object::new(CATEGORY_LIST + 0x10).vector(CATEGORY_LIST, &[adm.at() as u64, dip.at() as u64]);
         image.u64(CATEGORIES, database.at() as u64);
         // The levels, two i32 a word: 2 and 2, each category's last.
-        let technology = Object::new(levels::LEVELS + 0x10).vector(levels::LEVELS, &[2 | 2 << 32]);
-        let country = Object::country(fra, country::TECHNOLOGY + 8).points_to(country::TECHNOLOGY, technology);
+        let technology = Object::new(Technology::LEVELS + 0x10).vector(Technology::LEVELS, &[2 | 2 << 32]);
+        let country = Object::country(fra, Country::TECHNOLOGY + 8).points_to(Country::TECHNOLOGY, technology);
         let countries = Object::countries(&[&country]);
         let result = action(buffers::session(image.memory(), 0, fra, country.at(), countries.at(), Caller::Remote(As::Player)));
         drop((adm, dip, database, country, countries, image));

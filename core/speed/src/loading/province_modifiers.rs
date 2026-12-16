@@ -34,14 +34,12 @@
 use crate::pool::Work;
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::mid_hook;
-use eu4_harmony_core_native::objects::campaign::{
-    functions::{REBUILD_PROVINCE_MODIFIERS, STATIC_LOGGER_INIT},
-    globals::RANDOM_FORBIDDEN,
-    great_project::SIZE as GREAT_PROJECT_SIZE,
-    province::SIZE as PROVINCE_SIZE,
-    world::{
-        GREAT_PROJECTS as WORLD_GREAT_PROJECTS, GREAT_PROJECTS_COUNT, GREAT_PROJECTS_DATA, PROVINCES as WORLD_PROVINCES, PROVINCE_PTRS as WORLD_PROVINCE_PTRS,
+use eu4_harmony_core_native::objects::{
+    campaign::{
+        functions::{REBUILD_PROVINCE_MODIFIERS, STATIC_LOGGER_INIT},
+        globals::RANDOM_FORBIDDEN,
     },
+    GreatProject, GreatProjects, Province, World,
 };
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::SpeedUp;
@@ -67,10 +65,6 @@ const SAVE_FIX_773370_NEXT: usize = 0x7739d5;
 const SAVE_FIX_773370_EXIT: usize = 0x773a07;
 const SAVE_FIX_773370_DONE: usize = 0x773a10;
 use eu4_harmony_core_native::objects::application::functions::VECTOR_U32_DTOR;
-
-const WORLD_PROVINCE_SLOTS_BEGIN: usize = 0x1c90;
-const WORLD_PROVINCE_SLOTS_END: usize = 0x1c98;
-const WORLD_PROVINCE_PTRS_COUNT: usize = 0x1ce4;
 
 const REFRESH_GREAT_PROJECT_MODIFIERS: usize = 0x7d0f80;
 const GREAT_PROJECT_IS_ACTIVE_CALL: usize = 0x95e036;
@@ -160,18 +154,18 @@ unsafe extern "C" fn refresh_great_project_hook(gp: usize) {
 /// main thread so workers running `0x95dff0` only read them without racing on
 /// in-place heap teardown/rebuilds inside `0x7d0f80`.
 unsafe fn prewarm_great_projects(world: usize) {
-    let mgr = unsafe { *((world + WORLD_GREAT_PROJECTS) as *const usize) };
+    let mgr = unsafe { *((world + World::GREAT_PROJECTS) as *const usize) };
     if mgr == 0 {
         return;
     }
-    let data = unsafe { *((mgr + GREAT_PROJECTS_DATA) as *const usize) };
-    let count = unsafe { *((mgr + GREAT_PROJECTS_COUNT) as *const i32) };
+    let data = unsafe { *((mgr + GreatProjects::DATA) as *const usize) };
+    let count = unsafe { *((mgr + GreatProjects::COUNT) as *const i32) };
     if data == 0 || count <= 0 {
         return;
     }
     let refresh = ORIG_REFRESH_GREAT_PROJECT.get();
     for i in 0..count as usize {
-        let gp = data + i * GREAT_PROJECT_SIZE;
+        let gp = data + i * GreatProject::SIZE;
         let vtable = unsafe { *(gp as *const usize) };
         if vtable == 0 {
             continue;
@@ -225,7 +219,7 @@ impl Work for RangeWork {
             }
             let end = (offset + CHUNK_SIZE).min(self.total);
             for k in offset..end {
-                let prov = self.base + (self.start_idx + k) * PROVINCE_SIZE;
+                let prov = self.base + (self.start_idx + k) * Province::SIZE;
                 let _ = REBUILD_PROVINCE_MODIFIERS.call(&m, [prov]);
             }
         }
@@ -274,8 +268,8 @@ unsafe fn rebuild_range_by_id(world: usize, start_idx: usize) {
     if world == 0 {
         return;
     }
-    let slots_begin = unsafe { *((world + WORLD_PROVINCE_SLOTS_BEGIN) as *const usize) };
-    let slots_end = unsafe { *((world + WORLD_PROVINCE_SLOTS_END) as *const usize) };
+    let slots_begin = unsafe { *((world + World::PROVINCE_SLOTS_BEGIN) as *const usize) };
+    let slots_end = unsafe { *((world + World::PROVINCE_SLOTS_END) as *const usize) };
     if slots_end <= slots_begin {
         return;
     }
@@ -283,7 +277,7 @@ unsafe fn rebuild_range_by_id(world: usize, start_idx: usize) {
     if prov_count <= start_idx {
         return;
     }
-    let base = unsafe { *((world + WORLD_PROVINCES) as *const usize) };
+    let base = unsafe { *((world + World::PROVINCES) as *const usize) };
     if base == 0 {
         return;
     }
@@ -293,7 +287,7 @@ unsafe fn rebuild_range_by_id(world: usize, start_idx: usize) {
 
     if total < PARALLEL_THRESHOLD || pool.is_broken() || unsafe { oos_logging_enabled() } {
         for idx in start_idx..prov_count {
-            let _ = REBUILD_PROVINCE_MODIFIERS.call(&m, [base + idx * PROVINCE_SIZE]);
+            let _ = REBUILD_PROVINCE_MODIFIERS.call(&m, [base + idx * Province::SIZE]);
         }
         return;
     }
@@ -307,7 +301,7 @@ unsafe fn rebuild_range_by_id(world: usize, start_idx: usize) {
 
     if !ran {
         for idx in start_idx..prov_count {
-            let _ = REBUILD_PROVINCE_MODIFIERS.call(&m, [base + idx * PROVINCE_SIZE]);
+            let _ = REBUILD_PROVINCE_MODIFIERS.call(&m, [base + idx * Province::SIZE]);
         }
     }
 }
@@ -316,8 +310,8 @@ unsafe fn rebuild_ptr_list(world: usize) {
     if world == 0 {
         return;
     }
-    let ptrs = unsafe { *((world + WORLD_PROVINCE_PTRS) as *const usize) };
-    let count = unsafe { *((world + WORLD_PROVINCE_PTRS_COUNT) as *const i32) };
+    let ptrs = unsafe { *((world + World::PROVINCE_PTRS) as *const usize) };
+    let count = unsafe { *((world + World::PROVINCE_PTRS_COUNT) as *const i32) };
     if ptrs == 0 || count <= 0 {
         return;
     }

@@ -182,7 +182,7 @@ mod tests {
         CALLS.lock().unwrap_or_else(|e| e.into_inner()).clear();
 
         let image = Image::new();
-        let take_off_rva = eu4_harmony_core_native::objects::campaign::map_manager::TAKE_WINDOW_OFF.rva();
+        let take_off_rva = eu4_harmony_core_native::objects::InGameIdler::TAKE_WINDOW_OFF.rva();
         let delete_rva = crate::WORLD_CLEARING;
         let expected_vtable_rva = crate::WORLD_CLEARING_DONE;
         let wrong_vtable_rva = take_off_rva;

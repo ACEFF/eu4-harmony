@@ -329,8 +329,8 @@ pub mod war_entry {
 use crate::points::Point;
 
 pub fn points() -> Vec<Point> {
-    use super::campaign::{globals::WORLD, world::DATE};
     use super::gui::diplomacy_dialog as offer_window;
+    use super::{campaign::globals::WORLD, InGameIdler, Province, World};
     use action::*;
     vec![
         // The declaration of war's constructor: the fields of every action,
@@ -381,7 +381,7 @@ pub fn points() -> Vec<Point> {
             send_window::ACTION,
             FROM,
             WORLD,
-            DATE,
+            World::DATE,
             world::ALLIANCE_OFFER_FROM,
             world::ALLIANCE_OFFER_DATE,
             world::PEACE_OFFER_FROM,
@@ -393,7 +393,7 @@ pub fn points() -> Vec<Point> {
              48 8b d8 48 8b 11 4c 8b 42 40",
             "diplomacy window command",
         )
-        .uses(&[send_window::ACTION, DATE, MADE, super::campaign::map_manager::SESSION, MAKE_COMMAND]),
+        .uses(&[send_window::ACTION, World::DATE, MADE, InGameIdler::SESSION, MAKE_COMMAND]),
         // The war goals: the window's list, which owns them, its count and
         // its items as the game walks them.
         Point::keep(0xee6d40usize, "48 8d 05 99 64 d5 00", "war goal list").uses(&[classes::WAR_GOALS]),
@@ -522,7 +522,7 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x99e632usize, "48 83 c3 30", "term other country").uses(&[term::TAKER]),
         Point::keep(0x9b4455usize, "8b 5b 30", "term gold").uses(&[term::GOLD]),
         Point::keep(0x99e80ausize, "48 8b 47 38", "term province").uses(&[term::PROVINCE]),
-        Point::keep(0x99e813usize, "44 8b 40 20", "term province number").uses(&[super::campaign::province::ID]),
+        Point::keep(0x99e813usize, "44 8b 40 20", "term province number").uses(&[Province::ID]),
         Point::keep(0x9c9e35usize, "48 8b 43 30 ba 4e 2a 00 00 48 8b cf 48 8b 58 10", "term colonial region").uses(&[term::REGION, region::OBJECT]),
         Point::keep(0x9c9e45usize, "48 81 c3 38 01 00 00", "colonial region key").uses(&[region::KEY]),
         Point::keep(0xac9befusize, "48 8b 59 30", "term scripted").uses(&[term::SCRIPTED]),

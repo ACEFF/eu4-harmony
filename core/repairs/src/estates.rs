@@ -23,8 +23,8 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-use eu4_harmony_core_native::objects::campaign::country::ESTATES;
-/// The size of an entry of a country's estates ([`ESTATES`]).
+use eu4_harmony_core_native::objects::Country;
+/// The size of an entry of a country's estates ([`Country::ESTATES`]).
 const ESTATE_SIZE: usize = 0xa8;
 /// An estate's class, and its two vectors of modifiers (begin, end).
 const ESTATE: usize = 0x1c56838;
@@ -69,7 +69,7 @@ fn modifiers(m: &Memory) -> eu4_harmony_core_base::Result<Vec<usize>> {
     let mut found = Vec::new();
     let mut seen = HashSet::new();
     for country in eu4_harmony_core_native::containers::countries(m)? {
-        let (begin, end) = (m.ptr(country + ESTATES)?, m.ptr(country + ESTATES + 8)?);
+        let (begin, end) = (m.ptr(country + Country::ESTATES)?, m.ptr(country + Country::ESTATES + 8)?);
         for estate in (begin..end).step_by(ESTATE_SIZE) {
             if m.ptr(estate)? != m.at(ESTATE) {
                 continue;
@@ -92,7 +92,7 @@ pub(super) fn points() -> Vec<Point> {
     vec![
         // A country's clear empties its estates, each by its first slot,
         // not deleting it, which lets its modifiers' vectors go.
-        Point::keep(0x2e217eusize, "48 8d 8f b0 21 00 00 e8 a6 49 13 00", "country's estates cleared").uses(&[ESTATES]),
+        Point::keep(0x2e217eusize, "48 8d 8f b0 21 00 00 e8 a6 49 13 00", "country's estates cleared").uses(&[Country::ESTATES]),
         Point::keep(0x416b5ausize, "48 81 c3 a8 00 00 00", "estate size").uses(&[ESTATE_SIZE]),
         Point::keep(0x42ebbeusize, "48 8d 4f 70 e8", "estate's second modifiers let go").uses(&[MODIFIERS[1]]),
         Point::keep(0x42ebc7usize, "48 8d 4f 58 e8", "estate's first modifiers let go").uses(&[MODIFIERS[0]]),

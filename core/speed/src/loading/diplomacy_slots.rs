@@ -14,7 +14,7 @@
 //! final values.
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::hooks::Call;
-use eu4_harmony_core_native::objects::campaign::{countries, globals::COUNTRY_MANAGER};
+use eu4_harmony_core_native::objects::{campaign::globals::COUNTRY_MANAGER, Country, CountryManager};
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::SpeedUp;
 use std::cell::{Cell, RefCell};
@@ -26,8 +26,6 @@ const RECALC_DIPLO_SLOTS: usize = 0x93e630;
 
 const RELATION_FIRST_TAG: usize = 0x10;
 const RELATION_SECOND_TAG: usize = 0x18;
-const COUNTRY_MGR_ARRAY: usize = 0x118;
-const COUNTRY_DIPLO_OFFSET: usize = 0x28c0;
 
 type RefreshRelationSlotsFn = unsafe extern "C" fn(usize);
 type RecalcDiploSlotsFn = unsafe extern "C" fn(usize);
@@ -63,7 +61,7 @@ fn points() -> Vec<Point> {
         )
         .uses(&[RELATION_FIRST_TAG, RELATION_SECOND_TAG]),
         Point::keep(0x4e0cc6usize, "48 8b 05 03 cc e5 01 48 8b 88 18 01 00 00 48 8b 0c d1 48 81 c1 c0 28 00 00", "country manager array and diplomacy offset")
-            .uses(&[COUNTRY_MANAGER, COUNTRY_MGR_ARRAY, COUNTRY_DIPLO_OFFSET]),
+            .uses(&[COUNTRY_MANAGER, CountryManager::LIST, Country::MODIFIERS]),
         Point::keep(
             RECALC_DIPLO_SLOTS,
             "48 89 5c 24 18 56 57 41 56 48 83 ec 20 48 8b 05 34 18 a0 01 33 ff",
@@ -100,7 +98,7 @@ fn on_parse_exit(call: &mut Call) {
     }
     let m = call.memory();
     let Ok(mgr) = m.ptr(m.at(COUNTRY_MANAGER)) else { return };
-    let Some((arr, count)) = (unsafe { countries::list_and_count(mgr) }) else { return };
+    let Some((arr, count)) = CountryManager::from_addr(mgr).and_then(|cm| unsafe { cm.list_and_count_raw() }) else { return };
     let recalc = RECALC_SLOTS_FN.get();
     for idx in dirty {
         if idx < 0 || (idx as usize) >= count {
@@ -108,7 +106,7 @@ fn on_parse_exit(call: &mut Call) {
         }
         let Ok(country) = m.ptr(arr + (idx as usize) * 8) else { continue };
         if country != 0 {
-            unsafe { recalc(country + COUNTRY_DIPLO_OFFSET) };
+            unsafe { recalc(country + Country::MODIFIERS) };
         }
     }
 }

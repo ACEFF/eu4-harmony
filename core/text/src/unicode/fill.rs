@@ -1021,9 +1021,9 @@ impl Game<PageTexture> for InGame<'_> {
 /// are now, while either the main menu / lobby or a game owns the map; returns
 /// whether they were.
 fn rebuild_map_names(m: &Memory) -> eu4_harmony_core_base::Result<bool> {
-    use eu4_harmony_core_native::objects::{application, campaign, gui, text::map};
+    use eu4_harmony_core_native::objects::{application, campaign, gui, text::map, World};
     let world = m.ptr(m.at(campaign::globals::WORLD))?;
-    let idler = if world == 0 { 0 } else { m.ptr(world + campaign::world::MAP_MANAGER)? };
+    let idler = if world == 0 { 0 } else { m.ptr(world + World::MAP_MANAGER)? };
     if idler == 0 {
         return Ok(false);
     }

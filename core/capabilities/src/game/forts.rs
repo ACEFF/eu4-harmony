@@ -6,10 +6,7 @@ use super::units::checks;
 use super::{action, with_state, Ctx, GResult, Session};
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::campaign::{
-        country,
-        province::{FORT_LEVEL, MOTHBALL, MOTHBALLED},
-    };
+use eu4_harmony_core_native::objects::{Country, Province};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::forts::args;
 use eu4_harmony_remote::{choices::Choice, forts::PlayerFort, ProvinceId};
@@ -26,7 +23,7 @@ pub fn points() -> Vec<Point> {
     vec![
         // The military view's "mothball all" walks the country's provinces
         // and asks each whether it has a fort.
-        Point::keep(0x5dbc48usize, "49 8b bd 38 13 00 00 49 63 85 44 13 00 00", "country provinces").uses(&[country::OWNED, country::OWNED_COUNT]),
+        Point::keep(0x5dbc48usize, "49 8b bd 38 13 00 00 49 63 85 44 13 00 00", "country provinces").uses(&[Country::OWNED, Country::OWNED_COUNT]),
         Point::keep(0x5dbc71usize, "80 bb d8 2d 00 00 00", "province has a fort").uses(&[HAS_FORT]),
         Point::keep(MAY_MOTHBALL, "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 40 49 8b d8 41 b0 01", "may mothball a fort"),
     ]
@@ -41,16 +38,16 @@ fn toggle_text(country: [u8; 3], province: u32) -> String {
 fn read(m: &Memory, ctx: &Ctx, id: u32, address: usize) -> GResult<PlayerFort> {
     let (may, text) = game_string::written(m, |t| MAY_MOTHBALL.call(m, [ctx.player.0 as usize, id as usize, t]))?;
     let choice = if may as u8 != 0 { Choice::can(Vec::new()) } else { Choice::cannot(super::reasons(&text), Vec::new()) };
-    Ok(PlayerFort { province: ProvinceId(id), level: m.i32(address + FORT_LEVEL)?, mothballed: m.u8(address + MOTHBALL)? == MOTHBALLED, choice })
+    Ok(PlayerFort { province: ProvinceId(id), level: m.i32(address + Province::FORT_LEVEL)?, mothballed: m.u8(address + Province::MOTHBALL)? == Province::MOTHBALLED, choice })
 }
 
 /// The player's provinces with a fort.
 pub fn list(Session { m, ctx, .. }: Session) -> GResult<Vec<PlayerFort>> {
-    let count = m.i32(ctx.country + country::OWNED_COUNT)?;
+    let count = ctx.country.owned_count(m)?;
     if !(0..MOST).contains(&count) {
         return Err(format!("{count} provinces").into());
     }
-    let ids = m.ptr(ctx.country + country::OWNED)?;
+    let ids = ctx.country.owned(m)?;
     let mut out = Vec::new();
     for i in 0..count as usize {
         let id = m.u32(ids + i * 4)?;
@@ -65,7 +62,7 @@ pub fn list(Session { m, ctx, .. }: Session) -> GResult<Vec<PlayerFort>> {
 /// Mothballs the fort (`mothball` true) or reopens it.
 fn set(Session { m, ctx, commands, .. }: Session, id: u32, mothball: bool) -> GResult<()> {
     let address = with_state(|s| s.geography.province_address(m, &ctx, id))?;
-    if m.u8(address + HAS_FORT)? == 0 || m.u64(address + eu4_harmony_core_native::objects::campaign::province::OWNER)? != ctx.player.0 {
+    if m.u8(address + HAS_FORT)? == 0 || m.u64(address + Province::OWNER)? != ctx.player.0 {
         return Err(checks::no_fort(id));
     }
     let fort = read(m, &ctx, id, address)?;
@@ -135,11 +132,11 @@ mod tests {
             provinces.owner(id, tur());
         }
         provinces.owner(5, byz()).u8(5, HAS_FORT, 1);
-        provinces.u8(1, HAS_FORT, 1).i32(1, FORT_LEVEL, 2);
-        provinces.u8(3, HAS_FORT, 1).u8(3, MOTHBALL, MOTHBALLED);
+        provinces.u8(1, HAS_FORT, 1).i32(1, Province::FORT_LEVEL, 2);
+        provinces.u8(3, HAS_FORT, 1).u8(3, Province::MOTHBALL, Province::MOTHBALLED);
         provinces.u8(4, HAS_FORT, 1);
         let owned = Object::new(16).u32(0, 1).u32(4, 2).u32(8, 3).u32(12, 4);
-        let player = Object::country(tur(), country::OWNED_COUNT + 4).points_to(country::OWNED, owned).i32(country::OWNED_COUNT, 4);
+        let player = Object::country(tur(), Country::OWNED_COUNT + 4).points_to(Country::OWNED, owned).i32(Country::OWNED_COUNT, 4);
         let countries = Object::countries(&[&player]);
         let session = buffers::session(image.memory(), provinces.world(), tur(), player.at(), countries.at(), Caller::Remote(As::Player));
         Ottomans { _image: image, _provinces: provinces, _objects: vec![player, countries], session }

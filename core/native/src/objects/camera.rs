@@ -10,7 +10,7 @@
 pub const CLASS: usize = 0x1d57348;
 
 /// The map manager's camera, a pointer at this offset of the map manager
-/// (`campaign::map_manager`).
+/// (`InGameIdler`).
 pub const IN_MAP_MANAGER: usize = 0x1200;
 
 /// The camera's own fields. A point is three f32: x, y (the height) and z.

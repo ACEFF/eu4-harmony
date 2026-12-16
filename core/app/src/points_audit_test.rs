@@ -241,12 +241,53 @@ fn every_rva_keep_point_is_declared_once() {
     assert!(twice.is_empty(), "duplicate Point::keep RVAs:\n{twice:#?}");
 }
 
+/// Extracts `(UPPER_FIELD_NAME, offset)` from either a `const NAME: usize = 0x...;`
+/// line or a `native_object!` field line (`[mut | sub ]name: Type @ 0x...,` or
+/// `addr name @ 0x...,`). Expression offsets like `0x100 + 8` are skipped rather
+/// than truncated.
+fn field_offset_from_line(line: &str) -> Option<(String, usize)> {
+    let parse_hex_literal = |raw: &str| -> Option<usize> {
+        let rest = raw.trim().strip_prefix("0x").or_else(|| raw.trim().strip_prefix("0X"))?;
+        let end = rest.find(|c: char| !(c.is_ascii_hexdigit() || c == '_')).unwrap_or(rest.len());
+        if end == 0 {
+            return None;
+        }
+        let trailing = rest[end..].trim_start();
+        if !trailing.is_empty() && !trailing.starts_with(',') && !trailing.starts_with('}') && !trailing.starts_with(';') {
+            return None;
+        }
+        usize::from_str_radix(&rest[..end].replace('_', ""), 16).ok()
+    };
+
+    if let Some((field, value)) = line.split_once("const ").and_then(|(_, rest)| rest.split_once(": usize =")) {
+        let offset = parse_hex_literal(value)?;
+        return Some((field.trim().to_string(), offset));
+    }
+
+    let (lhs, rhs) = line.split_once('@')?;
+    let offset = parse_hex_literal(rhs)?;
+    let trimmed = lhs.trim();
+    let ident = if let Some(rest) = trimmed.strip_prefix("addr ") {
+        rest.trim()
+    } else {
+        let (raw_name, _) = trimmed.split_once(':')?;
+        let raw_name = raw_name.trim();
+        raw_name.strip_prefix("mut ").or_else(|| raw_name.strip_prefix("sub ")).unwrap_or(raw_name).trim()
+    };
+    let ident = ident.strip_prefix("r#").unwrap_or(ident);
+    if ident.is_empty() || !ident.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return None;
+    }
+    Some((ident.to_ascii_uppercase(), offset))
+}
+
 /// A field of the game's objects that more than one module reads is
 /// named in `objects`, and no other file names it again. A field is
 /// told by its name and its offset together: small offsets are shared
 /// by many unrelated objects, so only those of at least `0x100` count,
-/// where the same name at the same offset is the same field. The same
-/// field under two names is not found here.
+/// where the same name at the same offset is the same field. Within a
+/// `native_object!`, compile-time assertions also forbid any two fields
+/// from sharing an offset even under different names.
 #[test]
 fn every_field_is_named_in_one_file() {
     const LEAST: usize = 0x100;
@@ -254,11 +295,11 @@ fn every_field_is_named_in_one_file() {
     let mut by_field: std::collections::BTreeMap<(String, usize), std::collections::BTreeSet<String>> = std::collections::BTreeMap::new();
     for src in &files {
         let name = src.rel_display();
-        for line in std::fs::read_to_string(&src.path).unwrap().lines().map(str::trim).filter(|l| !l.starts_with("//")) {
-            let Some((field, value)) = line.split_once("const ").and_then(|(_, rest)| rest.split_once(": usize = 0x")) else { continue };
-            let Ok(offset) = usize::from_str_radix(&value.trim_end_matches(';').replace('_', ""), 16) else { continue };
+        let prod = blank_non_code_after_cfg_test(&std::fs::read_to_string(&src.path).unwrap());
+        for line in prod.lines().map(str::trim) {
+            let Some((field, offset)) = field_offset_from_line(line) else { continue };
             if (LEAST..IMAGE).contains(&offset) {
-                by_field.entry((field.to_string(), offset)).or_default().insert(name.clone());
+                by_field.entry((field, offset)).or_default().insert(name.clone());
             }
         }
     }
@@ -268,6 +309,20 @@ fn every_field_is_named_in_one_file() {
         .map(|((field, offset), files)| format!("{field} = {offset:#x}: {}", files.iter().cloned().collect::<Vec<_>>().join(", ")))
         .collect();
     assert!(twice.is_empty(), "{twice:#?}");
+}
+
+#[test]
+fn field_offset_parser_handles_consts_and_native_object_fields() {
+    assert_eq!(field_offset_from_line("pub const DATE: usize = 0x1dd0;"), Some(("DATE".into(), 0x1dd0)));
+    assert_eq!(field_offset_from_line("date: i32 @ 0x1dd0,"), Some(("DATE".into(), 0x1dd0)));
+    assert_eq!(field_offset_from_line("date: i32 @0X1DD0,"), Some(("DATE".into(), 0x1dd0)));
+    assert_eq!(field_offset_from_line("mut speed: i32 @ 0x1e08,"), Some(("SPEED".into(), 0x1e08)));
+    assert_eq!(field_offset_from_line("sub diplomacy: CountryDiplomacy @ 0x14f8,"), Some(("DIPLOMACY".into(), 0x14f8)));
+    assert_eq!(field_offset_from_line("addr income @ 0xab4,"), Some(("INCOME".into(), 0xab4)));
+    assert_eq!(field_offset_from_line("r#type: u32 @ 0x120,"), Some(("TYPE".into(), 0x120)));
+    assert_eq!(field_offset_from_line("derived: i32 @ 0x100 + 8,"), None);
+    assert_eq!(field_offset_from_line("pub struct Province (size = 0x2e10) {"), None);
+    assert_eq!(field_offset_from_line("pub const DATE: usize = NativeWorld::DATE;"), None);
 }
 
 /// A game function is called through its [`GameFunction`], which says

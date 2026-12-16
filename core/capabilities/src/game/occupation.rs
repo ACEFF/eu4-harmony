@@ -11,7 +11,7 @@ use super::peace::checks;
 use super::{action, countries, diplomacy, with_state, GResult, Session, Tag};
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::campaign::province;
+use eu4_harmony_core_native::objects::Province;
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::{
     choices::Choice,
@@ -37,7 +37,7 @@ const MOST: usize = 1_000;
 /// transfer occupation button and window tell the player.
 pub fn options(Session { m, ctx, .. }: Session, args::Options { province: ProvinceId(province) }: args::Options) -> GResult<Transfers> {
     let at = with_state(|s| s.geography.province_address(m, &ctx, province))?;
-    let (allies, reasons) = check(m, ctx.country, at)?;
+    let (allies, reasons) = check(m, ctx.country.addr(), at)?;
     Ok(match allies {
         Some(allies) => Transfers { choice: Choice::can(Vec::new()), allies: allies.into_iter().map(|a| CountryTag(a.letters())).collect() },
         None => Transfers { choice: Choice::cannot(reasons, Vec::new()), allies: Vec::new() },
@@ -50,7 +50,7 @@ pub fn transfer(Session { m, ctx, commands, .. }: Session, args::Transfer { prov
     let ally = countries::named(m, &ctx, country)?;
     diplomacy::other(m, &ctx, ally)?;
     let at = with_state(|s| s.geography.province_address(m, &ctx, province))?;
-    let (allies, reasons) = check(m, ctx.country, at)?;
+    let (allies, reasons) = check(m, ctx.country.addr(), at)?;
     let Some(allies) = allies else {
         return Err(action::not_allowed("hand it over", &reasons));
     };
@@ -58,7 +58,7 @@ pub fn transfer(Session { m, ctx, commands, .. }: Session, args::Transfer { prov
         return Err(checks::not_a_receiver(diplomacy::letters(ally), province));
     }
     action::post(commands, &command(ally, province, ctx.player), "hand it over")?;
-    let controller = Tag(m.u64(at + province::CONTROLLER)?);
+    let controller = Tag(m.u64(at + Province::CONTROLLER)?);
     Ok(Transferred { controller: (controller.valid() && controller.normal()).then(|| CountryTag(controller.letters())) })
 }
 
@@ -180,7 +180,7 @@ mod tests {
         let image = Image::new();
         image.function(CHECK.rva(), check as *const ()).function(DELETE.rva(), free as *const ()).function(game_string::DESTROY_AT.rva(), no as *const ());
         let provinces = Provinces::new(&image, 3);
-        provinces.u64(1, province::CONTROLLER, tur().0).u64(2, province::CONTROLLER, tur().0).u8(2, BARRED, 1);
+        provinces.u64(1, Province::CONTROLLER, tur().0).u64(2, Province::CONTROLLER, tur().0).u8(2, BARRED, 1);
         let (player, ally, other) = (Object::country(tur(), 0), Object::country(dul(), 0), Object::country(game_tag(b"POL", 3), 0));
         let countries = Object::countries(&[&player, &ally, &other]);
         let manager = image.country_manager(&countries);

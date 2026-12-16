@@ -11,9 +11,8 @@
 //! listening again starts from that day without telling of what came
 //! between.
 use super::{countries, GResult, InWorld, Tag};
-use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::campaign::world as world_fields;
+use eu4_harmony_core_native::objects::War;
 
 /// The most wars the game is believed to keep.
 const MOST_WARS: usize = 10_000;
@@ -85,18 +84,18 @@ impl Watch {
 /// The wars going on, as the game keeps them; one whose sides cannot be read
 /// is left out.
 fn wars_now(m: &Memory, ctx: &impl InWorld) -> GResult<Vec<Seen>> {
-    let data = m.ptr(ctx.world() + world_fields::WARS)?;
-    let count = m.i32(ctx.world() + world_fields::WAR_COUNT)?;
+    let data = ctx.world().wars(m)?;
+    let count = ctx.world().war_count(m)?;
     if !(0..=MOST_WARS as i32).contains(&count) {
         return Err("war array bound".to_string().into());
     }
     let mut out = Vec::new();
     for i in 0..count as usize {
-        let at = m.ptr(data + i * 8)?;
-        let Some((attackers, defenders)) = countries::sides(m, at) else { continue };
-        let name = game_string::shown(m, at + eu4_harmony_core_native::objects::campaign::war::NAME)?;
+        let Some(war) = War::from_addr(m.ptr(data + i * 8)?) else { continue };
+        let Some((attackers, defenders)) = countries::sides(m, war.addr()) else { continue };
+        let name = war.name().shown(m)?;
         let valid = |tags: Vec<Tag>| tags.into_iter().filter(|t| t.valid() && t.normal()).collect();
-        out.push(Seen { at, name, attackers: valid(attackers), defenders: valid(defenders) });
+        out.push(Seen { at: war.addr(), name, attackers: valid(attackers), defenders: valid(defenders) });
     }
     Ok(out)
 }

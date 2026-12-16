@@ -201,7 +201,13 @@ mod tests {
     /// A frame of session `session` at `date`, its visibility current, with
     /// nothing changed.
     fn at(session: u64, new_session: bool, date: i32, player: Player) -> Observed {
-        Observed { world: World { world: 0, date, countries: 0, player }, seen: Seen { session, new_session }, visibility_current: true, changes: Vec::new() }
+        let world = World {
+            world: super::super::NativeWorld::new(eu4_harmony_core_native::layout::DUMMY_ADDR),
+            date,
+            countries: super::super::CountryTable::new(eu4_harmony_core_native::layout::DUMMY_ADDR),
+            player,
+        };
+        Observed { world, seen: Seen { session, new_session }, visibility_current: true, changes: Vec::new() }
     }
 
     fn signals(recall: &mut Recall, observed: Observed) -> Vec<Signal> {

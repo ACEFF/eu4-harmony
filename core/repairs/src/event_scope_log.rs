@@ -19,10 +19,12 @@
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::hooks::Call;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::campaign::{
-    event,
-    functions::{TRIGGER_EVENT, TRIGGER_EVENT_BYTES},
-    Tag,
+use eu4_harmony_core_native::objects::{
+    campaign::{
+        functions::{TRIGGER_EVENT, TRIGGER_EVENT_BYTES},
+        Tag,
+    },
+    Event,
 };
 use eu4_harmony_core_native::points::Point;
 use std::collections::HashMap;
@@ -236,7 +238,7 @@ fn read_scope_target(m: &Memory, scope: usize) -> ScopeTarget {
 }
 
 fn read_event_name(m: &Memory, event_addr: usize) -> String {
-    match event_addr.checked_add(event::NAME).and_then(|at| game_string::key(m, at).ok()) {
+    match event_addr.checked_add(Event::NAME).and_then(|at| game_string::key(m, at).ok()) {
         Some(name) if !name.is_empty() => name,
         _ => "<unknown>".to_string(),
     }
@@ -305,7 +307,7 @@ impl LogTracker {
 static TRACKER: Mutex<Option<LogTracker>> = Mutex::new(None);
 
 fn record_and_log(m: &Memory, event_addr: usize, scope_addr: usize, depths: ScopeDepths) {
-    let event_number = event_addr.checked_add(event::NUMBER).and_then(|at| m.u32(at).ok()).unwrap_or(0);
+    let event_number = event_addr.checked_add(Event::NUMBER).and_then(|at| m.u32(at).ok()).unwrap_or(0);
     let decision = {
         let mut guard = TRACKER.lock().unwrap_or_else(|e| e.into_inner());
         guard.get_or_insert_with(LogTracker::new).check(event_number, depths)
@@ -354,7 +356,7 @@ pub(super) const REPAIR: super::Repair = super::Repair { points, world_reset: So
 pub(super) fn points() -> Vec<Point> {
     vec![
         Point::observe(TRIGGER_EVENT, TRIGGER_EVENT_BYTES, "trigger event scope depth", 3, Some(before_trigger_event), None),
-        Point::keep(0x6f4fa9usize, "44 8b 4e 14", "event numeric id").uses(&[event::NUMBER]),
+        Point::keep(0x6f4fa9usize, "44 8b 4e 14", "event numeric id").uses(&[Event::NUMBER]),
         Point::keep(
             0x6f5070usize,
             "49 8d 47 2c 49 8d 5f 44 45 38 6f 4b 48 0f 44 d8 48 8b 1b 48 89 5c 24 78 48 8b c3 48 c1 e8 38 84 c0 75 1e 49 63 47 28",

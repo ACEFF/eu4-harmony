@@ -26,12 +26,12 @@
 //! hook falls back verbatim to the game's original code.
 use crate::pool::Work;
 use eu4_harmony_core_base::called_by_game;
-use eu4_harmony_core_native::objects::campaign::{
-    countries,
-    country::{MODIFIERS as COUNTRY_MODIFIERS, OWNED_COUNT as COUNTRY_OWNED_COUNT, TAG as COUNTRY_TAG},
-    functions::{COUNTRY_ARMY_STRENGTH as CALC_STRENGTH_93C790, STATIC_LOGGER_INIT},
-    globals::{COUNTRY_MANAGER, RANDOM_FORBIDDEN, SPECIAL_COUNTRIES},
-    world,
+use eu4_harmony_core_native::objects::{
+    campaign::{
+        functions::{COUNTRY_ARMY_STRENGTH as CALC_STRENGTH_93C790, STATIC_LOGGER_INIT},
+        globals::{COUNTRY_MANAGER, RANDOM_FORBIDDEN, SPECIAL_COUNTRIES},
+    },
+    Country, CountryManager, World,
 };
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::SpeedUp;
@@ -68,12 +68,10 @@ const POST_1802C0: usize = 0x1802c0;
 
 const OPINION_MODIFIERS_GLOBAL: usize = 0x233ff08;
 
-const WORLD_COUNTRIES_ALL_BEGIN: usize = 0x1ce8;
-const WORLD_COUNTRIES_ALL_END: usize = 0x1cf0;
 const WORLD_SKIP_AI_STRATEGY: usize = 0x7483;
 
 const COUNTRY_STRATEGY: usize = 0x3d8;
-const COUNTRY_TAG_KIND: usize = COUNTRY_TAG + 6;
+const COUNTRY_TAG_KIND: usize = Country::TAG + 6;
 const COUNTRY_STRATEGY_DIRTY: usize = 0x2889;
 const COUNTRY_CACHED_STRENGTH: usize = 0x96c0;
 const REBEL_KIND: u8 = 7;
@@ -443,8 +441,8 @@ unsafe fn run_call2_batch(world_ptr: usize) {
     if world_ptr == 0 {
         return;
     }
-    let begin = unsafe { *((world_ptr + WORLD_COUNTRIES_ALL_BEGIN) as *const usize) };
-    let end = unsafe { *((world_ptr + WORLD_COUNTRIES_ALL_END) as *const usize) };
+    let begin = unsafe { *((world_ptr + World::ALL_COUNTRIES_BEGIN) as *const usize) };
+    let end = unsafe { *((world_ptr + World::ALL_COUNTRIES_END) as *const usize) };
     if begin == 0 || end <= begin {
         return;
     }
@@ -467,7 +465,7 @@ unsafe fn run_call2_batch(world_ptr: usize) {
     let sp1 = unsafe { *(m.at(SPECIAL_COUNTRIES[1]) as *const i32) };
     let sp2 = unsafe { *(m.at(SPECIAL_COUNTRIES[2]) as *const i32) };
     let country_mgr = unsafe { *(m.at(COUNTRY_MANAGER) as *const usize) };
-    let Some((table_data, table_count)) = (unsafe { countries::list_and_count(country_mgr) }) else {
+    let Some((table_data, table_count)) = CountryManager::from_addr(country_mgr).and_then(|cm| unsafe { cm.list_and_count_raw() }) else {
         for &c in all_countries {
             if c != 0 {
                 unsafe { recalc(c + COUNTRY_STRATEGY, std::ptr::null(), 0) };
@@ -484,12 +482,12 @@ unsafe fn run_call2_batch(world_ptr: usize) {
         if c == 0 {
             continue;
         }
-        let owned = unsafe { *((c + COUNTRY_OWNED_COUNT) as *const i32) };
+        let owned = unsafe { *((c + Country::OWNED_COUNT) as *const i32) };
         let kind = unsafe { *((c + COUNTRY_TAG_KIND) as *const u8) };
         if (owned != 0 || kind == REBEL_KIND) && unsafe { *((c + COUNTRY_CACHED_STRENGTH) as *const i64) } < 0 {
             let mut out = 0i64;
             unsafe {
-                calc_strength(c + COUNTRY_MODIFIERS, &mut out);
+                calc_strength(c + Country::MODIFIERS, &mut out);
                 *((c + COUNTRY_CACHED_STRENGTH) as *mut i64) = out;
             }
         }
@@ -518,7 +516,7 @@ unsafe fn run_call2_batch(world_ptr: usize) {
         if owner == 0 {
             continue;
         }
-        let owned = unsafe { *((owner + COUNTRY_OWNED_COUNT) as *const i32) };
+        let owned = unsafe { *((owner + Country::OWNED_COUNT) as *const i32) };
         let kind = unsafe { *((owner + COUNTRY_TAG_KIND) as *const u8) };
         if owned == 0 && kind != REBEL_KIND {
             continue;
@@ -536,7 +534,7 @@ unsafe fn run_call2_batch(world_ptr: usize) {
     }
 
     if !normal.is_empty() {
-        let cur_date = unsafe { *((world_ptr + world::DATE) as *const i32) };
+        let cur_date = unsafe { *((world_ptr + World::DATE) as *const i32) };
         let calc_objectives: StrategyVoidFn = unsafe { std::mem::transmute(m.at(CALC_OBJECTIVES)) };
         let prep_17b400 = PREP_17B400_FN.get();
         let prep_17dff0 = PREP_17DFF0_FN.get();

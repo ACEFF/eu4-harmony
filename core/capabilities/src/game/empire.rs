@@ -7,7 +7,7 @@ use super::{action, conditions, content, envoys, questions, script, thousandths,
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::campaign::event_option;
+use eu4_harmony_core_native::objects::{Event, EventOption};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::choices::{Amount, Choice, Resource};
 use eu4_harmony_remote::empire::{args, EmpireReforms, ImperialIncident, ImperialReform, IncidentOption};
@@ -245,7 +245,7 @@ fn written_revoke(emperor: Tag) -> String {
 
 /// The Empire as its view shows it.
 pub fn reforms(Session { m, ctx, .. }: Session) -> GResult<EmpireReforms> {
-    let hre = ctx.world + HRE;
+    let hre = ctx.world.addr() + HRE;
     // Passing a reform takes all the authority, which is at least the
     // least it may be passed at.
     let least = m.i32(m.at(REFORM_COST))?.saturating_mul(1000);
@@ -257,7 +257,7 @@ pub fn reforms(Session { m, ctx, .. }: Session) -> GResult<EmpireReforms> {
 
 /// Whether the player may revoke the last reform passed now.
 fn revoke_choice(m: &Memory, ctx: &Ctx) -> GResult<Choice> {
-    let hre = ctx.world + HRE;
+    let hre = ctx.world.addr() + HRE;
     let cost = vec![Amount::new(Resource::ImperialAuthority, thousandths(m.i32(m.at(REVOKE_COST))?))];
     if Tag(m.u64(hre + field::EMPEROR)?).index() != ctx.player.index() {
         return Ok(Choice::cannot(vec![checks::NOT_EMPEROR.to_string()], cost));
@@ -268,7 +268,7 @@ fn revoke_choice(m: &Memory, ctx: &Ctx) -> GResult<Choice> {
 
 /// Passes one of the Empire's reforms.
 pub fn pass_reform(session: Session, args::PassReform { reform }: args::PassReform) -> GResult<()> {
-    let hre = session.ctx.world + HRE;
+    let hre = session.ctx.world.addr() + HRE;
     pass(session, hre, HRE_TOKEN, MAY_PASS, &reform)
 }
 
@@ -285,16 +285,16 @@ pub fn revoke_reform(Session { m, ctx, commands, .. }: Session) -> GResult<()> {
 struct Incident {
     at: usize,
     definition: usize,
-    event: usize,
+    event: Event,
 }
 
 /// The incident in progress and its event, when there is one and the
 /// Empire stands.
 fn in_progress(m: &Memory, ctx: &Ctx) -> GResult<Option<Incident>> {
-    if m.u8(ctx.world + world_field::GONE)? != 0 {
+    if m.u8(ctx.world.addr() + world_field::GONE)? != 0 {
         return Ok(None);
     }
-    let at = m.ptr(ctx.world + world_field::INCIDENT)?;
+    let at = m.ptr(ctx.world.addr() + world_field::INCIDENT)?;
     if at == 0 {
         return Ok(None);
     }
@@ -309,9 +309,9 @@ fn in_progress(m: &Memory, ctx: &Ctx) -> GResult<Option<Incident>> {
 /// Whether the player is the emperor, and whether a member: who may pick an
 /// incident's option, as the pick command's check asks.
 fn standing(m: &Memory, ctx: &Ctx) -> GResult<(bool, bool)> {
-    let emperor = Tag(m.u64(ctx.world + HRE + field::EMPEROR)?).index() == ctx.player.index();
-    let members = m.ptr(ctx.world + world_field::MEMBERS)?;
-    let index = m.i32(ctx.country + MEMBER_INDEX)?;
+    let emperor = Tag(m.u64(ctx.world.addr() + HRE + field::EMPEROR)?).index() == ctx.player.index();
+    let members = m.ptr(ctx.world.addr() + world_field::MEMBERS)?;
+    let index = m.i32(ctx.country.addr() + MEMBER_INDEX)?;
     let member = members != 0 && index >= 0 && m.u8(members + index as usize)? != 0;
     Ok((emperor, member))
 }
@@ -344,7 +344,7 @@ fn picked(m: &Memory, ctx: &Ctx, at: usize, emperor: bool) -> GResult<Option<i32
 /// Whether the player may pick each of the incident's options, as the pick
 /// command's check asks: the player must be the emperor or a member, and
 /// the option's conditions must hold in the incident's scope.
-fn choices(m: &Memory, ctx: &Ctx, incident: &Incident) -> GResult<Vec<(usize, Choice)>> {
+fn choices(m: &Memory, ctx: &Ctx, incident: &Incident) -> GResult<Vec<(EventOption, Choice)>> {
     let (emperor, member) = standing(m, ctx)?;
     let mut scope = conditions::Scope::copy(m, incident.at + incident::SCOPE)?;
     questions::options(m, incident.event)?
@@ -353,7 +353,7 @@ fn choices(m: &Memory, ctx: &Ctx, incident: &Incident) -> GResult<Vec<(usize, Ch
             let choice = if !emperor && !member {
                 Choice::cannot(vec![checks::NOT_A_MEMBER.to_string()], Vec::new())
             } else {
-                let (can, reasons) = scope.check(option + event_option::TRIGGER)?;
+                let (can, reasons) = scope.check(option.trigger_addr())?;
                 if can {
                     Choice::can(Vec::new())
                 } else {
@@ -367,7 +367,7 @@ fn choices(m: &Memory, ctx: &Ctx, incident: &Incident) -> GResult<Vec<(usize, Ch
 
 /// The imperial incident in progress, as the Empire's view shows it.
 pub fn incident(Session { m, ctx, .. }: Session) -> GResult<ImperialIncident> {
-    let princes = m.i32(ctx.world + world_field::PRINCES)?.max(0) as u32;
+    let princes = m.i32(ctx.world.addr() + world_field::PRINCES)?.max(0) as u32;
     let Some(found) = in_progress(m, &ctx)? else {
         return Ok(ImperialIncident { incident: None, name: String::new(), event: None, ends: None, princes, options: Vec::new() });
     };
@@ -384,7 +384,7 @@ pub fn incident(Session { m, ctx, .. }: Session) -> GResult<ImperialIncident> {
             let index = index as i32;
             Ok(IncidentOption {
                 option: index as u32,
-                name: questions::localize(m, scope.address(), &game_string::read(m, option + event_option::NAME)?)?,
+                name: questions::localize(m, scope.address(), &option.name().read(m)?)?,
                 votes: votes.iter().filter(|(_, o)| *o == index).count() as u32,
                 favored: favored == index,
                 picked: mine == Some(index),

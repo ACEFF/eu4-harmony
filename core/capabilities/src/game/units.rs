@@ -6,10 +6,7 @@ use super::commands::{write, Block};
 use super::{action, army, commands, Ctx, GResult, Session};
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{
-    campaign::{classes, province, unit},
-    list,
-};
+use eu4_harmony_core_native::objects::{campaign::classes, list, Province, Unit};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::armies::args;
 use eu4_harmony_remote::ArmyList;
@@ -44,9 +41,7 @@ const TROOP_SHIPS: GameFunction<1> = GameFunction::at(0xd45d70);
 /// A unit's method `(unit, leave empty ones, text or null)`: whether it may
 /// consolidate its regiments.
 const MAY_CONSOLIDATE: usize = 0x148;
-/// A unit's mission (its task), and the mission's method that answers its
-/// kind; a unit's mercenary company.
-use eu4_harmony_core_native::objects::campaign::unit::TASK as MISSION;
+/// A unit mission's method that answers its kind; a unit's mercenary company.
 const MISSION_KIND: usize = 0x50;
 const COMPANY: usize = 0x48;
 /// The mission kinds of drilling and of evading.
@@ -75,18 +70,18 @@ pub fn points() -> Vec<Point> {
         Point::keep(MAY_DETACH_SPECIAL, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 18 55 48 8b ec 48 83 ec 60 49 8b f8 48 8b da", "may detach special units"),
         Point::keep(TROOP_SHIPS, "48 89 5c 24 10 48 89 74 24 18 57 48 83 ec 20 48 8b 59 30 48 8b f1 33 ff", "troop ships"),
         // The Attach button walks the units in the unit's province.
-        Point::keep(0x14873ccusize, "48 8b 9f e8 00 00 00 48 8b 9b 50 03 00 00", "attach targets").uses(&[unit::LOCATION, province::UNITS]),
+        Point::keep(0x14873ccusize, "48 8b 9f e8 00 00 00 48 8b 9b 50 03 00 00", "attach targets").uses(&[Unit::LOCATION, Province::UNITS]),
         // The consolidate button calls the method, leaving emptied regiments
         // for a mercenary company.
         Point::keep(0x14825c3usize, "80 7b 10 00 48 8b 10 4c 8b 8a 48 01 00 00 75 1c 48 83 78 48 00", "consolidate button").uses(&[MAY_CONSOLIDATE, COMPANY]),
         Point::method(classes::ARMY, MAY_CONSOLIDATE, 0x1a5610, "army may consolidate"),
         // The drill button's state: the mission's kind.
         Point::keep(0x147f7b1usize, "48 8b 88 f8 01 00 00 48 85 c9 74 13 48 8b 01 ff 50 50 83 f8 0f", "drilling").uses(&[
-            MISSION,
+            Unit::TASK,
             MISSION_KIND,
             DRILLING as usize,
         ]),
-        Point::keep(0x147fabeusize, "48 8b 4f 38 4c 8b c8 48 2b 4f 30", "split in half").uses(&[unit::REGIMENTS, unit::REGIMENTS + 8]),
+        Point::keep(0x147fabeusize, "48 8b 4f 38 4c 8b c8 48 2b 4f 30", "split in half").uses(&[Unit::REGIMENTS, Unit::REGIMENTS + 8]),
     ]
 }
 
@@ -194,7 +189,7 @@ fn answered(m: &Memory, ask: impl FnOnce(usize) -> eu4_harmony_core_base::Result
 }
 
 fn mission_kind(m: &Memory, unit: usize) -> GResult<u32> {
-    let mission = m.ptr(unit + MISSION)?;
+    let mission = m.ptr(unit + Unit::TASK)?;
     if mission == 0 {
         return Ok(0);
     }
@@ -204,10 +199,10 @@ fn mission_kind(m: &Memory, unit: usize) -> GResult<u32> {
 /// The player's units of the same kind as `unit` in its province, it first:
 /// what the player selects to merge.
 fn mergeable(m: &Memory, ctx: &Ctx, unit: usize) -> GResult<Vec<(u64, usize)>> {
-    let (land, at) = (army::is_army(m, unit)?, m.ptr(unit + unit::LOCATION)?);
-    let mut out = vec![(m.u64(unit + unit::ID)?, unit)];
+    let (land, at) = (army::is_army(m, unit)?, m.ptr(unit + Unit::LOCATION)?);
+    let mut out = vec![(m.u64(unit + Unit::ID)?, unit)];
     for (id, other, other_land) in army::roster(m, ctx)? {
-        if other != unit && other_land == land && m.ptr(other + unit::LOCATION)? == at {
+        if other != unit && other_land == land && m.ptr(other + Unit::LOCATION)? == at {
             out.push((id, other));
         }
     }
@@ -228,7 +223,7 @@ fn may_merge(m: &Memory, ctx: &Ctx, units: &[usize]) -> GResult<Choice> {
     m.write(h + list::HEAD, &(addresses.first().copied().unwrap_or(0) as u64).to_le_bytes())?;
     m.write(h + list::TAIL, &(addresses.last().copied().unwrap_or(0) as u64).to_le_bytes())?;
     m.write(h + list::COUNT, &(units.len() as i32).to_le_bytes())?;
-    answered(m, |t| MAY_MERGE.call(m, [ctx.country, h, t, 0]))
+    answered(m, |t| MAY_MERGE.call(m, [ctx.country.addr(), h, t, 0]))
 }
 
 fn may_split(m: &Memory, unit: usize) -> GResult<Choice> {
@@ -237,7 +232,7 @@ fn may_split(m: &Memory, unit: usize) -> GResult<Choice> {
 }
 
 fn may_disband(m: &Memory, ctx: &Ctx, unit: usize) -> GResult<Choice> {
-    answered(m, |t| MAY_DISBAND.call(m, [ctx.country, unit, t]))
+    answered(m, |t| MAY_DISBAND.call(m, [ctx.country.addr(), unit, t]))
 }
 
 fn may_consolidate(m: &Memory, unit: usize) -> GResult<Choice> {
@@ -272,12 +267,12 @@ fn may_attach_to(m: &Memory, unit: usize, target: usize) -> GResult<bool> {
 /// The units in `unit`'s province it may attach to, as the Attach button
 /// and its window find them.
 fn attach_targets(m: &Memory, unit: usize) -> GResult<Vec<usize>> {
-    let at = m.ptr(unit + unit::LOCATION)?;
+    let at = m.ptr(unit + Unit::LOCATION)?;
     if at == 0 {
         return Ok(Vec::new());
     }
     let mut out = Vec::new();
-    for node in eu4_harmony_core_native::containers::chain(m, m.ptr(at + province::UNITS)?, list::NEXT, super::MAX_UNITS)? {
+    for node in eu4_harmony_core_native::containers::chain(m, m.ptr(at + Province::UNITS)?, list::NEXT, super::MAX_UNITS)? {
         let other = m.ptr(node + list::ITEM)?;
         if other != 0 && other != unit && may_attach_to(m, unit, other)? {
             out.push(other);
@@ -300,14 +295,14 @@ fn may_to_transport(m: &Memory, unit: usize) -> GResult<Choice> {
 }
 
 fn may_detach_special(m: &Memory, ctx: &Ctx, unit: usize) -> GResult<Choice> {
-    answered(m, |t| MAY_DETACH_SPECIAL.call(m, [ctx.country, unit, t]))
+    answered(m, |t| MAY_DETACH_SPECIAL.call(m, [ctx.country.addr(), unit, t]))
 }
 
 /// The fleet panel's automatic transportation, as its button asks it: not
 /// while the fleet is mothballed, nor without a ship that carries troops.
 fn may_auto_transport(m: &Memory, fleet: usize) -> GResult<Choice> {
     let mut reasons = Vec::new();
-    if m.u8(fleet + unit::MOTHBALLED)? != 0 {
+    if m.u8(fleet + Unit::MOTHBALLED)? != 0 {
         reasons.push(super::content::name(m, "TRADE_MOTHBALLED")?.trim().to_string());
     }
     if TROOP_SHIPS.call(m, [fleet])? as i32 == 0 {
@@ -336,18 +331,18 @@ pub fn options(Session { m, ctx, .. }: Session, args::Options { army: ArmyId(id)
         out.push(ArmyAction { kind: Some(kind), ..entry("detach_kind", may_detach_kind(m, unit, kind)?) });
     }
     // The Attach button is Detach while the unit is attached.
-    if m.ptr(unit + unit::ATTACHED_TO)? != 0 {
+    if m.ptr(unit + Unit::ATTACHED_TO)? != 0 {
         out.push(entry("detach", Choice::can(Vec::new())));
     } else {
         let targets = attach_targets(m, unit)?;
-        let ids = targets.iter().map(|t| Ok(ArmyId(m.u64(t + unit::ID)?))).collect::<GResult<Vec<_>>>()?;
+        let ids = targets.iter().map(|t| Ok(ArmyId(m.u64(t + Unit::ID)?))).collect::<GResult<Vec<_>>>()?;
         out.push(ArmyAction { targets: Some(ids), ..entry("attach", may_attach(m, &targets)?) });
     }
     if army::is_army(m, unit)? {
         out.push(entry("consolidate", may_consolidate(m, unit)?));
         let drilling = mission_kind(m, unit)? == DRILLING;
         out.push(entry(if drilling { "stop_drill" } else { "drill" }, if drilling { Choice::can(Vec::new()) } else { may_drill(m, unit)? }));
-        let to_transport = m.u8(unit + unit::TO_TRANSPORT)? != 0;
+        let to_transport = m.u8(unit + Unit::TO_TRANSPORT)? != 0;
         out.push(entry(if to_transport { "detach_from_transport" } else { "attach_to_transport" }, may_to_transport(m, unit)?));
         out.push(entry("detach_special_units", may_detach_special(m, &ctx, unit)?));
         for which in super::spendings::ByArmy::ALL {
@@ -359,7 +354,7 @@ pub fn options(Session { m, ctx, .. }: Session, args::Options { army: ArmyId(id)
             let text = mission_text(mission, id, location, None).map_err(|e| e.to_string())?;
             out.push(entry(mission, passes(&text)?));
         }
-        let auto = m.u8(unit + unit::AUTO_TRANSPORT)? != 0;
+        let auto = m.u8(unit + Unit::AUTO_TRANSPORT)? != 0;
         out.push(entry(if auto { "stop_auto_transport" } else { "auto_transport" }, may_auto_transport(m, unit)?));
     }
     Ok(out)
@@ -388,11 +383,11 @@ pub fn detach_kind(Session { m, ctx, commands, .. }: Session, args::DetachKind {
 
 pub fn attach(Session { m, ctx, commands, .. }: Session, args::Attach { army: ArmyId(id), target: ArmyId(target) }: args::Attach) -> GResult<()> {
     let unit = army::own(m, &ctx, id)?;
-    if m.ptr(unit + unit::ATTACHED_TO)? != 0 {
+    if m.ptr(unit + Unit::ATTACHED_TO)? != 0 {
         return Err(checks::state("the unit is attached already; detach it first"));
     }
     let to = army::by_id(m, target)?.ok_or_else(|| checks::not_there(target))?;
-    if m.ptr(to + unit::LOCATION)? != m.ptr(unit + unit::LOCATION)? {
+    if m.ptr(to + Unit::LOCATION)? != m.ptr(unit + Unit::LOCATION)? {
         return Err(checks::not_there(target));
     }
     if !may_attach_to(m, unit, to)? {
@@ -403,7 +398,7 @@ pub fn attach(Session { m, ctx, commands, .. }: Session, args::Attach { army: Ar
 
 pub fn detach(Session { m, ctx, commands, .. }: Session, args::Detach { army: ArmyId(id) }: args::Detach) -> GResult<()> {
     let unit = army::own(m, &ctx, id)?;
-    if m.ptr(unit + unit::ATTACHED_TO)? == 0 {
+    if m.ptr(unit + Unit::ATTACHED_TO)? == 0 {
         return Err(checks::state("the unit is not attached"));
     }
     action::post(commands, &detach_text(id), "detach this unit")
@@ -412,7 +407,7 @@ pub fn detach(Session { m, ctx, commands, .. }: Session, args::Detach { army: Ar
 /// Attaches an army to the transports in its port, or detaches it.
 fn to_transport(Session { m, ctx, commands, .. }: Session, id: u64, attach: bool) -> GResult<()> {
     let unit = own_army(m, &ctx, id)?;
-    if (m.u8(unit + unit::TO_TRANSPORT)? != 0) == attach {
+    if (m.u8(unit + Unit::TO_TRANSPORT)? != 0) == attach {
         return Err(checks::state(if attach { "the army is attached to transport already" } else { "the army is not attached to transport" }));
     }
     let what = if attach { "attach this army to transport" } else { "detach this army from transport" };
@@ -440,7 +435,7 @@ pub fn detach_special_units(
 /// Turns a fleet's automatic transportation on or off.
 fn auto_transport_to(Session { m, ctx, commands, .. }: Session, id: u64, on: bool) -> GResult<()> {
     let fleet = own_fleet(m, &ctx, id)?;
-    if (m.u8(fleet + unit::AUTO_TRANSPORT)? != 0) == on {
+    if (m.u8(fleet + Unit::AUTO_TRANSPORT)? != 0) == on {
         return Err(checks::state(if on { "the fleet transports armies on its own already" } else { "the fleet does not transport armies on its own" }));
     }
     // The button asks the same of both states.
@@ -726,14 +721,14 @@ mod tests {
             kind => Some(Object::new(0x10).u64(0, kinds.at() as u64).u64(8, kind.into())),
         };
         let unit = |class: usize, id: u64, owner: Tag, kind: u32| {
-            let unit = Object::new(unit::MOTHBALLED + 8).u64(0, m.at(class) as u64).u64(unit::ID, id).u64(unit::OWNER, owner.0);
+            let unit = Object::new(Unit::MOTHBALLED + 8).u64(0, m.at(class) as u64).u64(Unit::ID, id).u64(Unit::OWNER, owner.0);
             match mission(kind) {
-                Some(mission) => unit.points_to(MISSION, mission),
+                Some(mission) => unit.points_to(Unit::TASK, mission),
                 None => unit,
             }
         };
         let units = [unit(classes::ARMY, UNIT, tur, army_mission), unit(classes::FLEET, FLEET, tur, fleet_mission), unit(classes::ARMY, FOREIGN, byz, 0)];
-        FOUND.with(|f| *f.borrow_mut() = units.iter().map(|u| (u.read_u64(unit::ID), u.at() + unit::ID_HOLDER)).collect());
+        FOUND.with(|f| *f.borrow_mut() = units.iter().map(|u| (u.read_u64(Unit::ID), u.at() + Unit::ID_HOLDER)).collect());
         let country = Object::country(tur, 0);
         let countries = Object::countries(&[&country]);
         let result = action(buffers::session(m, 0, tur, country.at(), countries.at(), Caller::Remote(As::Player)));

@@ -28,19 +28,12 @@ use crate::campaign_cache::{
     modifier_transforms_absent, province_has_core, read_hist_tree_sig, read_hist_vec_sig, tag_idx, tag_valid, HistTreeSig, HistVecSig,
 };
 use eu4_harmony_core_base::called_by_game;
-use eu4_harmony_core_native::objects::campaign::{
-    countries,
-    country::{CAPITAL as COUNTRY_CAPITAL, MODIFIERS as COUNTRY_MODIFIERS, OVERLORD as COUNTRY_OVERLORD},
-    functions::{STATIC_LOGGER_INIT, SUBJECT_TYPE},
-    globals::{COUNTRY_MANAGER, WORLD},
-    modifier_type::{SIZE as MODIFIER_TYPE_SIZE, TYPES as MODIFIER_TYPES},
-    modifiers::{OWN as MODIFIERS_OWN, STATE as MODIFIERS_STATE},
-    province::{
-        CITY_BIT as PROVINCE_IS_CITY, COLONIAL_REGION as PROVINCE_COLONIAL_REGION, COLONY_SIZE as PROVINCE_COLONY_POP,
-        CORE_HISTORY as PROVINCE_CORE_HIST_BEGIN, HIDDEN as PROVINCE_FLAGS, ID as PROVINCE_ID, OWNER as PROVINCE_OWNER,
-        OWNER_HISTORY as PROVINCE_OWNER_HIST_BEGIN, SEPARATISM as PROVINCE_SEPARATISM,
+use eu4_harmony_core_native::objects::{
+    campaign::{
+        functions::{STATIC_LOGGER_INIT, SUBJECT_TYPE},
+        globals::{COUNTRY_MANAGER, WORLD},
     },
-    world::DATE as WORLD_DATE,
+    Country, CountryManager, CountryModifiers, ModifierType, Province, World,
 };
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
@@ -52,22 +45,19 @@ const DEFINE_NATIONALISM_YEARS: usize = 0x233f504;
 
 /// Modifier ID `0xc2` (`years_of_nationalism`) read from country modifiers in `0xa08700`.
 const MOD_YEARS_OF_NATIONALISM: i32 = 0xc2;
-const MOD_C2_TRANSFORM_BYTE_OFFSET: usize = (MOD_YEARS_OF_NATIONALISM as usize) * MODIFIER_TYPE_SIZE + crate::campaign_cache::MODIFIER_TRANSFORM_OFFSET;
+const MOD_C2_TRANSFORM_BYTE_OFFSET: usize = (MOD_YEARS_OF_NATIONALISM as usize) * ModifierType::SIZE + crate::campaign_cache::MODIFIER_TRANSFORM_OFFSET;
 
 const LOGGER_ACTIVE_FLAG: usize = 0x38;
 const PROVINCE_PREV_OWNER_FIELD: usize = 0x460;
-const PROVINCE_OWNER_HIST_END: usize = PROVINCE_OWNER_HIST_BEGIN + 8;
-const PROVINCE_CORE_HIST_END: usize = PROVINCE_CORE_HIST_BEGIN + 8;
+const PROVINCE_OWNER_HIST_END: usize = Province::OWNER_HISTORY + 8;
+const PROVINCE_CORE_HIST_END: usize = Province::CORE_HISTORY + 8;
 const PROVINCE_PREV_OWNER_1_INIT: usize = 0x2dfa;
 const PROVINCE_PREV_OWNER_1_TAG: usize = 0x2dfc;
 const PROVINCE_PREV_OWNER_2_INIT: usize = 0x2e04;
 const PROVINCE_PREV_OWNER_2_TAG: usize = 0x2e06;
 
-const COUNTRY_HIST_HEAD: usize = 0x11c8;
-const COUNTRY_HIST_TAIL: usize = 0x11d0;
-const COUNTRY_HIST_COUNT: usize = 0x11d8;
-const COUNTRY_TYPE_OBJ: usize = 0x2448;
-const COUNTRY_TYPE_PRIMITIVE_FLAG: usize = 0x178;
+const COUNTRY_HIST_TAIL: usize = Country::HISTORY_HEAD + 8;
+const COUNTRY_HIST_COUNT: usize = Country::HISTORY_HEAD + 0x10;
 const SUBJECT_TYPE_NO_NAT_SAME_CONT: usize = 0x144;
 const MODS_INNER_OFFSET: usize = 8;
 
@@ -398,12 +388,12 @@ unsafe fn modifier_c2_transform_absent(m: &eu4_harmony_core_native::memory::Memo
 /// singleton only when `state == 1`). Returns `None` if `state == 1`.
 #[inline]
 unsafe fn read_country_mod_c2(country: usize) -> Option<(u32, i32)> {
-    let mods = country + COUNTRY_MODIFIERS + MODS_INNER_OFFSET;
-    let state = unsafe { *((mods + MODIFIERS_STATE) as *const u32) };
+    let mods = country + Country::MODIFIERS + MODS_INNER_OFFSET;
+    let state = unsafe { *((mods + CountryModifiers::STATE) as *const u32) };
     if state == 1 {
         return None;
     }
-    let set_addr = mods + MODIFIERS_OWN;
+    let set_addr = mods + CountryModifiers::OWN;
     let view = unsafe { ModifierSetView::from_native(set_addr) };
     let val = if view.by_modifier() {
         let idx = MOD_YEARS_OF_NATIONALISM as usize;
@@ -441,11 +431,8 @@ unsafe fn country_at(list: usize, count: usize, idx: i16) -> Option<usize> {
 
 #[inline]
 unsafe fn country_type_flag(country: usize) -> Option<u8> {
-    let obj = unsafe { *((country + COUNTRY_TYPE_OBJ) as *const usize) };
-    if obj == 0 {
-        return None;
-    }
-    Some(unsafe { *((obj + COUNTRY_TYPE_PRIMITIVE_FLAG) as *const u8) })
+    let tg = unsafe { Country::from_addr(country)?.tech_group_raw()? };
+    Some(unsafe { tg.primitive_raw() })
 }
 
 /// Builds a complete fingerprint of every input read by `0xa08c10` / `0xa08700`.
@@ -460,7 +447,7 @@ unsafe fn build_fingerprint(
     param_3_val: i32,
     param_4: u8,
 ) -> Option<NatFingerprint> {
-    let owner_tag = unsafe { *((prov + PROVINCE_OWNER) as *const u64) };
+    let owner_tag = unsafe { *((prov + Province::OWNER) as *const u64) };
     let owner_idx = tag_idx(owner_tag);
     let owner = unsafe { country_at(list, country_count, owner_idx) }?;
 
@@ -472,7 +459,7 @@ unsafe fn build_fingerprint(
     let prev1_tag = unsafe { std::ptr::read_unaligned((prov + PROVINCE_PREV_OWNER_1_TAG) as *const u64) };
     let prev1_idx = tag_idx(prev1_tag);
 
-    let overlord_tag = unsafe { *((owner + COUNTRY_OVERLORD) as *const u64) };
+    let overlord_tag = unsafe { *((owner + Country::OVERLORD) as *const u64) };
     let overlord_idx = tag_idx(overlord_tag);
 
     let prev2_init = unsafe { *((prov + PROVINCE_PREV_OWNER_2_INIT) as *const u8) };
@@ -498,9 +485,9 @@ unsafe fn build_fingerprint(
     let (owner_mod_state, owner_mod_c2) = unsafe { read_country_mod_c2(owner) }?;
 
     let prev_field = unsafe { *((prov + PROVINCE_PREV_OWNER_FIELD) as *const u64) };
-    let colony_pop = unsafe { *((prov + PROVINCE_COLONY_POP) as *const i32) };
-    let is_city = unsafe { *((prov + PROVINCE_FLAGS) as *const u8) } & PROVINCE_IS_CITY;
-    let extra_nat = unsafe { *((prov + PROVINCE_SEPARATISM) as *const i32) };
+    let colony_pop = unsafe { *((prov + Province::COLONY_SIZE) as *const i32) };
+    let is_city = unsafe { *((prov + Province::HIDDEN) as *const u8) } & Province::CITY_BIT;
+    let extra_nat = unsafe { *((prov + Province::SEPARATISM) as *const i32) };
     let define_nat = unsafe { *(m.at(DEFINE_NATIONALISM_YEARS) as *const i32) };
 
     let subject_no_nat = if tag_valid(overlord_tag) {
@@ -516,15 +503,15 @@ unsafe fn build_fingerprint(
         0
     };
 
-    let capital = unsafe { *((owner + COUNTRY_CAPITAL) as *const usize) };
+    let capital = unsafe { *((owner + Country::CAPITAL) as *const usize) };
     let same_colonial_region =
-        capital != 0 && unsafe { *((prov + PROVINCE_COLONIAL_REGION) as *const usize) } == unsafe { *((capital + PROVINCE_COLONIAL_REGION) as *const usize) };
+        capital != 0 && unsafe { *((prov + Province::COLONIAL_REGION) as *const usize) } == unsafe { *((capital + Province::COLONIAL_REGION) as *const usize) };
 
-    let owner_hist = unsafe { read_hist_vec_sig(prov + PROVINCE_OWNER_HIST_BEGIN, prov + PROVINCE_OWNER_HIST_END) };
-    let core_hist = unsafe { read_hist_vec_sig(prov + PROVINCE_CORE_HIST_BEGIN, prov + PROVINCE_CORE_HIST_END) };
+    let owner_hist = unsafe { read_hist_vec_sig(prov + Province::OWNER_HISTORY, prov + PROVINCE_OWNER_HIST_END) };
+    let core_hist = unsafe { read_hist_vec_sig(prov + Province::CORE_HISTORY, prov + PROVINCE_CORE_HIST_END) };
     let has_owner_core = unsafe { province_has_core(prov, owner_idx) };
 
-    let owner_hist_tree = unsafe { read_hist_tree_sig(owner + COUNTRY_HIST_HEAD) };
+    let owner_hist_tree = unsafe { read_hist_tree_sig(owner + Country::HISTORY_HEAD) };
 
     Some(NatFingerprint {
         owner_tag,
@@ -569,13 +556,13 @@ unsafe extern "C" fn nationalism_timeout_hook(prov: usize, out_date: *mut i32, m
         }
     }
 
-    let prov_id = unsafe { *((prov + PROVINCE_ID) as *const i32) };
+    let prov_id = unsafe { *((prov + Province::ID) as *const i32) };
     if prov_id < 0 || (prov_id as usize) >= MAX_PROVINCE_ID {
         return unsafe { ORIGINAL_GET_NATIONALISM_TIMEOUT.get()(prov, out_date, mod_c3_ptr, param_4, param_5) };
     }
     let world = unsafe { *(m.at(WORLD) as *const usize) };
     let country_mgr = unsafe { *(m.at(COUNTRY_MANAGER) as *const usize) };
-    let Some((list, country_count)) = (unsafe { countries::list_and_count(country_mgr) }) else {
+    let Some((list, country_count)) = CountryManager::from_addr(country_mgr).and_then(|cm| unsafe { cm.list_and_count_raw() }) else {
         return unsafe { ORIGINAL_GET_NATIONALISM_TIMEOUT.get()(prov, out_date, mod_c3_ptr, param_4, param_5) };
     };
     if world == 0 || !unsafe { modifier_c2_transform_absent(&m) } {
@@ -583,7 +570,7 @@ unsafe extern "C" fn nationalism_timeout_hook(prov: usize, out_date: *mut i32, m
     }
 
     let param_3_val = unsafe { *mod_c3_ptr };
-    let cur_date = unsafe { *((world + WORLD_DATE) as *const i32) };
+    let cur_date = unsafe { *((world + World::DATE) as *const i32) };
     let world_gen = super::world_generation();
     let pid = prov_id as usize;
 
@@ -636,9 +623,9 @@ fn points() -> Vec<Point> {
             &ORIGINAL_GET_NATIONALISM_TIMEOUT,
         ),
         Point::keep(0xa08779, "83 bf f8 03 00 00 00 7e 0d f6 87 58 09 00 00 10", "nationalism colony population and city bit").uses(&[
-            PROVINCE_COLONY_POP,
-            PROVINCE_FLAGS,
-            PROVINCE_IS_CITY as usize,
+            Province::COLONY_SIZE,
+            Province::HIDDEN,
+            Province::CITY_BIT as usize,
         ]),
         Point::keep(0xa087b3, "48 8b 87 60 04 00 00 4c 8b c8 49 c1 e9 38", "nationalism previous owner field").uses(&[PROVINCE_PREV_OWNER_FIELD]),
         Point::keep(
@@ -646,21 +633,19 @@ fn points() -> Vec<Point> {
             "80 b8 44 01 00 00 00 74 20 45 84 c9 74 1b 49 8b 85 b0 14 00 00 48 8b 88 a0 08 00 00 48 39 8f a0 08 00 00",
             "nationalism subject flag and province colonial region",
         )
-        .uses(&[SUBJECT_TYPE_NO_NAT_SAME_CONT, COUNTRY_CAPITAL, PROVINCE_COLONIAL_REGION]),
+        .uses(&[SUBJECT_TYPE_NO_NAT_SAME_CONT, Country::CAPITAL, Province::COLONIAL_REGION]),
         Point::keep(0xa08840, "81 38 c2 00 00 00 0f 84 db 00 00 00", "nationalism years modifier id").uses(&[MOD_YEARS_OF_NATIONALISM as usize]),
         Point::keep(0xa08861, "48 8b 05 18 f8 94 01 4c 8b 90 00 49 00 00", "nationalism years modifier transform slot")
-            .uses(&[MODIFIER_TYPES, MOD_C2_TRANSFORM_BYTE_OFFSET]),
+            .uses(&[ModifierType::TYPES, MOD_C2_TRANSFORM_BYTE_OFFSET]),
         Point::keep(0xa088b5, "03 1d 49 6c 93 01 89 5c 24 48", "nationalism base years define").uses(&[DEFINE_NATIONALISM_YEARS]),
         Point::keep(0xa08c5f, "4d 8b 8f 68 04 00 00 bf f8 77 9c 02 49 8b 8f 90 00 00 00 49 8b 97 88 00 00 00", "nationalism province owner history vector")
-            .uses(&[PROVINCE_OWNER, SENTINEL_MIN_DATE as usize, PROVINCE_OWNER_HIST_END, PROVINCE_OWNER_HIST_BEGIN]),
-        Point::keep(0xa08d14, "49 8b 85 f0 18 00 00 48 c1 e8 20", "nationalism owner overlord tag").uses(&[COUNTRY_OVERLORD]),
+            .uses(&[Province::OWNER, SENTINEL_MIN_DATE as usize, PROVINCE_OWNER_HIST_END, Province::OWNER_HISTORY]),
+        Point::keep(0xa08d14, "49 8b 85 f0 18 00 00 48 c1 e8 20", "nationalism owner overlord tag").uses(&[Country::OVERLORD]),
         Point::keep(0xa08ddc, "49 89 87 06 2e 00 00 0f b6 b4 24 b8 00 00 00 41 80 bf 04 2e 00 00 00", "nationalism cached second previous owner")
             .uses(&[PROVINCE_PREV_OWNER_2_TAG, PROVINCE_PREV_OWNER_2_INIT]),
-        Point::keep(0xa08e25, "49 8b 85 48 24 00 00 0f b6 90 78 01 00 00 49 8b 80 48 24 00 00", "nationalism country type primitive flag")
-            .uses(&[COUNTRY_TYPE_OBJ, COUNTRY_TYPE_PRIMITIVE_FLAG]),
         Point::keep(0xa08f8f, "69 c0 38 22 00 00 03 c2 41 89 04 24", "nationalism extra years scaling").uses(&[HOURS_PER_YEAR as usize]),
         Point::keep(0x2ca365, "4d 89 be c8 11 00 00 4d 89 be d0 11 00 00 45 89 be d8 11 00 00", "country history list head, tail, and count").uses(&[
-            COUNTRY_HIST_HEAD,
+            Country::HISTORY_HEAD,
             COUNTRY_HIST_TAIL,
             COUNTRY_HIST_COUNT,
         ]),

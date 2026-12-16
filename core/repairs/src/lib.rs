@@ -53,11 +53,11 @@ mod war_overview;
 pub use cursor::simulation_suppressed_rvas as cursor_simulation_suppressed_rvas;
 pub use session_interface::around_in_process_reset;
 
-use eu4_harmony_core_native::{memory::Memory, objects::campaign::world, points::Point};
+use eu4_harmony_core_native::{memory::Memory, objects::World, points::Point};
 use std::sync::OnceLock;
 
 /// Where the world's own reset begins to clear the world (`0x74a260`), as
-/// it marks it as being cleared (`mov byte ptr [rsi + world::CLEARING], 1`);
+/// it marks it as being cleared (`mov byte ptr [rsi + World::CLEARING], 1`);
 /// and what follows. Its clear then clears every country.
 const WORLD_CLEARING: usize = 0x74a289;
 const WORLD_CLEARING_DONE: usize = 0x74a290;
@@ -148,7 +148,7 @@ mid_hook! {
     /// Replaces the world's clear marking the world as being cleared: marks it,
     /// then dispatches `world_clearing` across [`REPAIRS`].
     WORLD_CLEARING_HOOK(ctx) -> Done = WORLD_CLEARING_DONE => {
-        unsafe { *((ctx.rsi + world::CLEARING) as *mut u8) = 1 };
+        unsafe { *((ctx.rsi + World::CLEARING) as *mut u8) = 1 };
         world_clearing_hook();
         Exit::Done
     }
@@ -283,7 +283,7 @@ fn since_reset() -> String {
 
 pub fn points() -> Vec<Point> {
     let mut all = vec![
-        Point::mid_hook(WORLD_CLEARING, "c6 86 85 74 00 00 01", "world clearing", &WORLD_CLEARING_HOOK).uses(&[world::CLEARING]),
+        Point::mid_hook(WORLD_CLEARING, "c6 86 85 74 00 00 01", "world clearing", &WORLD_CLEARING_HOOK).uses(&[World::CLEARING]),
         Point::keep(WORLD_CLEARING_DONE, "c7 44 24 50 65 01 00 00", "world clearing marked"),
     ];
     all.extend(REPAIRS.iter().flat_map(|(_, r)| (r.points)()));

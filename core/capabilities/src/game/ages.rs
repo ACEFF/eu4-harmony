@@ -3,12 +3,11 @@
 //! (docs/game/provinces/institutions-ages-monuments.md, "Ages").
 use super::commands::{write, Block};
 use super::content::{self, checks};
-use super::{action, thousandths, Ctx, GResult, Session, Tag};
-use eu4_harmony_core_native::containers;
+use super::{action, thousandths, Country, Ctx, GResult, NativeWorld, Session, Tag};
 use eu4_harmony_core_native::game_string;
-use eu4_harmony_core_native::objects::gui::functions::ADD_MONTHS;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::campaign::{age_ability, country, world};
+use eu4_harmony_core_native::objects::gui::functions::ADD_MONTHS;
+use eu4_harmony_core_native::objects::{AgeAbility, PtrVec};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::ages::{args, Age, AgeAbilityOption, GoldenEra};
 use eu4_harmony_remote::choices::{Amount, Choice, Resource};
@@ -38,28 +37,28 @@ pub fn points() -> Vec<Point> {
         Point::keep(AGES, "48 89 5c 24 10 57 48 83 ec 20 48 8b 05 5f de 39 02", "ages database"),
         Point::keep(CAN_TAKE, "48 89 5c 24 08 48 89 74 24 10 55 57", "age ability check"),
         // The check: the abilities taken, then the splendor against the cost.
-        Point::keep(0x3f8da7usize, "49 8b 4e 38 49 8b 46 30", "age abilities taken").uses(&[country::AGE_ABILITIES]),
-        Point::keep(0x3f8fe5usize, "8b 05 f9 54 f4 01 41 39 46 48", "age ability cost").uses(&[ABILITY_COST, country::SPLENDOR]),
+        Point::keep(0x3f8da7usize, "49 8b 4e 38 49 8b 46 30", "age abilities taken").uses(&[Country::AGE_ABILITIES]),
+        Point::keep(0x3f8fe5usize, "8b 05 f9 54 f4 01 41 39 46 48", "age ability cost").uses(&[ABILITY_COST, Country::SPLENDOR]),
         // The world's save writer writes the age's key.
-        Point::keep(0x750a43usize, "49 8b 9e 20 24 00 00 48 83 c3 10", "the age").uses(&[world::AGE, age_ability::AGE_KEY]),
+        Point::keep(0x750a43usize, "49 8b 9e 20 24 00 00 48 83 c3 10", "the age").uses(&[NativeWorld::AGE, AgeAbility::AGE_KEY]),
         // The age's reader makes each ability: its index and its age.
-        Point::keep(0x8c65ausize, "89 4f 10 4c 89 6f 18", "age ability index and age").uses(&[age_ability::INDEX, age_ability::AGE]),
+        Point::keep(0x8c65ausize, "89 4f 10 4c 89 6f 18", "age ability index and age").uses(&[AgeAbility::INDEX, AgeAbility::AGE]),
         // The country's save writer writes each ability taken by its key.
-        Point::keep(0x2dca08usize, "48 8d 8f 98 00 00 00", "age ability key").uses(&[age_ability::KEY]),
+        Point::keep(0x2dca08usize, "48 8d 8f 98 00 00 00", "age ability key").uses(&[AgeAbility::KEY]),
         // The command's reader takes the ability by its index.
-        Point::keep(0x2bdb2cusize, "48 8b 43 60 48 8b 5c 24 30 48 8b 0c c8", "age abilities by index").uses(&[age_ability::DATABASE_LIST]),
+        Point::keep(0x2bdb2cusize, "48 8b 43 60 48 8b 5c 24 30 48 8b 0c c8", "age abilities by index").uses(&[AgeAbility::DATABASE_LIST]),
         Point::keep(MAY_ENACT_GOLDEN_ERA, "48 89 5c 24 10 55 56 57 41 56 41 57 48 8d ac 24 70 ff ff ff 48 81 ec 90 01 00 00", "may enact golden era"),
         // The tooltip: when the golden era started, the years it lasts and
         // the months it is lengthened by.
-        Point::keep(0x3f9f2busize, "8b 89 88 27 00 00 81 f9 f8 77 9c 02", "golden era start").uses(&[country::GOLDEN_ERA_START]),
+        Point::keep(0x3f9f2busize, "8b 89 88 27 00 00 81 f9 f8 77 9c 02", "golden era start").uses(&[Country::GOLDEN_ERA_START]),
         Point::keep(0x3f9f3dusize, "69 05 89 43 f4 01 38 22 00 00", "golden era years").uses(&[GOLDEN_ERA_YEARS]),
-        Point::keep(0x3f9f4fusize, "8b 96 8c 27 00 00", "golden era months").uses(&[country::GOLDEN_ERA_MONTHS]),
+        Point::keep(0x3f9f4fusize, "8b 96 8c 27 00 00", "golden era months").uses(&[Country::GOLDEN_ERA_MONTHS]),
     ]
 }
 
 /// The age the world is in.
-fn age(m: &Memory, world_at: usize) -> GResult<usize> {
-    match m.ptr(world_at + world::AGE)? {
+fn age(m: &Memory, world: NativeWorld) -> GResult<usize> {
+    match world.age(m)? {
         0 => Err(checks::not_now("the world is in no age yet")),
         age => Ok(age),
     }
@@ -68,26 +67,26 @@ fn age(m: &Memory, world_at: usize) -> GResult<usize> {
 /// The player's golden era: the day it ends while the player is in one, and
 /// whether the player can enact it now, as the button's tooltip says.
 fn golden_era(m: &Memory, ctx: &Ctx) -> GResult<GoldenEra> {
-    let start = m.i32(ctx.country + country::GOLDEN_ERA_START)?;
+    let start = ctx.country.golden_era_start(m)?;
     let mut until = None;
     if start > NO_GOLDEN_ERA {
         let mut end = start.saturating_add(m.i32(m.at(GOLDEN_ERA_YEARS))?.saturating_mul(YEAR));
-        let months = m.i32(ctx.country + country::GOLDEN_ERA_MONTHS)?;
+        let months = ctx.country.golden_era_months(m)?;
         ADD_MONTHS.call(m, [&mut end as *mut i32 as usize, months as i64 as usize])?;
         if end > ctx.date {
             until = Some(eu4_harmony_remote::Date(end));
         }
     }
-    let (may, why) = game_string::written(m, |text| MAY_ENACT_GOLDEN_ERA.call(m, [ctx.country, text]))?;
+    let (may, why) = game_string::written(m, |text| MAY_ENACT_GOLDEN_ERA.call(m, [ctx.country.addr(), text]))?;
     let choice = if may & 0xff != 0 { Choice::can(Vec::new()) } else { Choice::cannot(super::power::plain_lines(&why), Vec::new()) };
     Ok(GoldenEra { until, choice })
 }
 
 /// The age the world is in, the player's splendor and its golden era.
 pub fn get(Session { m, ctx, .. }: Session) -> GResult<Age> {
-    let key = game_string::key(m, age(m, ctx.world)? + age_ability::AGE_KEY)?;
+    let key = game_string::key(m, age(m, ctx.world)? + AgeAbility::AGE_KEY)?;
     let golden_era = golden_era(m, &ctx)?;
-    Ok(Age { name: content::name(m, &key)?, age: key, splendor: thousandths(m.i32(ctx.country + country::SPLENDOR)?), golden_era })
+    Ok(Age { name: content::name(m, &key)?, age: key, splendor: thousandths(ctx.country.splendor(m)?), golden_era })
 }
 
 /// The command enacting the golden era: the country alone.
@@ -101,32 +100,43 @@ pub fn enact_golden_era(Session { m, ctx, commands, .. }: Session) -> GResult<()
     action::carry_out(commands, &choice, "enact the golden era", || Ok(golden_era_command(ctx.player)))
 }
 
+/// All age abilities in the database, in order.
+fn all_abilities(m: &Memory) -> GResult<Vec<AgeAbility>> {
+    let db = AGES.call(m, [])?;
+    if db == 0 {
+        return Err("ages database is null".to_string().into());
+    }
+    let Some(list) = db.checked_add(AgeAbility::DATABASE_LIST).and_then(PtrVec::<AgeAbility>::from_addr) else {
+        return Err("ages database address overflow".to_string().into());
+    };
+    Ok(list.read(m, MOST)?)
+}
+
 /// The abilities of the age the world is in, in the database's order.
-fn abilities(m: &Memory, world_at: usize) -> GResult<Vec<usize>> {
-    let now = age(m, world_at)?;
-    let all = containers::pointers(m, AGES.call(m, [])? + age_ability::DATABASE_LIST, MOST)?;
+fn abilities(m: &Memory, world: NativeWorld) -> GResult<Vec<AgeAbility>> {
+    let now = age(m, world)?;
     let mut out = Vec::new();
-    for at in all {
-        if m.ptr(at + age_ability::AGE)? == now {
-            out.push(at);
+    for ab in all_abilities(m)? {
+        if ab.age(m)? == now {
+            out.push(ab);
         }
     }
     Ok(out)
 }
 
-fn taken(m: &Memory, country_at: usize) -> GResult<Vec<usize>> {
-    Ok(containers::pointers(m, country_at + country::AGE_ABILITIES, MOST)?)
+fn taken(m: &Memory, country: Country) -> GResult<Vec<AgeAbility>> {
+    Ok(country.age_abilities().read(m, MOST)?)
 }
 
 /// What the view offers for one ability: nothing once taken.
-fn offered(m: &Memory, country_at: usize, taken: &[usize], at: usize) -> GResult<AgeAbilityOption> {
-    let key = game_string::key(m, at + age_ability::KEY)?;
-    let had = taken.contains(&at);
+fn offered(m: &Memory, country: Country, taken: &[AgeAbility], ab: AgeAbility) -> GResult<AgeAbilityOption> {
+    let key = ab.key().key(m)?;
+    let had = taken.contains(&ab);
     let cost = vec![Amount::new(Resource::Splendor, thousandths(m.i32(m.at(ABILITY_COST))?))];
     let choice = if had {
         Choice::cannot(Vec::new(), Vec::new())
     } else {
-        let (can, reasons) = content::checked(m, |reasons| Ok(CAN_TAKE.call(m, [country_at, at, reasons])?))?;
+        let (can, reasons) = content::checked(m, |reasons| Ok(CAN_TAKE.call(m, [country.addr(), ab.addr(), reasons])?))?;
         if can {
             Choice::can(cost)
         } else {
@@ -139,7 +149,7 @@ fn offered(m: &Memory, country_at: usize, taken: &[usize], at: usize) -> GResult
 /// The age's abilities, as the ages view offers them.
 pub fn list(Session { m, ctx, .. }: Session) -> GResult<Vec<AgeAbilityOption>> {
     let had = taken(m, ctx.country)?;
-    abilities(m, ctx.world)?.into_iter().map(|at| offered(m, ctx.country, &had, at)).collect()
+    abilities(m, ctx.world)?.into_iter().map(|ab| offered(m, ctx.country, &had, ab)).collect()
 }
 
 /// The command taking an ability, by its index, as the view's button sends
@@ -151,18 +161,18 @@ fn command(player: Tag, index: i32) -> String {
 /// Takes an ability of the age, as the view's button does.
 pub fn take_ability(Session { m, ctx, commands, .. }: Session, args::TakeAbility { ability: wanted }: args::TakeAbility) -> GResult<()> {
     let had = taken(m, ctx.country)?;
-    let all = containers::pointers(m, AGES.call(m, [])? + age_ability::DATABASE_LIST, MOST)?;
-    let Some(&at) = all.iter().find(|&&at| game_string::key(m, at + age_ability::KEY).is_ok_and(|k| k == wanted)) else {
+    let all = all_abilities(m)?;
+    let Some(&ab) = all.iter().find(|&&ab| ab.key().key(m).is_ok_and(|k| k == wanted)) else {
         return Err(checks::not_found("age ability", &wanted));
     };
-    if had.contains(&at) {
+    if had.contains(&ab) {
         return Err(checks::not_now(format!("the player has taken {wanted} already")));
     }
-    if !abilities(m, ctx.world)?.contains(&at) {
+    if !abilities(m, ctx.world)?.contains(&ab) {
         return Err(checks::not_now(format!("{wanted} is not an ability of the age the world is in")));
     }
-    let choice = offered(m, ctx.country, &had, at)?.choice;
-    let index = m.i32(at + age_ability::INDEX)?;
+    let choice = offered(m, ctx.country, &had, ab)?.choice;
+    let index = ab.index(m)?;
     action::carry_out(commands, &choice, &format!("take {wanted}"), || Ok(command(ctx.player, index)))
 }
 

@@ -51,8 +51,8 @@ use eu4_harmony_core_native::{
     memory::Memory,
     objects::{
         application,
-        campaign::{achievements, globals, load_request, map_manager as manager_fields, world, Tag},
-        gui,
+        campaign::{globals, Tag},
+        gui, Achievements, InGameIdler, LoadRequest, World,
     },
     points::{Function, GameFunction, Point},
 };
@@ -77,7 +77,7 @@ const EXIT_SAVE: GameFunction<0> = GameFunction::at(0x5cc160);
 const WRITE_SAVE: usize = 0x5cbde0;
 /// `(map manager)`: what the load question does once the load returned.
 const AFTER_LOAD: GameFunction<1> = GameFunction::at(0x824810);
-/// `()`: what the load question puts in [`load_request::CONTEXT`].
+/// `()`: what the load question puts in [`LoadRequest::CONTEXT`].
 const LOAD_CONTEXT: GameFunction<0> = GameFunction::at(0x8bf160);
 /// Where the load question looks its text up, `CONFIRMLOADSAVETEXT` with
 /// the save's name, which `rdi` points at; and what follows.
@@ -134,7 +134,7 @@ const MAIN_MENU_INTRO_ELAPSED: usize = 0x720;
 
 /// Whether the session is ironman.
 pub(super) fn ironman(m: &Memory) -> bool {
-    match super::world_now(m).and_then(|w| m.u8(w + world::IRONMAN)) {
+    match super::world_now(m).and_then(|w| m.u8(w + World::IRONMAN)) {
         Ok(b) => b != 0,
         Err(e) => {
             static REPORTED: AtomicBool = AtomicBool::new(false);
@@ -216,7 +216,7 @@ fn exit_save_outcome(wrote: bool, code: u32, move_failed: bool) -> Result<(), St
         (true, code, _) => Err(format!("the game could not write the ironman exit save (it answered {code})")),
         // Both local and cloud ironman saves go through `WRITE_SAVE` (`0x5cbde0`),
         // so reaching here means `EXIT_SAVE` skipped writing (for example when
-        // `world::IRONMAN` was already cleared).
+        // `World::IRONMAN` was already cleared).
         (false, _, _) => {
             log!("leave: the ironman exit save wrote nothing");
             Ok(())
@@ -369,15 +369,15 @@ fn sync_achievement_player_tag(m: &Memory) {
             return;
         }
     };
-    let loaded_tag = match m.u64(world_ptr + world::PLAYER) {
+    let loaded_tag = match m.u64(world_ptr + World::PLAYER) {
         Ok(raw) => Tag(raw),
         Err(e) => {
             log!("leave: cannot read loaded player tag after load: {e}");
             return;
         }
     };
-    let expected = if loaded_tag.normal() { loaded_tag.0 } else { achievements::EMPTY_PLAYER_TAG };
-    if let Err(e) = m.write(achievements_ptr + achievements::PLAYER_TAG, &expected.to_le_bytes()) {
+    let expected = if loaded_tag.normal() { loaded_tag.0 } else { Achievements::EMPTY_PLAYER_TAG };
+    if let Err(e) = m.write(achievements_ptr + Achievements::PLAYER_TAG, &expected.to_le_bytes()) {
         log!("leave: cannot update achievement player tag after load: {e}");
     }
 }
@@ -388,7 +388,7 @@ fn sync_achievement_player_tag(m: &Memory) {
 /// go, and a successful load restores the player's map mode that `0x5d05ce`
 /// reset to terrain. What it answered.
 pub(super) fn load(m: &Memory, request: usize) -> u32 {
-    let manager = match m.ptr(request + load_request::MAP_MANAGER) {
+    let manager = match m.ptr(request + LoadRequest::MAP_MANAGER) {
         Ok(0) => None,
         Ok(p) => Some(p),
         Err(e) => {
@@ -396,7 +396,7 @@ pub(super) fn load(m: &Memory, request: usize) -> u32 {
             None
         }
     };
-    let request_cloud = match m.u8(request + load_request::CLOUD) {
+    let request_cloud = match m.u8(request + LoadRequest::CLOUD) {
         Ok(c) => Some(c),
         Err(e) => {
             log!("leave: cannot read load request cloud flag: {e}");
@@ -419,7 +419,7 @@ pub(super) fn load(m: &Memory, request: usize) -> u32 {
             if let Some(cloud) = request_cloud {
                 match m.ptr(m.at(globals::WORLD)) {
                     Ok(world_ptr) if world_ptr != 0 => {
-                        if let Err(e) = m.write(world_ptr + world::CLOUD_IRONMAN, &[u8::from(cloud != 0)]) {
+                        if let Err(e) = m.write(world_ptr + World::CLOUD_IRONMAN, &[u8::from(cloud != 0)]) {
                             log!("leave: cannot update world cloud-ironman flag after load: {e}");
                         }
                     }
@@ -502,7 +502,7 @@ pub(super) fn request_restart_from_main_menu(m: &Memory, frontend: usize) -> Res
 pub(super) fn stay(m: &Memory) {
     match map_manager(m) {
         Ok(Some(manager)) => {
-            if let Err(e) = m.write(manager + manager_fields::RETURN, &[0]) {
+            if let Err(e) = m.write(manager + InGameIdler::RETURN, &[0]) {
                 log!("leave: cannot clear map manager return flag: {e}");
             }
         }
@@ -575,18 +575,18 @@ mid_hook! {
 /// which went through [`in_game_load`].
 pub(super) fn load_in_game(m: &Memory, name: &str) -> Result<u32, String> {
     let manager = map_manager(m)?.ok_or("no game is going on")?;
-    let mut request = [0usize; load_request::SIZE / 8];
-    request[(load_request::NAME + game_string::CAPACITY) / 8] = game_string::INLINE;
+    let mut request = [0usize; LoadRequest::SIZE / 8];
+    request[(LoadRequest::NAME + game_string::CAPACITY) / 8] = game_string::INLINE;
     let at = request.as_mut_ptr() as usize;
-    game_string::append_checked(m, at + load_request::NAME, name.as_bytes())?;
-    request[load_request::MAP_MANAGER / 8] = manager;
+    game_string::append_checked(m, at + LoadRequest::NAME, name.as_bytes())?;
+    request[LoadRequest::MAP_MANAGER / 8] = manager;
     let context = LOAD_CONTEXT.call(m, []);
     let loaded = context.and_then(|context| {
-        request[load_request::CONTEXT / 8] = context;
+        request[LoadRequest::CONTEXT / 8] = context;
         IN_GAME_LOAD.call(m, [at])
     });
     let after = loaded.is_ok().then(|| AFTER_LOAD.call(m, [manager]));
-    let destroyed = game_string::destroy_checked(m, at + load_request::NAME);
+    let destroyed = game_string::destroy_checked(m, at + LoadRequest::NAME);
     let code = loaded?;
     after.transpose()?;
     destroyed?;
@@ -651,9 +651,9 @@ fn in_process_return(m: &Memory, app: usize) -> eu4_harmony_core_base::Result<()
 /// does that before it looks at its save's name, and given none stops there
 /// and answers 1 (`0x5d06c4`): so it is called with no name.
 fn take_the_interface_down(m: &Memory, manager: usize) -> eu4_harmony_core_base::Result<()> {
-    let mut request = [0usize; load_request::SIZE / 8];
-    request[(load_request::NAME + game_string::CAPACITY) / 8] = game_string::INLINE;
-    request[load_request::MAP_MANAGER / 8] = manager;
+    let mut request = [0usize; LoadRequest::SIZE / 8];
+    request[(LoadRequest::NAME + game_string::CAPACITY) / 8] = game_string::INLINE;
+    request[LoadRequest::MAP_MANAGER / 8] = manager;
     let code = m.call(ORIGINAL.get() as usize, &[request.as_mut_ptr() as usize])?;
     match Loaded::of(code as u32) {
         Loaded::Nothing => Ok(()),
@@ -890,7 +890,7 @@ pub fn points() -> Vec<Point> {
         // its tooltip says why, and the in-game load window's entry filter
         // (`0x1175f90`, vtable `0x1d62ca8 + 0x28`) hides every save entry with
         // `meta.is_ironman` (`entry+0x1a8`) set: none of those any more.
-        Point::write(0x8322cdusize, "80 b9 d0 24 00 00 00 75 0c", "load button in ironman", "80 b9 d0 24 00 00 00 90 90").uses(&[world::IRONMAN]),
+        Point::write(0x8322cdusize, "80 b9 d0 24 00 00 00 75 0c", "load button in ironman", "80 b9 d0 24 00 00 00 90 90").uses(&[World::IRONMAN]),
         Point::write(0xb7d0bbusize, "84 c0 74 31", "load tooltip in ironman", "84 c0 eb 31"),
         Point::write(0x1175fabusize, "80 ba a8 01 00 00 00 75 4e", "in-game load window keeps ironman saves in list", "80 ba a8 01 00 00 00 90 90"),
         // The load question's text: the save's name in `rdi`, then the key.
@@ -908,9 +908,9 @@ pub fn points() -> Vec<Point> {
             "41 80 be 60 04 00 00 00 75 12 41 b1 01 45 33 c0 41 8b 56 2c 49 8b ce e8 ba 4b 00 00",
             "interface build skips map mode refresh during in-game load",
         )
-        .uses(&[0x460, manager_fields::MODE]),
+        .uses(&[0x460, InGameIdler::MODE]),
         Point::keep(0x5d05d3usize, "49 8b 8e 00 14 00 00 e8 11 f7 82 00", "in-game load empties the diplomatic message icons")
-            .uses(&[manager_fields::MESSAGE_ICON_HOLDER]),
+            .uses(&[InGameIdler::MESSAGE_ICON_HOLDER]),
         Point::keep(0x5d06c4usize, "48 83 7c 24 58 00 75 48", "in-game load without a name"),
         Point::keep(0x5d070ausize, "b8 01 00 00 00 e9 48 08 00 00", "in-game load answers 1 without a name"),
         // Skipping the main menu's black fade-in and residual loading screen on
@@ -1067,28 +1067,28 @@ mod tests {
     fn sync_achievement_player_tag_tracks_loaded_country_and_clears_observer() {
         let cas = make_tag(*b"CAS", 42, 0, true);
         let spa = make_tag(*b"SPA", 99, 0, true);
-        let obs = make_tag(*b"O00", 1, world::OBSERVE, true);
+        let obs = make_tag(*b"O00", 1, World::OBSERVE, true);
 
-        let world_obj = Object::new(world::PLAYER + 8).u64(world::PLAYER, cas);
-        let ach_obj = Object::new(achievements::PLAYER_TAG + 8).u64(achievements::PLAYER_TAG, spa);
+        let world_obj = Object::new(World::PLAYER + 8).u64(World::PLAYER, cas);
+        let ach_obj = Object::new(Achievements::PLAYER_TAG + 8).u64(Achievements::PLAYER_TAG, spa);
         let image = Image::new();
         image.u64(globals::WORLD, world_obj.at() as u64).u64(globals::ACHIEVEMENTS, ach_obj.at() as u64);
         let m = image.memory();
 
         // Loading a Castile save after forming Spain replaces the stale SPA tag with CAS.
         sync_achievement_player_tag(m);
-        assert_eq!(m.u64(ach_obj.at() + achievements::PLAYER_TAG).unwrap(), cas);
+        assert_eq!(m.u64(ach_obj.at() + Achievements::PLAYER_TAG).unwrap(), cas);
 
         // Loading an observer save clears the expected tag to `---` (index 0).
-        m.write(world_obj.at() + world::PLAYER, &obs.to_le_bytes()).unwrap();
+        m.write(world_obj.at() + World::PLAYER, &obs.to_le_bytes()).unwrap();
         sync_achievement_player_tag(m);
-        assert_eq!(m.u64(ach_obj.at() + achievements::PLAYER_TAG).unwrap(), achievements::EMPTY_PLAYER_TAG);
+        assert_eq!(m.u64(ach_obj.at() + Achievements::PLAYER_TAG).unwrap(), Achievements::EMPTY_PLAYER_TAG);
 
         // Loading an empty-tag save also leaves `---`.
-        m.write(ach_obj.at() + achievements::PLAYER_TAG, &spa.to_le_bytes()).unwrap();
-        m.write(world_obj.at() + world::PLAYER, &achievements::EMPTY_PLAYER_TAG.to_le_bytes()).unwrap();
+        m.write(ach_obj.at() + Achievements::PLAYER_TAG, &spa.to_le_bytes()).unwrap();
+        m.write(world_obj.at() + World::PLAYER, &Achievements::EMPTY_PLAYER_TAG.to_le_bytes()).unwrap();
         sync_achievement_player_tag(m);
-        assert_eq!(m.u64(ach_obj.at() + achievements::PLAYER_TAG).unwrap(), achievements::EMPTY_PLAYER_TAG);
+        assert_eq!(m.u64(ach_obj.at() + Achievements::PLAYER_TAG).unwrap(), Achievements::EMPTY_PLAYER_TAG);
 
         // Null achievements singleton is a no-op.
         let image_no_ach = Image::new();

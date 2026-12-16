@@ -6,7 +6,7 @@ use super::commands::{write, Block};
 use super::{action, envoys, with_state, Ctx, GResult, Session, Tag};
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::campaign::province as province_fields;
+use eu4_harmony_core_native::objects::Province;
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_core_native::game_text;
 use eu4_harmony_remote::trade_companies::args;
@@ -88,14 +88,14 @@ fn read(m: &Memory, ctx: &Ctx, province: usize, id: u32) -> GResult<TradeCompany
         Choice::cannot(Vec::new(), Vec::new())
     } else {
         // Allowed, it writes what adding does instead of reasons.
-        let (may, text) = game_string::written(m, |out| MAY_ADD.call(m, [ctx.country, province, out]))?;
+        let (may, text) = game_string::written(m, |out| MAY_ADD.call(m, [ctx.country.addr(), province, out]))?;
         if may as u8 != 0 {
             Choice::can(Vec::new())
         } else {
             Choice::cannot(envoys::lines(&text), Vec::new())
         }
     };
-    let remove = if in_trade_company && MAY_REMOVE.call(m, [ctx.country, province, 0])? as u8 != 0 {
+    let remove = if in_trade_company && MAY_REMOVE.call(m, [ctx.country.addr(), province, 0])? as u8 != 0 {
         Choice::can(Vec::new())
     } else {
         Choice::cannot(Vec::new(), Vec::new())
@@ -125,7 +125,7 @@ fn database(m: &Memory) -> GResult<Vec<(usize, String)>> {
 }
 
 fn investments(m: &Memory, ctx: &Ctx, province: usize) -> GResult<Vec<Investment>> {
-    let area = m.ptr(m.ptr(province + province_fields::GEOMETRY)? + AREA)?;
+    let area = m.ptr(m.ptr(province + Province::GEOMETRY)? + AREA)?;
     database(m)?
         .into_iter()
         .map(|(at, key)| {

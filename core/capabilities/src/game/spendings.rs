@@ -11,7 +11,7 @@ use super::commands::{write, Block};
 use super::{action, army, power, with_state, Ctx, GResult, Session, Tag};
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::campaign::{country, rebel_faction, unit};
+use eu4_harmony_core_native::objects::{Country, RebelFaction, Unit};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::choices::{Amount, Choice, PowerKind, Resource};
 
@@ -26,7 +26,7 @@ pub(super) const MAY_MOVE_TRADE_PORT: GameFunction<4> = GameFunction::at(0x378c2
 /// before it.
 pub(super) const MAY_SIBERIAN_FRONTIER: GameFunction<4> = GameFunction::at(0x404970);
 /// `(tribe, province, text or null)`: whether a native country's tribe
-/// ([`country::NATIVE`]) may make the province its tribal land.
+/// ([`Country::NATIVE`]) may make the province its tribal land.
 const MAY_ADD_TRIBAL_LAND: GameFunction<3> = GameFunction::at(0x9163f0);
 /// `(province, tag, text or null)`: whether the country may raze the
 /// province, the raze command's check.
@@ -90,9 +90,9 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x1484325usize, "c7 40 68 0c 00 00 00 c7 40 6c 02 00 00 00 89 58 70 89 78 74", "attack natives' spending"),
         Point::keep(0x1483575usize, "c7 40 68 0d 00 00 00 c7 40 6c 02 00 00 00 89 58 70 89 78 74", "scorch earth's spending"),
         // The spend_power check asks a native country's tribe.
-        Point::keep(0x94f52dusize, "48 8b 8f 78 9a 00 00", "native tribe").uses(&[country::NATIVE]),
+        Point::keep(0x94f52dusize, "48 8b 8f 78 9a 00 00", "native tribe").uses(&[Country::NATIVE]),
         // The rebel faction's writer writes its ID.
-        Point::keep(0xa94999usize, "4c 8d 41 10", "rebel faction ID").uses(&[rebel_faction::ID]),
+        Point::keep(0xa94999usize, "4c 8d 41 10", "rebel faction ID").uses(&[RebelFaction::ID]),
         // The raze command: its writer writes the country's index and the
         // province, its check is the raze check.
         Point::keep(0x2bb09dusize, "0f bf 5f 54 ba 9d 28 00 00", "raze command's country"),
@@ -195,11 +195,11 @@ pub fn in_province(m: &Memory, ctx: &Ctx, province: usize, which: InProvince) ->
     };
     let country = ctx.country;
     match which {
-        InProvince::MoveCapital => answered(m, cost, |t| MAY_MOVE_CAPITAL.call(m, [country, province, t, 0])),
-        InProvince::MoveTradePort => answered(m, cost, |t| MAY_MOVE_TRADE_PORT.call(m, [country, province, t, 0])),
-        InProvince::SiberianFrontier => answered(m, cost, |t| MAY_SIBERIAN_FRONTIER.call(m, [country, province, 0, t])),
+        InProvince::MoveCapital => answered(m, cost, |t| MAY_MOVE_CAPITAL.call(m, [country.addr(), province, t, 0])),
+        InProvince::MoveTradePort => answered(m, cost, |t| MAY_MOVE_TRADE_PORT.call(m, [country.addr(), province, t, 0])),
+        InProvince::SiberianFrontier => answered(m, cost, |t| MAY_SIBERIAN_FRONTIER.call(m, [country.addr(), province, 0, t])),
         // Only a native country has a tribe, and the button.
-        InProvince::TribalLand => match m.ptr(country + country::NATIVE)? {
+        InProvince::TribalLand => match country.native(m)? {
             0 => Ok(Choice::cannot(Vec::new(), cost)),
             tribe => answered(m, cost, |t| MAY_ADD_TRIBAL_LAND.call(m, [tribe, province, t])),
         },
@@ -293,10 +293,10 @@ fn halves(id: u64) -> (i32, i32) {
 
 /// Whether the player's army `unit`, of ID `id`, can do `which` where it is.
 pub fn by_army(m: &Memory, ctx: &Ctx, unit: usize, which: ByArmy) -> GResult<Choice> {
-    let (data, second) = halves(m.u64(unit + unit::ID)?);
+    let (data, second) = halves(m.u64(unit + Unit::ID)?);
     let points = power::Spending::new(m, which.kind(), PowerKind::Mil, data)?.with_second(second).cost(m, ctx.player)?;
     let cost = vec![Amount::new(Resource::Mil, f64::from(points))];
-    answered(m, cost, |t| which.check().call(m, [ctx.country, unit, t]))
+    answered(m, cost, |t| which.check().call(m, [ctx.country.addr(), unit, t]))
 }
 
 /// Has the player's land army `id` do `which`, as its button does.
@@ -313,7 +313,7 @@ pub fn press_by_army(Session { m, ctx, commands, .. }: Session, id: u64, which: 
 /// `province`, of number `id`.
 pub fn sorties(m: &Memory, ctx: &Ctx, province: usize, id: u32) -> GResult<Choice> {
     let points = power::Spending::new(m, SIEGE_SORTIES, PowerKind::Mil, id as i32)?.cost(m, ctx.player)?;
-    answered(m, vec![Amount::new(Resource::Mil, f64::from(points))], |t| MAY_SORTIE.call(m, [ctx.country, province, t]))
+    answered(m, vec![Amount::new(Resource::Mil, f64::from(points))], |t| MAY_SORTIE.call(m, [ctx.country.addr(), province, t]))
 }
 
 /// The sorties' command for the province.
@@ -340,15 +340,11 @@ impl Faction {
 
 /// The rebel factions against the player.
 pub fn factions(m: &Memory, ctx: &Ctx) -> GResult<Vec<Faction>> {
-    super::countries::rebel_factions(m, ctx.country)?
+    super::countries::rebel_factions(m, ctx.country.addr())?
         .into_iter()
         .map(|at| {
-            Ok(Faction {
-                at,
-                id: m.u64(at + rebel_faction::ID)?,
-                rebels: super::countries::rebel_kind(m, at)?,
-                name: game_string::shown(m, at + rebel_faction::NAME)?,
-            })
+            let faction = RebelFaction::from_addr(at).ok_or_else(|| "null rebel faction".to_string())?;
+            Ok(Faction { at, id: faction.id(m)?, rebels: super::countries::rebel_kind(m, at)?, name: faction.name().shown(m)? })
         })
         .collect()
 }
@@ -356,7 +352,7 @@ pub fn factions(m: &Memory, ctx: &Ctx) -> GResult<Vec<Faction>> {
 /// Whether the player can treat the faction harshly now.
 pub fn harsh_treatment(m: &Memory, ctx: &Ctx, faction: &Faction) -> GResult<Choice> {
     let points = power::Spending::new(m, HARSH_TREATMENT, PowerKind::Mil, 0)?.about_id(faction.id).cost(m, ctx.player)?;
-    answered(m, vec![Amount::new(Resource::Mil, f64::from(points))], |t| MAY_TREAT_HARSHLY.call(m, [ctx.country, faction.at, t, 0]))
+    answered(m, vec![Amount::new(Resource::Mil, f64::from(points))], |t| MAY_TREAT_HARSHLY.call(m, [ctx.country.addr(), faction.at, t, 0]))
 }
 
 /// The harsh treatment's command: the faction by its ID, `{ id type }`.

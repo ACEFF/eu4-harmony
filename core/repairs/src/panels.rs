@@ -19,7 +19,7 @@ use super::LettingGo;
 use eu4_harmony_core_native::{
     hooks::Call,
     memory::Memory,
-    objects::{campaign::map_manager::TAKE_WINDOW_OFF, gui::window as gui_window},
+    objects::{gui::window as gui_window, InGameIdler},
     points::{GameFunction, Point},
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -339,7 +339,7 @@ fn hot_join_going(call: &mut Call) {
         if lost != 0 {
             HOT_JOIN_LOST_WINDOW.push(hot_join, lost);
         }
-        if teardown::detach_and_kill_field(m, "panel's window", hot_join, HOT_JOIN_REQUEST, HOT_JOIN_MAP_MANAGER, TAKE_WINDOW_OFF)? {
+        if teardown::detach_and_kill_field(m, "panel's window", hot_join, HOT_JOIN_REQUEST, HOT_JOIN_MAP_MANAGER, InGameIdler::TAKE_WINDOW_OFF)? {
             KILLED.fetch_add(1, Ordering::Relaxed);
         }
         Ok(())
@@ -461,7 +461,7 @@ fn map_manager_going(m: &Memory, manager: usize) {
         }
         let icons = teardown::take_ptr_field(m, manager, MESSAGE_ICONS_WINDOW)?;
         if icons != 0 {
-            TAKE_WINDOW_OFF.call(m, [manager, icons])?;
+            InGameIdler::TAKE_WINDOW_OFF.call(m, [manager, icons])?;
             kill(m, icons)?;
         }
         let designer = m.ptr(manager + FLAGSHIP_DESIGNER)?;

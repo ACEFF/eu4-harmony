@@ -2,9 +2,8 @@
 //! religious followers, as the religion view's buttons post them, with the
 //! view's own lines (docs/game/provinces/religion.md, "Piety").
 use super::super::commands::{write, Block};
-use super::super::{action, content, Ctx, GResult, Session, Tag};
+use super::super::{action, content, Country, Ctx, GResult, Session, Tag};
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::campaign::country;
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::choices::{Amount, Choice, Resource};
 use eu4_harmony_remote::religion::ReligionOption;
@@ -47,17 +46,17 @@ pub fn points() -> Vec<Point> {
 }
 
 /// Whether the player's religion uses piety.
-fn uses_piety(m: &Memory, country: usize) -> GResult<bool> {
-    match m.ptr(country + country::STATE_RELIGION)? {
-        0 => Ok(false),
-        religion => Ok(m.u8(religion + RELIGION_USES_PIETY)? != 0),
+fn uses_piety(m: &Memory, country: Country) -> GResult<bool> {
+    match country.state_religion(m)? {
+        None => Ok(false),
+        Some(religion) => Ok(religion.read_at::<bool>(m, RELIGION_USES_PIETY)?),
     }
 }
 
 /// Whether the player may take the action `check` asks about now, with
 /// the view's lines when it may not, and how far it moves piety.
-fn choice(m: &Memory, country: usize, check: GameFunction<2>) -> GResult<Choice> {
-    let (may, reasons) = content::checked(m, |text| Ok(check.call(m, [country, text])?))?;
+fn choice(m: &Memory, country: Country, check: GameFunction<2>) -> GResult<Choice> {
+    let (may, reasons) = content::checked(m, |text| Ok(check.call(m, [country.addr(), text])?))?;
     let cost = vec![Amount::new(Resource::Piety, f64::from(m.i32(m.at(PIETY_COST))?) / 10.0)];
     Ok(if may { Choice::can(cost) } else { Choice::cannot(reasons, cost) })
 }

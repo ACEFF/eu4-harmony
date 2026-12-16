@@ -79,7 +79,7 @@ pub(super) struct Steps {
     /// The application's idler switch is pending.
     pub switching: bool,
     /// The main menu is the world's idler (in the world's map manager slot,
-    /// `campaign::world::MAP_MANAGER`): a game's map manager takes the slot
+    /// `World::MAP_MANAGER`): a game's map manager takes the slot
     /// when it is made, at the start, before the main menu goes.
     pub idler: bool,
 }

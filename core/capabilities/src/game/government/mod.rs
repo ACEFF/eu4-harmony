@@ -8,7 +8,7 @@ mod mechanics;
 
 use super::commands::{write, Block};
 use super::content::checks;
-use super::{action, conditions, content, power, thousandths, GResult, Session, Tag};
+use super::{action, conditions, content, power, thousandths, Country, GResult, Session, Tag};
 use factions::{boost_faction, factions};
 use mechanics::{interact, mechanics};
 use eu4_harmony_core_native::containers;
@@ -100,16 +100,16 @@ pub fn points() -> Vec<Point> {
 
 /// Whether the player can strengthen the government now, with the
 /// button's reasons, and its cost.
-fn strengthen_choice(m: &Memory, country: usize, player: Tag) -> GResult<Choice> {
+fn strengthen_choice(m: &Memory, country: Country, player: Tag) -> GResult<Choice> {
     let cost = power::cost(m, player, STRENGTHEN, PowerKind::Mil, 0)?;
     let price = vec![Amount::new(Resource::Mil, cost as f64)];
-    let (may, why) = game_string::written(m, |out| CAN_STRENGTHEN.call(m, [country, out]))?;
+    let (may, why) = game_string::written(m, |out| CAN_STRENGTHEN.call(m, [country.addr(), out]))?;
     Ok(if may & 0xff != 0 { Choice::can(price) } else { Choice::cannot(super::reasons(&why), price) })
 }
 
 /// The player's government object.
-fn government(m: &Memory, country: usize) -> GResult<usize> {
-    match m.ptr(country + GOVERNMENT)? {
+fn government(m: &Memory, country: Country) -> GResult<usize> {
+    match country.read_at::<usize>(m, GOVERNMENT)? {
         0 => Err("the player has no government".to_string().into()),
         government => Ok(government),
     }
@@ -142,14 +142,14 @@ fn tiers(m: &Memory, government: usize) -> GResult<Vec<(String, Vec<usize>)>> {
 
 /// Whether the player can adopt `reform` in tier `tier`, which they have
 /// `reached` or not, why not, and its cost.
-fn choice(m: &Memory, country: usize, player: Tag, government: usize, tier: usize, reached: bool, reform: usize) -> GResult<Choice> {
+fn choice(m: &Memory, country: Country, player: Tag, government: usize, tier: usize, reached: bool, reform: usize) -> GResult<Choice> {
     let key = reform + REFORM_KEY;
     let (can, cost) = if reached {
-        (CAN_CHANGE.call(m, [country, key, 0])? & 0xff != 0, m.i32(m.at(CHANGE_COST))?)
+        (CAN_CHANGE.call(m, [country.addr(), key, 0])? & 0xff != 0, m.i32(m.at(CHANGE_COST))?)
     } else {
         let mut cost = 0i32;
         SELECT_COST.call(m, [government, &mut cost as *mut i32 as usize, tier])?;
-        (CAN_SELECT.call(m, [country, key])? & 0xff != 0, cost)
+        (CAN_SELECT.call(m, [country.addr(), key])? & 0xff != 0, cost)
     };
     let cost = vec![Amount::new(Resource::ReformProgress, thousandths(cost))];
     if can {
@@ -162,7 +162,7 @@ fn choice(m: &Memory, country: usize, player: Tag, government: usize, tier: usiz
             reasons.push(line);
         }
     }
-    let progress = m.i32(country + REFORM_PROGRESS)?;
+    let progress = country.read_at::<i32>(m, REFORM_PROGRESS)?;
     if progress < cost_thousandths(&cost) {
         reasons.push(format!("the reform progress is {}, and this costs {}", thousandths(progress), cost[0].amount));
     }
@@ -177,11 +177,11 @@ fn cost_thousandths(cost: &[Amount]) -> i32 {
 /// they can raise the rank.
 pub fn options(Session { m, ctx, .. }: Session) -> GResult<Government> {
     let government = government(m, ctx.country)?;
-    let (can, reasons) = content::checked(m, |reasons| Ok(CAN_RAISE.call(m, [ctx.country, reasons])?))?;
+    let (can, reasons) = content::checked(m, |reasons| Ok(CAN_RAISE.call(m, [ctx.country.addr(), reasons])?))?;
     Ok(Government {
         government: game_string::key(m, m.ptr(government + TYPE)? + TYPE_KEY)?,
-        rank: m.i32(ctx.country + RANK)?.max(0) as u32,
-        reform_progress: thousandths(m.i32(ctx.country + REFORM_PROGRESS)?),
+        rank: ctx.country.read_at::<i32>(m, RANK)?.max(0) as u32,
+        reform_progress: thousandths(ctx.country.read_at::<i32>(m, REFORM_PROGRESS)?),
         reforms_adopted: adopted(m, government)?.into_iter().map(|r| Ok(game_string::key(m, r + REFORM_KEY)?)).collect::<GResult<_>>()?,
         raise_rank: if can { Choice::can(Vec::new()) } else { Choice::cannot(reasons, Vec::new()) },
         strengthen: strengthen_choice(m, ctx.country, ctx.player)?,
@@ -254,11 +254,11 @@ pub fn adopt_reform(Session { m, ctx, commands, .. }: Session, args::AdoptReform
 
 /// Raises the player's government rank by one.
 pub fn raise_rank(Session { m, ctx, commands, .. }: Session) -> GResult<()> {
-    let (can, reasons) = content::checked(m, |reasons| Ok(CAN_RAISE.call(m, [ctx.country, reasons])?))?;
+    let (can, reasons) = content::checked(m, |reasons| Ok(CAN_RAISE.call(m, [ctx.country.addr(), reasons])?))?;
     if !can {
         return Err(action::not_allowed("raise the government rank", &reasons));
     }
-    action::post(commands, &written_rank(ctx.player, m.i32(ctx.country + RANK)? + 1), "raise the government rank")
+    action::post(commands, &written_rank(ctx.player, ctx.country.read_at::<i32>(m, RANK)? + 1), "raise the government rank")
 }
 
 /// Strengthens the player's government, as the button does.

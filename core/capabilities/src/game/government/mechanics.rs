@@ -5,11 +5,11 @@
 use super::super::commands::{write, Block};
 use super::super::content::checks;
 use super::GOVERNMENT;
-use super::super::{action, conditions, content, modifiers, thousandths, Ctx, GResult, Session, Tag};
+use super::super::{action, conditions, content, modifiers, thousandths, Country, Ctx, GResult, Session, Tag};
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::campaign::modifier_set;
+use eu4_harmony_core_native::objects::ModifierSet;
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::government::args;
 use eu4_harmony_remote::{
@@ -138,8 +138,8 @@ fn entries(m: &Memory, array: usize) -> GResult<Vec<usize>> {
 }
 
 /// The states of the player's government's mechanics.
-fn states(m: &Memory, country: usize) -> GResult<Vec<usize>> {
-    let government = m.ptr(country + GOVERNMENT)?;
+fn states(m: &Memory, country: Country) -> GResult<Vec<usize>> {
+    let government = country.read_at::<usize>(m, GOVERNMENT)?;
     if government == 0 {
         return Ok(Vec::new());
     }
@@ -205,7 +205,7 @@ fn effects(m: &Memory, player: Tag, definition: usize, value: i32) -> GResult<Ve
             let pairs = m.ptr(set + entry::PAIRS)?;
             for i in 0..containers::bounded(m.i32(set + entry::PAIR_COUNT)?, MOST)? {
                 let (modifier, amount) = (m.i32(pairs + i * 8)?, m.i32(pairs + i * 8 + 4)?);
-                if modifier == modifier_set::NONE {
+                if modifier == ModifierSet::NONE {
                     continue;
                 }
                 let added = amount as i64 * share / 1000;
@@ -223,18 +223,18 @@ fn effects(m: &Memory, player: Tag, definition: usize, value: i32) -> GResult<Ve
 }
 
 /// A name the government view gives, written by `name`.
-fn named(m: &Memory, name: GameFunction<3>, object: usize, country: usize) -> GResult<String> {
-    let (_, text) = game_string::written(m, |out| name.call(m, [object, out, country]))?;
+fn named(m: &Memory, name: GameFunction<3>, object: usize, country: Country) -> GResult<String> {
+    let (_, text) = game_string::written(m, |out| name.call(m, [object, out, country.addr()]))?;
     Ok(eu4_harmony_core_native::game_text::plain(&text))
 }
 
 /// The day the interaction's cooldown ends, while one runs.
-fn ready_on(m: &Memory, country: usize, today: i32, interaction: usize) -> GResult<Option<Date>> {
+fn ready_on(m: &Memory, country: Country, today: i32, interaction: usize) -> GResult<Option<Date>> {
     let token = match m.u32(interaction + self::interaction::COOLDOWN)? {
         0 => m.u32(interaction + self::interaction::TOKEN)?,
         token => token,
     };
-    for pair in containers::entries(m, country + COOLDOWNS, 8, containers::MOST)? {
+    for pair in containers::entries(m, country.addr() + COOLDOWNS, 8, containers::MOST)? {
         let date = m.i32(pair + 4)?;
         if m.u32(pair)? == token && date > today {
             return Ok(Some(Date(date)));

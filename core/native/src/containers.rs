@@ -6,10 +6,7 @@
 //! them is read reaches every reader.
 use crate::{
     memory::Memory,
-    objects::{
-        campaign::{countries, globals},
-        list, map,
-    },
+    objects::{campaign::globals, list, map, CountryManager},
 };
 use eu4_harmony_core_base::Result;
 use std::collections::BTreeSet;
@@ -117,6 +114,9 @@ pub fn map(m: &Memory, head: usize, most: usize) -> Result<Vec<usize>> {
 /// holds, at most `most`.
 pub fn span(begin: usize, end: usize, stride: usize, most: usize) -> Result<usize> {
     let bytes = end.checked_sub(begin).ok_or_else(|| "reversed vector".to_string())?;
+    if bytes > 0 && begin == 0 {
+        return Err("null vector begin with non-zero length".to_string());
+    }
     if bytes % stride != 0 || bytes / stride > most {
         return Err("vector bound or alignment".to_string());
     }
@@ -157,7 +157,7 @@ pub fn countries(m: &Memory) -> Result<Vec<usize>> {
     if manager == 0 {
         return Ok(Vec::new());
     }
-    Ok(array(m, manager + countries::ARRAY, MOST_COUNTRIES)?.into_iter().filter(|&c| c != 0).collect())
+    Ok(array(m, manager + CountryManager::ARRAY, MOST_COUNTRIES)?.into_iter().filter(|&c| c != 0).collect())
 }
 
 #[cfg(test)]
@@ -171,6 +171,8 @@ mod tests {
 
     #[test]
     fn span_and_bounded_refuse_invalid_ranges() {
+        assert_eq!(span(0, 0, 8, MOST).unwrap(), 0);
+        assert!(span(0, 16, 8, MOST).is_err());
         assert!(span(16, 8, 8, MOST).is_err() && span(0, 12, 8, MOST).is_err());
         assert!(bounded(-1, MOST).is_err() && bounded(3, 2).is_err());
     }

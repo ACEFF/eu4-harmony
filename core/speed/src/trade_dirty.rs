@@ -40,11 +40,12 @@
 //! Checked mode (`speed::checked`) verifies on every skipped call that zero
 //! slots in `country + 0x1510..+0x1518` actually have `(flags46 & 4) != 0`.
 use eu4_harmony_core_base::called_by_game;
-use eu4_harmony_core_native::objects::campaign::{
-    countries,
-    country::{RELATIONS as COUNTRY_RELATIONS, RELATION_SIZE as COUNTRY_RELATION_SIZE, TAG as COUNTRY_TAG},
-    globals::{COUNTRY_MANAGER, WORLD},
-    tag,
+use eu4_harmony_core_native::objects::{
+    campaign::{
+        globals::{COUNTRY_MANAGER, WORLD},
+        tag,
+    },
+    Country, CountryManager,
 };
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
@@ -125,7 +126,7 @@ unsafe extern "C" fn update_diplo_listbox_hook(view: usize) {
         let idx = (raw_tag >> tag::INDEX) as i16;
         if idx >= 0 && (idx as usize) < MAX_TAG_IDX {
             let mgr = unsafe { *(m.at(COUNTRY_MANAGER) as *const usize) };
-            if let Some((items, count)) = unsafe { countries::list_and_count(mgr) } {
+            if let Some((items, count)) = CountryManager::from_addr(mgr).and_then(|cm| unsafe { cm.list_and_count_raw() }) {
                 if (idx as usize) < count {
                     let country = unsafe { *((items as *const usize).add(idx as usize)) };
                     if country != 0 {
@@ -152,7 +153,7 @@ unsafe extern "C" fn update_trade_routes_hook(country: usize) {
         return unsafe { ORIGINAL_UPDATE_TRADE_ROUTES.get()(country) };
     }
 
-    let raw_tag = unsafe { *((country + COUNTRY_TAG) as *const u64) };
+    let raw_tag = unsafe { *((country + Country::TAG) as *const u64) };
     let idx = (raw_tag >> tag::INDEX) as i16;
     if idx < 0 || (idx as usize) >= MAX_TAG_IDX {
         return unsafe { ORIGINAL_UPDATE_TRADE_ROUTES.get()(country) };
@@ -182,13 +183,13 @@ unsafe extern "C" fn update_trade_routes_hook(country: usize) {
     }
 
     if speed::checked(&SPEED_UP) {
-        let rel_begin = unsafe { *((country + COUNTRY_RELATIONS) as *const usize) };
-        let rel_end = unsafe { *((country + COUNTRY_RELATIONS + 8) as *const usize) };
+        let rel_begin = unsafe { *((country + Country::RELATIONS) as *const usize) };
+        let rel_end = unsafe { *((country + Country::RELATIONS + 8) as *const usize) };
         let mut dirty_slot = None;
         if rel_begin != 0 {
-            let rel_count = rel_end.saturating_sub(rel_begin) / COUNTRY_RELATION_SIZE;
+            let rel_count = rel_end.saturating_sub(rel_begin) / Country::RELATION_SIZE;
             for i in 0..rel_count {
-                let flags46 = unsafe { *((rel_begin + i * COUNTRY_RELATION_SIZE + REL_FLAGS_46) as *const u8) };
+                let flags46 = unsafe { *((rel_begin + i * Country::RELATION_SIZE + REL_FLAGS_46) as *const u8) };
                 if (flags46 & 4) != 0 {
                     dirty_slot = Some(i);
                     break;
@@ -223,7 +224,7 @@ fn points() -> Vec<Point> {
             "48 8b 95 10 15 00 00 0f b6 44 0a 46 a8 04 74 13 49 83 b9 c8 74 00 00 00 75 06 24 fb 88 44 0a 46",
             "country daily relation+0x46 bit-2 check and clear",
         )
-        .uses(&[COUNTRY_RELATIONS, REL_FLAGS_46, WORLD_SAVE_LOADER_PTR]),
+        .uses(&[Country::RELATIONS, REL_FLAGS_46, WORLD_SAVE_LOADER_PTR]),
         Point::replace(
             UPDATE_DIPLO_LISTBOX_FN,
             "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 40 48 8b f1 48 8b 91 38 01 00 00 48 8b 05 f0 ba 43 01 48 c1 ea 20 48 0f bf d2",

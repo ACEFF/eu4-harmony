@@ -29,14 +29,7 @@
 //! decay timer verification, and full identity-map verification).
 use crate::campaign_cache::{tag_idx, verify_or_cache_identity_relations, WorldEpoch};
 use eu4_harmony_core_base::called_by_game;
-use eu4_harmony_core_native::objects::campaign::{
-    country::{
-        DIPLOMACY as COUNTRY_DIPLOMACY, RELATIONS as COUNTRY_RELATIONS, RELATION_OTHER as COUNTRY_RELATION_OTHER, RELATION_SIZE as COUNTRY_RELATION_SIZE,
-        TAG as COUNTRY_TAG,
-    },
-    globals::WORLD,
-    world::DATE as WORLD_DATE,
-};
+use eu4_harmony_core_native::objects::{campaign::globals::WORLD, Country, World};
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -51,7 +44,7 @@ const DECAY_TIMER_FN: usize = 0xa67550;
 const OPINION_LIST_FN: usize = 0xa70000;
 const START_DATE: usize = 0x1fd13c4;
 
-const WORLD_PREV_DATE: usize = WORLD_DATE + 4;
+const WORLD_PREV_DATE: usize = World::DATE + 4;
 
 /// `CCountryDiplomacy` offsets (`country + 0x14f8`).
 const DIPLO_RELATIONS_BEGIN: usize = 0x18;
@@ -90,7 +83,7 @@ unsafe extern "C" fn update_diplo_actions_hook(diplo: usize) {
     }
     let rel_begin = unsafe { *((diplo + DIPLO_RELATIONS_BEGIN) as *const usize) };
     let rel_end = unsafe { *((diplo + DIPLO_RELATIONS_END) as *const usize) };
-    let count = rel_end.saturating_sub(rel_begin) / COUNTRY_RELATION_SIZE;
+    let count = rel_end.saturating_sub(rel_begin) / Country::RELATION_SIZE;
     if rel_begin == 0 || count == 0 {
         return;
     }
@@ -189,15 +182,15 @@ fn truce_needs_update(flags45: u8, win: TruceDateWindow, reason44: impl FnOnce()
 unsafe fn scan_relations_from(country: usize, start_i: i32) -> i64 {
     let m = eu4_harmony_core_native::hooked_memory();
     let world = unsafe { *(m.at(WORLD) as *const usize) };
-    let diplo = country + COUNTRY_DIPLOMACY;
-    let rel_begin = unsafe { *((country + COUNTRY_RELATIONS) as *const usize) };
-    let rel_end = unsafe { *((country + COUNTRY_RELATIONS + 8) as *const usize) };
-    let rel_count = rel_end.saturating_sub(rel_begin) / COUNTRY_RELATION_SIZE;
+    let diplo = country + Country::DIPLOMACY;
+    let rel_begin = unsafe { *((country + Country::RELATIONS) as *const usize) };
+    let rel_end = unsafe { *((country + Country::RELATIONS + 8) as *const usize) };
+    let rel_count = rel_end.saturating_sub(rel_begin) / Country::RELATION_SIZE;
     if rel_begin == 0 || start_i < 0 || (start_i as usize) >= rel_count {
         return -1;
     }
 
-    let cur_date = if world != 0 { unsafe { *((world + WORLD_DATE) as *const i32) } } else { 0 };
+    let cur_date = if world != 0 { unsafe { *((world + World::DATE) as *const i32) } } else { 0 };
     let prev_date = if world != 0 { unsafe { *((world + WORLD_PREV_DATE) as *const i32) } } else { 0 };
     let start_date = unsafe { *(m.at(START_DATE) as *const i32) };
 
@@ -218,7 +211,7 @@ unsafe fn scan_relations_from(country: usize, start_i: i32) -> i64 {
     let mut cached_expiry: Option<(i32, i8, i32)> = None;
 
     for i in (start_i as usize)..rel_count {
-        let rel = rel_begin + i * COUNTRY_RELATION_SIZE;
+        let rel = rel_begin + i * Country::RELATION_SIZE;
 
         // 1. Truce expiry (`0xa675b0`).
         // No-op check: when bit 0 of `+0x45` is clear and either
@@ -250,9 +243,9 @@ unsafe fn scan_relations_from(country: usize, start_i: i32) -> i64 {
             opinions_base = unsafe { *((diplo + DIPLO_OPINIONS) as *const usize) };
             opinions_items = unsafe { *((diplo + DIPLO_OPINIONS_ITEMS) as *const i32) };
         } else if checked {
-            let before = unsafe { *(rel as *const [u8; COUNTRY_RELATION_SIZE]) };
+            let before = unsafe { *(rel as *const [u8; Country::RELATION_SIZE]) };
             unsafe { update_truce(rel) };
-            let after = unsafe { *(rel as *const [u8; COUNTRY_RELATION_SIZE]) };
+            let after = unsafe { *(rel as *const [u8; Country::RELATION_SIZE]) };
             speed::compared(&SPEED_UP, before == after, || format!("relation-monthly-fast (0xa675b0 skip): rel={rel:#x} mutated"));
             opinions_base = unsafe { *((diplo + DIPLO_OPINIONS) as *const usize) };
             opinions_items = unsafe { *((diplo + DIPLO_OPINIONS_ITEMS) as *const i32) };
@@ -272,7 +265,7 @@ unsafe fn scan_relations_from(country: usize, start_i: i32) -> i64 {
 
         // 3. Opinion modifiers list (`0xa70000`).
         let rel_diplo = unsafe { *(rel as *const usize) };
-        let target_idx = tag_idx(unsafe { *((rel + COUNTRY_RELATION_OTHER) as *const u64) });
+        let target_idx = tag_idx(unsafe { *((rel + Country::RELATION_OTHER) as *const u64) });
         let op_count = if rel_diplo == diplo && opinions_base != 0 && target_idx >= 0 && (target_idx as i32) < opinions_items {
             unsafe { *((opinions_base + (target_idx as usize) * DIPLO_OPINIONS_SIZE + DIPLO_OPINIONS_COUNT) as *const i32) }
         } else if rel_diplo != 0 {
@@ -301,7 +294,7 @@ mid_hook! {
         let res = unsafe { scan_relations_from(ctx.r12, ctx.esi() as i32) };
         if (res as i32) < 0 {
             ctx.r14 = 0;
-            ctx.r15 = ctx.r12 + COUNTRY_TAG;
+            ctx.r15 = ctx.r12 + Country::TAG;
             ctx.r13 = unsafe { *(ctx.frame_addr(-0x70) as *const usize) };
             Exit::LoopDone
         } else {
@@ -337,7 +330,7 @@ fn points() -> Vec<Point> {
             "49 8b 77 18 4a 8b 44 36 10 48 c1 e8 20 48 0f bf c0 48 8d 14 40 4a 8b 04 36 48 8b 48 38 48 8b 5c d1 08 48 63 44 d1 14",
             "diplomatic actions relation reload, 0x18 stride, and item bounds",
         )
-        .uses(&[DIPLO_RELATIONS_BEGIN, COUNTRY_RELATION_OTHER, DIPLO_ACTIONS_ARRAY, DIPLO_ACTION_ITEM_DATA, DIPLO_ACTION_ITEM_COUNT]),
+        .uses(&[DIPLO_RELATIONS_BEGIN, Country::RELATION_OTHER, DIPLO_ACTIONS_ARRAY, DIPLO_ACTION_ITEM_DATA, DIPLO_ACTION_ITEM_COUNT]),
         Point::keep(0x28abcc, "48 8b 41 18 48 c1 e8 20 66 3b c2 75 06 48 8b 01 ff 50 70", "diplomatic action target tag and tick vslot")
             .uses(&[DIPLO_ACTION_OBJ_TARGET]),
         Point::mid_hook(
@@ -352,9 +345,9 @@ fn points() -> Vec<Point> {
             "49 8b fe 66 66 0f 1f 84 00 00 00 00 00 49 8d 8c 24 10 15 00 00",
             "country monthly relation opinion modifier inner loop",
         )
-        .uses(&[COUNTRY_RELATIONS]),
+        .uses(&[Country::RELATIONS]),
         Point::keep(0x2f41f4, "8b b5 78 02 00 00 ff c6 89 b5 78 02 00 00", "country monthly relation loop index stack slot"),
-        Point::keep(0x2f4217, "4d 8d 7c 24 20 4c 8b 6d 90", "country monthly relation loop epilogue register restores").uses(&[COUNTRY_TAG]),
+        Point::keep(0x2f4217, "4d 8d 7c 24 20 4c 8b 6d 90", "country monthly relation loop epilogue register restores").uses(&[Country::TAG]),
         Point::keep(RELATION_LOOP_DONE, "49 8d 94 24 68 0e 00 00 48 8d 4d d0", "country monthly update after relation loop"),
         Point::keep(UPDATE_TRUCE_FN, "48 89 5c 24 18 55 56 57 41 54 41 55 41 56 41 57", "relation truce expiry check").recorded(&UPDATE_TRUCE_AT),
         Point::keep(0xa675cf, "44 0f b6 41 45 45 0f b6 f0 41 80 e6 01", "relation truce active flag").uses(&[REL_FLAGS_45]),
@@ -363,7 +356,7 @@ fn points() -> Vec<Point> {
             "8b 46 34 48 8b 1d 5d 88 8d 01 8b bb d0 1d 00 00 3b c7 0f 8f 2b 0f 00 00 3b 3d 95 9d 56 01 0f 84 1f 0f 00 00 3b 83 d4 1d 00 00",
             "relation truce date, world date, start date, and previous date",
         )
-        .uses(&[REL_TRUCE_DATE, WORLD, WORLD_DATE, START_DATE, WORLD_PREV_DATE]),
+        .uses(&[REL_TRUCE_DATE, WORLD, World::DATE, START_DATE, WORLD_PREV_DATE]),
         Point::keep(
             0xa6763d,
             "44 0f be 46 24 48 8d 56 34 48 8d 8d a0 00 00 00 e8 fe 86 00 00 44 0f b6 46 45 39 bd a0 00 00 00 7e 0d 41 80 c8 01 48 8b 1d 0e 88 8d 01 eb 15 c6 46 44 02 41 80 e0 fe",
@@ -384,7 +377,7 @@ fn points() -> Vec<Point> {
             "48 8b 41 10 48 8b 11 48 c1 e8 20 48 0f bf c8 85 c9 78 1e 3b 8a 14 03 00 00 7d 16 48 8b 82 08 03 00 00",
             "relation opinion modifier list lookup",
         )
-        .uses(&[COUNTRY_RELATION_OTHER, DIPLO_OPINIONS_ITEMS, DIPLO_OPINIONS]),
+        .uses(&[Country::RELATION_OTHER, DIPLO_OPINIONS_ITEMS, DIPLO_OPINIONS]),
         Point::keep(0xa70026, "83 7c c8 14 00 48 8d 04 c8", "relation opinion modifier list count").uses(&[DIPLO_OPINIONS_COUNT]),
     ]
 }
@@ -398,18 +391,18 @@ mod tests {
     #[test]
     fn identity_relation_verifier_accepts_identity_and_rejects_mismatch() {
         let diplo = 0x1000_0000usize;
-        let mut buf = vec![0u64; (COUNTRY_RELATION_SIZE * 3) / 8];
+        let mut buf = vec![0u64; (Country::RELATION_SIZE * 3) / 8];
         let base = buf.as_mut_ptr() as usize;
         for i in 0..3 {
-            let slot = base + i * COUNTRY_RELATION_SIZE;
+            let slot = base + i * Country::RELATION_SIZE;
             unsafe {
                 *(slot as *mut usize) = diplo;
-                *((slot + COUNTRY_RELATION_OTHER) as *mut u64) = (i as u64) << tag::INDEX;
+                *((slot + Country::RELATION_OTHER) as *mut u64) = (i as u64) << tag::INDEX;
             }
         }
         assert!(unsafe { verify_identity_relations(diplo, base, 3) });
 
-        unsafe { *((base + COUNTRY_RELATION_SIZE + COUNTRY_RELATION_OTHER) as *mut u64) = 99u64 << tag::INDEX };
+        unsafe { *((base + Country::RELATION_SIZE + Country::RELATION_OTHER) as *mut u64) = 99u64 << tag::INDEX };
         assert!(!unsafe { verify_identity_relations(diplo, base, 3) });
     }
 

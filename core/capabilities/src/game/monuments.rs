@@ -7,9 +7,8 @@ use super::commands::{write, Block};
 use super::content::{self, checks};
 use super::{action, commands, thousandths, with_state, Ctx, Fail, GResult, Session, Status, Tag};
 use eu4_harmony_core_native::containers;
-use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::campaign::{construction, country, great_project as project, province, world};
+use eu4_harmony_core_native::objects::{Construction, Country, GreatProject, GreatProjectDef, GreatProjects, Province, World};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::Date;
 use eu4_harmony_remote::choices::{Amount, Choice, Resource};
@@ -53,7 +52,7 @@ const MOVE_COST: GameFunction<4> = GameFunction::at(0x7d2550);
 const CAN_BOOST_MANPOWER: GameFunction<2> = GameFunction::at(0x25faf0);
 const CAN_BOOST_MONEY: GameFunction<2> = GameFunction::at(0x25fbf0);
 /// What a boost costs: defines, the manpower in men (i32, as the country
-/// keeps it at [`country::MANPOWER`]) and the money in thousandths of a
+/// keeps it at [`Country::MANPOWER`]) and the money in thousandths of a
 /// ducat (i32).
 const BOOST_MANPOWER: usize = 0x233da2c;
 const BOOST_MONEY: usize = 0x233da30;
@@ -66,17 +65,17 @@ const MOST_CONSTRUCTIONS: usize = 64;
 pub fn points() -> Vec<Point> {
     vec![
         Point::keep(CAN_UPGRADE, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 18 55", "great project upgrade check"),
-        Point::keep(COST, "48 89 5c 24 08 57 48 83 ec 30 44 0f b6 91 e4 05 00 00", "great project upgrade cost").uses(&[project::TIER]),
+        Point::keep(COST, "48 89 5c 24 08 57 48 83 ec 30 44 0f b6 91 e4 05 00 00", "great project upgrade cost").uses(&[GreatProject::TIER]),
         // The projects in a country: the manager's array, each project's
         // province.
         Point::keep(0x92d949usize, "48 8b 90 b0 25 00 00 48 8b 5a 58 48 63 42 64", "great projects")
-            .uses(&[world::GREAT_PROJECTS, world::GREAT_PROJECTS_DATA, world::GREAT_PROJECTS_COUNT]),
-        Point::keep(0x92d974usize, "48 63 83 e0 05 00 00", "great project province").uses(&[project::PROVINCE]),
-        Point::keep(0x7d30fbusize, "48 63 48 14 48 69 c1 e8 05 00 00 49 03 42 58", "great project size").uses(&[project::SIZE]),
+            .uses(&[World::GREAT_PROJECTS, GreatProjects::DATA, GreatProjects::COUNT]),
+        Point::keep(0x92d974usize, "48 63 83 e0 05 00 00", "great project province").uses(&[GreatProject::PROVINCE]),
+        Point::keep(0x7d30fbusize, "48 63 48 14 48 69 c1 e8 05 00 00 49 03 42 58", "great project size").uses(&[GreatProject::SIZE]),
         // The upgrade check: the tier, the definition and its kind.
-        Point::keep(0x7d159eusize, "0f b6 8b e4 05 00 00", "great project tier").uses(&[project::TIER]),
-        Point::keep(0x7d15bfusize, "48 8b 43 10", "great project definition").uses(&[project::DEFINITION]),
-        Point::keep(0x7d15dcusize, "0f b6 88 36 1d 00 00", "great project kind").uses(&[project::DEFINITION_KIND]),
+        Point::keep(0x7d159eusize, "0f b6 8b e4 05 00 00", "great project tier").uses(&[GreatProject::TIER]),
+        Point::keep(0x7d15bfusize, "48 8b 43 10", "great project definition").uses(&[GreatProject::DEFINITION]),
+        Point::keep(0x7d15dcusize, "0f b6 88 36 1d 00 00", "great project kind").uses(&[GreatProjectDef::KIND]),
         // The upgrade command's writer writes the definition's key.
         Point::keep(0x26a7b2usize, "48 8b 19 48 8b fa 48 8b f1 ba a5 2f 00 00 48 8b cf", "great project key"),
         // Building: the check, which finds the project and asks whether the
@@ -84,8 +83,8 @@ pub fn points() -> Vec<Point> {
         // then the cost against the treasury.
         Point::keep(CAN_BUILD, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 18 55 41 54 41 55 41 56 41 57", "great project build check"),
         Point::keep(0x7d4858usize, "80 be 34 1d 00 00 00 75 4a 8b 86 30 1d 00 00", "great project site")
-            .uses(&[project::DEFINITION_MOVABLE, project::DEFINITION_SITE]),
-        Point::keep(0x7d4c32usize, "e8 49 2f 00 00 8b 5c 24 30 41 3b 9f b0 0b 00 00", "great project build cost").uses(&[country::TREASURY]),
+            .uses(&[GreatProjectDef::MOVABLE, GreatProjectDef::SITE]),
+        Point::keep(0x7d4c32usize, "e8 49 2f 00 00 8b 5c 24 30 41 3b 9f b0 0b 00 00", "great project build cost").uses(&[Country::TREASURY]),
         Point::keep(BUILD_COST, "48 89 5c 24 10 48 89 6c 24 18 56 57 41 56 48 81", "great project build cost function"),
         // The build command's check asks it with the definition, the
         // country and the province.
@@ -94,46 +93,49 @@ pub fn points() -> Vec<Point> {
         // the target province, and its +0xa8 is the cost.
         Point::keep(CAN_MOVE, "48 89 5c 24 10 44 88 4c 24 20 4c 89 44 24 18 55 56 57 41 54 41 55 41 56 41 57", "great project move check"),
         Point::keep(0x26b8a4usize, "4c 8b 91 98 00 00 00", "move_great_project check"),
-        Point::keep(MOVE_COST, "48 89 5c 24 18 57 48 83 ec 30 4d 8b d0 48 8b fa 48 63 81 e0 05 00 00", "great project move cost").uses(&[project::PROVINCE]),
+        Point::keep(MOVE_COST, "48 89 5c 24 18 57 48 83 ec 30 4d 8b d0 48 8b fa 48 63 81 e0 05 00 00", "great project move cost").uses(&[GreatProject::PROVINCE]),
         // The move check asks the cost with the country and the province.
         Point::keep(0x7d2390usize, "49 8b 07 4c 8b cb 4d 8b c4 48 8d 95 b0 00 00 00 49 8b cf ff 90 a8 00 00 00", "great project move check's cost"),
         // Boosting: the checks, the defines they compare, and the builder
         // the cancel and boost commands' checks compare.
         Point::keep(CAN_BOOST_MANPOWER, "40 53 48 83 ec 40 48 8b 81 88 00 00 00 48 8b", "great project manpower boost check")
-            .uses(&[construction::BUILDER]),
+            .uses(&[Construction::BUILDER]),
         Point::keep(0x25fb1dusize, "44 8b 80 b8 0d 00 00 44 39 05 01 df 0d 02", "great project manpower boost define")
-            .uses(&[country::MANPOWER, BOOST_MANPOWER]),
+            .uses(&[Country::MANPOWER, BOOST_MANPOWER]),
         Point::keep(CAN_BOOST_MONEY, "40 53 48 83 ec 40 48 8b 81 88 00 00 00 48 8b", "great project money boost check")
-            .uses(&[construction::BUILDER]),
+            .uses(&[Construction::BUILDER]),
         Point::keep(0x25fc19usize, "8b 05 11 de 0d 02 4f 8b 0c c8 41 39 81 b0 0b 00 00", "great project money boost define")
-            .uses(&[BOOST_MONEY, country::TREASURY]),
-        Point::keep(0x272c93usize, "48 8b 90 88 00 00 00", "cancel_great_project builder").uses(&[construction::BUILDER]),
-        Point::keep(0x272ce3usize, "48 8b 9c 19 d8 04 00 00", "great project constructions").uses(&[province::CONSTRUCTIONS]),
+            .uses(&[BOOST_MONEY, Country::TREASURY]),
+        Point::keep(0x272c93usize, "48 8b 90 88 00 00 00", "cancel_great_project builder").uses(&[Construction::BUILDER]),
+        Point::keep(0x272ce3usize, "48 8b 9c 19 d8 04 00 00", "great project constructions").uses(&[Province::CONSTRUCTIONS]),
         // The window's cancel button names the construction's project by
         // what it makes.
-        Point::keep(0x1398a8dusize, "4c 8b 82 80 00 00 00", "great project construction's project").uses(&[construction::MAKES]),
+        Point::keep(0x1398a8dusize, "4c 8b 82 80 00 00 00", "great project construction's project").uses(&[Construction::MAKES]),
     ]
 }
 
 /// A great project in one of the player's provinces.
 struct Mine {
-    at: usize,
+    project: GreatProject,
+    definition: GreatProjectDef,
     key: String,
     province: u32,
 }
 
-/// Every great project the world keeps, built or not: where it is in the
-/// manager's array, its key, and its province, 0 for one the world does not
-/// have.
-fn every(m: &Memory, ctx: &Ctx) -> GResult<Vec<(usize, String, i32)>> {
-    let manager = m.ptr(ctx.world + world::GREAT_PROJECTS)?;
-    let data = m.ptr(manager + world::GREAT_PROJECTS_DATA)?;
-    let count = containers::bounded(m.i32(manager + world::GREAT_PROJECTS_COUNT)?, MOST)?;
+/// Every great project the world keeps, built or not: its handle, definition,
+/// key, and province, 0 for one the world does not have.
+fn every(m: &Memory, ctx: &Ctx) -> GResult<Vec<(GreatProject, GreatProjectDef, String, i32)>> {
+    let Some(manager) = ctx.world.great_projects(m)? else {
+        return Err("no great projects manager".to_string().into());
+    };
+    let data = manager.data(m)?;
+    let count = containers::bounded(manager.count(m)?, MOST)?;
     let mut out = Vec::new();
     for i in 0..count {
-        let at = data + i * project::SIZE;
-        let key = game_string::key(m, m.ptr(at + project::DEFINITION)? + project::DEFINITION_KEY)?;
-        out.push((at, key, m.i32(at + project::PROVINCE)?));
+        let project = GreatProject::from_addr(data + i * GreatProject::SIZE).ok_or_else(|| "null great project".to_string())?;
+        let definition = project.definition(m)?.ok_or_else(|| "great project without definition".to_string())?;
+        let key = definition.key().key(m)?;
+        out.push((project, definition, key, project.province(m)?));
     }
     Ok(out)
 }
@@ -141,38 +143,38 @@ fn every(m: &Memory, ctx: &Ctx) -> GResult<Vec<(usize, String, i32)>> {
 /// The great projects in the player's provinces, in the manager's order.
 fn mine(m: &Memory, ctx: &Ctx) -> GResult<Vec<Mine>> {
     let mut out = Vec::new();
-    for (at, key, id) in every(m, ctx)? {
+    for (project, definition, key, id) in every(m, ctx)? {
         if id <= 0 {
             continue;
         }
         let place = with_state(|s| s.geography.province_address(m, ctx, id as u32))?;
-        if Tag(m.u64(place + province::OWNER)?).index() != ctx.player.index() {
+        if Tag(m.u64(place + Province::OWNER)?).index() != ctx.player.index() {
             continue;
         }
-        out.push(Mine { at, key, province: id as u32 });
+        out.push(Mine { project, definition, key, province: id as u32 });
     }
     Ok(out)
 }
 
 /// What kind of great project a definition is.
-fn kind_of(m: &Memory, definition: usize) -> GResult<MonumentKind> {
-    Ok(match m.u8(definition + project::DEFINITION_KIND)? {
-        project::CANAL => MonumentKind::Canal,
+fn kind_of(m: &Memory, definition: GreatProjectDef) -> GResult<MonumentKind> {
+    Ok(match definition.kind(m)? {
+        GreatProjectDef::CANAL => MonumentKind::Canal,
         _ => MonumentKind::Monument,
     })
 }
 
 /// What the window offers for one project: upgrading it.
 fn offered(m: &Memory, ctx: &Ctx, it: &Mine) -> GResult<MonumentOption> {
-    let tier = m.u8(it.at + project::TIER)?;
-    let kind = kind_of(m, m.ptr(it.at + project::DEFINITION)?)?;
+    let tier = it.project.tier(m)?;
+    let kind = kind_of(m, it.definition)?;
     let mut cost = Vec::new();
     if tier < LAST_TIER {
         let mut out = 0i32;
-        COST.call(m, [it.at, &mut out as *mut i32 as usize, ctx.country, 0])?;
+        COST.call(m, [it.project.addr(), &mut out as *mut i32 as usize, ctx.country.addr(), 0])?;
         cost.push(Amount::new(Resource::Ducats, thousandths(out)));
     }
-    let (can, reasons) = content::checked(m, |reasons| Ok(CAN_UPGRADE.call(m, [it.at, ctx.country, 0, reasons])?))?;
+    let (can, reasons) = content::checked(m, |reasons| Ok(CAN_UPGRADE.call(m, [it.project.addr(), ctx.country.addr(), 0, reasons])?))?;
     let choice = if can { Choice::can(cost) } else { Choice::cannot(reasons, cost) };
     Ok(MonumentOption { name: content::name(m, &it.key)?, monument: it.key.clone(), kind, province: ProvinceId(it.province), tier: tier as u32, choice })
 }
@@ -211,25 +213,24 @@ fn place(m: &Memory, ctx: &Ctx, id: u32) -> GResult<usize> {
 
 /// Whether the player can build the great project of `definition` in the
 /// province at `place`, as the build button's check says, and its cost.
-fn build_choice(m: &Memory, ctx: &Ctx, definition: usize, place: usize) -> GResult<Choice> {
+fn build_choice(m: &Memory, ctx: &Ctx, definition: GreatProjectDef, place: usize) -> GResult<Choice> {
     let mut out = 0i32;
-    BUILD_COST.call(m, [definition, &mut out as *mut i32 as usize, ctx.country, place, 0])?;
+    BUILD_COST.call(m, [definition.addr(), &mut out as *mut i32 as usize, ctx.country.addr(), place, 0])?;
     let cost = vec![Amount::new(Resource::Ducats, thousandths(out))];
-    let (can, reasons) = content::checked(m, |reasons| Ok(CAN_BUILD.call(m, [definition, ctx.country, place, reasons, 0])?))?;
+    let (can, reasons) = content::checked(m, |reasons| Ok(CAN_BUILD.call(m, [definition.addr(), ctx.country.addr(), place, reasons, 0])?))?;
     Ok(if can { Choice::can(cost) } else { Choice::cannot(reasons, cost) })
 }
 
 /// The great projects the world does not have, whose definition may be
 /// built in the province `id`: its site, or anywhere.
-fn unbuilt_for(m: &Memory, ctx: &Ctx, id: u32) -> GResult<Vec<(usize, String)>> {
+fn unbuilt_for(m: &Memory, ctx: &Ctx, id: u32) -> GResult<Vec<(GreatProjectDef, String)>> {
     let mut out = Vec::new();
-    for (at, key, province) in every(m, ctx)? {
+    for (_, definition, key, province) in every(m, ctx)? {
         if province > 0 {
             continue;
         }
-        let definition = m.ptr(at + project::DEFINITION)?;
-        let site = m.i32(definition + project::DEFINITION_SITE)?;
-        let anywhere = m.u8(definition + project::DEFINITION_MOVABLE)? != 0;
+        let site = definition.site(m)?;
+        let anywhere = definition.movable(m)?;
         if anywhere || site <= 0 || site as u32 == id {
             out.push((definition, key));
         }
@@ -253,22 +254,21 @@ pub fn buildable(Session { m, ctx, .. }: Session, args::Buildable { province: Pr
 /// window's button does.
 pub fn build(Session { m, ctx, commands, .. }: Session, args::Build { monument: wanted, province: ProvinceId(id) }: args::Build) -> GResult<()> {
     let at = place(m, &ctx, id)?;
-    let unbuilt = every(m, &ctx)?.into_iter().find(|(_, key, province)| *key == wanted && *province <= 0);
-    let Some((project_at, key, _)) = unbuilt else {
+    let unbuilt = every(m, &ctx)?.into_iter().find(|(_, _, key, province)| *key == wanted && *province <= 0);
+    let Some((_, definition, key, _)) = unbuilt else {
         return Err(checks::not_found("great project the world does not have", &wanted));
     };
-    let choice = build_choice(m, &ctx, m.ptr(project_at + project::DEFINITION)?, at)?;
+    let choice = build_choice(m, &ctx, definition, at)?;
     action::carry_out(commands, &choice, &format!("build {wanted}"), || Ok(command("constructgreatproject", &key, id, ctx.player)))
 }
 
 /// The player's capital, where the window's move button moves a monument:
 /// its address and its ID.
 fn capital(m: &Memory, ctx: &Ctx) -> GResult<(usize, u32)> {
-    let at = m.ptr(ctx.country + country::CAPITAL)?;
-    if at == 0 {
+    let Some(at) = ctx.country.capital(m)? else {
         return Err(Fail { status: Status::Rejected, message: "the player has no capital to move a monument to".into() });
-    }
-    Ok((at, m.i32(at + province::ID)? as u32))
+    };
+    Ok((at.addr(), at.id(m)? as u32))
 }
 
 /// Whether the player can move one of their great projects to their
@@ -277,12 +277,12 @@ fn capital(m: &Memory, ctx: &Ctx) -> GResult<(usize, u32)> {
 fn move_choice(m: &Memory, ctx: &Ctx, it: &Mine) -> GResult<(Choice, u32)> {
     let (at, id) = capital(m, ctx)?;
     let mut out = 0i32;
-    MOVE_COST.call(m, [it.at, &mut out as *mut i32 as usize, ctx.country, at])?;
+    MOVE_COST.call(m, [it.project.addr(), &mut out as *mut i32 as usize, ctx.country.addr(), at])?;
     let cost = vec![Amount::new(Resource::Ducats, thousandths(out))];
     if id == it.province {
         return Ok((Choice::cannot(vec![format!("{} is in the capital already", it.key)], cost), id));
     }
-    let (can, reasons) = content::checked(m, |reasons| Ok(CAN_MOVE.call(m, [it.at, ctx.country, at, 0, reasons])?))?;
+    let (can, reasons) = content::checked(m, |reasons| Ok(CAN_MOVE.call(m, [it.project.addr(), ctx.country.addr(), at, 0, reasons])?))?;
     Ok((if can { Choice::can(cost) } else { Choice::cannot(reasons, cost) }, id))
 }
 
@@ -307,7 +307,7 @@ pub fn move_to(Session { m, ctx, commands, .. }: Session, args::Move { monument 
 
 /// A great project's construction of the player's.
 struct Building {
-    at: usize,
+    construction: Construction,
     key: String,
     province: u32,
 }
@@ -316,16 +316,17 @@ struct Building {
 fn building(m: &Memory, ctx: &Ctx) -> GResult<Vec<Building>> {
     let mut out = Vec::new();
     for place in super::geography::provinces_owned_by(m, ctx.world, ctx.player)? {
-        for c in containers::items(m, place + province::CONSTRUCTIONS, MOST_CONSTRUCTIONS)? {
-            let token = m.u32(c + construction::KIND)?;
+        for c in place.constructions().read(m, MOST_CONSTRUCTIONS)? {
+            let token = c.kind(m)?;
             if commands::type_name(m, token).as_deref() != Some("great_project_construction") {
                 continue;
             }
-            if Tag(m.u64(c + construction::BUILDER)?).index() != ctx.player.index() {
+            if c.builder(m)?.index() != ctx.player.index() {
                 continue;
             }
-            let key = game_string::key(m, m.ptr(c + construction::MAKES)? + project::DEFINITION_KEY)?;
-            out.push(Building { at: c, key, province: m.i32(place + province::ID)? as u32 });
+            let definition = GreatProjectDef::from_addr(c.makes(m)?).ok_or_else(|| "great project construction without definition".to_string())?;
+            let key = definition.key().key(m)?;
+            out.push(Building { construction: c, key, province: place.id(m)? as u32 });
         }
     }
     Ok(out)
@@ -352,11 +353,11 @@ pub fn constructions(Session { m, ctx, .. }: Session) -> GResult<Vec<MonumentCon
             Ok(MonumentConstruction {
                 name: content::name(m, &b.key)?,
                 province: ProvinceId(b.province),
-                start: Date(m.i32(b.at + construction::START)?),
-                end: Date(m.i32(b.at + construction::END)?),
+                start: Date(b.construction.start(m)?),
+                end: Date(b.construction.end(m)?),
                 cancel: Choice::can(Vec::new()),
-                boost_manpower: boost_choice(m, CAN_BOOST_MANPOWER, b.at, men)?,
-                boost_ducats: boost_choice(m, CAN_BOOST_MONEY, b.at, money)?,
+                boost_manpower: boost_choice(m, CAN_BOOST_MANPOWER, b.construction.addr(), men)?,
+                boost_ducats: boost_choice(m, CAN_BOOST_MONEY, b.construction.addr(), money)?,
                 monument: b.key,
             })
         })
@@ -394,7 +395,7 @@ pub fn boost(Session { m, ctx, commands, .. }: Session, args::Boost { monument, 
         other => return Err(Fail { status: Status::InvalidArgument, message: format!("a boost is paid with manpower or ducats, not {other}") }),
     };
     let b = under_construction(m, &ctx, &monument)?;
-    let choice = boost_choice(m, check, b.at, amount)?;
+    let choice = boost_choice(m, check, b.construction.addr(), amount)?;
     action::carry_out(commands, &choice, &format!("boost {monument} with {with}"), || Ok(boost_command(&b.key, b.province, kind, ctx.player)))
 }
 

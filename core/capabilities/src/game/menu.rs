@@ -2,8 +2,8 @@
 //! (ADR remote-control-uses-capabilities): listing saves and delegating
 //! session-transition requests (place, load, start, return) to
 //! [`eu4_harmony_core_session::transition`].
-use super::{fail, game, Caller, GResult, Status};
-use eu4_harmony_core_native::{objects::campaign::world, points::Point};
+use super::{fail, game, Caller, GResult, NativeWorld, Status};
+use eu4_harmony_core_native::points::Point;
 use eu4_harmony_core_session::{saves::file as save_file, sessions::{self, At}, transition};
 use std::{
     path::{Path, PathBuf},
@@ -202,7 +202,8 @@ pub fn start(_: Caller, country: Option<[u8; 3]>) -> GResult<()> {
     }
     transition::first_page(m)?;
     if country.is_none() {
-        if m.u8(transition::world_now(m)? + world::IRONMAN)? != 0 {
+        let world = NativeWorld::from_addr(transition::world_now(m)?).ok_or_else(|| "no world".to_string())?;
+        if world.ironman(m)? {
             return fail(Status::Rejected, "an ironman game cannot be observed; turn ironman off in the single player setup");
         }
         log!("menu: a new game in observe mode");
@@ -210,7 +211,8 @@ pub fn start(_: Caller, country: Option<[u8; 3]>) -> GResult<()> {
         return Ok(());
     }
     let tag = transition::find_country(m, letters)?;
-    if super::geography::owned_provinces(m, transition::world_now(m)?, tag)? == 0 {
+    let world = NativeWorld::from_addr(transition::world_now(m)?).ok_or_else(|| "no world".to_string())?;
+    if super::geography::owned_provinces(m, world, tag)? == 0 {
         let name = String::from_utf8_lossy(&letters).into_owned();
         return fail(
             Status::Rejected,

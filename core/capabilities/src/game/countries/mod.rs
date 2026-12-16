@@ -2,14 +2,15 @@
 //! read of a country and its budget (docs/game/countries/countries.md).
 mod opinions;
 
-use super::{commands, country, geography, modifiers, thousandths, GResult, InWorld, Session, Tag, WorldSession};
+use super::{commands, country, geography, modifiers, thousandths, Country as NativeCountry, GResult, InWorld, Session, Tag, WorldSession};
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::campaign::{
-        classes, country as fields, country_diplomacy, idea_group, loan, modifiers as modifiers_fields, person, rebel_faction, subject_relation, subject_type,
-        technology, war, world as world_fields,
-    };
+use eu4_harmony_core_native::objects::{
+    campaign::classes,
+    CountryDiplomacy, CountryModifiers, Dynasty, IdeaGroup as NativeIdeaGroup, Loan as NativeLoan, Person as NativePerson, RebelFaction, SubjectRelation,
+    Technology as NativeTechnology, War as NativeWar,
+};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_core_native::game_text;
 use eu4_harmony_remote::{
@@ -74,15 +75,15 @@ pub fn points() -> Vec<Point> {
     let mut points = vec![
         // The technology view's cost of a kind picks its category by these.
         Point::keep(0x37f39ausize, "8b 0d 58 0c fc 01 eb 16 8b 40 04 e9 43 ff ff ff 8b 0d 4c 0c fc 01 eb 06 8b 0d 48 0c fc 01", "technology kinds' categories")
-            .uses(&[technology::ADM, technology::DIP, technology::MIL]),
+            .uses(&[NativeTechnology::ADM, NativeTechnology::DIP, NativeTechnology::MIL]),
         // A country's diplomatic technology level, checked against the levels' count.
         Point::keep(0x3c6143usize, "48 8b 87 40 24 00 00 4c 8b 80 28 01 00 00 48 8b 88 30 01 00 00 49 2b c8 48 c1 f9 02", "country technology levels").uses(&[
-            fields::TECHNOLOGY,
-            technology::LEVELS,
-            technology::LEVELS + 8,
+            NativeCountry::TECHNOLOGY,
+            NativeTechnology::LEVELS,
+            NativeTechnology::LEVELS + 8,
         ]),
-        Point::keep(0xcf470usize, "8b 41 08 c3", "idea group's ideas taken").uses(&[fields::IDEA_GROUP_COUNT]),
-        Point::keep(0x43f280usize, "8b 81 6c 05 00 00 c3", "idea group's token").uses(&[idea_group::TOKEN]),
+        Point::keep(0xcf470usize, "8b 41 08 c3", "idea group's ideas taken").uses(&[NativeCountry::IDEA_GROUP_COUNT]),
+        Point::keep(0x43f280usize, "8b 81 6c 05 00 00 c3", "idea group's token").uses(&[NativeIdeaGroup::TOKEN]),
         // Governing capacity used, as a share of its maximum.
         Point::keep(
             0x9a1f0usize,
@@ -90,7 +91,7 @@ pub fn points() -> Vec<Point> {
              4c 8d 40 08 45 33 c9 48 8d 54 24 30 48 8b cb e8 e4 8b 35 00",
             "governing capacity share",
         )
-        .uses(&[fields::USED_GOVERNING_CAPACITY, fields::MODIFIERS]),
+        .uses(&[NativeCountry::USED_GOVERNING_CAPACITY, NativeCountry::MODIFIERS]),
         Point::keep(MAX_GOVERNING_CAPACITY, "40 55 53 56 57 41 54 41 56 41 57 48 8d 6c 24 d9 48 81 ec b0 00 00 00", "maximum governing capacity"),
         // The government's kind of legitimacy, asked as strengthening the
         // government (0x3f78e0) asks it: a horde, meritocracy, a monarchy, a
@@ -102,70 +103,70 @@ pub fn points() -> Vec<Point> {
         Point::keep(REPUBLIC, "40 53 48 83 ec 20 48 8b d9 e8 62 03 00 00 84 c0 75 20 48 8b cb e8 26 00", "government is a republic"),
         Point::keep(HAS_DEVOTION, "40 53 48 83 ec 20 48 8b d9 e8 12 ff ff ff 84 c0 74 14 48 8b cb e8 16 00", "government has devotion"),
         Point::keep(HORDE_UNITY, "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 20 48 8b da 48 8b f1 48 8b b9", "horde unity"),
-        Point::keep(0x362a01usize, "8b 86 90 10 00 00", "horde unity's place").uses(&[fields::LEGITIMACY]),
+        Point::keep(0x362a01usize, "8b 86 90 10 00 00", "horde unity's place").uses(&[NativeCountry::LEGITIMACY]),
         Point::keep(MONARCH_LEGITIMACY, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 57 48 83 ec 20 48 8b da 48", "monarch's legitimacy"),
         Point::keep(0x3f7986usize, "e8 65 4e 3b 00", "strengthening the government asks for a horde first"),
-        Point::keep(0x3f7a1eusize, "81 bf 34 14 00 00 a0 86 01 00", "meritocracy whole").uses(&[fields::MERITOCRACY, WHOLE]),
-        Point::keep(0x3f7af4usize, "81 bf 94 10 00 00 a0 86 01 00", "republican tradition whole").uses(&[fields::REPUBLICAN_TRADITION, WHOLE]),
-        Point::keep(0x3f7b61usize, "81 bf 30 14 00 00 a0 86 01 00", "devotion whole").uses(&[fields::DEVOTION, WHOLE]),
+        Point::keep(0x3f7a1eusize, "81 bf 34 14 00 00 a0 86 01 00", "meritocracy whole").uses(&[NativeCountry::MERITOCRACY, WHOLE]),
+        Point::keep(0x3f7af4usize, "81 bf 94 10 00 00 a0 86 01 00", "republican tradition whole").uses(&[NativeCountry::REPUBLICAN_TRADITION, WHOLE]),
+        Point::keep(0x3f7b61usize, "81 bf 30 14 00 00 a0 86 01 00", "devotion whole").uses(&[NativeCountry::DEVOTION, WHOLE]),
         // The country's modifiers made again: what legitimacy adds, scaled
         // from its middle (a value less 500 tenths), and a republic's two.
         Point::keep(0x92e7afusize, "81 c3 0c fe ff ff", "legitimacy's effects from the middle"),
-        Point::keep(0x92e7bausize, "49 8b 3e 48 81 c7 08 2f 00 00", "legitimacy's effects").uses(&[modifiers_fields::LEGITIMACY_EFFECTS]),
+        Point::keep(0x92e7bausize, "49 8b 3e 48 81 c7 08 2f 00 00", "legitimacy's effects").uses(&[CountryModifiers::LEGITIMACY_EFFECTS]),
         Point::keep(0x92e999usize, "48 8b 1f 48 81 c3 c8 2f 00 00", "republican tradition's second effects")
-            .uses(&[modifiers_fields::LEGITIMACY_EFFECTS_SECOND]),
+            .uses(&[CountryModifiers::LEGITIMACY_EFFECTS_SECOND]),
         // The country's save writer.
-        Point::keep(0x2df4eeusize, "49 8d 97 40 0e 00 00", "country army tradition").uses(&[fields::ARMY_TRADITION]),
-        Point::keep(0x2df516usize, "49 8d 97 44 0e 00 00", "country navy tradition").uses(&[fields::NAVY_TRADITION]),
-        Point::keep(0x2df930usize, "49 8d 97 d0 0e 00 00", "country corruption").uses(&[fields::CORRUPTION]),
-        Point::keep(0x2dfb94usize, "49 8d 57 4c", "country absolutism").uses(&[fields::ABSOLUTISM]),
-        Point::keep(0x2dfbf8usize, "49 8d 4f 50", "country army professionalism").uses(&[fields::ARMY_PROFESSIONALISM]),
+        Point::keep(0x2df4eeusize, "49 8d 97 40 0e 00 00", "country army tradition").uses(&[NativeCountry::ARMY_TRADITION]),
+        Point::keep(0x2df516usize, "49 8d 97 44 0e 00 00", "country navy tradition").uses(&[NativeCountry::NAVY_TRADITION]),
+        Point::keep(0x2df930usize, "49 8d 97 d0 0e 00 00", "country corruption").uses(&[NativeCountry::CORRUPTION]),
+        Point::keep(0x2dfb94usize, "49 8d 57 4c", "country absolutism").uses(&[NativeCountry::ABSOLUTISM]),
+        Point::keep(0x2dfbf8usize, "49 8d 4f 50", "country army professionalism").uses(&[NativeCountry::ARMY_PROFESSIONALISM]),
         // The country's save writer.
-        Point::keep(0x2df1e1usize, "41 39 87 d4 0b 00 00", "country inflation").uses(&[fields::INFLATION]),
-        Point::keep(0x2dfb51usize, "49 8d 97 98 10 00 00", "country mercantilism").uses(&[fields::MERCANTILISM]),
-        Point::keep(0x2df601usize, "49 8b 87 e8 0d 00 00", "country loans").uses(&[fields::LOANS]),
-        Point::keep(0x2e0046usize, "49 8b 87 f0 01 00 00", "country named modifiers").uses(&[fields::NAMED_MODIFIERS]),
+        Point::keep(0x2df1e1usize, "41 39 87 d4 0b 00 00", "country inflation").uses(&[NativeCountry::INFLATION]),
+        Point::keep(0x2dfb51usize, "49 8d 97 98 10 00 00", "country mercantilism").uses(&[NativeCountry::MERCANTILISM]),
+        Point::keep(0x2df601usize, "49 8b 87 e8 0d 00 00", "country loans").uses(&[NativeCountry::LOANS]),
+        Point::keep(0x2e0046usize, "49 8b 87 f0 01 00 00", "country named modifiers").uses(&[NativeCountry::NAMED_MODIFIERS]),
         // It writes each of its persons only when it is not the null one.
-        Point::keep(0x2e0588usize, "49 8b 8f 80 12 00 00 48 8b 01 ff 50 58", "country ruler").uses(&[fields::RULER, person::PRESENT]),
-        Point::keep(0x2e05b5usize, "49 8b 8f 98 12 00 00 48 8b 01 ff 50 58", "country heir").uses(&[fields::HEIR, person::PRESENT]),
-        Point::keep(0x2e05e2usize, "49 8b 8f b0 12 00 00 48 8b 01 ff 50 58", "country consort").uses(&[fields::CONSORT, person::PRESENT]),
+        Point::keep(0x2e0588usize, "49 8b 8f 80 12 00 00 48 8b 01 ff 50 58", "country ruler").uses(&[NativeCountry::RULER, NativePerson::PRESENT]),
+        Point::keep(0x2e05b5usize, "49 8b 8f 98 12 00 00 48 8b 01 ff 50 58", "country heir").uses(&[NativeCountry::HEIR, NativePerson::PRESENT]),
+        Point::keep(0x2e05e2usize, "49 8b 8f b0 12 00 00 48 8b 01 ff 50 58", "country consort").uses(&[NativeCountry::CONSORT, NativePerson::PRESENT]),
         // The person's save writer.
-        Point::keep(0xa4a7a3usize, "48 8d 56 28", "person's given name").uses(&[person::GIVEN_NAME]),
-        Point::keep(0xa4a7efusize, "8b 7e 4c", "person's diplomatic skill").uses(&[person::DIP]),
-        Point::keep(0xa4a837usize, "8b 7e 48", "person's administrative skill").uses(&[person::ADM]),
-        Point::keep(0xa4a87fusize, "8b 7e 50", "person's military skill").uses(&[person::MIL]),
+        Point::keep(0xa4a7a3usize, "48 8d 56 28", "person's given name").uses(&[NativePerson::GIVEN_NAME]),
+        Point::keep(0xa4a7efusize, "8b 7e 4c", "person's diplomatic skill").uses(&[NativePerson::DIP]),
+        Point::keep(0xa4a837usize, "8b 7e 48", "person's administrative skill").uses(&[NativePerson::ADM]),
+        Point::keep(0xa4a87fusize, "8b 7e 50", "person's military skill").uses(&[NativePerson::MIL]),
         Point::keep(0xa4b159usize, "48 8b 4e 68 48 8b 01 ff 50 08 84 c0 74 30 48 8b 7e 68 48 83 c7 08", "person's dynasty").uses(&[
-            person::DYNASTY,
-            person::DYNASTY_VALID,
-            person::DYNASTY_NAME,
+            NativePerson::DYNASTY,
+            Dynasty::VALID,
+            Dynasty::NAME,
         ]),
         Point::keep(AGE, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 48 89 7c 24 20 41 54 41 56", "person's age"),
-        Point::keep(0xa4e2eeusize, "4c 8d 61 70 49 8b cc e8", "person's age from the birth date").uses(&[person::BIRTH]),
+        Point::keep(0xa4e2eeusize, "4c 8d 61 70 49 8b cc e8", "person's age from the birth date").uses(&[NativePerson::BIRTH]),
         // The army_professionalism trigger's tooltip shows its value times
         // 2^-15 (the double at 0x1dc1580).
         Point::keep(0xd02fd3usize, "0f 57 d2 f2 48 0f 2a 56 68 f2 0f 10 35 9c e5 0b 01 f2 0f 59 d6", "army professionalism's fixed point"),
         // The loan's save writer.
-        Point::keep(0x86b109usize, "48 8d 56 20", "loan lender").uses(&[loan::LENDER]),
-        Point::keep(0x86b1afusize, "8b 5e 28", "loan interest").uses(&[loan::INTEREST]),
-        Point::keep(0x86b202usize, "8b 5e 2c", "loan amount").uses(&[loan::AMOUNT]),
-        Point::keep(0x86b24busize, "48 8d 4e 30", "loan due date").uses(&[loan::DUE]),
+        Point::keep(0x86b109usize, "48 8d 56 20", "loan lender").uses(&[NativeLoan::LENDER]),
+        Point::keep(0x86b1afusize, "8b 5e 28", "loan interest").uses(&[NativeLoan::INTEREST]),
+        Point::keep(0x86b202usize, "8b 5e 2c", "loan amount").uses(&[NativeLoan::AMOUNT]),
+        Point::keep(0x86b24busize, "48 8d 4e 30", "loan due date").uses(&[NativeLoan::DUE]),
         // The rebel faction's save writer.
-        Point::keep(0xa949beusize, "49 8d 56 60", "rebel faction name").uses(&[rebel_faction::NAME]),
-        Point::keep(0xa949dausize, "49 8b 5e 20 48 83 c3 18", "rebel faction type").uses(&[rebel_faction::TYPE, rebel_faction::TYPE_KEY]),
-        Point::keep(0xa94a36usize, "41 8b 9e 48 01 00 00", "rebel faction progress").uses(&[rebel_faction::PROGRESS]),
+        Point::keep(0xa949beusize, "49 8d 56 60", "rebel faction name").uses(&[RebelFaction::NAME]),
+        Point::keep(0xa949dausize, "49 8b 5e 20 48 83 c3 18", "rebel faction type").uses(&[RebelFaction::TYPE, RebelFaction::TYPE_KEY]),
+        Point::keep(0xa94a36usize, "41 8b 9e 48 01 00 00", "rebel faction progress").uses(&[RebelFaction::PROGRESS]),
         // The economy view's budget reads both tables.
-        Point::keep(0x11a9f76usize, "48 63 94 86 b4 0a 00 00", "budget income").uses(&[fields::INCOME]),
-        Point::keep(0x11ade66usize, "48 63 94 86 00 0b 00 00", "budget expenses").uses(&[fields::EXPENSES]),
+        Point::keep(0x11a9f76usize, "48 63 94 86 b4 0a 00 00", "budget income").uses(&[NativeCountry::INCOME]),
+        Point::keep(0x11ade66usize, "48 63 94 86 00 0b 00 00", "budget expenses").uses(&[NativeCountry::EXPENSES]),
         // The categories' names by index: their count, and the jump tables
         // that give each index its name, which keep their order.
-        Point::keep(0xaf28a0usize, "40 53 48 83 ec 20 48 8b d9 83 fa 12", "income category names").uses(&[fields::INCOME_CATEGORIES - 1]),
+        Point::keep(0xaf28a0usize, "40 53 48 83 ec 20 48 8b d9 83 fa 12", "income category names").uses(&[NativeCountry::INCOME_CATEGORIES - 1]),
         Point::keep(
             0xaf29a0usize,
             "c8 28 af 00 28 29 af 00 e0 28 af 00 ec 28 af 00 d4 28 af 00 f8 28 af 00 3a 29 af 00 31 29 af 00 43 29 af 00 04 29 af 00 \
              0d 29 af 00 16 29 af 00 1f 29 af 00 4c 29 af 00 55 29 af 00 5e 29 af 00 67 29 af 00 70 29 af 00 79 29 af 00",
             "income category names' order",
         ),
-        Point::keep(0xaf29f0usize, "40 53 48 83 ec 20 48 8b d9 83 fa 25", "expense category names").uses(&[fields::EXPENSE_CATEGORIES - 1]),
+        Point::keep(0xaf29f0usize, "40 53 48 83 ec 20 48 8b d9 83 fa 25", "expense category names").uses(&[NativeCountry::EXPENSE_CATEGORIES - 1]),
         Point::keep(
             0xaf2bc8usize,
             "d8 2a af 00 60 2a af 00 7d 2b af 00 2c 2b af 00 14 2b af 00 3e 2b af 00 18 2a af 00 54 2a af 00 24 2a af 00 30 2a af 00 \
@@ -182,7 +183,7 @@ pub fn points() -> Vec<Point> {
 /// The keys of the budget's categories, the localisation keys of their
 /// names, in the order the game names them (`0xaf28a0` and `0xaf29f0`).
 /// Expense 32, named `NONE`, is no category.
-const INCOME_KEYS: [&str; fields::INCOME_CATEGORIES] = [
+const INCOME_KEYS: [&str; NativeCountry::INCOME_CATEGORIES] = [
     "INCOMETAX",
     "INCOMEPROD",
     "INCOMETRADE",
@@ -203,7 +204,7 @@ const INCOME_KEYS: [&str; fields::INCOME_CATEGORIES] = [
     "INC_BLOCKADES",
     "INC_LOOTING",
 ];
-const EXPENSE_KEYS: [&str; fields::EXPENSE_CATEGORIES] = [
+const EXPENSE_KEYS: [&str; NativeCountry::EXPENSE_CATEGORIES] = [
     "EXPENSECOURTMAINTENANCE",
     "EXPENSEINTEREST",
     "EXPENSE_STATE_MAINTENANCE",
@@ -253,14 +254,13 @@ pub fn get(session: WorldSession, args::Get { country: asked }: args::Get) -> GR
     let tag = named(m, &ctx, asked)?;
     let c = country(m, &ctx, tag)?;
     let all = session.sees_all_of(tag);
-    let fixed = |at: usize| m.i32(c + at);
     let letters = |tag: Tag| CountryTag(tag.letters());
     let mut relations = Vec::new();
     let mut add = |kind: RelationKind, country: Tag, subject_type: Option<String>| relations.push(Relation { kind, country: letters(country), subject_type });
-    for ally in checked(m, &ctx, list_tags(m, c + fields::ALLIES)?)? {
+    for ally in checked(m, &ctx, list_tags(m, c.addr() + NativeCountry::ALLIES)?)? {
         add(RelationKind::Ally, ally, None);
     }
-    for subject in checked(m, &ctx, vector_tags(m, c + fields::SUBJECTS)?)? {
+    for subject in checked(m, &ctx, vector_tags(m, c.addr() + NativeCountry::SUBJECTS)?)? {
         match subject_of(m, country(m, &ctx, subject)?)? {
             Some((overlord, key)) if overlord == tag => add(RelationKind::Subject, subject, Some(key)),
             _ => return Err(format!("{:#x} is no subject of {:#x}", subject.0, tag.0).into()),
@@ -276,12 +276,12 @@ pub fn get(session: WorldSession, args::Get { country: asked }: args::Get) -> GR
     let own = if all { Some(own_of(m, &ctx, c)?) } else { None };
     Ok(Box::new(Country {
         tag: letters(tag),
-        treasury: if all { Some(thousandths(fixed(fields::TREASURY)?)) } else { None },
-        manpower: fixed(fields::MANPOWER)?,
-        max_manpower: fixed(fields::MAX_MANPOWER)?,
-        stability: thousandths(fixed(fields::STABILITY)?),
-        prestige: thousandths(fixed(fields::PRESTIGE)?),
-        power: if all { Some(Power { adm: m.i32(c + fields::POWER)?, dip: m.i32(c + fields::POWER_DIP)?, mil: m.i32(c + fields::POWER_MIL)? }) } else { None },
+        treasury: if all { Some(thousandths(c.treasury(m)?)) } else { None },
+        manpower: c.manpower(m)?,
+        max_manpower: c.max_manpower(m)?,
+        stability: thousandths(c.stability(m)?),
+        prestige: thousandths(c.prestige(m)?),
+        power: if all { Some(Power { adm: c.power(m)?, dip: c.power_dip(m)?, mil: c.power_mil(m)? }) } else { None },
         wars: wars_of(m, &ctx, tag)?
             .into_iter()
             .map(|w| eu4_harmony_remote::countries::War { name: w.name, attackers: tags(w.attackers), defenders: tags(w.defenders) })
@@ -294,23 +294,23 @@ pub fn get(session: WorldSession, args::Get { country: asked }: args::Get) -> GR
         mercantilism: own.as_ref().map(|o| thousandths(o.mercantilism)),
         loans: own.as_ref().map(|o| o.loans),
         rebels: own.map(|o| o.rebels),
-        ruler: person_at(m, c + fields::RULER)?,
-        heir: person_at(m, c + fields::HEIR)?,
-        consort: person_at(m, c + fields::CONSORT)?,
+        ruler: person_of(m, c.ruler(m)?)?,
+        heir: person_of(m, c.heir(m)?)?,
+        consort: person_of(m, c.consort(m)?)?,
         legitimacy: legitimacy_of(m, c, all)?,
-        corruption: if all { Some(thousandths(fixed(fields::CORRUPTION)?)) } else { None },
-        absolutism: if all { Some(thousandths(fixed(fields::ABSOLUTISM)?)) } else { None },
-        army_professionalism: if all { Some(professionalism(m.u64(c + fields::ARMY_PROFESSIONALISM)? as i64)) } else { None },
-        army_tradition: thousandths(fixed(fields::ARMY_TRADITION)?),
-        navy_tradition: thousandths(fixed(fields::NAVY_TRADITION)?),
+        corruption: if all { Some(thousandths(c.corruption(m)?)) } else { None },
+        absolutism: if all { Some(thousandths(c.absolutism(m)?)) } else { None },
+        army_professionalism: if all { Some(professionalism(c.army_professionalism(m)?)) } else { None },
+        army_tradition: thousandths(c.army_tradition(m)?),
+        navy_tradition: thousandths(c.navy_tradition(m)?),
         named_modifiers: if all { Some(named_modifiers_of(m, c, session.sees_full())?) } else { None },
     }))
 }
 
 /// The named modifiers the country has; one its scripts hide only with
 /// `hidden`.
-fn named_modifiers_of(m: &Memory, c: usize, hidden: bool) -> GResult<Vec<eu4_harmony_remote::countries::NamedModifier>> {
-    modifiers::named_modifiers(m, containers::items(m, c + fields::NAMED_MODIFIERS, MOST)?, hidden)
+fn named_modifiers_of(m: &Memory, c: NativeCountry, hidden: bool) -> GResult<Vec<eu4_harmony_remote::countries::NamedModifier>> {
+    modifiers::named_modifiers(m, c.named_modifiers().read(m, MOST)?, hidden)
 }
 
 /// What a country has of each modifier `keys` name, as the game totals it;
@@ -321,7 +321,7 @@ pub fn modifiers(session: WorldSession, args::Modifiers { country: asked, keys }
     let tag = named(m, &ctx, asked)?;
     let c = country(m, &ctx, tag)?;
     let values = if session.sees_all_of(tag) {
-        Some(modifiers::totals(m, modifiers::values(m, c)?, &keys.0)?)
+        Some(modifiers::totals(m, modifiers::values(m, c.addr())?, &keys.0)?)
     } else {
         modifiers::indices(m, &keys.0)?;
         None
@@ -331,13 +331,13 @@ pub fn modifiers(session: WorldSession, args::Modifiers { country: asked, keys }
 
 /// Army professionalism in percent, from the game's fixed point.
 fn professionalism(raw: i64) -> f64 {
-    raw as f64 * 100.0 / fields::ARMY_PROFESSIONALISM_ONE as f64
+    raw as f64 * 100.0 / NativeCountry::ARMY_PROFESSIONALISM_ONE as f64
 }
 
 /// The country's kind of legitimacy, as strengthening the government asks
 /// for it: None for a government with none.
-fn legitimacy_kind(m: &Memory, c: usize) -> GResult<Option<LegitimacyKind>> {
-    let reforms = REFORMS.call(m, [c])?;
+fn legitimacy_kind(m: &Memory, c: NativeCountry) -> GResult<Option<LegitimacyKind>> {
+    let reforms = REFORMS.call(m, [c.addr()])?;
     let is = |function: GameFunction<1>| -> GResult<bool> { Ok(function.call(m, [reforms])? & 0xff != 0) };
     Ok(if is(NOMAD)? {
         Some(LegitimacyKind::HordeUnity)
@@ -356,12 +356,12 @@ fn legitimacy_kind(m: &Memory, c: usize) -> GResult<Option<LegitimacyKind>> {
 
 /// The country's legitimacy, of its government's kind, and with `effects`
 /// what it adds to the country's modifiers now.
-fn legitimacy_of(m: &Memory, c: usize, effects: bool) -> GResult<Option<Legitimacy>> {
+fn legitimacy_of(m: &Memory, c: NativeCountry, effects: bool) -> GResult<Option<Legitimacy>> {
     let Some(kind) = legitimacy_kind(m, c)? else { return Ok(None) };
     let shown = |getter: GameFunction<2>| -> GResult<i32> {
         let mut value = 0i32;
         let out = &mut value as *mut i32 as usize;
-        if getter.call(m, [c, out])? != out {
+        if getter.call(m, [c.addr(), out])? != out {
             return Err("legitimacy getter returned an unexpected pointer".to_string().into());
         }
         Ok(value)
@@ -369,9 +369,9 @@ fn legitimacy_of(m: &Memory, c: usize, effects: bool) -> GResult<Option<Legitima
     let value = match kind {
         LegitimacyKind::Legitimacy => shown(MONARCH_LEGITIMACY)?,
         LegitimacyKind::HordeUnity => shown(HORDE_UNITY)?,
-        LegitimacyKind::RepublicanTradition => m.i32(c + fields::REPUBLICAN_TRADITION)?,
-        LegitimacyKind::Devotion => m.i32(c + fields::DEVOTION)?,
-        LegitimacyKind::Meritocracy => m.i32(c + fields::MERITOCRACY)?,
+        LegitimacyKind::RepublicanTradition => c.republican_tradition(m)?,
+        LegitimacyKind::Devotion => c.devotion(m)?,
+        LegitimacyKind::Meritocracy => c.meritocracy(m)?,
     };
     let effects = if effects { Some(legitimacy_effects(m, c, kind, value)?) } else { None };
     Ok(Some(Legitimacy { kind, value: thousandths(value), max: thousandths(WHOLE as i32), effects }))
@@ -381,14 +381,14 @@ fn legitimacy_of(m: &Memory, c: usize, effects: bool) -> GResult<Option<Legitima
 /// modifiers, as they were last made again (docs/game/countries/modifiers.md): the
 /// set made for it, and a republic's second; nothing for a legitimacy, horde
 /// unity or devotion at its middle, which adds none.
-fn legitimacy_effects(m: &Memory, c: usize, kind: LegitimacyKind, value: i32) -> GResult<Vec<ModifierValue>> {
+fn legitimacy_effects(m: &Memory, c: NativeCountry, kind: LegitimacyKind, value: i32) -> GResult<Vec<ModifierValue>> {
     let sets = match kind {
-        LegitimacyKind::RepublicanTradition => vec![modifiers_fields::LEGITIMACY_EFFECTS, modifiers_fields::LEGITIMACY_EFFECTS_SECOND],
-        LegitimacyKind::Meritocracy => vec![modifiers_fields::LEGITIMACY_EFFECTS],
+        LegitimacyKind::RepublicanTradition => vec![CountryModifiers::LEGITIMACY_EFFECTS, CountryModifiers::LEGITIMACY_EFFECTS_SECOND],
+        LegitimacyKind::Meritocracy => vec![CountryModifiers::LEGITIMACY_EFFECTS],
         _ if i64::from(value) * 10 / 1000 == 500 => Vec::new(),
-        _ => vec![modifiers_fields::LEGITIMACY_EFFECTS],
+        _ => vec![CountryModifiers::LEGITIMACY_EFFECTS],
     };
-    let own = modifiers::of_country(m, c)?;
+    let own = modifiers::of_country(m, c.addr())?;
     let mut out: Vec<ModifierValue> = Vec::new();
     for set in sets {
         for effect in modifiers::named(m, own + set)? {
@@ -403,56 +403,56 @@ fn legitimacy_effects(m: &Memory, c: usize, kind: LegitimacyKind, value: i32) ->
 
 /// The person a country's field holds, as the court view shows them; None
 /// for the game's null person, which holds the place while there is none.
-fn person_at(m: &Memory, field: usize) -> GResult<Option<Person>> {
-    let p = m.ptr(field)?;
-    if p == 0 || m.call(m.vslot(p, person::PRESENT)?, &[p])? & 0xff == 0 {
+fn person_of(m: &Memory, p: Option<NativePerson>) -> GResult<Option<Person>> {
+    let Some(p) = p else {
+        return Ok(None);
+    };
+    if m.call(m.vslot(p.addr(), NativePerson::PRESENT)?, &[p.addr()])? & 0xff == 0 {
         return Ok(None);
     }
-    let dynasty = m.ptr(p + person::DYNASTY)?;
-    let dynasty = if dynasty != 0 && m.call(m.vslot(dynasty, person::DYNASTY_VALID)?, &[dynasty])? & 0xff != 0 {
-        let raw = game_string::shown(m, dynasty + person::DYNASTY_NAME)?;
-        Some(raw.strip_prefix('¿').map_or(raw.as_str(), |s| s.trim_end_matches(' ')).to_string())
+    let dynasty = if let Some(dynasty) = p.dynasty(m)? {
+        if m.call(m.vslot(dynasty.addr(), Dynasty::VALID)?, &[dynasty.addr()])? & 0xff != 0 {
+            let raw = dynasty.name().shown(m)?;
+            Some(raw.strip_prefix('¿').map_or(raw.as_str(), |s| s.trim_end_matches(' ')).to_string())
+        } else {
+            None
+        }
     } else {
         None
     };
-    let name_raw = game_string::shown(m, p + person::GIVEN_NAME)?;
+    let name_raw = p.given_name().shown(m)?;
     let name = name_raw.strip_prefix('¿').unwrap_or(&name_raw).to_string();
-    Ok(Some(Person {
-        name,
-        dynasty,
-        adm: m.i32(p + person::ADM)?,
-        dip: m.i32(p + person::DIP)?,
-        mil: m.i32(p + person::MIL)?,
-        age: AGE.call(m, [p])? as i32,
-    }))
+    Ok(Some(Person { name, dynasty, adm: p.adm(m)?, dip: p.dip(m)?, mil: p.mil(m)?, age: AGE.call(m, [p.addr()])? as i32 }))
 }
 
 /// The country's technology levels, each kind's category found as the game
 /// finds it.
-fn technology_of(m: &Memory, c: usize) -> GResult<Technology> {
-    let technology = m.ptr(c + fields::TECHNOLOGY)?;
-    let begin = m.ptr(technology + technology::LEVELS)?;
-    let count = containers::span(begin, m.ptr(technology + technology::LEVELS + 8)?, 4, MOST)?;
+fn technology_of(m: &Memory, c: NativeCountry) -> GResult<Technology> {
+    let Some(technology) = c.technology(m)? else {
+        return Err("country has no technology".to_string().into());
+    };
+    let levels = technology.levels().read(m, MOST)?;
     let level = |kind: usize| -> GResult<i32> {
         let index = m.i32(m.at(kind))?;
-        if !(0..count as i32).contains(&index) {
-            return Err(format!("technology category {index} of {count}").into());
-        }
-        Ok(m.i32(begin + index as usize * 4)?)
+        usize::try_from(index)
+            .ok()
+            .and_then(|i| levels.get(i).copied())
+            .ok_or_else(|| format!("technology category {index} of {}", levels.len()).into())
     };
-    Ok(Technology { adm: level(technology::ADM)?, dip: level(technology::DIP)?, mil: level(technology::MIL)? })
+    Ok(Technology { adm: level(NativeTechnology::ADM)?, dip: level(NativeTechnology::DIP)?, mil: level(NativeTechnology::MIL)? })
 }
 
 /// The idea groups the country has taken, each named by its token's name.
-fn ideas_of(m: &Memory, c: usize) -> GResult<Vec<IdeaGroup>> {
-    let begin = m.ptr(c + fields::IDEA_GROUPS)?;
-    let count = containers::span(begin, m.ptr(c + fields::IDEA_GROUPS + 8)?, fields::IDEA_GROUP_SIZE, MOST)?;
-    let mut out = Vec::with_capacity(count);
-    for item in (0..count).map(|i| begin + i * fields::IDEA_GROUP_SIZE) {
-        let group = m.ptr(item)?;
-        let token = m.u32(group + idea_group::TOKEN)?;
+fn ideas_of(m: &Memory, c: NativeCountry) -> GResult<Vec<IdeaGroup>> {
+    let items = c.idea_groups().read(m, MOST)?;
+    let mut out = Vec::with_capacity(items.len());
+    for entry in items {
+        let Some(group) = entry.group(m)? else {
+            return Err("idea group entry has null group".to_string().into());
+        };
+        let token = group.token(m)?;
         let key = commands::type_name(m, token).ok_or_else(|| format!("idea group token {token:#x} has no name"))?;
-        out.push(IdeaGroup { group: key, ideas: m.i32(item + fields::IDEA_GROUP_COUNT)?, national: m.u8(group + idea_group::FREE)? != 0 });
+        out.push(IdeaGroup { group: key, ideas: entry.count(m)?, national: group.free(m)? });
     }
     Ok(out)
 }
@@ -467,12 +467,12 @@ struct Own {
     rebels: Vec<Rebels>,
 }
 
-fn own_of(m: &Memory, ctx: &impl InWorld, c: usize) -> GResult<Own> {
+fn own_of(m: &Memory, ctx: &impl InWorld, c: NativeCountry) -> GResult<Own> {
     let loans = loans_of(m, ctx, c)?;
     Ok(Own {
         governing_capacity: governing_capacity(m, c)?,
-        inflation: m.i32(c + fields::INFLATION)?,
-        mercantilism: m.i32(c + fields::MERCANTILISM)?,
+        inflation: c.inflation(m)?,
+        mercantilism: c.mercantilism(m)?,
         loans: Loans { count: loans.len() as i32, ducats: loans.iter().fold(0.0, |sum, l| sum + l.ducats) },
         rebels: rebels_of(m, c)?,
     })
@@ -480,30 +480,30 @@ fn own_of(m: &Memory, ctx: &impl InWorld, c: usize) -> GResult<Own> {
 
 /// Governing capacity used and its maximum, as the game's own share of them
 /// reads them.
-fn governing_capacity(m: &Memory, c: usize) -> GResult<GoverningCapacity> {
+fn governing_capacity(m: &Memory, c: NativeCountry) -> GResult<GoverningCapacity> {
     let max = maximum_governing_capacity(m, c)?;
-    Ok(GoverningCapacity { used: thousandths(m.i32(c + fields::USED_GOVERNING_CAPACITY)?), max: thousandths(max) })
+    Ok(GoverningCapacity { used: thousandths(c.used_governing_capacity(m)?), max: thousandths(max) })
 }
 
-pub(super) fn maximum_governing_capacity(m: &Memory, c: usize) -> GResult<i32> {
-    let values = modifiers::values(m, c)?;
+pub(super) fn maximum_governing_capacity(m: &Memory, c: NativeCountry) -> GResult<i32> {
+    let values = modifiers::values(m, c.addr())?;
     let mut max = 0i32;
     let out = &mut max as *mut i32 as usize;
-    if MAX_GOVERNING_CAPACITY.call(m, [c, out, values, 0])? != out {
+    if MAX_GOVERNING_CAPACITY.call(m, [c.addr(), out, values, 0])? != out {
         return Err("governing capacity getter returned an unexpected pointer".to_string().into());
     }
     Ok(max)
 }
 
 /// The country's loans, in the order it keeps them.
-fn loans_of(m: &Memory, ctx: &impl InWorld, c: usize) -> GResult<Vec<Loan>> {
+fn loans_of(m: &Memory, ctx: &impl InWorld, c: NativeCountry) -> GResult<Vec<Loan>> {
     let mut out = Vec::new();
-    for l in containers::items(m, c + fields::LOANS, MOST)? {
-        let lender = Tag(m.u64(l + loan::LENDER)?);
+    for l in c.loans().read(m, MOST)? {
+        let lender = l.lender(m)?;
         // A lender that is no country now, as one gone since, leaves the loan
         // with none rather than the whole read failing.
         let lender = (lender.normal() && country(m, ctx, lender).is_ok()).then(|| CountryTag(lender.letters()));
-        out.push(Loan { lender, ducats: m.i32(l + loan::AMOUNT)? as f64, interest: thousandths(m.i32(l + loan::INTEREST)?), due: Date(m.i32(l + loan::DUE)?) });
+        out.push(Loan { lender, ducats: l.amount(m)? as f64, interest: thousandths(l.interest(m)?), due: Date(l.due(m)?) });
     }
     Ok(out)
 }
@@ -520,15 +520,12 @@ pub(crate) fn rebel_faction(m: &Memory, c: usize, kind: &str) -> GResult<Option<
 }
 
 /// The rebel factions against the country.
-fn rebels_of(m: &Memory, c: usize) -> GResult<Vec<Rebels>> {
-    factions(m, c)?
+fn rebels_of(m: &Memory, c: NativeCountry) -> GResult<Vec<Rebels>> {
+    factions(m, c.addr())?
         .into_iter()
         .map(|faction| {
-            Ok(Rebels {
-                kind: faction_kind(m, faction)?,
-                name: game_string::shown(m, faction + rebel_faction::NAME)?,
-                progress: thousandths(m.i32(faction + rebel_faction::PROGRESS)?),
-            })
+            let f = RebelFaction::from_addr(faction).ok_or_else(|| "a rebel faction that is none".to_string())?;
+            Ok(Rebels { kind: faction_kind(m, faction)?, name: f.name().shown(m)?, progress: thousandths(f.progress(m)?) })
         })
         .collect()
 }
@@ -545,8 +542,8 @@ pub(crate) fn rebel_kind(m: &Memory, faction: usize) -> GResult<String> {
 
 /// The country's rebel factions' objects.
 fn factions(m: &Memory, c: usize) -> GResult<Vec<usize>> {
-    let begin = m.ptr(c + fields::REBEL_FACTIONS)?;
-    let count = containers::span(begin, m.ptr(c + fields::REBEL_FACTIONS + 8)?, 8, MOST)?;
+    let begin = m.ptr(c + NativeCountry::REBEL_FACTIONS)?;
+    let count = containers::span(begin, m.ptr(c + NativeCountry::REBEL_FACTIONS + 8)?, 8, MOST)?;
     (0..count)
         .map(|i| {
             let faction = m.ptr(begin + i * 8)?;
@@ -560,7 +557,8 @@ fn factions(m: &Memory, c: usize) -> GResult<Vec<usize>> {
 
 /// A rebel faction's kind, its type's key.
 fn faction_kind(m: &Memory, faction: usize) -> GResult<String> {
-    Ok(game_text::to_utf8(&game_string::read(m, m.ptr(faction + rebel_faction::TYPE)? + rebel_faction::TYPE_KEY)?))
+    let f = RebelFaction::from_addr(faction).ok_or_else(|| "a rebel faction that is none".to_string())?;
+    Ok(game_text::to_utf8(&game_string::read(m, f.r#type(m)? + RebelFaction::TYPE_KEY)?))
 }
 
 /// A country's budget as the economy view shows it: this month's income and
@@ -574,22 +572,24 @@ pub fn budget(session: WorldSession, args::Budget { country: asked }: args::Budg
     if !session.sees_all_of(tag) {
         return Ok(Budget { country: letters, income: None, expenses: None, loans: None });
     }
-    let entries = |table: usize, keys: &[&str]| -> GResult<Vec<Entry>> {
+    let entries = |values: &[i32], keys: &[&str]| -> GResult<Vec<Entry>> {
         let mut out = Vec::new();
-        for (i, key) in keys.iter().enumerate().filter(|(_, k)| **k != "NONE") {
-            let name = std::ffi::CString::new(*key).map_err(|e| e.to_string())?;
+        for (&value, &key) in values.iter().zip(keys.iter()).filter(|(_, k)| **k != "NONE") {
+            let name = std::ffi::CString::new(key).map_err(|e| e.to_string())?;
             out.push(Entry {
                 category: key.to_string(),
                 name: game_text::plain(&game_string::localized(m, name.as_ptr() as usize)?),
-                ducats: thousandths(m.i32(c + table + i * 4)?),
+                ducats: thousandths(value),
             });
         }
         Ok(out)
     };
+    let income = c.income().read_all(m)?;
+    let expenses = c.expenses().read_all(m)?;
     Ok(Budget {
         country: letters,
-        income: Some(entries(fields::INCOME, &INCOME_KEYS)?),
-        expenses: Some(entries(fields::EXPENSES, &EXPENSE_KEYS)?),
+        income: Some(entries(&income, &INCOME_KEYS)?),
+        expenses: Some(entries(&expenses, &EXPENSE_KEYS)?),
         loans: Some(loans_of(m, &ctx, c)?),
     })
 }
@@ -597,35 +597,36 @@ pub fn budget(session: WorldSession, args::Budget { country: asked }: args::Budg
 /// The overlord of the country at `country` and the key of the subject type
 /// it is to it, read as the game's own getter reads them; None when it has no
 /// overlord.
-fn subject_of(m: &Memory, country: usize) -> GResult<Option<(Tag, String)>> {
-    let overlord = Tag(m.u64(country + fields::OVERLORD)?);
+fn subject_of(m: &Memory, country: NativeCountry) -> GResult<Option<(Tag, String)>> {
+    let overlord = country.overlord(m)?;
     if !overlord.valid() {
         return Ok(None);
     }
     if overlord.index() < 0 {
         return Err(format!("{:#x} is no overlord's tag", overlord.0).into());
     }
-    let record = m.ptr(country + fields::RELATIONS)? + overlord.index() as usize * fields::RELATION_SIZE;
+    let record = country.relations(m)? + overlord.index() as usize * NativeCountry::RELATION_SIZE;
     let diplomacy = m.ptr(record)?;
-    let other = Tag(m.u64(record + fields::RELATION_OTHER)?).index() as i32;
-    let items = m.ptr(diplomacy + country_diplomacy::SUBJECTS)?;
-    let count = m.i32(diplomacy + country_diplomacy::SUBJECT_COUNT)?;
+    let other = Tag(m.u64(record + NativeCountry::RELATION_OTHER)?).index() as i32;
+    let items = m.ptr(diplomacy + CountryDiplomacy::SUBJECTS)?;
+    let count = m.i32(diplomacy + CountryDiplomacy::SUBJECT_COUNT)?;
     if !(0..=MOST as i32).contains(&count) {
         return Err("subject relation array bound".to_string().into());
     }
-    for item in (0..count as usize).map(|i| items + i * country_diplomacy::SUBJECT_SIZE) {
+    for item in (0..count as usize).map(|i| items + i * CountryDiplomacy::SUBJECT_SIZE) {
         if m.i32(item)? != other {
             continue;
         }
-        let relation = m.ptr(item + country_diplomacy::SUBJECT_RELATION)?;
-        if relation == 0 || m.ptr(relation)? != m.at(classes::SUBJECT_RELATION) {
+        let Some(relation) = SubjectRelation::from_addr(m.ptr(item + CountryDiplomacy::SUBJECT_RELATION)?) else {
+            break;
+        };
+        if !relation.is_class(m, classes::SUBJECT_RELATION)? {
             break;
         }
-        let kind = m.ptr(relation + subject_relation::TYPE)?;
-        if kind == 0 {
+        let Some(kind) = relation.r#type(m)? else {
             break;
-        }
-        return Ok(Some((overlord, game_string::key(m, kind + subject_type::KEY)?)));
+        };
+        return Ok(Some((overlord, kind.key().key(m)?)));
     }
     Err(format!("no subject relation to its overlord {:#x}", overlord.0).into())
 }
@@ -654,8 +655,8 @@ fn list_tags(m: &Memory, at: usize) -> GResult<Vec<Tag>> {
     Ok(containers::nodes(m, at, MOST)?.into_iter().map(|node| Tag(node.item as u64)).collect())
 }
 
-fn rival_tags(m: &Memory, country: usize) -> GResult<Vec<Tag>> {
-    chain(m, m.ptr(country + fields::RIVALS)?, fields::RIVAL_TAG, fields::RIVAL_NEXT)
+fn rival_tags(m: &Memory, country: NativeCountry) -> GResult<Vec<Tag>> {
+    chain(m, country.rivals(m)?, NativeCountry::RIVAL_TAG, NativeCountry::RIVAL_NEXT)
 }
 
 /// The tags in a chain of nodes from `first`, each with a tag at `tag` and
@@ -670,8 +671,8 @@ fn chain(m: &Memory, first: usize, tag: usize, next: usize) -> GResult<Vec<Tag>>
 /// neither side of it that can be seen; one with a tag that is no country's
 /// fails the snapshot only when it is the country's.
 pub(super) fn wars_of(m: &Memory, ctx: &impl InWorld, country: Tag) -> GResult<Vec<War>> {
-    let data = m.ptr(ctx.world() + world_fields::WARS)?;
-    let count = m.i32(ctx.world() + world_fields::WAR_COUNT)?;
+    let data = ctx.world().wars(m)?;
+    let count = ctx.world().war_count(m)?;
     if !(0..=MOST as i32).contains(&count) {
         return Err("war array bound".to_string().into());
     }
@@ -682,7 +683,8 @@ pub(super) fn wars_of(m: &Memory, ctx: &impl InWorld, country: Tag) -> GResult<V
         if !attackers.iter().chain(&defenders).any(|t| t.valid() && t.index() == country.index()) {
             continue;
         }
-        let name = game_string::shown(m, w + war::NAME)?;
+        let Some(war) = NativeWar::from_addr(w) else { continue };
+        let name = war.name().shown(m)?;
         out.push(War { name, attackers: checked(m, ctx, attackers)?, defenders: checked(m, ctx, defenders)? });
     }
     Ok(out)
@@ -691,28 +693,26 @@ pub(super) fn wars_of(m: &Memory, ctx: &impl InWorld, country: Tag) -> GResult<V
 /// The tags of a war's attackers and defenders, not yet checked; None when
 /// `war` is no war or its sides cannot be read.
 pub(super) fn sides(m: &Memory, war: usize) -> Option<(Vec<Tag>, Vec<Tag>)> {
-    if war == 0 {
-        return None;
-    }
-    match m.ptr(war) {
+    let war = NativeWar::from_addr(war)?;
+    match war.vtable(m) {
         Ok(vtable) if vtable == m.at(classes::WAR) => {}
         Ok(_) => return None,
         Err(e) => {
-            log_once!("countries: cannot read war vtable at {war:#x}: {e}");
+            log_once!("countries: cannot read war vtable at {:#x}: {e}", war.addr());
             return None;
         }
     }
-    let attackers = match vector_tags(m, war + war::ATTACKERS) {
+    let attackers = match war.attackers().read(m, MOST) {
         Ok(tags) => tags,
         Err(e) => {
-            log_once!("countries: cannot read war attackers at {war:#x}: {}", e.message);
+            log_once!("countries: cannot read war attackers at {:#x}: {e}", war.addr());
             return None;
         }
     };
-    let defenders = match vector_tags(m, war + war::DEFENDERS) {
+    let defenders = match war.defenders().read(m, MOST) {
         Ok(tags) => tags,
         Err(e) => {
-            log_once!("countries: cannot read war defenders at {war:#x}: {}", e.message);
+            log_once!("countries: cannot read war defenders at {:#x}: {e}", war.addr());
             return None;
         }
     };
@@ -724,7 +724,7 @@ pub fn current_governing_capacity(
     _: args::GoverningCapacity,
 ) -> GResult<eu4_harmony_remote::countries::CurrentGoverningCapacity> {
     Ok(eu4_harmony_remote::countries::CurrentGoverningCapacity {
-        used: super::areas::total_used(m, ctx.country)?,
+        used: super::areas::total_used(m, ctx.country.addr())?,
         max: maximum_governing_capacity(m, ctx.country)?,
     })
 }
@@ -748,11 +748,11 @@ mod tests {
     /// A war of the game's class with these sides; its name is empty.
     fn war_object(m: &Memory, attackers: &[Tag], defenders: &[Tag]) -> Object {
         let tags = |tags: &[Tag]| tags.iter().map(|t| t.0).collect::<Vec<u64>>();
-        Object::new(war::DEFENDERS + 16)
+        Object::new(NativeWar::DEFENDERS + 16)
             .u64(0, m.at(classes::WAR) as u64)
-            .string(war::NAME, "")
-            .vector(war::ATTACKERS, &tags(attackers))
-            .vector(war::DEFENDERS, &tags(defenders))
+            .string(NativeWar::NAME, "")
+            .vector(NativeWar::ATTACKERS, &tags(attackers))
+            .vector(NativeWar::DEFENDERS, &tags(defenders))
     }
 
     /// An object whose vtable's method at `slot` answers `answer`.
@@ -764,7 +764,7 @@ mod tests {
     /// The game's age of a person, here the years the test put at its birth
     /// date.
     extern "C" fn years_at_birth(person: usize) -> usize {
-        unsafe { *((person + person::BIRTH) as *const i32) as usize }
+        unsafe { *((person + NativePerson::BIRTH) as *const i32) as usize }
     }
 
     /// A ruler of a dynasty, an heir of none and the game's null consort:
@@ -776,35 +776,35 @@ mod tests {
         image.function(AGE.rva(), years_at_birth as *const ());
         let m = image.memory();
         let person = |name: &str, dynasty: Object, skills: [i32; 3], age: i32| {
-            answering(person::PRESENT, yes, person::BIRTH + 4)
-                .string(person::GIVEN_NAME, name)
-                .points_to(person::DYNASTY, dynasty)
-                .i32(person::ADM, skills[0])
-                .i32(person::DIP, skills[1])
-                .i32(person::MIL, skills[2])
-                .i32(person::BIRTH, age)
+            answering(NativePerson::PRESENT, yes, NativePerson::BIRTH + 4)
+                .string(NativePerson::GIVEN_NAME, name)
+                .points_to(NativePerson::DYNASTY, dynasty)
+                .i32(NativePerson::ADM, skills[0])
+                .i32(NativePerson::DIP, skills[1])
+                .i32(NativePerson::MIL, skills[2])
+                .i32(NativePerson::BIRTH, age)
         };
-        let dynasty = answering(person::DYNASTY_VALID, yes, person::DYNASTY_NAME + game_string::OBJECT).string(person::DYNASTY_NAME, "de Valois");
-        let marked_dynasty =
-            answering(person::DYNASTY_VALID, yes, person::DYNASTY_NAME + game_string::OBJECT).string(person::DYNASTY_NAME, "\u{bf}爱新觉罗 ");
-        let han_dynasty = answering(person::DYNASTY_VALID, yes, person::DYNASTY_NAME + game_string::OBJECT).string(person::DYNASTY_NAME, "\u{bf}朱");
+        let dynasty = answering(Dynasty::VALID, yes, Dynasty::NAME + game_string::OBJECT).string(Dynasty::NAME, "de Valois");
+        let marked_dynasty = answering(Dynasty::VALID, yes, Dynasty::NAME + game_string::OBJECT).string(Dynasty::NAME, "\u{bf}爱新觉罗 ");
+        let han_dynasty = answering(Dynasty::VALID, yes, Dynasty::NAME + game_string::OBJECT).string(Dynasty::NAME, "\u{bf}朱");
         let ruler = person("Louis XI", dynasty, [4, 5, 2], 30);
-        let heir = person("Charles", answering(person::DYNASTY_VALID, no, 16), [1, 0, 3], 0);
-        let consort = answering(person::PRESENT, no, 8);
+        let heir = person("Charles", answering(Dynasty::VALID, no, 16), [1, 0, 3], 0);
+        let consort = answering(NativePerson::PRESENT, no, 8);
         let marked_ruler = person("努尔哈赤", marked_dynasty, [6, 5, 6], 40);
         let stray_heir = person("\u{bf}季犛", han_dynasty, [1, 2, 2], 20);
-        let country = Object::new(fields::CONSORT + 8).points_to(fields::RULER, ruler).points_to(fields::HEIR, heir).points_to(fields::CONSORT, consort);
-        let marked_country = Object::new(fields::HEIR + 8).points_to(fields::RULER, marked_ruler).points_to(fields::HEIR, stray_heir);
-        let read = |field: usize| person_at(m, country.at() + field).unwrap();
-        assert_eq!(read(fields::RULER), Some(Person { name: "Louis XI".into(), dynasty: Some("de Valois".into()), adm: 4, dip: 5, mil: 2, age: 30 }));
-        assert_eq!(read(fields::HEIR), Some(Person { name: "Charles".into(), dynasty: None, adm: 1, dip: 0, mil: 3, age: 0 }));
-        assert_eq!(read(fields::CONSORT), None);
+        let country = Object::new(NativeCountry::CONSORT + 8).points_to(NativeCountry::RULER, ruler).points_to(NativeCountry::HEIR, heir).points_to(NativeCountry::CONSORT, consort);
+        let marked_country = Object::new(NativeCountry::HEIR + 8).points_to(NativeCountry::RULER, marked_ruler).points_to(NativeCountry::HEIR, stray_heir);
+        let c = NativeCountry::from_addr(country.at()).unwrap();
+        let mc = NativeCountry::from_addr(marked_country.at()).unwrap();
+        assert_eq!(person_of(m, c.ruler(m).unwrap()).unwrap(), Some(Person { name: "Louis XI".into(), dynasty: Some("de Valois".into()), adm: 4, dip: 5, mil: 2, age: 30 }));
+        assert_eq!(person_of(m, c.heir(m).unwrap()).unwrap(), Some(Person { name: "Charles".into(), dynasty: None, adm: 1, dip: 0, mil: 3, age: 0 }));
+        assert_eq!(person_of(m, c.consort(m).unwrap()).unwrap(), None);
         assert_eq!(
-            person_at(m, marked_country.at() + fields::RULER).unwrap(),
+            person_of(m, mc.ruler(m).unwrap()).unwrap(),
             Some(Person { name: "努尔哈赤".into(), dynasty: Some("爱新觉罗".into()), adm: 6, dip: 5, mil: 6, age: 40 })
         );
         assert_eq!(
-            person_at(m, marked_country.at() + fields::HEIR).unwrap(),
+            person_of(m, mc.heir(m).unwrap()).unwrap(),
             Some(Person { name: "季犛".into(), dynasty: Some("朱".into()), adm: 1, dip: 2, mil: 2, age: 20 })
         );
     }
@@ -820,10 +820,18 @@ mod tests {
         let countries = Object::countries(&objects.iter().collect::<Vec<_>>());
         let first = war_object(&m, &[a, c], &[b]);
         let bad = war_object(&m, &[b], &[game_tag(b"ZZZ", 9)]);
-        let not_a_war = Object::new(war::DEFENDERS + 16);
+        let not_a_war = Object::new(NativeWar::DEFENDERS + 16);
         let wars = Object::new(32).u64(0, first.at() as u64).u64(8, bad.at() as u64).u64(16, not_a_war.at() as u64);
-        let world = Object::new(world_fields::WAR_COUNT + 4).points_to(world_fields::WARS, wars).i32(world_fields::WAR_COUNT, 4);
-        let ctx = super::super::Ctx { world: world.at(), date: 0, player: a, country: 0, countries: countries.at() };
+        let world = Object::new(super::super::NativeWorld::WAR_COUNT + 4)
+            .points_to(super::super::NativeWorld::WARS, wars)
+            .i32(super::super::NativeWorld::WAR_COUNT, 4);
+        let ctx = super::super::Ctx {
+            world: super::super::NativeWorld::from_addr(world.at()).unwrap(),
+            date: 0,
+            player: a,
+            country: NativeCountry::new(eu4_harmony_core_native::layout::DUMMY_ADDR),
+            countries: super::super::CountryTable::from_addr(countries.at()).unwrap(),
+        };
         let first_war = War { name: String::new(), attackers: vec![a, c], defenders: vec![b] };
         assert_eq!(wars_of(&m, &ctx, a).unwrap(), std::slice::from_ref(&first_war));
         assert_eq!(wars_of(&m, &ctx, c).unwrap(), [first_war]);
@@ -837,20 +845,22 @@ mod tests {
     /// relation that is not of the game's class fails.
     #[test]
     fn a_subject_s_type_is_read_as_the_game_reads_it() {
+        use eu4_harmony_core_native::objects::SubjectType;
         let m = Memory { base: 0x1_4000_0000 };
         let overlord = game_tag(b"TUR", 2);
-        let kind = Object::new(subject_type::KEY + game_string::OBJECT).string(subject_type::KEY, "march");
-        let relation = Object::new(subject_relation::TYPE + 8).u64(0, m.at(classes::SUBJECT_RELATION) as u64).points_to(subject_relation::TYPE, kind);
+        let kind = Object::new(SubjectType::KEY + game_string::OBJECT).string(SubjectType::KEY, "march");
+        let relation = Object::new(SubjectRelation::TYPE + 8).u64(0, m.at(classes::SUBJECT_RELATION) as u64).points_to(SubjectRelation::TYPE, kind);
         let items = Object::new(32).u64(0, 5).u64(16, overlord.index() as u64).u64(24, relation.at() as u64);
         let diplomacy =
-            Object::new(country_diplomacy::SUBJECT_COUNT + 8).points_to(country_diplomacy::SUBJECTS, items).i32(country_diplomacy::SUBJECT_COUNT, 2);
-        let record = overlord.index() as usize * fields::RELATION_SIZE;
-        let records = Object::new(fields::RELATION_SIZE * 3).points_to(record, diplomacy).u64(record + fields::RELATION_OTHER, overlord.0);
-        let country = |overlord: u64| Object::new(fields::OVERLORD + 8).u64(fields::OVERLORD, overlord).u64(fields::RELATIONS, records.at() as u64);
+            Object::new(CountryDiplomacy::SUBJECT_COUNT + 8).points_to(CountryDiplomacy::SUBJECTS, items).i32(CountryDiplomacy::SUBJECT_COUNT, 2);
+        let record = overlord.index() as usize * NativeCountry::RELATION_SIZE;
+        let records = Object::new(NativeCountry::RELATION_SIZE * 3).points_to(record, diplomacy).u64(record + NativeCountry::RELATION_OTHER, overlord.0);
+        let country = |overlord: u64| Object::new(NativeCountry::OVERLORD + 8).u64(NativeCountry::OVERLORD, overlord).u64(NativeCountry::RELATIONS, records.at() as u64);
         let subject = country(overlord.0);
-        assert_eq!(subject_of(&m, subject.at()).unwrap(), Some((overlord, "march".to_string())));
-        assert_eq!(subject_of(&m, country(0).at()).unwrap(), None);
+        let independent = country(0);
+        assert_eq!(subject_of(&m, NativeCountry::from_addr(subject.at()).unwrap()).unwrap(), Some((overlord, "march".to_string())));
+        assert_eq!(subject_of(&m, NativeCountry::from_addr(independent.at()).unwrap()).unwrap(), None);
         relation.set(0, &(m.at(classes::WAR) as u64).to_le_bytes());
-        assert!(subject_of(&m, subject.at()).is_err());
+        assert!(subject_of(&m, NativeCountry::from_addr(subject.at()).unwrap()).is_err());
     }
 }

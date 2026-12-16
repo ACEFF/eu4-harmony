@@ -8,7 +8,7 @@ use super::{action, army, modifiers, Caller, Ctx, GResult, Session};
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::campaign::{country as country_fields, unit};
+use eu4_harmony_core_native::objects::{list, Country, Leader as NativeLeader, Unit};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_core_native::game_text;
 use eu4_harmony_remote::leaders::args;
@@ -30,31 +30,10 @@ const LEADER_SPENDING: usize = 3;
 /// it.
 const MAY_LEAVE: GameFunction<2> = GameFunction::at(0x862a70);
 const MAY_TAKE: GameFunction<3> = GameFunction::at(0x862fa0);
-/// The country's leaders, a [`eu4_harmony_core_native::objects::list`] of them, and its count.
-const LEADERS: usize = 0x1468;
-const LEADERS_COUNT: usize = LEADERS + eu4_harmony_core_native::objects::list::COUNT;
-/// A leader's fields: its ID (type at `+0x10`, number at `+0x14`), name,
-/// kind, skills (siege, maneuver, fire, shock), the unit it leads, and its
-/// monarch's ID.
-mod leader {
-    pub const ID: usize = 0x10;
-    pub const NUMBER: usize = 0x14;
-    pub const NAME: usize = 0x20;
-    pub const KIND: usize = 0x40;
-    pub const SIEGE: usize = 0x44;
-    pub const MANEUVER: usize = 0x48;
-    pub const FIRE: usize = 0x4c;
-    pub const SHOCK: usize = 0x50;
-    pub const UNIT: usize = 0x58;
-    /// The type every leader's ID has.
-    pub const TYPE: u32 = 49;
-}
 /// The yes-or-no modifiers an explorer and a conquistador need, and the
 /// one that forbids colonies.
 const MAY_EXPLORE: usize = 0xe3;
 const NO_COLONIES: usize = 0;
-/// A unit's leader.
-const UNIT_LEADER: usize = 0xd8;
 /// The most leaders read.
 const MOST: usize = 10_000;
 
@@ -63,7 +42,7 @@ pub fn points() -> Vec<Point> {
         Point::keep(CAN_RECRUIT, "48 89 5c 24 08 48 89 74 24 18 57 48 83 ec 20 8b da 48 8b f9 83 fa 04 74 4b", "may recruit a leader"),
         // The recruit check asks the two modifiers.
         Point::keep(0x30739cusize, "48 8d b1 c0 28 00 00 48 8b ce e8 a5 63 63 00 48 8d 48 08 ba e3 00 00 00 e8 a7 07 5e 00", "a leader's modifiers").uses(&[
-            country_fields::MODIFIERS,
+            Country::MODIFIERS,
             modifiers::VALUES,
             MAY_EXPLORE,
         ]),
@@ -71,18 +50,18 @@ pub fn points() -> Vec<Point> {
         Point::keep(MAY_LEAVE, "48 89 5c 24 10 48 89 7c 24 20 55 48 8b ec 48 83 ec 60 48 8b da 48 8b f9", "leader may leave its unit"),
         Point::keep(MAY_TAKE, "48 89 5c 24 08 48 89 74 24 18 57 48 83 ec 60 49 8b f8 48 8b da 48 8b f1", "unit may take a leader"),
         // CCountry::AddLeader walks the list.
-        Point::keep(0x306c51usize, "49 8b 87 68 14 00 00", "country leaders").uses(&[LEADERS]),
-        Point::keep(0x861cd1usize, "4c 8d 46 10", "leader id").uses(&[leader::ID]),
-        Point::keep(0x8618b6usize, "48 8d 56 20", "leader name").uses(&[leader::NAME]),
-        Point::keep(0x86c40ausize, "89 4e 40", "leader kind").uses(&[leader::KIND]),
+        Point::keep(0x306c51usize, "49 8b 87 68 14 00 00", "country leaders").uses(&[Country::LEADERS]),
+        Point::keep(0x861cd1usize, "4c 8d 46 10", "leader id").uses(&[NativeLeader::ID]),
+        Point::keep(0x8618b6usize, "48 8d 56 20", "leader name").uses(&[NativeLeader::NAME]),
+        Point::keep(0x86c40ausize, "89 4e 40", "leader kind").uses(&[NativeLeader::KIND]),
         Point::keep(0x86c8d4usize, "44 8b 76 4c 8b 7e 50 44 8b 66 48 8b 46 44", "leader skills").uses(&[
-            leader::FIRE,
-            leader::SHOCK,
-            leader::MANEUVER,
-            leader::SIEGE,
+            NativeLeader::FIRE,
+            NativeLeader::SHOCK,
+            NativeLeader::MANEUVER,
+            NativeLeader::SIEGE,
         ]),
-        Point::keep(0x86e6e6usize, "48 83 7f 58 00", "leader's unit").uses(&[leader::UNIT]),
-        Point::keep(0xd406efusize, "48 89 be d8 00 00 00", "unit's leader").uses(&[UNIT_LEADER]),
+        Point::keep(0x86e6e6usize, "48 83 7f 58 00", "leader's unit").uses(&[NativeLeader::UNIT]),
+        Point::keep(0xd406efusize, "48 89 be d8 00 00 00", "unit's leader").uses(&[Unit::LEADER]),
     ]
 }
 
@@ -119,7 +98,7 @@ fn create_text(country: [u8; 3], kind: LeaderKind) -> String {
 }
 
 fn leader_id(number: u32) -> u64 {
-    (number as u64) << 32 | leader::TYPE as u64
+    (number as u64) << 32 | NativeLeader::TYPE as u64
 }
 
 fn assign_text(leader: u64, unit: u64) -> String {
@@ -177,20 +156,19 @@ fn given(text: &str, name: &str, value: &str) -> String {
 fn option(m: &Memory, ctx: &Ctx, kind: LeaderKind) -> GResult<LeaderOption> {
     let amount = cost(m, ctx, kind)?;
     let cost = vec![amount];
-    if CAN_RECRUIT.call(m, [ctx.country, index(kind)])? as u8 != 0 {
+    if CAN_RECRUIT.call(m, [ctx.country.addr(), index(kind)])? as u8 != 0 {
         return Ok(LeaderOption { kind, choice: Choice::can(cost) });
     }
-    let field = if naval(kind) { country_fields::POWER_DIP } else { country_fields::POWER_MIL };
-    let points = m.i32(ctx.country + field)?;
+    let points = if naval(kind) { ctx.country.power_dip(m)? } else { ctx.country.power_mil(m)? };
     // In the tooltip's order: the idea and the colonies an explorer and a
     // conquistador need, the points, an admiral's force limit.
     let mut reasons = Vec::new();
     let poor = (points as f64) < amount.amount;
     if matches!(kind, LeaderKind::Conquistador | LeaderKind::Explorer) {
-        if !modifiers::has(m, ctx.country, MAY_EXPLORE)? {
+        if !modifiers::has(m, ctx.country.addr(), MAY_EXPLORE)? {
             reasons.push(line(m, "RECRUIT_NO_IDEA", None)?);
         }
-        if modifiers::has(m, ctx.country, NO_COLONIES)? {
+        if modifiers::has(m, ctx.country.addr(), NO_COLONIES)? {
             reasons.push(line(m, "CAN_NOT_BUILD_COLONIES", None)?);
         }
     }
@@ -211,28 +189,28 @@ pub fn options(Session { m, ctx, .. }: Session) -> GResult<Vec<LeaderOption>> {
 
 /// The player's leaders' addresses, in the country's order.
 fn addresses(m: &Memory, ctx: &Ctx) -> GResult<Vec<usize>> {
-    let count = m.i32(ctx.country + LEADERS_COUNT)?;
+    let count = m.i32(ctx.country.addr() + Country::LEADERS + list::COUNT)?;
     if !(0..MOST as i32).contains(&count) {
         return Err(format!("{count} leaders").into());
     }
-    Ok(containers::items(m, ctx.country + LEADERS, count as usize)?)
+    Ok(containers::items(m, ctx.country.addr() + Country::LEADERS, count as usize)?)
 }
 
 fn read(m: &Memory, address: usize) -> GResult<Leader> {
-    let kind = m.i32(address + leader::KIND)?;
+    let kind = m.i32(address + NativeLeader::KIND)?;
     let Some(kind) = KINDS.get(kind as usize).copied() else {
         return Err(format!("a leader of the kind {kind}").into());
     };
-    let unit = m.ptr(address + leader::UNIT)?;
+    let unit = m.ptr(address + NativeLeader::UNIT)?;
     Ok(Leader {
-        id: m.u32(address + leader::NUMBER)?,
-        name: game_string::shown(m, address + leader::NAME)?,
+        id: m.u32(address + NativeLeader::NUMBER)?,
+        name: game_string::shown(m, address + NativeLeader::NAME)?,
         kind,
-        fire: m.i32(address + leader::FIRE)?,
-        shock: m.i32(address + leader::SHOCK)?,
-        maneuver: m.i32(address + leader::MANEUVER)?,
-        siege: m.i32(address + leader::SIEGE)?,
-        army: if unit == 0 { None } else { Some(ArmyId(m.u64(unit + unit::ID)?)) },
+        fire: m.i32(address + NativeLeader::FIRE)?,
+        shock: m.i32(address + NativeLeader::SHOCK)?,
+        maneuver: m.i32(address + NativeLeader::MANEUVER)?,
+        siege: m.i32(address + NativeLeader::SIEGE)?,
+        army: if unit == 0 { None } else { Some(ArmyId(m.u64(unit + Unit::ID)?)) },
     })
 }
 
@@ -244,7 +222,7 @@ pub fn list(Session { m, ctx, .. }: Session) -> GResult<Vec<Leader>> {
 /// The player's leader with the number `id`.
 fn find(m: &Memory, ctx: &Ctx, id: u32) -> GResult<usize> {
     for address in addresses(m, ctx)? {
-        if m.u32(address + leader::NUMBER)? == id && m.u32(address + leader::ID)? == leader::TYPE {
+        if m.u32(address + NativeLeader::NUMBER)? == id && m.u32(address + NativeLeader::ID)? == NativeLeader::TYPE {
             return Ok(address);
         }
     }
@@ -292,19 +270,19 @@ pub fn assign(Session { m, ctx, commands, .. }: Session, args::Assign { leader: 
 /// country's; none when it has none (the game's null leader, or one that
 /// leads another unit).
 pub fn leading(m: &Memory, unit: usize) -> GResult<Option<u32>> {
-    let leader = m.ptr(unit + UNIT_LEADER)?;
-    if leader == 0 || m.ptr(leader + leader::UNIT)? != unit {
+    let leader = m.ptr(unit + Unit::LEADER)?;
+    if leader == 0 || m.ptr(leader + NativeLeader::UNIT)? != unit {
         return Ok(None);
     }
-    Ok(Some(m.u32(leader + leader::NUMBER)?))
+    Ok(Some(m.u32(leader + NativeLeader::NUMBER)?))
 }
 
 /// Takes the leader from one of the player's armies or fleets, as the
 /// panel's remove button does: the command with the empty leader ID.
 pub fn remove(Session { m, ctx, commands, .. }: Session, args::Remove { army: ArmyId(army) }: args::Remove) -> GResult<()> {
     let unit = army::own(m, &ctx, army)?;
-    let leader = m.ptr(unit + UNIT_LEADER)?;
-    if leader != 0 && m.ptr(leader + leader::UNIT)? == unit {
+    let leader = m.ptr(unit + Unit::LEADER)?;
+    if leader != 0 && m.ptr(leader + NativeLeader::UNIT)? == unit {
         let (leaves, text) = game_string::written(m, |t| MAY_LEAVE.call(m, [leader, t]))?;
         if leaves as u8 == 0 {
             return Err(action::not_allowed("take the leader from this unit", &super::reasons(&text)));
@@ -317,7 +295,7 @@ pub fn remove(Session { m, ctx, commands, .. }: Session, args::Remove { army: Ar
 /// Dismisses one of the player's leaders that leads no unit.
 pub fn dismiss(Session { m, ctx, commands, .. }: Session, args::Dismiss { leader: id }: args::Dismiss) -> GResult<()> {
     let leader = find(m, &ctx, id)?;
-    if m.ptr(leader + leader::UNIT)? != 0 {
+    if m.ptr(leader + NativeLeader::UNIT)? != 0 {
         return Err(checks::leads_a_unit(id));
     }
     action::post(commands, &dismiss_text(ctx.player.letters(), leader_id(id)), "dismiss this leader")?;
@@ -402,20 +380,20 @@ mod tests {
             .function(MAY_TAKE.rva(), may_take as *const ())
             .function(game_string::DESTROY_AT.rva(), no as *const ());
         let cas = Tag(u64::from_le_bytes(*b"CAS\0\0\0\0\0"));
-        let army = buffers::unit(m, ARMY, cas, true, UNIT_LEADER + 8);
-        let fleet = buffers::unit(m, FLEET, cas, false, UNIT_LEADER + 8).u8(SAYS_NO, full.into());
+        let army = buffers::unit(m, ARMY, cas, true, Unit::LEADER + 8);
+        let fleet = buffers::unit(m, FLEET, cas, false, Unit::LEADER + 8).u8(SAYS_NO, full.into());
         let leader = |number: u32, kind: LeaderKind, unit: usize| {
-            Object::new(leader::UNIT + 8)
-                .u32(leader::ID, leader::TYPE)
-                .u32(leader::NUMBER, number)
-                .i32(leader::KIND, index(kind) as i32)
-                .u64(leader::UNIT, unit as u64)
+            Object::new(NativeLeader::UNIT + 8)
+                .u32(NativeLeader::ID, NativeLeader::TYPE)
+                .u32(NativeLeader::NUMBER, number)
+                .i32(NativeLeader::KIND, index(kind) as i32)
+                .u64(NativeLeader::UNIT, unit as u64)
         };
         let leading = leader(12, LeaderKind::General, army.at()).u8(SAYS_NO, stuck.into());
-        let army = army.u64(UNIT_LEADER, leading.at() as u64);
+        let army = army.u64(Unit::LEADER, leading.at() as u64);
         let leaders = vec![(leading, false), (leader(13, LeaderKind::General, 0), false), (leader(14, LeaderKind::Admiral, 0), false)];
         buffers::units(&image, &[&army, &fleet]);
-        let country = Object::country(cas, LEADERS_COUNT + 4).list(LEADERS, leaders);
+        let country = Object::country(cas, Country::LEADERS + list::COUNT + 4).list(Country::LEADERS, leaders);
         let countries = Object::countries(&[&country]);
         let session = buffers::session(m, 0, cas, country.at(), countries.at(), Caller::Remote(As::Player));
         let objects = vec![army, fleet, country, countries];

@@ -31,11 +31,12 @@
 //! game's original rebuild table slot by slot.
 use crate::pool::Work;
 use eu4_harmony_core_base::called_by_game;
-use eu4_harmony_core_native::objects::campaign::{
-    countries,
-    functions::{IS_SEPARATED, SUBJECT_TYPE},
-    globals::{COUNTRY_MANAGER, MAP, WORLD},
-    province,
+use eu4_harmony_core_native::objects::{
+    campaign::{
+        functions::{IS_SEPARATED, SUBJECT_TYPE},
+        globals::{COUNTRY_MANAGER, MAP, WORLD},
+    },
+    CountryManager, Province,
 };
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
@@ -57,7 +58,6 @@ const DAILY_BEFORE_LOOP_TARGET: usize = 0xdb2370;
 const DAILY_BATCH_THRESHOLD: usize = 16;
 
 const STATIC_PROV_STRIDE: usize = 0x230;
-const RUNTIME_PROV_STRIDE: usize = province::SIZE;
 const DEFAULT_DISTANCE: u16 = 64000;
 
 type Rebuild = unsafe extern "C" fn(usize, u8);
@@ -387,12 +387,12 @@ unsafe fn compute_distances(country: usize, record_only: bool, scratch: &mut Scr
     let static_provs = read_usize(map + 0x6c0);
     let runtime_begin = read_usize(map + 0x6f0);
     let runtime_end = read_usize(map + 0x6f8);
-    let num_provs = (runtime_end.saturating_sub(runtime_begin)) / RUNTIME_PROV_STRIDE;
+    let num_provs = (runtime_end.saturating_sub(runtime_begin)) / Province::SIZE;
     if static_provs == 0 || runtime_begin == 0 || num_provs == 0 {
         return false;
     }
 
-    let Some((countries_by_tag, countries_by_tag_len)) = countries::list_and_count(country_db) else {
+    let Some((countries_by_tag, countries_by_tag_len)) = CountryManager::from_addr(country_db).and_then(|cm| unsafe { cm.list_and_count_raw() }) else {
         static REPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         eu4_harmony_core_base::broken_invariant(&REPORTED, "country-distances: unexpected country table; falling back to game");
         return false;
@@ -468,7 +468,7 @@ unsafe fn compute_distances(country: usize, record_only: bool, scratch: &mut Scr
     // 2. Classify each source province once and build x-sorted coordinate arrays.
     for &p_id in &scratch.src_ids {
         let p_idx = p_id as u32 as usize;
-        let runtime_p = runtime_begin + p_idx * RUNTIME_PROV_STRIDE;
+        let runtime_p = runtime_begin + p_idx * Province::SIZE;
         let separated = self_capital != 0 && is_separated(runtime_p, self_capital, 1) != 0;
         let coord = static_prov_coord(static_provs, p_id);
         if !separated {
@@ -552,7 +552,7 @@ unsafe fn compute_distances(country: usize, record_only: bool, scratch: &mut Scr
 
                 for &q_id in &dst_ids_buf {
                     let q_idx = q_id as u32 as usize;
-                    let runtime_q = runtime_begin + q_idx * RUNTIME_PROV_STRIDE;
+                    let runtime_q = runtime_begin + q_idx * Province::SIZE;
                     let sep_q = target_capital != 0 && is_separated(runtime_q, target_capital, 1) != 0;
 
                     let (adj_near, adj_any) = check_target_adjacency(q_id, runtime_q, &scratch.src_mark, &scratch.src_near_mark, src_gen);
@@ -941,12 +941,12 @@ unsafe fn run_batch_rebuild(world: usize, active_order: &[usize], run_pre_rebuil
     let static_provs = read_usize(map + 0x6c0);
     let runtime_begin = read_usize(map + 0x6f0);
     let runtime_end = read_usize(map + 0x6f8);
-    let num_provs = runtime_end.saturating_sub(runtime_begin) / RUNTIME_PROV_STRIDE;
+    let num_provs = runtime_end.saturating_sub(runtime_begin) / Province::SIZE;
     if static_provs == 0 || runtime_begin == 0 || num_provs == 0 {
         return None;
     }
 
-    let (countries_by_tag, countries_by_tag_len) = countries::list_and_count(country_db)?;
+    let (countries_by_tag, countries_by_tag_len) = CountryManager::from_addr(country_db)?.list_and_count_raw()?;
     let country_by_idx = |idx: i16| -> Option<usize> {
         if idx < 0 {
             return None;
@@ -1070,7 +1070,7 @@ unsafe fn run_batch_rebuild(world: usize, active_order: &[usize], run_pre_rebuil
 
             for &p_id in &tmp_ids {
                 let p_idx = p_id as u32 as usize;
-                let runtime_p = runtime_begin + p_idx * RUNTIME_PROV_STRIDE;
+                let runtime_p = runtime_begin + p_idx * Province::SIZE;
                 let separated = capital != 0 && is_separated(runtime_p, capital, 1) != 0;
                 let coord = static_prov_coord(static_provs, p_id);
                 src_all_ids.push(p_idx as u32);
@@ -1092,7 +1092,7 @@ unsafe fn run_batch_rebuild(world: usize, active_order: &[usize], run_pre_rebuil
         } else {
             for &p_id in &tmp_ids {
                 let p_idx = p_id as u32 as usize;
-                let runtime_p = runtime_begin + p_idx * RUNTIME_PROV_STRIDE;
+                let runtime_p = runtime_begin + p_idx * Province::SIZE;
                 let separated = capital != 0 && is_separated(runtime_p, capital, 1) != 0;
                 let coord = static_prov_coord(static_provs, p_id);
                 src_all_ids.push(p_idx as u32);
@@ -1146,7 +1146,7 @@ unsafe fn run_batch_rebuild(world: usize, active_order: &[usize], run_pre_rebuil
                 let far_touch_gen = touch_gen;
                 for &q_id in &tmp_dst_ids {
                     let q_idx = q_id as u32 as usize;
-                    let runtime_q = runtime_begin + q_idx * RUNTIME_PROV_STRIDE;
+                    let runtime_q = runtime_begin + q_idx * Province::SIZE;
                     let sep_q = capital != 0 && is_separated(runtime_q, capital, 1) != 0;
                     let coord = static_prov_coord(static_provs, q_id);
                     if !sep_q {

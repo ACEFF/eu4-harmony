@@ -7,7 +7,7 @@ use super::{action, commands, content, thousandths, Ctx, GResult, Session, Tag};
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::campaign::{country as country_fields, functions, province as culture_fields};
+use eu4_harmony_core_native::objects::{campaign::functions, Province};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::advisors::args;
 use eu4_harmony_remote::{
@@ -111,7 +111,7 @@ fn real(m: &Memory, advisor: usize) -> GResult<bool> {
 
 /// The key of a culture's or a religion's token, none for none.
 fn token_key(m: &Memory, object: usize, token: usize) -> GResult<Option<String>> {
-    if object == 0 || m.call(m.vslot(object, culture_fields::VALID)?, &[object])? as u8 == 0 {
+    if object == 0 || m.call(m.vslot(object, Province::VALID)?, &[object])? as u8 == 0 {
         return Ok(None);
     }
     let token = m.u32(object + token)?;
@@ -151,8 +151,8 @@ fn read(m: &Memory, ctx: &Ctx, advisor: usize) -> GResult<Advisor> {
         kind: game_string::key(m, m.ptr(advisor + advisor::TYPE)? + kind::KEY)?,
         power,
         skill: skill.max(0) as u32,
-        culture: token_key(m, culture, culture_fields::CULTURE_TOKEN)?,
-        religion: token_key(m, religion, culture_fields::RELIGION_TOKEN)?,
+        culture: token_key(m, culture, Province::CULTURE_TOKEN)?,
+        religion: token_key(m, religion, Province::RELIGION_TOKEN)?,
         salary: thousandths(salary),
     })
 }
@@ -161,7 +161,7 @@ fn read(m: &Memory, ctx: &Ctx, advisor: usize) -> GResult<Advisor> {
 fn seated(m: &Memory, ctx: &Ctx) -> GResult<Vec<usize>> {
     let mut found = Vec::new();
     for power in POWERS {
-        let advisor = m.ptr(ctx.country + SEATS + seat(power) * 8)?;
+        let advisor = m.ptr(ctx.country.addr() + SEATS + seat(power) * 8)?;
         if real(m, advisor)? {
             found.push(advisor);
         }
@@ -171,7 +171,7 @@ fn seated(m: &Memory, ctx: &Ctx) -> GResult<Vec<usize>> {
 
 /// The advisors the player's pool offers, those not seated.
 fn pool(m: &Memory, ctx: &Ctx) -> GResult<Vec<usize>> {
-    let pools = m.ptr(ctx.world + POOLS)?;
+    let pools = m.ptr(ctx.world.addr() + POOLS)?;
     let index = ctx.player.index();
     if pools == 0 || index < 0 {
         return Ok(Vec::new());
@@ -211,11 +211,11 @@ fn hire_choice(m: &Memory, ctx: &Ctx, advisor: usize) -> GResult<Choice> {
     let price = cost(m, HIRE_COST, advisor, ctx.player)?;
     let cost = vec![Amount::new(Resource::Ducats, thousandths(price))];
     let mut reasons = Vec::new();
-    let treasury = m.i32(ctx.country + country_fields::TREASURY)?;
+    let treasury = ctx.country.treasury(m)?;
     if price >= treasury {
         reasons.push(format!("the treasury is {} ducats, and hiring this advisor costs {}", thousandths(treasury), thousandths(price)));
     }
-    let current = m.ptr(ctx.country + SEATS + seat(power(m, advisor)?) * 8)?;
+    let current = m.ptr(ctx.country.addr() + SEATS + seat(power(m, advisor)?) * 8)?;
     if real(m, current)? {
         let fire = fire_choice(m, current)?;
         if !fire.can && fire.reasons.is_empty() {

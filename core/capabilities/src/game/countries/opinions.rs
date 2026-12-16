@@ -2,10 +2,10 @@
 //! opinion and its parts, the aggressive expansion it holds, its trust and
 //! the favors it owes (docs/game/diplomacy/diplomacy.md, "Opinion").
 use super as countries;
-use super::super::{country, geography, thousandths, GResult, Tag, WorldSession};
+use super::super::{country, geography, thousandths, Country, GResult, Tag, WorldSession};
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::campaign::{country as fields, country_diplomacy, opinion_modifier};
+use eu4_harmony_core_native::objects::{CountryDiplomacy, OpinionModifier};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_core_native::game_text;
 use eu4_harmony_remote::{
@@ -66,7 +66,7 @@ pub fn opinions(session: WorldSession, args::Opinions { toward }: args::Opinions
             continue;
         }
         let c = country(m, &ctx, from)?;
-        if m.i32(c + fields::OWNED_COUNT)? <= 0 {
+        if c.owned_count(m)? <= 0 {
             continue;
         }
         let stance = stance(session, c, from, to)?;
@@ -90,43 +90,45 @@ struct Stance {
 }
 
 /// The country at `c`, `from`'s, of `to`.
-fn stance(session: WorldSession, c: usize, from: Tag, to: Tag) -> GResult<Stance> {
+fn stance(session: WorldSession, c: Country, from: Tag, to: Tag) -> GResult<Stance> {
     let shown = session.sees_all_of(from) || session.sees_all_of(to);
     let m = session.m;
-    let record = m.ptr(c + fields::RELATIONS)? + to.index() as usize * fields::RELATION_SIZE;
+    let record = c.relations(m)? + to.index() as usize * Country::RELATION_SIZE;
     Ok(Stance {
-        opinion: OPINION.call(m, [c, to.0 as usize, 0])? as u16 as i16 as i32,
+        opinion: OPINION.call(m, [c.addr(), to.0 as usize, 0])? as u16 as i16 as i32,
         aggressive_expansion: thousandths(held(m, record, AGGRESSIVE_EXPANSION)?.saturating_neg()),
-        trust: if shown { Some(m.u8(record + fields::RELATION_TRUST)? as i32) } else { None },
-        favors: if shown { Some(thousandths(m.i32(record + fields::RELATION_FAVORS)?)) } else { None },
+        trust: if shown { Some(m.u8(record + Country::RELATION_TRUST)? as i32) } else { None },
+        favors: if shown { Some(thousandths(m.i32(record + Country::RELATION_FAVORS)?)) } else { None },
     })
 }
 
 /// What the opinion modifiers of the type `key` add up to, in thousandths,
 /// among those of the relation's record at `record`: the record's diplomacy
-/// keeps them by the country at the record's [`fields::RELATION_OTHER`], as
+/// keeps them by the country at the record's [`Country::RELATION_OTHER`], as
 /// the record's writer in saves finds them.
 fn held(m: &Memory, record: usize, key: &str) -> GResult<i32> {
     let diplomacy = m.ptr(record)?;
-    let other = Tag(m.u64(record + fields::RELATION_OTHER)?);
-    let items = m.i32(diplomacy + country_diplomacy::OPINIONS_ITEMS)?;
+    let other = Tag(m.u64(record + Country::RELATION_OTHER)?);
+    let items = m.i32(diplomacy + CountryDiplomacy::OPINIONS_ITEMS)?;
     if !(0..=32767).contains(&items) {
         return Err(format!("{items} countries' opinion modifiers").into());
     }
     if other.index() < 0 || other.index() as i32 >= items {
         return Ok(0);
     }
-    let item = m.ptr(diplomacy + country_diplomacy::OPINIONS)? + other.index() as usize * country_diplomacy::OPINIONS_SIZE;
-    let count = m.i32(item + country_diplomacy::OPINIONS_COUNT)?;
+    let item = m.ptr(diplomacy + CountryDiplomacy::OPINIONS)? + other.index() as usize * CountryDiplomacy::OPINIONS_SIZE;
+    let count = m.i32(item + CountryDiplomacy::OPINIONS_COUNT)?;
     if !(0..=MOST).contains(&count) {
         return Err(format!("{count} opinion modifiers toward one country").into());
     }
-    let list = if count > 0 { m.ptr(item + country_diplomacy::OPINIONS_LIST)? } else { 0 };
+    let list = if count > 0 { m.ptr(item + CountryDiplomacy::OPINIONS_LIST)? } else { 0 };
     let mut sum = 0i32;
     for i in 0..count as usize {
-        let modifier = m.ptr(list + i * 8)?;
-        if game_string::key(m, m.ptr(modifier + opinion_modifier::TYPE)? + opinion_modifier::TYPE_KEY)? == key {
-            sum = sum.saturating_add(m.i32(modifier + opinion_modifier::VALUE)?);
+        let Some(modifier) = OpinionModifier::from_addr(m.ptr(list + i * 8)?) else {
+            return Err("null opinion modifier".to_string().into());
+        };
+        if game_string::key(m, modifier.r#type(m)? + OpinionModifier::TYPE_KEY)? == key {
+            sum = sum.saturating_add(modifier.value(m)?);
         }
     }
     Ok(sum)
@@ -134,10 +136,10 @@ fn held(m: &Memory, record: usize, key: &str) -> GResult<i32> {
 
 /// The parts of the opinion of the country at `c` of `to`, as its tooltip
 /// lists them.
-fn parts(m: &Memory, c: usize, to: Tag) -> GResult<Vec<OpinionPart>> {
+fn parts(m: &Memory, c: Country, to: Tag) -> GResult<Vec<OpinionPart>> {
     let mut yearly = 0i32;
     let at = &mut yearly as *mut i32 as usize;
-    let (_, text) = game_string::written(m, |out| PARTS.call(m, [c, to.0 as usize, at, out, 0, 0]))?;
+    let (_, text) = game_string::written(m, |out| PARTS.call(m, [c.addr(), to.0 as usize, at, out, 0, 0]))?;
     lines(&game_text::plain(&text))
 }
 

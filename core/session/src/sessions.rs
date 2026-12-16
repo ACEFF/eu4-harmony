@@ -421,15 +421,16 @@ pub fn in_game_menu_open(m: &eu4_harmony_core_native::memory::Memory) -> bool {
 
 fn in_game_menu_visible(m: &eu4_harmony_core_native::memory::Memory) -> eu4_harmony_core_base::Result<bool> {
     use eu4_harmony_core_native::objects::{
-        campaign::{classes as campaign_classes, globals, map_manager as manager_fields, world},
+        campaign::{classes as campaign_classes, globals},
         gui::{classes as gui_classes, window},
+        InGameIdler, World,
     };
     let w = m.ptr(m.at(globals::WORLD))?;
-    let manager = if w == 0 { 0 } else { m.ptr(w + world::MAP_MANAGER)? };
+    let manager = if w == 0 { 0 } else { m.ptr(w + World::MAP_MANAGER)? };
     if manager == 0 || m.ptr(manager)? != m.at(campaign_classes::MAP_MANAGER) {
         return Ok(false);
     }
-    let menu = m.ptr(manager + manager_fields::MENU)?;
+    let menu = m.ptr(manager + InGameIdler::MENU)?;
     if menu == 0 || m.ptr(menu)? != m.at(gui_classes::WINDOW) || m.u8(menu + window::DEAD)? != 0 || m.u8(menu + window::OPEN)? == 0 {
         return Ok(false);
     }
@@ -652,8 +653,9 @@ mod tests {
     #[test]
     fn in_game_menu_visible_requires_live_menu_and_open_menu_panel() {
         use eu4_harmony_core_native::objects::{
-            campaign::{classes as campaign_classes, globals, map_manager as manager_fields, world},
+            campaign::{classes as campaign_classes, globals},
             gui::{classes as gui_classes, window},
+            InGameIdler, World,
         };
         use eu4_harmony_core_native::test_image::{Image, Object};
 
@@ -672,8 +674,8 @@ mod tests {
             .u8(window::OPEN, 1)
             .u64(window::SUBWINDOWS, subwindows.at() as u64)
             .u64(window::SUBWINDOWS_END, (subwindows.at() + window::SUBWINDOW_ENTRY * 2) as u64);
-        let manager = Object::new(manager_fields::MENU + 8).u64(0, m.at(campaign_classes::MAP_MANAGER) as u64).u64(manager_fields::MENU, menu.at() as u64);
-        let world_obj = Object::new(world::MAP_MANAGER + 8).u64(world::MAP_MANAGER, manager.at() as u64);
+        let manager = Object::new(InGameIdler::MENU + 8).u64(0, m.at(campaign_classes::MAP_MANAGER) as u64).u64(InGameIdler::MENU, menu.at() as u64);
+        let world_obj = Object::new(World::MAP_MANAGER + 8).u64(World::MAP_MANAGER, manager.at() as u64);
         image.u64(globals::WORLD, world_obj.at() as u64);
 
         assert_eq!(in_game_menu_visible(m), Ok(true));

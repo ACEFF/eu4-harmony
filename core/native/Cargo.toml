@@ -11,6 +11,7 @@ name = "eu4_harmony_core_native"
 
 [dependencies]
 eu4-harmony-core-base = { path = "../base" }
+eu4-harmony-core-macros = { path = "../macros" }
 eu4-harmony-core-native-sys = { path = "../native-sys" }
 eu4-harmony-folders = { path = "../../folders" }
 eu4-harmony-manifest = { path = "../../manifest" }

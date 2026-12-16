@@ -497,12 +497,12 @@ mid_hook! {
 }
 
 fn world_state(m: &Memory) -> Result<(usize, u8)> {
-    use eu4_harmony_core_native::objects::campaign::{globals, world};
+    use eu4_harmony_core_native::objects::{campaign::globals, World};
     let at = m.ptr(m.at(globals::WORLD))?;
     if at == 0 {
         return Err("no world".into());
     }
-    Ok((at, m.u8(at + world::DAILY_UPDATE)?))
+    Ok((at, m.u8(at + World::DAILY_UPDATE)?))
 }
 
 /// `(setup, optional_save)`: opens a save file from the single-player setup or

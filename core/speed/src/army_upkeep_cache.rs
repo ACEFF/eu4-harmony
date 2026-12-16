@@ -27,14 +27,12 @@ use super::modifier_set::ModifierSetView;
 use eu4_harmony_core_base::called_by_game;
 #[cfg(test)]
 use eu4_harmony_core_native::objects::campaign::tag;
-use eu4_harmony_core_native::objects::campaign::{
-    classes::ARMY as ARMY_VTABLE,
-    countries, country,
-    globals::{COUNTRY_MANAGER, WORLD},
-    modifiers::{OWN as MODIFIERS_OWN, STATE as MODIFIERS_STATE},
-    regiment,
-    technology::MIL as MIL_TECH_INDEX,
-    unit,
+use eu4_harmony_core_native::objects::{
+    campaign::{
+        classes::ARMY as ARMY_VTABLE,
+        globals::{COUNTRY_MANAGER, WORLD},
+    },
+    Country, CountryManager, CountryModifiers, Regiment, Technology, Unit,
 };
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
@@ -62,7 +60,6 @@ const REG_DRILL_CATEGORY: usize = 0x60;
 const REG_CATEGORY: usize = 0x64;
 const SPECIAL_MOD_CATEGORY: usize = 0x154;
 const UNIT_MERC_OBJ: usize = 0x48;
-const UNIT_LEADER_OBJ: usize = 0xd8;
 const MERC_OBJ_DEF: usize = 0x28;
 const MERC_DEF_MODIFIERS: usize = 0x88;
 const LEADER_MODS_PTR: usize = 0x68;
@@ -213,8 +210,8 @@ fn shared_cache() -> &'static [CacheSlot] {
 
 #[inline]
 unsafe fn fingerprint_special_mods(country: usize, fp: &mut Fp128) {
-    let special_count = unsafe { *((country + country::SPECIAL_MODS_COUNT) as *const i32) }.max(0) as usize;
-    let special_ptr = unsafe { *((country + country::SPECIAL_MODS) as *const *const usize) };
+    let special_count = unsafe { *((country + Country::SPECIAL_MODS_COUNT) as *const i32) }.max(0) as usize;
+    let special_ptr = unsafe { *((country + Country::SPECIAL_MODS) as *const *const usize) };
     fp.mix(special_count as u64);
     if !special_ptr.is_null() && special_count > 0 {
         for i in 0..special_count {
@@ -238,7 +235,7 @@ unsafe fn lookup_country(country_mgr: usize, idx: i16) -> Option<usize> {
     if idx < 0 {
         return None;
     }
-    let (list, count) = unsafe { countries::list_and_count(country_mgr) }?;
+    let (list, count) = unsafe { CountryManager::from_addr(country_mgr)?.list_and_count_raw() }?;
     let i = idx as usize;
     if i >= count {
         return None;
@@ -249,12 +246,12 @@ unsafe fn lookup_country(country_mgr: usize, idx: i16) -> Option<usize> {
 
 #[inline]
 unsafe fn read_allow_merc_drill(country: usize) -> Option<(u32, i32)> {
-    let mods = country + country::MODIFIERS + MODS_INNER_OFFSET;
-    let state = unsafe { *((mods + MODIFIERS_STATE) as *const u32) };
+    let mods = country + Country::MODIFIERS + MODS_INNER_OFFSET;
+    let state = unsafe { *((mods + CountryModifiers::STATE) as *const u32) };
     if state == 1 {
         return None;
     }
-    let view = unsafe { ModifierSetView::from_native(mods + MODIFIERS_OWN) };
+    let view = unsafe { ModifierSetView::from_native(mods + CountryModifiers::OWN) };
     let val = if view.by_modifier() && view.has_pairs() && (MOD_ALLOW_MERC_DRILL as usize) < view.count() {
         unsafe { view.pair(MOD_ALLOW_MERC_DRILL as usize).1 }
     } else if view.has_pairs() {
@@ -279,8 +276,8 @@ unsafe fn read_allow_merc_drill(country: usize) -> Option<(u32, i32)> {
 /// are mid-calculation (`state == 1`), a regiment has an unexpected unit type
 /// (`ut_kind >= 3`), or a pointer is unexpectedly null.
 unsafe fn fingerprint_army_upkeep(m: &eu4_harmony_core_native::memory::Memory, country: usize, country_idx: i16) -> Option<Fp128> {
-    let mods = country + country::MODIFIERS + MODS_INNER_OFFSET;
-    let mod_state = unsafe { *((mods + MODIFIERS_STATE) as *const u32) };
+    let mods = country + Country::MODIFIERS + MODS_INNER_OFFSET;
+    let mod_state = unsafe { *((mods + CountryModifiers::STATE) as *const u32) };
     if mod_state == 1 {
         return None;
     }
@@ -290,15 +287,15 @@ unsafe fn fingerprint_army_upkeep(m: &eu4_harmony_core_native::memory::Memory, c
     fp.mix(mod_state as u64);
 
     // 1. Upkeep-relevant country modifiers (`0x3c6650`, `0x348330`, `0xadcb50`).
-    unsafe { fp.mix_upkeep_country_mods(m, ModifierSetView::from_native(mods + MODIFIERS_OWN)) };
+    unsafe { fp.mix_upkeep_country_mods(m, ModifierSetView::from_native(mods + CountryModifiers::OWN)) };
 
     // 2. Technology military level (`0x3c64e0`).
-    let tech = unsafe { *((country + country::TECHNOLOGY) as *const usize) };
+    let tech = unsafe { *((country + Country::TECHNOLOGY) as *const usize) };
     fp.mix(tech as u64);
     if tech != 0 {
         let t_begin = unsafe { *((tech + TECH_LEVELS_BEGIN) as *const usize) };
         let t_end = unsafe { *((tech + TECH_LEVELS_END) as *const usize) };
-        let mil_idx = unsafe { *(m.at(MIL_TECH_INDEX) as *const u32) } as usize;
+        let mil_idx = unsafe { *(m.at(Technology::MIL) as *const u32) } as usize;
         let t_len = t_end.saturating_sub(t_begin) / 4;
         let mil_lvl = if t_begin != 0 && mil_idx < t_len { unsafe { *((t_begin + mil_idx * 4) as *const i32) } } else { 0 };
         fp.mix(mil_lvl as u32 as u64);
@@ -308,7 +305,7 @@ unsafe fn fingerprint_army_upkeep(m: &eu4_harmony_core_native::memory::Memory, c
     unsafe { fingerprint_special_mods(country, &mut fp) };
 
     // 4. Armies & regiments (`country + 0xd18`).
-    let mut node = unsafe { *((country + country::UNITS) as *const usize) };
+    let mut node = unsafe { *((country + Country::UNITS) as *const usize) };
     let mut army_count = 0u64;
     let mut last_origin_idx: i16 = country_idx;
     while node != 0 {
@@ -361,8 +358,8 @@ unsafe fn fingerprint_army_upkeep(m: &eu4_harmony_core_native::memory::Memory, c
         fp.mix(((is_cond as u64) << 40) | ((is_drilling as u64) << 32) | (merc_mult as u32 as u64));
         fp.mix(hired_merc as u64);
 
-        let reg_begin = unsafe { *((u + unit::REGIMENTS) as *const usize) };
-        let reg_end = unsafe { *((u + unit::REGIMENTS + 8) as *const usize) };
+        let reg_begin = unsafe { *((u + Unit::REGIMENTS) as *const usize) };
+        let reg_end = unsafe { *((u + Unit::REGIMENTS + 8) as *const usize) };
         let reg_count = reg_end.saturating_sub(reg_begin) / 8;
         fp.mix(reg_count as u64);
         let regs = reg_begin as *const usize;
@@ -374,13 +371,13 @@ unsafe fn fingerprint_army_upkeep(m: &eu4_harmony_core_native::memory::Memory, c
                 continue;
             }
             let r_vt = unsafe { *(r as *const usize) };
-            let ut = unsafe { *((r + regiment::TYPE) as *const usize) };
+            let ut = unsafe { *((r + Regiment::TYPE) as *const usize) };
             let ut_kind = if ut != 0 { unsafe { *((ut + UNIT_TYPE_KIND) as *const i32) } } else { -1 };
             // Bail out if a non-land unit type appears (naval build-cost uses extra unit-count tables).
             if !(0..3).contains(&ut_kind) {
                 return None;
             }
-            let strength = unsafe { *((r + regiment::STRENGTH) as *const i32) } as u32 as u64;
+            let strength = unsafe { *((r + Regiment::STRENGTH) as *const i32) } as u32 as u64;
             let drill = unsafe { *((r + REG_DRILL_OFFSET) as *const i32) } as u32 as u64;
             let drill_cat = unsafe { *((r + REG_DRILL_CATEGORY) as *const i32) };
             let cat = unsafe { *((r + REG_CATEGORY) as *const i32) };
@@ -420,7 +417,7 @@ unsafe fn fingerprint_army_upkeep(m: &eu4_harmony_core_native::memory::Memory, c
                             unsafe { fp.mix_modifier_set(ModifierSetView::from_native(def + MERC_DEF_MODIFIERS)) };
                         }
                     }
-                    let leader = unsafe { *((unit_ptr + UNIT_LEADER_OBJ) as *const usize) };
+                    let leader = unsafe { *((unit_ptr + Unit::LEADER) as *const usize) };
                     fp.mix(leader as u64);
                     if leader != 0 {
                         let lmods = unsafe { *((leader + LEADER_MODS_PTR) as *const usize) };
@@ -433,7 +430,7 @@ unsafe fn fingerprint_army_upkeep(m: &eu4_harmony_core_native::memory::Memory, c
             }
             if drill_cat == 1 && !drill_owner_hashed && unit_ptr != 0 {
                 drill_owner_hashed = true;
-                let owner = unsafe { *((unit_ptr + unit::OWNER) as *const u64) };
+                let owner = unsafe { *((unit_ptr + Unit::OWNER) as *const u64) };
                 let owner_idx = tag_idx(owner);
                 fp.mix(owner);
                 if owner_idx != country_idx {
@@ -455,7 +452,7 @@ unsafe extern "C" fn army_base_upkeep_hook(country: usize, out: *mut [i32; 5]) -
         return unsafe { ORIGINAL_ARMY_BASE_UPKEEP.get()(country, out) };
     }
     // Zero-unit return (all dead/empty countries and countries without armies).
-    if unsafe { *((country + country::UNITS) as *const usize) } == 0 {
+    if unsafe { *((country + Country::UNITS) as *const usize) } == 0 {
         if speed::checked(&SPEED_UP) {
             let mut game = [0i32; 5];
             unsafe { ORIGINAL_ARMY_BASE_UPKEEP.get()(country, &mut game) };
@@ -469,7 +466,7 @@ unsafe extern "C" fn army_base_upkeep_hook(country: usize, out: *mut [i32; 5]) -
 
     let m = eu4_harmony_core_native::hooked_memory();
     let world = unsafe { *(m.at(WORLD) as *const usize) };
-    let idx = tag_idx(unsafe { *((country + country::TAG) as *const u64) });
+    let idx = tag_idx(unsafe { *((country + Country::TAG) as *const u64) });
     if world == 0 || idx < 0 || (idx as usize) >= MAX_COUNTRIES {
         return unsafe { ORIGINAL_ARMY_BASE_UPKEEP.get()(country, out) };
     }
@@ -523,25 +520,25 @@ fn points() -> Vec<Point> {
             "48 8b 07 48 8b cf ff 50 60 83 fd 0f 4c 8d 47 30 45 0f b6 cf 48 8d 54 24 34 48 8b 48 48",
             "army upkeep unit location, drilling task kind, and hired merc",
         )
-        .uses(&[UNIT_VTABLE_LOCATION, TASK_KIND_DRILLING as usize, unit::REGIMENTS, LOC_HIRED_MERC]),
+        .uses(&[UNIT_VTABLE_LOCATION, TASK_KIND_DRILLING as usize, Unit::REGIMENTS, LOC_HIRED_MERC]),
         Point::keep(
             0x34acb1,
             "48 63 5e 28 4d 85 ed 75 0e 44 8b 4e 64 41 83 f9 01 74 04 32 c9 eb 06 b1 01 44 8b 4e 64 48 8b 46",
             "regiment upkeep strength and category",
         )
-        .uses(&[regiment::STRENGTH, REG_CATEGORY]),
-        Point::keep(0x34acd0, "46 20 48 c7 44 24 28 00 00 00 00 88 4c 24 20 44 8b 40 10", "regiment unit type kind").uses(&[regiment::TYPE, UNIT_TYPE_KIND]),
+        .uses(&[Regiment::STRENGTH, REG_CATEGORY]),
+        Point::keep(0x34acd0, "46 20 48 c7 44 24 28 00 00 00 00 88 4c 24 20 44 8b 40 10", "regiment unit type kind").uses(&[Regiment::TYPE, UNIT_TYPE_KIND]),
         Point::keep(0xae72e0, "c0 0f 84 e5 02 00 00 44 39 7f 30", "regiment drill offset").uses(&[REG_DRILL_OFFSET]),
         Point::keep(0x34ad34, "48 8b 56 50 8b 4e 64 e8 c0 c8 79 00 48 8b 46 40 48 85 c0 74 47 48 8b 48 48", "regiment upkeep origin tag and unit merc pointer")
             .uses(&[REG_ORIGIN_TAG, REG_UNIT_PTR, UNIT_MERC_OBJ]),
-        Point::keep(0x34ad64, "48 8b 46 40 48 85 c0 74 23 48 8b 88 d8 00 00 00", "regiment upkeep unit leader pointer").uses(&[REG_UNIT_PTR, UNIT_LEADER_OBJ]),
+        Point::keep(0x34ad64, "48 8b 46 40 48 85 c0 74 23 48 8b 88 d8 00 00 00", "regiment upkeep unit leader pointer").uses(&[REG_UNIT_PTR, Unit::LEADER]),
         Point::keep(0x86694c, "48 8b 47 68 48 83 c4 20 5f c3", "leader modifier set pointer").uses(&[LEADER_MODS_PTR]),
         Point::keep(0x900095, "48 8b 43 28 48 85 c0 74 0c 48 05 88 00 00 00", "mercenary company definition modifiers")
             .uses(&[MERC_OBJ_DEF, MERC_DEF_MODIFIERS]),
         Point::keep(0x34ae32, "49 8b 45 28 48 85 c0 74 05 8b 40 60", "hired merc company upkeep multiplier")
             .uses(&[HIRED_MERC_DEF_WRAP, HIRED_MERC_UPKEEP_MULT]),
         Point::keep(0x3c650a, "48 8b 81 40 24 00 00 48 8b 90 28 01 00 00 48 8b 88 30 01 00 00", "army upkeep tech levels vector").uses(&[
-            country::TECHNOLOGY,
+            Country::TECHNOLOGY,
             TECH_LEVELS_BEGIN,
             TECH_LEVELS_END,
         ]),

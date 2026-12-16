@@ -62,11 +62,11 @@ fn hire_text(country: [u8; 3], province: u32, number: i32, kind: i32) -> String 
 }
 
 fn addresses(m: &Memory, ctx: &Ctx) -> GResult<Vec<usize>> {
-    let count = m.i32(ctx.country + COMPANIES_COUNT)?;
+    let count = m.i32(ctx.country.addr() + COMPANIES_COUNT)?;
     if !(0..MOST).contains(&count) {
         return Err(format!("{count} mercenary companies").into());
     }
-    let array = m.ptr(ctx.country + COMPANIES)?;
+    let array = m.ptr(ctx.country.addr() + COMPANIES)?;
     (0..count as usize).map(|i| Ok(m.ptr(array + i * 8)?)).collect()
 }
 
@@ -81,16 +81,16 @@ fn key(m: &Memory, company: usize) -> GResult<String> {
 /// Thousandths the game writes into an int of the framework's.
 fn thousandths(m: &Memory, f: GameFunction<4>, company: usize, ctx: &Ctx) -> GResult<f64> {
     let mut out = 0i32;
-    f.call(m, [company, &mut out as *mut i32 as usize, ctx.country, 0])?;
+    f.call(m, [company, &mut out as *mut i32 as usize, ctx.country.addr(), 0])?;
     Ok(out as f64 / 1000.0)
 }
 
 fn read(m: &Memory, ctx: &Ctx, company: usize) -> GResult<Company> {
     let (_, name) = game_string::written(m, |t| NAME.call(m, [company, t]))?;
     let mut regiments = [0i32; 3];
-    REGIMENTS.call(m, [company, regiments.as_mut_ptr() as usize, ctx.country])?;
+    REGIMENTS.call(m, [company, regiments.as_mut_ptr() as usize, ctx.country.addr()])?;
     let cost = vec![Amount::new(Resource::Ducats, thousandths(m, HIRING_COST, company, ctx)?)];
-    let (may, text) = game_string::written(m, |t| MAY_HIRE.call(m, [company, ctx.country, 1, t]))?;
+    let (may, text) = game_string::written(m, |t| MAY_HIRE.call(m, [company, ctx.country.addr(), 1, t]))?;
     Ok(Company {
         company: key(m, company)?,
         name: game_text::plain(&name),
@@ -118,7 +118,7 @@ pub fn hire(Session { m, ctx, commands, .. }: Session, args::Hire { company: wor
         return Err(checks::no_company(&word));
     };
     let address = with_state(|s| s.geography.province_address(m, &ctx, province))?;
-    let (may, text) = game_string::written(m, |t| MAY_HIRE_THERE.call(m, [company, ctx.country, address, t]))?;
+    let (may, text) = game_string::written(m, |t| MAY_HIRE_THERE.call(m, [company, ctx.country.addr(), address, t]))?;
     let doing = format!("hire {word} there");
     if may as u8 == 0 {
         return Err(action::not_allowed(&doing, &super::reasons(&text)));

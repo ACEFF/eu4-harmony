@@ -2,11 +2,11 @@
 //! the government view's cultures window lists them, and its select,
 //! promote and demote buttons, each a use of diplomatic power the spend_power
 //! command carries (docs/game/countries/power-spending.md, "Cultures").
-use super::{action, commands, content::checks, geography, power, thousandths, Ctx, GResult, Session, Tag};
+use super::{action, commands, content::checks, geography, power, thousandths, Country, Ctx, GResult, Session, Tag};
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::campaign::{country, province};
+use eu4_harmony_core_native::objects::Province;
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::cultures::args;
 use eu4_harmony_remote::{
@@ -20,7 +20,7 @@ const DATABASE: GameFunction<0> = GameFunction::at(0x27b4d0);
 const ALL: usize = 0x28;
 const ALL_END: usize = 0x30;
 /// A culture's fields: its key's token (as a province's culture has it,
-/// [`province::CULTURE_TOKEN`]), its name in the player language, a
+/// [`Province::CULTURE_TOKEN`]), its name in the player language, a
 /// `std::string`, and its index in the database, which a spending carries.
 mod culture {
     pub const NAME: usize = 0x68;
@@ -93,7 +93,7 @@ fn all(m: &Memory) -> GResult<Vec<usize>> {
 
 /// A culture's content key.
 fn key(m: &Memory, culture: usize) -> GResult<String> {
-    let token = m.u32(culture + province::CULTURE_TOKEN)?;
+    let token = m.u32(culture + Province::CULTURE_TOKEN)?;
     commands::type_name(m, token).ok_or_else(|| format!("culture token {token:#x} has no name").into())
 }
 
@@ -108,15 +108,15 @@ fn named(m: &Memory, name: &str) -> GResult<usize> {
 }
 
 /// The cultures the country at `country` has promoted, in its list's order.
-fn promoted(m: &Memory, country: usize) -> GResult<Vec<usize>> {
+fn promoted(m: &Memory, country: Country) -> GResult<Vec<usize>> {
     // The game walks it so too (0x2fc414): item at +0, next at
     // ACCEPTED_NEXT, no node left out.
-    let nodes = containers::chain(m, m.ptr(country + ACCEPTED)?, ACCEPTED_NEXT, 10_000)?;
+    let nodes = containers::chain(m, m.ptr(country.addr() + ACCEPTED)?, ACCEPTED_NEXT, 10_000)?;
     Ok(nodes.into_iter().map(|node| m.ptr(node)).collect::<eu4_harmony_core_base::Result<Vec<_>>>()?)
 }
 
-fn accepts(m: &Memory, country: usize, culture: usize) -> GResult<bool> {
-    Ok(ACCEPTS.call(m, [country, culture])? & 0xff != 0)
+fn accepts(m: &Memory, country: Country, culture: usize) -> GResult<bool> {
+    Ok(ACCEPTS.call(m, [country.addr(), culture])? & 0xff != 0)
 }
 
 /// What a button's spending for `culture` costs the player, in diplomatic
@@ -129,7 +129,7 @@ fn cost(m: &Memory, player: Tag, kind: i32, culture: usize) -> GResult<Vec<Amoun
 /// Whether the player can press the button `action` for `culture` now, with
 /// the game's reasons and its cost.
 fn choice(m: &Memory, ctx: &Ctx, culture: usize, action: CultureActionKind) -> GResult<Choice> {
-    let (kind, country) = (spending(action), ctx.country);
+    let (kind, country) = (spending(action), ctx.country.addr());
     let cost = cost(m, ctx.player, kind, culture)?;
     let (yes, text) = game_string::written(m, |t| match action {
         CultureActionKind::SetPrimary => MAY_SET_PRIMARY.call(m, [country, culture, t]),
@@ -171,15 +171,12 @@ fn buttons(primary: bool, accepted: bool) -> Vec<CultureActionKind> {
 /// thousandths, by the culture's address.
 fn development(m: &Memory, ctx: &Ctx) -> GResult<Vec<(usize, i64)>> {
     let mut out: Vec<(usize, i64)> = Vec::new();
-    for at in geography::provinces_owned_by(m, ctx.world, ctx.player)? {
-        let culture = m.ptr(at + province::CULTURE)?;
+    for prov in geography::provinces_owned_by(m, ctx.world, ctx.player)? {
+        let culture = prov.culture(m)?;
         if culture == 0 {
             continue;
         }
-        let dev = [province::BASE_TAX, province::BASE_PRODUCTION, province::BASE_MANPOWER]
-            .into_iter()
-            .map(|field| m.i32(at + field).map(i64::from))
-            .sum::<Result<i64, _>>()?;
+        let dev = i64::from(prov.base_tax(m)?) + i64::from(prov.base_production(m)?) + i64::from(prov.base_manpower(m)?);
         match out.iter_mut().find(|(c, _)| *c == culture) {
             Some((_, total)) => *total += dev,
             None => out.push((culture, dev)),
@@ -190,7 +187,7 @@ fn development(m: &Memory, ctx: &Ctx) -> GResult<Vec<(usize, i64)>> {
 
 /// The player's cultures and what the cultures window offers.
 pub fn options(Session { m, ctx, .. }: Session) -> GResult<Cultures> {
-    let primary = m.ptr(ctx.country + country::PRIMARY_CULTURE)?;
+    let primary = ctx.country.primary_culture(m)?;
     let promoted = promoted(m, ctx.country)?;
     let mut developed = development(m, &ctx)?;
     developed.sort_by_key(|&(_, dev)| std::cmp::Reverse(dev));
@@ -224,7 +221,7 @@ pub fn options(Session { m, ctx, .. }: Session) -> GResult<Cultures> {
     Ok(Cultures {
         primary: if primary == 0 { None } else { Some(key(m, primary)?) },
         accepted: promoted.iter().map(|&c| key(m, c)).collect::<GResult<_>>()?,
-        slots: Slots { used: m.i32(ctx.country + SLOTS_USED)?, max: SLOTS_MAX.call(m, [ctx.country, 0])? as i32 },
+        slots: Slots { used: m.i32(ctx.country.addr() + SLOTS_USED)?, max: SLOTS_MAX.call(m, [ctx.country.addr(), 0])? as i32 },
         cultures,
     })
 }
@@ -238,7 +235,7 @@ fn written(tag: Tag, action: CultureActionKind, index: i32) -> String {
 /// does once the player confirms.
 fn press(Session { m, ctx, commands, .. }: Session, name: &str, action: CultureActionKind) -> GResult<()> {
     let culture = named(m, name)?;
-    let primary = culture == m.ptr(ctx.country + country::PRIMARY_CULTURE)?;
+    let primary = culture == ctx.country.primary_culture(m)?;
     let accepted = accepts(m, ctx.country, culture)?;
     if !buttons(primary, accepted).contains(&action) {
         return Err(checks::not_now(refusal(name, action, primary)));

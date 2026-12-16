@@ -11,7 +11,7 @@ use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::points::Point;
 use eu4_harmony_remote::parliament::args;
 use eu4_harmony_remote::ProvinceId;
-use eu4_harmony_core_native::objects::campaign::province;
+use eu4_harmony_core_native::objects::Province;
 use eu4_harmony_remote::{
     choices::Choice,
     parliament::{Issue, Parliament, Seat, Seats},
@@ -120,7 +120,7 @@ fn choice(m: &Memory, parliament: usize, player: Tag, issue: usize) -> GResult<C
 
 /// The player's parliament as the parliament view shows it.
 pub fn options(Session { m, ctx, .. }: Session) -> GResult<Parliament> {
-    let parliament = m.ptr(ctx.country + PARLIAMENT)?;
+    let parliament = ctx.country.read_at::<usize>(m, PARLIAMENT)?;
     if parliament == 0 {
         return Ok(Parliament { parliament: false, debating: None, enacted: None, issues: Vec::new() });
     }
@@ -159,7 +159,7 @@ fn written_seat(command: &str, country: Tag, province: u32) -> String {
 
 /// Brings an issue on offer to debate.
 pub fn debate(Session { m, ctx, commands, .. }: Session, args::Debate { issue: key }: args::Debate) -> GResult<()> {
-    let parliament = m.ptr(ctx.country + PARLIAMENT)?;
+    let parliament = ctx.country.read_at::<usize>(m, PARLIAMENT)?;
     if parliament == 0 {
         return Err(checks::not_now("the player has no parliament"));
     }
@@ -187,7 +187,7 @@ pub fn remove_seat(session: Session, args::RemoveSeat { province: ProvinceId(pro
 }
 
 fn seat(Session { m, ctx, commands, .. }: Session, command: &str, province: u32, what: &str) -> GResult<()> {
-    if m.ptr(ctx.country + PARLIAMENT)? == 0 {
+    if ctx.country.read_at::<usize>(m, PARLIAMENT)? == 0 {
         return Err(checks::not_now("the player has no parliament"));
     }
     action::post(commands, &written_seat(command, ctx.player, province), what)
@@ -241,7 +241,7 @@ fn seat_bribe(m: &Memory, seat: usize) -> GResult<usize> {
 
 /// The seats of the player's parliament, as the view shows them in a debate.
 pub fn seats(Session { m, ctx, .. }: Session) -> GResult<Seats> {
-    let parliament = m.ptr(ctx.country + PARLIAMENT)?;
+    let parliament = ctx.country.read_at::<usize>(m, PARLIAMENT)?;
     if parliament == 0 {
         return Ok(Seats { parliament: false, debating: None, backing: 0, needed: 0, seats: Vec::new() });
     }
@@ -252,7 +252,7 @@ pub fn seats(Session { m, ctx, .. }: Session) -> GResult<Seats> {
         let backs = m.u8(seat + SEAT_BACKS)? != 0;
         let bribe = seat_bribe(m, seat)?;
         let key = if bribe == 0 { None } else { Some(game_string::key(m, bribe + BRIBE_KEY)?) };
-        let id = m.i32(m.ptr(seat + SEAT_PROVINCE)? + province::ID)? as u32;
+        let id = m.i32(m.ptr(seat + SEAT_PROVINCE)? + Province::ID)? as u32;
         seats.push(Seat {
             province: ProvinceId(id),
             backs,
@@ -276,14 +276,14 @@ fn written_bribe(country: Tag, province: u32) -> String {
 
 /// Pays the bribe a seat asks.
 pub fn bribe(Session { m, ctx, commands, .. }: Session, args::Bribe { province: ProvinceId(id) }: args::Bribe) -> GResult<()> {
-    let parliament = m.ptr(ctx.country + PARLIAMENT)?;
+    let parliament = ctx.country.read_at::<usize>(m, PARLIAMENT)?;
     if parliament == 0 {
         return Err(checks::not_now("the player has no parliament"));
     }
     let debate = m.ptr(parliament + DEBATE)?;
     for seat in containers::array(m, parliament + SEATS, containers::MOST)? {
         let at = m.ptr(seat + SEAT_PROVINCE)?;
-        if m.i32(at + province::ID)? as u32 != id {
+        if m.i32(at + Province::ID)? as u32 != id {
             continue;
         }
         // The command's check asks the province's own seat.
@@ -438,8 +438,8 @@ mod tests {
         let bribes = Object::new(BRIBE).string(BRIBE_KEY, "mil_support").u64(BRIBE_SCRIPT, script.at() as u64);
         image.u64(BRIBES + containers::ARRAY_DATA, bribes.at() as u64).i32(BRIBES + containers::ARRAY_COUNT, 1);
         let (kent, essex) = (Object::new(SEAT_BACKS + 8), Object::new(SEAT_BACKS + 8));
-        let kent_at = Object::new(PROVINCE_SEAT + 8).i32(province::ID, 913).u64(PROVINCE_SEAT, kent.at() as u64);
-        let essex_at = Object::new(PROVINCE_SEAT + 8).i32(province::ID, 914).u64(PROVINCE_SEAT, essex.at() as u64);
+        let kent_at = Object::new(PROVINCE_SEAT + 8).i32(Province::ID, 913).u64(PROVINCE_SEAT, kent.at() as u64);
+        let essex_at = Object::new(PROVINCE_SEAT + 8).i32(Province::ID, 914).u64(PROVINCE_SEAT, essex.at() as u64);
         let kent = kent.u64(SEAT_PROVINCE, kent_at.at() as u64).u64(SEAT_BRIBE, bribes.at() as u64).u8(SEAT_BACKS, bribed as u8);
         let essex = essex.u64(SEAT_PROVINCE, essex_at.at() as u64).u8(SEAT_BACKS, 1);
         let seats = Object::new(16).u64(0, kent.at() as u64).u64(8, essex.at() as u64);

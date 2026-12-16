@@ -20,11 +20,9 @@ use eu4_harmony_core_native::{
     memory::Memory,
     objects::{
         application,
-        campaign::{
-            achievements, classes as campaign_classes, countries as country_list, country as country_fields, globals, map_manager as manager_fields, world, Tag,
-        },
+        campaign::{classes as campaign_classes, globals, Tag},
         gui::{classes as gui_classes, main_menu},
-        setup,
+        setup, Achievements, Country, CountryManager, InGameIdler, World,
     },
     points::{GameFunction, Point},
 };
@@ -232,7 +230,7 @@ pub fn world_now(m: &Memory) -> Result<usize> {
 /// The session's map manager, checked by its class; None outside a game.
 pub(super) fn map_manager(m: &Memory) -> Result<Option<usize>> {
     let world = m.ptr(m.at(globals::WORLD))?;
-    let manager = if world == 0 { 0 } else { m.ptr(world + world::MAP_MANAGER)? };
+    let manager = if world == 0 { 0 } else { m.ptr(world + World::MAP_MANAGER)? };
     Ok((manager != 0 && m.ptr(manager)? == m.at(campaign_classes::MAP_MANAGER)).then_some(manager))
 }
 
@@ -242,8 +240,8 @@ pub fn find_country(m: &Memory, letters: [u8; 3]) -> GResult<Tag> {
     if manager == 0 {
         return fail(Status::NotReady, "no countries yet");
     }
-    let list = m.ptr(manager + country_list::LIST)?;
-    let count = m.i32(manager + country_list::COUNT)?;
+    let list = m.ptr(manager + CountryManager::LIST)?;
+    let count = m.i32(manager + CountryManager::COUNT)?;
     if !(0..=32767).contains(&count) {
         return Err("country array bound".to_string().into());
     }
@@ -252,8 +250,8 @@ pub fn find_country(m: &Memory, letters: [u8; 3]) -> GResult<Tag> {
         if country == 0 {
             continue;
         }
-        let tag = Tag(m.u64(country + country_fields::TAG)?);
-        let player = tag.normal() || (letters == save_file::OBSERVER && tag.valid() && tag.kind() == world::OBSERVE);
+        let tag = Tag(m.u64(country + Country::TAG)?);
+        let player = tag.normal() || (letters == save_file::OBSERVER && tag.valid() && tag.kind() == World::OBSERVE);
         if player && tag.letters() == letters && tag.index() as usize == index {
             return Ok(tag);
         }
@@ -403,7 +401,7 @@ fn steps(m: &Memory, frontend: usize) -> Result<Steps> {
         accepted: m.u8(frontend + main_menu::LAUNCH_ACCEPTED)? != 0,
         launch: m.u8(frontend + main_menu::LAUNCH)? != 0,
         switching: application != 0 && m.u8(application + application::SWITCH_PENDING)? != 0,
-        idler: world != 0 && m.ptr(world + world::MAP_MANAGER)? == frontend,
+        idler: world != 0 && m.ptr(world + World::MAP_MANAGER)? == frontend,
     })
 }
 
@@ -444,7 +442,7 @@ fn setup(m: &Memory, frontend: usize) -> Result<usize> {
 }
 
 fn start_now(m: &Memory, frontend: usize, letters: [u8; 3]) -> Result<()> {
-    m.write(world_now(m)? + world::MULTIPLAYER, &0i32.to_le_bytes())?;
+    m.write(world_now(m)? + World::MULTIPLAYER, &0i32.to_le_bytes())?;
     m.write(frontend + main_menu::CONTINUING, &[0])?;
     if letters == save_file::OBSERVER {
         return observe_now(m, frontend);
@@ -478,9 +476,9 @@ fn observe_now(m: &Memory, frontend: usize) -> Result<()> {
     let page = setup(m, frontend)?;
     let world = world_now(m)?;
     let none = u64::from_le_bytes(*b"---\0\0\0\0\0");
-    let observer = KIND_TAG.call(m, [world, &none as *const u64 as usize, world::OBSERVE as usize])?;
+    let observer = KIND_TAG.call(m, [world, &none as *const u64 as usize, World::OBSERVE as usize])?;
     let observer = Tag(m.u64(observer)?);
-    if observer.kind() != world::OBSERVE || !observer.valid() {
+    if observer.kind() != World::OBSERVE || !observer.valid() {
         return Err(format!("the game gave {:#x} for the observer's tag", observer.0));
     }
     SELECT.call(m, [page, &observer.0 as *const u64 as usize, 0])?;
@@ -496,8 +494,8 @@ fn load_now(m: &Memory, frontend: usize, path: &str, player: Tag) -> Result<()> 
     // opens the save file via PhysFS.
     crate::saves::wait_background_save();
     let world = world_now(m)?;
-    m.write(world + world::MULTIPLAYER, &0i32.to_le_bytes())?;
-    m.write(world + world::SETUP, &1i32.to_le_bytes())?;
+    m.write(world + World::MULTIPLAYER, &0i32.to_le_bytes())?;
+    m.write(world + World::SETUP, &1i32.to_le_bytes())?;
     m.write(frontend + main_menu::CONTINUING, &[1])?;
     SHOW_PAGE.call(m, [frontend, main_menu::SETUP_PAGE as usize, 0])?;
     let page = setup(m, frontend)?;
@@ -510,8 +508,8 @@ fn load_now(m: &Memory, frontend: usize, path: &str, player: Tag) -> Result<()> 
     // `continue_game.json` on the main menu cannot disable achievements.
     if let Ok(achievements_ptr) = m.ptr(m.at(globals::ACHIEVEMENTS)) {
         if achievements_ptr != 0 {
-            let expected = if player.normal() { player.0 } else { achievements::EMPTY_PLAYER_TAG };
-            m.write(achievements_ptr + achievements::PLAYER_TAG, &expected.to_le_bytes())?;
+            let expected = if player.normal() { player.0 } else { Achievements::EMPTY_PLAYER_TAG };
+            m.write(achievements_ptr + Achievements::PLAYER_TAG, &expected.to_le_bytes())?;
         }
     }
     CHOOSE_SAVE.call(m, [page])?;
@@ -537,7 +535,7 @@ fn ask_return(m: &Memory) -> GResult<()> {
     let Some(manager) = map_manager(m)? else {
         return fail(Status::NotInGame, "no game is going on");
     };
-    m.write(manager + manager_fields::RETURN, &[1])?;
+    m.write(manager + InGameIdler::RETURN, &[1])?;
     Ok(())
 }
 
@@ -547,7 +545,7 @@ pub fn points() -> Vec<Point> {
         Point::keep(SHOW_PAGE, "48 89 5c 24 10 48 89 74 24 20 55 57 41 54 41 56 41 57 48 8d 6c 24 e0 48", "main menu show page"),
         Point::keep(CHOOSE_SAVE, "48 89 5c 24 18 55 56 57 41 54 41 55 41 56 41 57 48 8d 6c 24 d9 48 81 ec", "single player setup choose save"),
         Point::keep(CONTINUE, "48 89 5c 24 08 55 56 57 41 56 41 57 48 8d 6c 24 c9 48 81 ec 00 01 00 00", "single player setup continue"),
-        Point::keep(SET_PLAYER, "40 57 48 83 ec 20 48 8b c2 48 89 91 60 1e 00 00 48 c1 e8 38 48 8b f9 84", "world set player").uses(&[world::PLAYER]),
+        Point::keep(SET_PLAYER, "40 57 48 83 ec 20 48 8b c2 48 89 91 60 1e 00 00 48 c1 e8 38 48 8b f9 84", "world set player").uses(&[World::PLAYER]),
         Point::keep(SELECT, "48 89 5c 24 10 48 89 74 24 18 48 89 7c 24 20 55 41 56 41 57 48 8b ec 48 83 ec 70", "single player setup select"),
         Point::keep(KIND_TAG, "48 89 5c 24 10 48 89 74 24 18 55 57 41 54 41 56 41 57 48 8d 6c 24 d0 48 81 ec 30 01 00 00 45 0f b6 f8", "tag of a kind"),
         Point::keep(
@@ -557,7 +555,7 @@ pub fn points() -> Vec<Point> {
         )
         .uses(&[setup::STARTED]),
         Point::keep(0x1137502usize, "66 c7 44 24 78 2d 2d c7 44 24 7a 2d 00 00 00", "observe button no tag"),
-        Point::keep(0x1137528usize, "41 b0 07 48 8d 54 24 78 e8 0b 79 63 ff", "observe button observer's tag").uses(&[world::OBSERVE as usize]),
+        Point::keep(0x1137528usize, "41 b0 07 48 8d 54 24 78 e8 0b 79 63 ff", "observe button observer's tag").uses(&[World::OBSERVE as usize]),
         Point::keep(
             0x110e863usize,
             "45 33 c0 48 8d 95 f8 00 00 00 48 8d 4e d8 e8 0a e3 00 00 45 33 c0 48 8d 15 d0 98 b2 00 48 8b cf e8 88 68 f8 fe 48 8d 4e d8 e8 ef 19 01 00",

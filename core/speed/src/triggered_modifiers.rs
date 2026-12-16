@@ -30,7 +30,7 @@
 //! Checked mode (`speed::checked`) verifies every reused Pass-2 verdict against
 //! a live call to `0xd2f6b0`.
 use eu4_harmony_core_base::called_by_game;
-use eu4_harmony_core_native::objects::campaign::{country::TAG as COUNTRY_TAG, Tag};
+use eu4_harmony_core_native::objects::{campaign::Tag, Country};
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
 use std::cell::RefCell;
@@ -175,7 +175,7 @@ unsafe extern "C" fn update_triggered_modifiers_hook(country: usize, notify: u8)
     if country == 0 {
         return unsafe { ORIGINAL_UPDATE_TRIGMODS.get()(country, notify) };
     }
-    let tag = unsafe { *((country + COUNTRY_TAG) as *const u64) };
+    let tag = unsafe { *((country + Country::TAG) as *const u64) };
     if !Tag(tag).valid() {
         return unsafe { ORIGINAL_UPDATE_TRIGMODS.get()(country, notify) };
     }
@@ -272,7 +272,7 @@ fn points() -> Vec<Point> {
             "49 8b bd 20 02 00 00 48 85 ff 0f 84 6c 04 00 00 48 8b 37 48 8b 7f 10 48 89 75 98 49 8b 55 20 48 8b ce e8 88 2c a4 00",
             "country triggered-modifier Pass-2 active-list walk and 0xd2f6b0 call",
         )
-        .uses(&[COUNTRY_TRIGMOD_HEAD, LIST_NODE_NEXT, COUNTRY_TAG]),
+        .uses(&[COUNTRY_TRIGMOD_HEAD, LIST_NODE_NEXT, Country::TAG]),
         Point::keep(0x190afa, "80 7b 14 00 74 0c c6 41 18 01 b0 01 48 83 c4 20 5b c3", "triggered-modifier list deferred-deletion flag check")
             .uses(&[LIST_DEFERRED_DELETE]),
         Point::replace(

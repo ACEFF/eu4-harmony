@@ -3,11 +3,11 @@
 //! (docs/game/countries/government.md, "Ideas").
 use super::commands::{write, Block};
 use super::content::checks;
-use super::{action, conditions, content, power, GResult, Session, Tag};
+use super::{action, conditions, content, power, Country, GResult, Session, Tag};
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::campaign::{country, idea_group};
+use eu4_harmony_core_native::objects::IdeaGroup;
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::ideas::args;
 use eu4_harmony_remote::{
@@ -24,7 +24,7 @@ const IDEAS: usize = 0x38;
 /// conditions for taking it (`trigger`) and for buying its ideas
 /// (`can_buy_idea`), its category (0 administrative, 1 diplomatic, 2
 /// military) and its index; whether it is free is
-/// [`idea_group::FREE`].
+/// [`IdeaGroup::FREE`].
 mod group {
     pub const KEY: usize = 0x10;
     pub const IDEAS: usize = 0x30;
@@ -51,7 +51,7 @@ pub fn points() -> Vec<Point> {
         // The buy check finds the idea in the database's ideas and its
         // group, then whether the group is free.
         Point::keep(0x94f2fbusize, "8b 4e 18 48 8b 40 38 48 8b 0c c8 48 8b 81 98 01 00 00 80 b8 68 05 00 00 00", "buy idea check")
-            .uses(&[IDEAS, idea_group::FREE]),
+            .uses(&[IDEAS, IdeaGroup::FREE]),
         // The country's groups taken, the first left out when free, and the
         // slots the technology gives.
         // The national ideas take no slot.
@@ -60,10 +60,10 @@ pub fn points() -> Vec<Point> {
             "48 8b 81 38 14 00 00 48 8b 91 40 14 00 00 48 2b d0 48 c1 fa 04 85 d2 7e 0e 48 8b 00 80 b8 68 05 00 00 00",
             "idea group slot free",
         )
-        .uses(&[country::IDEA_GROUPS, country::IDEA_GROUPS + 8, idea_group::FREE]),
+        .uses(&[Country::IDEA_GROUPS, Country::IDEA_GROUPS + 8, IdeaGroup::FREE]),
         // The take command's check: not free, allowed, not taken, a slot.
         Point::keep(0x2a7e79usize, "48 8b 49 58 80 b9 68 05 00 00 00 75 55 48 8b 01 48 8b 53 50 ff 50 10", "take idea group check"),
-        Point::keep(0x2a7eb6usize, "48 63 90 b4 05 00 00 48 8b 81 a0 10 00 00", "idea group taken flag").uses(&[group::INDEX, country::ENTRY_BYTES]),
+        Point::keep(0x2a7eb6usize, "48 63 90 b4 05 00 00 48 8b 81 a0 10 00 00", "idea group taken flag").uses(&[group::INDEX, Country::ENTRY_BYTES]),
         // Whether the country has an idea: the group's ideas by the count
         // bought.
         Point::keep(0x332723usize, "48 8b 14 24 4c 8b 4a 30", "ideas of a group").uses(&[group::IDEAS]),
@@ -115,10 +115,12 @@ fn groups(m: &Memory) -> GResult<Vec<Group>> {
 
 /// The player's idea groups taken, in the order taken, with the count of
 /// ideas bought in each.
-fn taken(m: &Memory, country: usize) -> GResult<Vec<(usize, u32)>> {
-    let (begin, end) = (m.ptr(country + country::IDEA_GROUPS)?, m.ptr(country + country::IDEA_GROUPS + 8)?);
-    (0..containers::span(begin, end, country::IDEA_GROUP_SIZE, MOST)?)
-        .map(|i| Ok((m.ptr(begin + i * country::IDEA_GROUP_SIZE)?, m.i32(begin + i * country::IDEA_GROUP_SIZE + country::IDEA_GROUP_COUNT)?.max(0) as u32)))
+fn taken(m: &Memory, country: Country) -> GResult<Vec<(usize, u32)>> {
+    country
+        .idea_groups()
+        .read(m, MOST)?
+        .into_iter()
+        .map(|entry| Ok((entry.group(m)?.map_or(0, |g| g.addr()), entry.count(m)?.max(0) as u32)))
         .collect()
 }
 
@@ -150,7 +152,7 @@ fn idea_index(m: &Memory, idea: usize) -> GResult<u32> {
 }
 
 /// Whether the player can buy `idea` of `group`, why not, and its cost.
-fn buy_choice(m: &Memory, country: usize, player: Tag, group: &Group, idea: usize) -> GResult<Choice> {
+fn buy_choice(m: &Memory, country: Country, player: Tag, group: &Group, idea: usize) -> GResult<Choice> {
     let mut spending = power::Spending::new(m, BUY_IDEA, power_of(group.category), idea_index(m, idea)? as i32)?;
     let cost = spending.cost(m, player)?;
     let cost = vec![Amount::new(category(group.category).1, cost as f64)];
@@ -158,7 +160,7 @@ fn buy_choice(m: &Memory, country: usize, player: Tag, group: &Group, idea: usiz
         return Ok(Choice::can(cost));
     }
     let mut reasons = conditions::failing(m, group.at + group::CAN_BUY, player, 0)?;
-    let (kind, points, needed) = (category(group.category).0, power::points_of(m, country, power_of(group.category))?, cost[0].amount);
+    let (kind, points, needed) = (category(group.category).0, power::points_of(m, country.addr(), power_of(group.category))?, cost[0].amount);
     if (points as f64) < needed {
         reasons.push(format!("buying it takes {needed} {kind} points, and the player has {points}"));
     }
@@ -166,10 +168,10 @@ fn buy_choice(m: &Memory, country: usize, player: Tag, group: &Group, idea: usiz
 }
 
 /// Whether the player can take `group`, and why not.
-fn take_choice(m: &Memory, country: usize, player: Tag, group: &Group) -> GResult<Choice> {
+fn take_choice(m: &Memory, country: Country, player: Tag, group: &Group) -> GResult<Choice> {
     let allowed = GROUP_ALLOWED.call(m, [group.at, player.0 as usize])? & 0xff != 0;
     let mut reasons = if allowed { Vec::new() } else { conditions::failing(m, group.at + group::TRIGGER, player, 0)? };
-    if SLOT_FREE.call(m, [country])? & 0xff == 0 {
+    if SLOT_FREE.call(m, [country.addr()])? & 0xff == 0 {
         reasons.push("the player has no free idea group slot".to_string());
     }
     Ok(match reasons.is_empty() && allowed {
@@ -181,7 +183,7 @@ fn take_choice(m: &Memory, country: usize, player: Tag, group: &Group) -> GResul
 /// The idea groups of the ideas view, those taken first.
 pub fn list(Session { m, ctx, .. }: Session) -> GResult<Vec<IdeaGroupOption>> {
     let taken = taken(m, ctx.country)?;
-    let mut groups: Vec<Group> = groups(m)?.into_iter().filter(|g| m.u8(g.at + idea_group::FREE).is_ok_and(|free| free == 0)).collect();
+    let mut groups: Vec<Group> = groups(m)?.into_iter().filter(|g| IdeaGroup::from_addr(g.at).and_then(|ig| ig.free(m).ok()) == Some(false)).collect();
     groups.sort_by_key(|g| taken.iter().position(|&(t, _)| t == g.at).unwrap_or(usize::MAX));
     groups
         .iter()
@@ -209,7 +211,7 @@ pub fn list(Session { m, ctx, .. }: Session) -> GResult<Vec<IdeaGroupOption>> {
 }
 
 fn find(m: &Memory, key: &str) -> GResult<Group> {
-    match groups(m)?.into_iter().find(|g| g.key == key && m.u8(g.at + idea_group::FREE).is_ok_and(|free| free == 0)) {
+    match groups(m)?.into_iter().find(|g| g.key == key && IdeaGroup::from_addr(g.at).and_then(|ig| ig.free(m).ok()) == Some(false)) {
         Some(group) => Ok(group),
         None => Err(checks::not_found("idea group", key)),
     }
@@ -311,9 +313,9 @@ mod tests {
         let (defensive, trade) = (group("defensive_ideas"), group("trade_ideas"));
         let database = Object::new(GROUPS + 0x10).vector(GROUPS, &[defensive.at() as u64, trade.at() as u64]);
         image.u64(DATABASE, database.at() as u64);
-        let entry = Object::new(country::IDEA_GROUP_SIZE).u64(0, defensive.at() as u64).i32(country::IDEA_GROUP_COUNT, bought);
-        let end = (entry.at() + country::IDEA_GROUP_SIZE) as u64;
-        let country = Object::country(fra(), country::IDEA_GROUPS + 0x10).points_to(country::IDEA_GROUPS, entry).u64(country::IDEA_GROUPS + 8, end);
+        let entry = Object::new(Country::IDEA_GROUP_SIZE).u64(0, defensive.at() as u64).i32(Country::IDEA_GROUP_COUNT, bought);
+        let end = (entry.at() + Country::IDEA_GROUP_SIZE) as u64;
+        let country = Object::country(fra(), Country::IDEA_GROUPS + 0x10).points_to(Country::IDEA_GROUPS, entry).u64(Country::IDEA_GROUPS + 8, end);
         let countries = Object::countries(&[&country]);
         let result = action(buffers::session(image.memory(), 0, fra(), country.at(), countries.at(), Caller::Remote(As::Player)));
         drop((defensive, trade, database, country, countries, image));

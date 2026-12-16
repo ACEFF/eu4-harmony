@@ -333,7 +333,7 @@ const CAN_DROP_RIVAL: GameFunction<3> = GameFunction::at(0x3d2970);
 fn rival_command(Session { m, ctx, commands, .. }: Session, kind: &str, check: GameFunction<3>, rival: CountryTag, doing: &str) -> GResult<()> {
     let rival = countries::named(m, &ctx, rival)?;
     other(m, &ctx, rival)?;
-    let args = |reasons: usize| [ctx.country, rival.0 as usize, reasons];
+    let args = |reasons: usize| [ctx.country.addr(), rival.0 as usize, reasons];
     if check.call(m, args(0))? as u8 == 0 {
         let said = game_string::written(m, |s| check.call(m, args(s)))?.1;
         return Err(super::action::not_allowed(doing, &reasons_said(&said)));
@@ -516,8 +516,8 @@ pub(super) fn send(commands: Commands, m: &Memory, ctx: &Ctx, at: usize, to: Tag
         None
     };
     if let Some((from, date)) = record {
-        m.write(ctx.world + from, &ctx.player.0.to_le_bytes())?;
-        m.write(ctx.world + date, &ctx.date.to_le_bytes())?;
+        m.write(ctx.world.addr() + from, &ctx.player.0.to_le_bytes())?;
+        m.write(ctx.world.addr() + date, &ctx.date.to_le_bytes())?;
     }
     Ok(ledger(|l| l.send(kind, answers, ctx.player, to, after, eu4_harmony_core_session::sessions::number(), called)))
 }
@@ -785,7 +785,7 @@ impl CallBoxes for Window<'_> {
 /// Whether the declare war window's checks take `country` for the AI's:
 /// the world knows which countries human players play, and none plays it.
 fn ai_plays(m: &Memory, ctx: &Ctx, country: Tag) -> GResult<bool> {
-    let (start, end) = (m.ptr(ctx.world + world::HUMANS)?, m.ptr(ctx.world + world::HUMANS + 8)?);
+    let (start, end) = (ctx.world.read_at::<usize>(m, world::HUMANS)?, ctx.world.read_at::<usize>(m, world::HUMANS + 8)?);
     let index = country.index();
     if end <= start || index < 0 || (index as usize) >= (end - start) / 4 {
         return Ok(false);
@@ -1491,7 +1491,7 @@ mod tests {
             commands::record,
             Fail,
         };
-        use eu4_harmony_core_native::objects::campaign::{country as country_fields, globals as campaign};
+        use eu4_harmony_core_native::objects::{campaign::globals as campaign, Country};
         use std::cell::RefCell;
 
         thread_local! {
@@ -1517,11 +1517,11 @@ mod tests {
             for (n, rva) in campaign::SPECIAL_COUNTRIES.into_iter().enumerate() {
                 image.i32(rva, 1000 + n as i32);
             }
-            let hostile = Object::new(country_fields::HOSTILE_SIZE).i32(0, byz().index().into());
+            let hostile = Object::new(Country::HOSTILE_SIZE).i32(0, byz().index().into());
             let count = if at_war { 1 } else { 0 };
             let turkey =
-                Object::country(tur(), country_fields::HOSTILE_COUNT + 4).points_to(country_fields::HOSTILE, hostile).i32(country_fields::HOSTILE_COUNT, count);
-            let byzantium = Object::country(byz(), country_fields::HOSTILE_COUNT + 4);
+                Object::country(tur(), Country::HOSTILE_COUNT + 4).points_to(Country::HOSTILE, hostile).i32(Country::HOSTILE_COUNT, count);
+            let byzantium = Object::country(byz(), Country::HOSTILE_COUNT + 4);
             let countries = Object::countries(&[&turkey, &byzantium]);
             let manager = image.country_manager(&countries);
             let result = action(buffers::session(image.memory(), 0, tur(), turkey.at(), countries.at(), Caller::Remote(As::Player)));

@@ -2,13 +2,9 @@
 //! and repaying one with its repay button (docs/game/countries/power-spending.md,
 //! "Loans").
 use super::commands::{write, Block};
-use super::{action, power, thousandths, Fail, GResult, Session, Status, Tag};
-use eu4_harmony_core_native::containers;
+use super::{action, power, thousandths, Country, Fail, GResult, Session, Status};
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{
-        campaign::{country, loan as fields},
-        list,
-    };
+use eu4_harmony_core_native::objects::{list, Loan};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::loans::args;
 use eu4_harmony_remote::{
@@ -19,7 +15,7 @@ use eu4_harmony_remote::{
 
 /// A loan's ID (its type, an i32, then the number, an i32, as every ID of
 /// the game's is kept) and whether an estate lent it; the rest of its
-/// fields are in [`fields`].
+/// fields are on [`Loan`].
 const ID_TYPE: usize = 0x10;
 const ID: usize = 0x14;
 const ESTATE: usize = 0x36;
@@ -34,46 +30,46 @@ pub fn points() -> Vec<Point> {
         // The pay_loan command walks the country's loans for the one it
         // names.
         Point::keep(0x5d77beusize, "48 8b 8b e8 0d 00 00 48 8b c1 48 85 c9 0f 84 0e 0d 00 00 4c 39 20 74 11 48 8b 50 10", "loans")
-            .uses(&[country::LOANS, list::NEXT]),
+            .uses(&[Country::LOANS, list::NEXT]),
         // The loan window's price: the fee, then the amount in thousandths.
-        Point::keep(0xeb1d21usize, "48 8d 55 77 48 8b 4b 50 e8 82 97 9b ff 48 8b 4b 50 69 59 2c e8 03 00 00 03 18", "loan's price").uses(&[fields::AMOUNT]),
+        Point::keep(0xeb1d21usize, "48 8d 55 77 48 8b 4b 50 e8 82 97 9b ff 48 8b 4b 50 69 59 2c e8 03 00 00 03 18", "loan's price").uses(&[Loan::AMOUNT]),
         Point::keep(FEE, "48 89 5c 24 18 55 56 57 41 56 41 57 48 83 ec 20 48 8b 05 b1 49 ad 01 4c", "loan's fee"),
         // The bank loans are counted by the lender's valid byte.
-        Point::keep(0x33e0b0usize, "48 8b 08 8d 53 01 80 79 27 00", "bank loans").uses(&[fields::LENDER + 7]),
+        Point::keep(0x33e0b0usize, "48 8b 08 8d 53 01 80 79 27 00", "bank loans").uses(&[Loan::LENDER + 7]),
     ]
 }
 
-/// The player's loans, in the list's order: each loan's address.
-fn loans_of(m: &Memory, country: usize) -> GResult<Vec<usize>> {
-    Ok(containers::items(m, country + country::LOANS, MOST)?)
+/// The player's loans, in the list's order.
+fn loans_of(m: &Memory, country: Country) -> GResult<Vec<Loan>> {
+    Ok(country.loans().read(m, MOST)?)
 }
 
-/// What repaying the loan at `loan` costs now, in thousandths of ducats: its
-/// amount and the interest left.
-fn price(m: &Memory, loan: usize) -> GResult<i64> {
+/// What repaying `loan` costs now, in thousandths of ducats: its amount and
+/// the interest left.
+fn price(m: &Memory, loan: Loan) -> GResult<i64> {
     let mut fee = 0i32;
-    let at = FEE.call(m, [loan, &mut fee as *mut i32 as usize])?;
+    let at = FEE.call(m, [loan.addr(), &mut fee as *mut i32 as usize])?;
     let fee = if at == 0 { fee } else { m.i32(at)? };
-    Ok(m.i32(loan + fields::AMOUNT)? as i64 * 1000 + fee as i64)
+    Ok(loan.amount(m)? as i64 * 1000 + fee as i64)
 }
 
-fn read(m: &Memory, country: usize, loan: usize) -> GResult<PlayerLoan> {
-    let lender = Tag(m.u64(loan + fields::LENDER)?);
+fn read(m: &Memory, country: Country, loan: Loan) -> GResult<PlayerLoan> {
+    let lender = loan.lender(m)?;
     let price = price(m, loan)?;
     let cost = vec![Amount::new(Resource::Ducats, price as f64 / 1000.0)];
-    let repay = if m.i32(country + country::TREASURY)? as i64 >= price {
+    let repay = if country.treasury(m)? as i64 >= price {
         Choice::can(cost)
     } else {
         let values = [(c"VAL", format!("{:.2}", price as f64 / 1000.0))];
         Choice::cannot(power::tooltip(m, c"CV_ECONOMY_LOAN_REPAY_CANT_AFFORD_DESC", &values)?, cost)
     };
     Ok(PlayerLoan {
-        loan: m.u32(loan + ID)?,
+        loan: m.u32(loan.addr() + ID)?,
         lender: lender.normal().then(|| CountryTag(lender.letters())),
-        estate: m.u8(loan + ESTATE)? != 0,
-        amount: m.i32(loan + fields::AMOUNT)? as f64,
-        interest: thousandths(m.i32(loan + fields::INTEREST)?),
-        expires: Date(m.i32(loan + fields::DUE)?),
+        estate: m.u8(loan.addr() + ESTATE)? != 0,
+        amount: loan.amount(m)? as f64,
+        interest: thousandths(loan.interest(m)?),
+        expires: Date(loan.due(m)?),
         repay,
     })
 }
@@ -96,12 +92,12 @@ pub fn repay(Session { m, ctx, commands, .. }: Session, args::Repay { loan: id }
         return Err(not_found(id));
     };
     let choice = read(m, ctx.country, loan)?.repay;
-    action::carry_out(commands, &choice, "repay the loan", || Ok(written(ctx.player.letters(), id, m.u32(loan + ID_TYPE)?)))
+    action::carry_out(commands, &choice, "repay the loan", || Ok(written(ctx.player.letters(), id, m.u32(loan.addr() + ID_TYPE)?)))
 }
 
-fn find(m: &Memory, country: usize, id: u32) -> GResult<Option<usize>> {
+fn find(m: &Memory, country: Country, id: u32) -> GResult<Option<Loan>> {
     for loan in loans_of(m, country)? {
-        if m.u32(loan + ID)? == id {
+        if m.u32(loan.addr() + ID)? == id {
             return Ok(Some(loan));
         }
     }
@@ -121,12 +117,11 @@ crate::catalogue::bind! {
 
 #[cfg(test)]
 mod tests {
-    use crate::game::As;
     use super::*;
     use crate::game::{
         buffers::{self, Image, Object},
         commands::{record, Refused},
-        Caller, Fail, Status,
+        As, Caller, Fail, Status, Tag,
     };
 
     #[test]
@@ -152,9 +147,9 @@ mod tests {
         let image = Image::new();
         image.function(FEE.rva(), no_fee as *const ());
         let fra = Tag(u64::from_le_bytes(*b"FRA\0\0\0\0\0"));
-        let loan = Object::new(fields::DUE + 4).u32(ID_TYPE, 4713).u32(ID, 12).i32(fields::AMOUNT, 200);
+        let loan = Object::new(Loan::DUE + 4).u32(ID_TYPE, 4713).u32(ID, 12).i32(Loan::AMOUNT, 200);
         let node = Object::new(list::REMOVED + 8).points_to(list::ITEM, loan);
-        let country = Object::country(fra, country::LOANS + 8).i32(country::TREASURY, 500_000).points_to(country::LOANS + list::HEAD, node);
+        let country = Object::country(fra, Country::LOANS + 8).i32(Country::TREASURY, 500_000).points_to(Country::LOANS + list::HEAD, node);
         let countries = Object::countries(&[&country]);
         let session = buffers::session(image.memory(), 0, fra, country.at(), countries.at(), Caller::Remote(As::Player));
         France { _image: image, _objects: vec![country, countries], session }

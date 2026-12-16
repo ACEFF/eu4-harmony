@@ -7,7 +7,7 @@ use super::{geography, thousandths, with_state, Ctx, GResult, Session, Status, T
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::campaign::{globals, province};
+use eu4_harmony_core_native::objects::{campaign::globals, Province};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::trade::args;
 use eu4_harmony_remote::{
@@ -27,7 +27,7 @@ pub(super) const NODE_SIZE: usize = 0x138;
 /// countries' entries, a pointer to [`ENTRY_SIZE`]-byte entries by the
 /// country's index; what comes in, a vector (begin, end) of
 /// [`INCOMING_SIZE`]-byte items.
-pub(super) const DEFINITION: usize = province::TRADE_NODE_DEFINITION;
+pub(super) const DEFINITION: usize = Province::TRADE_NODE_DEFINITION;
 const VALUE: usize = 0xb0;
 const LOCAL_VALUE: usize = 0xb4;
 const TOTAL_POWER: usize = 0xc8;
@@ -41,7 +41,7 @@ const INCOMING_FROM: usize = 0x18;
 /// A definition's key and name (`std::string`s), its index, and its links
 /// downstream, a vector (begin, end) of [`LINK_SIZE`]-byte items, each with
 /// the definition it leads to at [`LINK_TO`].
-pub(super) const KEY: usize = province::TRADE_NODE_KEY;
+pub(super) const KEY: usize = Province::TRADE_NODE_KEY;
 pub(super) const NAME: usize = 0x30;
 pub(super) const INDEX: usize = 0xd8;
 pub(super) const LINKS: usize = 0x98;
@@ -111,8 +111,8 @@ pub fn points() -> Vec<Point> {
 
 /// The nodes, by their place: (place, address); place 0 is left out.
 pub(super) fn nodes(m: &Memory, ctx: &Ctx) -> GResult<Vec<usize>> {
-    let data = m.ptr(ctx.world + NODES)?;
-    let count = m.i32(ctx.world + NODE_COUNT)?;
+    let data = ctx.world.read_at::<usize>(m, NODES)?;
+    let count = ctx.world.read_at::<i32>(m, NODE_COUNT)?;
     if !(0..=MOST as i32).contains(&count) {
         return Err("trade node count".to_string().into());
     }
@@ -150,7 +150,7 @@ fn seen(session: Session) -> GResult<Option<BTreeSet<usize>>> {
     let eyes = session.eyes();
     let mut seen = BTreeSet::new();
     for address in with_state(|s| s.geography.addresses(session.m, &session.ctx))? {
-        let node = session.m.ptr(address + province::TRADE_NODE)?;
+        let node = session.m.ptr(address + Province::TRADE_NODE)?;
         if node != 0 && !geography::undiscovered(session.m, eyes, address)? {
             seen.insert(session.m.ptr(node + DEFINITION)?);
         }

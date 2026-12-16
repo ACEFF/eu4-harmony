@@ -19,8 +19,8 @@ pub mod wars;
 pub use crate::fake_game::buffers;
 pub use eu4_harmony_core_world::{
     action, commands, conditions, content, context, context_any, country, envoys, fail, game, map_manager, modifiers, named, paused, player, power, reasons,
-    special_countries, thousandths, unbulleted, view, world_context, world_context_any, As, Caller, Ctx, Fail, GResult, InWorld, Status, Tag, View, World,
-    MAX_PROVINCES, MAX_UNITS,
+    special_countries, thousandths, unbulleted, view, world_context, world_context_any, As, Caller, Country, CountryTable, Ctx, Fail, GResult, InWorld,
+    NativeWorld, Province as NativeProvince, Status, Tag, View, World, MAX_PROVINCES, MAX_UNITS,
 };
 
 /// Declares each capability group's module of the layer, and collects the
@@ -182,7 +182,7 @@ pub fn clear_geography() {
 
 pub fn begin_frame(m: &Memory) -> GResult<Frame> {
     let (world, fog) = signals::frame_campaign(m)?;
-    let seen = eu4_harmony_core_session::sessions::frame_read(world.world, world.player.own().0, || {
+    let seen = eu4_harmony_core_session::sessions::frame_read(world.world.addr(), world.player.own().0, || {
         let tag = |tag: Option<Tag>| tag.filter(|t| t.normal()).map(|t| String::from_utf8_lossy(&t.letters()).into_owned()).unwrap_or_else(|| "none".into());
         format!(
             "game_date={} own={} in_view={} observing={}",

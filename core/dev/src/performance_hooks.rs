@@ -24,7 +24,7 @@ pub fn answer(request: PerformanceRequest) -> game::GResult<PerformanceAnswer> {
 fn refresh_context() -> game::GResult<()> {
     let m = eu4_harmony_core_native::memory().ok_or_else(|| game::Fail { status: game::Status::NotReady, message: "game memory is unavailable".into() })?;
     let world = game::world_context_any(m)?;
-    let index = m.i32(world.world + eu4_harmony_core_native::objects::campaign::world::SPEED)?;
+    let index = world.world.speed(m)?;
     if !(0..=4).contains(&index) {
         return Err("invalid game speed during performance collection".to_string().into());
     }
@@ -49,7 +49,7 @@ pub fn session_ended() {
 
 fn day_begins(call: &mut Call) {
     if performance::active() {
-        match call.memory().i32(call.arg(0) + eu4_harmony_core_native::objects::campaign::world::DATE) {
+        match call.memory().i32(call.arg(0) + eu4_harmony_core_native::objects::World::DATE) {
             Ok(date) => performance::day_begins(date),
             Err(_) => performance::interruption("day date unavailable"),
         }
@@ -58,7 +58,7 @@ fn day_begins(call: &mut Call) {
 
 fn day_ends(call: &mut Call) {
     if performance::active() {
-        match call.memory().i32(call.arg(0) + eu4_harmony_core_native::objects::campaign::world::DATE) {
+        match call.memory().i32(call.arg(0) + eu4_harmony_core_native::objects::World::DATE) {
             Ok(date) => performance::day_ends(date, call.faulted()),
             Err(_) => performance::interruption("day date unavailable"),
         }

@@ -11,8 +11,8 @@ use eu4_harmony_core_native::{
     game_text,
     memory::Memory,
     objects::{
-        campaign::map_manager,
         gui::{classes, element, functions, window},
+        InGameIdler,
     },
 };
 use eu4_harmony_lua::windows::ResolvedEntry;
@@ -191,7 +191,7 @@ impl ElementOps for GameStrip<'_> {
 
 impl StripNative for GameStrip<'_> {
     fn strip(&mut self, idler: usize) -> Result<Option<usize>> {
-        let strip = self.m.ptr(idler + map_manager::PANEL_BUTTONS)?;
+        let strip = self.m.ptr(idler + InGameIdler::PANEL_BUTTONS)?;
         if strip == 0 || self.m.ptr(strip)? != self.m.at(classes::WINDOW) {
             return Ok(None);
         }

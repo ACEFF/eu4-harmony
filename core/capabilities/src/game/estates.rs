@@ -4,11 +4,11 @@
 //! commands (docs/game/countries/government.md, "Estates").
 use super::commands::{write, Block};
 use super::content::checks;
-use super::{action, conditions, content, modifiers, thousandths, GResult, Session, Tag};
+use super::{action, conditions, content, modifiers, thousandths, Country, GResult, Session, Tag};
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{campaign::country, map};
+use eu4_harmony_core_native::objects::{map, EstateEntry};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::estates::args;
 use eu4_harmony_remote::{
@@ -16,13 +16,6 @@ use eu4_harmony_remote::{
     estates::{AgendaInProgress, Estate, EstateAgenda, EstateInteraction, Privilege},
 };
 
-use eu4_harmony_core_native::objects::campaign::country::ESTATES;
-/// An entry of the country's estates ([`ESTATES`]).
-const ENTRY: usize = 0xa8;
-const ENTRY_ESTATE: usize = 0x10;
-const ENTRY_LOYALTY: usize = 0x18;
-const ENTRY_LAND: usize = 0x20;
-const ENTRY_GRANTED: usize = 0x90;
 /// A `std::map` node: its left, parent and right nodes, whether it is the
 /// head, and its value, here the privilege.
 /// The estates' database, a `std::vector` of pointers, its index what
@@ -70,12 +63,12 @@ const AGENDA_REQUIREMENTS: usize = 0x38;
 
 pub fn points() -> Vec<Point> {
     vec![
-        Point::keep(0x2ddc64usize, "49 8d 8f b0 21 00 00", "country estates").uses(&[ESTATES]),
-        Point::keep(0x418880usize, "48 69 c2 a8 00 00 00", "estate entry size"),
-        Point::keep(0x71b85busize, "48 8b 59 10", "estate entry's estate").uses(&[ENTRY_ESTATE]),
-        Point::keep(0x71b891usize, "8b 5e 18", "estate loyalty").uses(&[ENTRY_LOYALTY]),
-        Point::keep(0x71b8fbusize, "8b 5e 20", "estate land share").uses(&[ENTRY_LAND]),
-        Point::keep(0x71b9dbusize, "4c 8d 86 90 00 00 00", "estate privileges granted").uses(&[ENTRY_GRANTED]),
+        Point::keep(0x2ddc64usize, "49 8d 8f b0 21 00 00", "country estates").uses(&[Country::ESTATES]),
+        Point::keep(0x418880usize, "48 69 c2 a8 00 00 00", "estate entry size").uses(&[EstateEntry::SIZE]),
+        Point::keep(0x71b85busize, "48 8b 59 10", "estate entry's estate").uses(&[EstateEntry::ESTATE]),
+        Point::keep(0x71b891usize, "8b 5e 18", "estate loyalty").uses(&[EstateEntry::LOYALTY]),
+        Point::keep(0x71b8fbusize, "8b 5e 20", "estate land share").uses(&[EstateEntry::LAND]),
+        Point::keep(0x71b9dbusize, "4c 8d 86 90 00 00 00", "estate privileges granted").uses(&[EstateEntry::GRANTED]),
         Point::keep(0x721f20usize, "48 8b 53 20 8b 73 28", "privilege granted node").uses(&[map::VALUE]),
         // The grant command's check: the estate by its index, the privilege
         // by its index into the database's entries.
@@ -87,7 +80,7 @@ pub fn points() -> Vec<Point> {
         Point::keep(CAN_GRANT, "48 89 5c 24 18 55 56 57 41 54 41 55 41 56 41 57", "privilege grant check"),
         Point::keep(CAN_REVOKE, "48 89 5c 24 10", "privilege revoke check"),
         Point::keep(0x71832cusize, "e8 ef 21 00 00", "estate influence"),
-        Point::keep(0x718308usize, "49 81 c5 c0 28 00 00 4c 89 ad 98 00 00 00 49 8b cd e8", "country modifiers").uses(&[country::MODIFIERS]),
+        Point::keep(0x718308usize, "49 81 c5 c0 28 00 00 4c 89 ad 98 00 00 00 49 8b cd e8", "country modifiers").uses(&[Country::MODIFIERS]),
         // The interaction command's check: the interaction by its index.
         Point::keep(0xc50acusize, "e8 7f 33 66 00 85 ff 78 3a 3b 78 6c 7d 35 48 69 d7 28 01 00 00 48 03 50 60", "crown land interactions"),
         Point::keep(INFLUENCE, "48 89 5c 24 18 57 48 83 ec 20 48 8b da 48 8b f9", "estate influence getter"),
@@ -112,14 +105,8 @@ pub fn points() -> Vec<Point> {
 }
 
 /// The player's estates, by their entries.
-fn entries(m: &Memory, country: usize) -> GResult<Vec<usize>> {
-    let (begin, end) = (m.ptr(country + ESTATES)?, m.ptr(country + ESTATES + 8)?);
-    Ok((0..containers::span(begin, end, ENTRY, MOST)?).map(|i| begin + i * ENTRY).collect())
-}
-
-/// The privileges a `std::map` with its head at `head` holds.
-fn granted(m: &Memory, head: usize) -> GResult<Vec<usize>> {
-    Ok(containers::map(m, head, MOST)?.into_iter().map(|node| m.ptr(node + map::VALUE)).collect::<eu4_harmony_core_base::Result<_>>()?)
+fn entries(m: &Memory, country: Country) -> GResult<Vec<EstateEntry>> {
+    Ok(country.estates().read(m, MOST)?)
 }
 
 fn privilege_database(m: &Memory) -> GResult<(usize, usize)> {
@@ -147,8 +134,8 @@ fn privilege_index(m: &Memory, privilege: usize) -> GResult<usize> {
     }
 }
 
-fn influence(m: &Memory, country: usize, entry: usize) -> GResult<i32> {
-    let values = modifiers::values(m, country)?;
+fn influence(m: &Memory, country: Country, entry: usize) -> GResult<i32> {
+    let values = modifiers::values(m, country.addr())?;
     let mut out = 0i32;
     INFLUENCE.call(m, [entry, &mut out as *mut i32 as usize, values])?;
     Ok(out)
@@ -169,9 +156,9 @@ fn choice(m: &Memory, player: Tag, entry: usize, privilege: usize, granted: bool
 pub fn list(Session { m, ctx, .. }: Session) -> GResult<Vec<Estate>> {
     let mut listed = Vec::new();
     for entry in entries(m, ctx.country)? {
-        let estate = m.ptr(entry + ENTRY_ESTATE)?;
+        let estate = entry.estate(m)?;
         let key = game_string::key(m, estate + ESTATE_KEY)?;
-        let granted = granted(m, m.ptr(entry + ENTRY_GRANTED)?)?;
+        let granted = entry.granted().ptr_values(m, MOST)?;
         let mut privileges = Vec::new();
         for privilege in containers::array(m, estate + ESTATE_PRIVILEGES, containers::MOST)? {
             let has = granted.contains(&privilege);
@@ -180,14 +167,14 @@ pub fn list(Session { m, ctx, .. }: Session) -> GResult<Vec<Estate>> {
             }
             let name = game_string::key(m, privilege + PRIVILEGE_KEY)?;
             let shown = content::name_given(m, &name, &[("ESTATE_NAME", &key)])?;
-            privileges.push(Privilege { name: shown, privilege: name, granted: has, choice: choice(m, ctx.player, entry, privilege, has)? });
+            privileges.push(Privilege { name: shown, privilege: name, granted: has, choice: choice(m, ctx.player, entry.addr(), privilege, has)? });
         }
         listed.push(Estate {
             name: content::name(m, &key)?,
             estate: key,
-            loyalty: thousandths(m.i32(entry + ENTRY_LOYALTY)?),
-            influence: thousandths(influence(m, ctx.country, entry)?),
-            land_share: thousandths(m.i32(entry + ENTRY_LAND)?),
+            loyalty: thousandths(entry.loyalty(m)?),
+            influence: thousandths(influence(m, ctx.country, entry.addr())?),
+            land_share: thousandths(entry.land(m)?),
             privileges,
         });
     }
@@ -202,8 +189,8 @@ fn interactions(m: &Memory) -> GResult<Vec<usize>> {
     Ok((0..count).map(|i| data + i * INTERACTION).collect())
 }
 
-fn interaction_choice(m: &Memory, country: usize, interaction: usize) -> GResult<Choice> {
-    let (can, reasons) = content::checked(m, |reasons| Ok(CAN_INTERACT.call(m, [country, interaction, reasons])?))?;
+fn interaction_choice(m: &Memory, country: Country, interaction: usize) -> GResult<Choice> {
+    let (can, reasons) = content::checked(m, |reasons| Ok(CAN_INTERACT.call(m, [country.addr(), interaction, reasons])?))?;
     Ok(if can { Choice::can(Vec::new()) } else { Choice::cannot(reasons, Vec::new()) })
 }
 
@@ -220,16 +207,16 @@ pub fn interactions_list(Session { m, ctx, .. }: Session) -> GResult<Vec<EstateI
 
 /// The player's estate `estate` and its privilege `privilege`: the entry, the
 /// privilege, and whether it is granted.
-fn find(m: &Memory, country: usize, estate: &str, privilege: &str) -> GResult<(usize, usize, usize, bool)> {
+fn find(m: &Memory, country: Country, estate: &str, privilege: &str) -> GResult<(usize, usize, usize, bool)> {
     for entry in entries(m, country)? {
-        let at = m.ptr(entry + ENTRY_ESTATE)?;
+        let at = entry.estate(m)?;
         if game_string::key(m, at + ESTATE_KEY)? != estate {
             continue;
         }
         for p in containers::array(m, at + ESTATE_PRIVILEGES, containers::MOST)? {
             if game_string::key(m, p + PRIVILEGE_KEY)? == privilege {
-                let has = granted(m, m.ptr(entry + ENTRY_GRANTED)?)?.contains(&p);
-                return Ok((entry, at, p, has));
+                let has = entry.granted().ptr_values(m, MOST)?.contains(&p);
+                return Ok((entry.addr(), at, p, has));
             }
         }
         return Err(checks::not_found("privilege", privilege));
@@ -240,7 +227,7 @@ fn find(m: &Memory, country: usize, estate: &str, privilege: &str) -> GResult<(u
 /// The agenda an estate of the player's pursues, as the estates view shows
 /// it: whether its requirements hold, in the agenda's own scope.
 pub fn agenda(Session { m, ctx, .. }: Session) -> GResult<AgendaInProgress> {
-    let active = m.ptr(ctx.country + ACTIVE_AGENDA)?;
+    let active = m.ptr(ctx.country.addr() + ACTIVE_AGENDA)?;
     if active == 0 {
         return Ok(AgendaInProgress { agenda: None });
     }
@@ -364,9 +351,9 @@ mod tests {
             .vector(ESTATE_PRIVILEGES + containers::ARRAY_DATA, &privileges)
             .i32(ESTATE_PRIVILEGES + containers::ARRAY_COUNT, 2);
         let held = Object::map(if granted { &privileges[..1] } else { &[] });
-        let entry = Object::new(ENTRY).points_to(ENTRY_ESTATE, nobles).points_to(ENTRY_GRANTED, held);
+        let entry = Object::new(EstateEntry::SIZE).points_to(EstateEntry::ESTATE, nobles).points_to(EstateEntry::GRANTED, held);
         let begin = entry.at() as u64;
-        let country = Object::country(fra, ESTATES + 0x10).points_to(ESTATES, entry).u64(ESTATES + 8, begin + ENTRY as u64);
+        let country = Object::country(fra, Country::ESTATES + 0x10).points_to(Country::ESTATES, entry).u64(Country::ESTATES + 8, begin + EstateEntry::SIZE as u64);
         let countries = Object::countries(&[&country]);
         let session = buffers::session(image.memory(), 0, fra, country.at(), countries.at(), Caller::Remote(As::Player));
         France { _image: image, _objects: vec![country, countries, land, army], session }

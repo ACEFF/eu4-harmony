@@ -7,8 +7,8 @@ use eu4_harmony_core_native::{
     game_string,
     memory::Memory,
     objects::{
-        campaign::map_manager as mm,
         gui::{classes, edit_box, element, functions, window},
+        InGameIdler,
     },
     points::Point,
 };
@@ -22,7 +22,7 @@ const MAX_WINDOWS: usize = 4096;
 const MAX_SUBWINDOWS: usize = 1024;
 
 /// The group's dependency points: all offsets come from `objects::gui` and
-/// `objects::campaign::map_manager`.
+/// `objects::InGameIdler`.
 pub fn points() -> Vec<Point> {
     Vec::new()
 }
@@ -33,7 +33,7 @@ crate::catalogue::bind! {
 }
 
 fn find_root_window(m: &Memory, idler: usize, target: &str) -> eu4_harmony_core_base::Result<Option<usize>> {
-    let mut node = m.ptr(idler + mm::WINDOWS)?;
+    let mut node = m.ptr(idler + InGameIdler::WINDOWS)?;
     for _ in 0..MAX_WINDOWS {
         if node == 0 {
             break;

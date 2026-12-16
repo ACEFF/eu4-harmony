@@ -34,7 +34,7 @@ use eu4_harmony_loc::Language;
 // A ruler, heir or consort: their given name (a `std::string`, regnal number
 // included), their dynasty, whose name is a `std::string` at +8, and their
 // culture.
-use eu4_harmony_core_native::objects::campaign::person::{CULTURE, DYNASTY, DYNASTY_NAME, GIVEN_NAME};
+use eu4_harmony_core_native::objects::{Dynasty, Person};
 /// A culture: its key as in common/cultures and its group; a group's key.
 const CULTURE_KEY: usize = 0x48;
 const CULTURE_GROUP: usize = 0x88;
@@ -89,7 +89,7 @@ fn culture_order(m: &Memory, culture: usize) -> Option<NameOrder> {
 
 /// Family-first ordering for the person at `person`.
 fn person_order(m: &Memory, person: usize) -> Option<NameOrder> {
-    let culture = m.ptr(person + CULTURE).ok()?;
+    let culture = m.ptr(person + Person::CULTURE).ok()?;
     culture_order(m, culture)
 }
 
@@ -211,17 +211,17 @@ extern "C" fn full_name(person: usize, out: *mut u8) -> *mut u8 {
     eu4_harmony_core_base::guarded("full name", || {
         let reorder = || -> Option<()> {
             let m = eu4_harmony_core_native::memory()?;
-            let dynasty = m.ptr(person + DYNASTY).ok()?;
+            let dynasty = m.ptr(person + Person::DYNASTY).ok()?;
             if dynasty == 0 {
                 return None;
             }
-            let family = game_string::read(m, dynasty + DYNASTY_NAME).ok()?;
+            let family = game_string::read(m, dynasty + Dynasty::NAME).ok()?;
             if family.is_empty() {
                 return None;
             }
             let marked = game_text::strip_family_first_marker(&family).is_some();
             let order = if marked { None } else { Some(person_order(m, person)?) };
-            let given = game_string::read(m, person + GIVEN_NAME).ok()?;
+            let given = game_string::read(m, person + Person::GIVEN_NAME).ok()?;
             let text = unsafe { game_string::text(out) };
             let name = if marked { reordered_marked(text, &given, &family)? } else { reordered(lang::player(), order?, text, &given, &family)? };
             unsafe { game_string::assign(out, &name) };
@@ -436,7 +436,7 @@ pub fn points() -> Vec<Point> {
             &ORIGINAL_DYNASTY_GET_NAME,
         ),
         // Dynasty map mode labels (0x10a9be0): dynasty name copied into the 45-byte map label slot.
-        Point::keep(0x10ab959usize, "49 8d 57 08", "dynasty map label source").uses(&[DYNASTY_NAME]),
+        Point::keep(0x10ab959usize, "49 8d 57 08", "dynasty map label source").uses(&[Dynasty::NAME]),
         Point::keep(0x10ab976usize, "41 b8 2d 00 00 00", "dynasty map label capacity"),
         Point::mid_hook(0x10ab97cusize, "e8 8f fa 99 00", "dynasty map label copy", &DYNASTY_MAP_NAME_HOOK),
     ]

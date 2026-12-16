@@ -7,11 +7,10 @@ use super::commands::{write, Block};
 use super::{
     action, modifiers,
     power::{self, CAN_DECLARE_BANKRUPTCY, CAN_REDUCE_INFLATION, PROMOTE_MERCANTILISM, REDUCE_INFLATION},
-    Ctx, GResult, Session, Tag,
+    Country, Ctx, GResult, Session, Tag,
 };
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::campaign::country;
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::{
     choices::{Amount, Choice, PowerKind, Resource},
@@ -57,11 +56,11 @@ pub fn points() -> Vec<Point> {
         Point::keep(MAY_REDUCE_INFLATION, "48 89 5c 24 08 48 89 6c 24 18 48 89 74 24 20 48 89 54 24 10 57 48 83 ec", "may reduce inflation"),
         // It asks the modifier first, then reads inflation.
         Point::keep(0x38d5beusize, "48 81 c1 c0 28 00 00 e8 86 01 5b 00 48 8d 48 08 ba f0 00 00 00 e8 88 a5 55 00", "may_not_reduce_inflation").uses(&[
-            country::MODIFIERS,
+            Country::MODIFIERS,
             modifiers::VALUES,
             MAY_NOT_REDUCE_INFLATION,
         ]),
-        Point::keep(0x38d625usize, "39 9e d4 0b 00 00", "inflation").uses(&[country::INFLATION]),
+        Point::keep(0x38d625usize, "39 9e d4 0b 00 00", "inflation").uses(&[Country::INFLATION]),
         Point::keep(MAY_PROMOTE_MERCANTILISM, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 18 55 41 54 41 55 41 56 41 57", "may promote mercantilism"),
         Point::keep(MAY_GO_BANKRUPT, "48 89 5c 24 08 57 48 83 ec 40 48 8b da 48 8b f9", "may go bankrupt"),
         // The war taxes command's check: raising them while they are not
@@ -72,7 +71,7 @@ pub fn points() -> Vec<Point> {
             "48 8b 41 52 48 c1 e8 20 80 79 50 00 4c 0f bf c0 48 8b 05 c9 b7 27 02 48 8b 90 18 01 00 00 4a 8b 04 c2 0f b6 80 08 0d 00 00 74 05 84 c0 0f 94 c0 c3",
             "war taxes command check",
         )
-        .uses(&[country::WAR_TAXES]),
+        .uses(&[Country::WAR_TAXES]),
         Point::keep(0xc2069usize, "ba a9 2a 00 00", "war taxes command's members"),
         // The go_bankrupt command's writer writes the country alone.
         Point::keep(0x2a4d95usize, "ba 9d 28 00 00", "go_bankrupt command's country"),
@@ -83,7 +82,7 @@ pub fn points() -> Vec<Point> {
 /// raising them while they are not raised, lowering them while they are, as
 /// the command's check allows; they cost nothing at once.
 fn war_taxes(m: &Memory, ctx: &Ctx, raise: bool) -> GResult<Choice> {
-    let raised = m.u8(ctx.country + country::WAR_TAXES)? != 0;
+    let raised = ctx.country.war_taxes(m)?;
     Ok(match (raise, raised) {
         (true, false) | (false, true) => Choice::can(Vec::new()),
         (true, true) => Choice::cannot(vec![checks::RAISED.to_string()], Vec::new()),
@@ -94,7 +93,7 @@ fn war_taxes(m: &Memory, ctx: &Ctx, raise: bool) -> GResult<Choice> {
 /// Whether the player can declare bankruptcy now, as the button's tooltip
 /// says, or `can_declare_bankruptcy`'s failing lines when it says nothing.
 fn bankruptcy(m: &Memory, ctx: &Ctx) -> GResult<Choice> {
-    let (may, why) = game_string::written(m, |out| MAY_GO_BANKRUPT.call(m, [ctx.country, out]))?;
+    let (may, why) = game_string::written(m, |out| MAY_GO_BANKRUPT.call(m, [ctx.country.addr(), out]))?;
     if may & 0xff != 0 {
         return Ok(Choice::can(Vec::new()));
     }
@@ -128,8 +127,8 @@ pub mod checks {
 /// gets them and the loan is of them. The estimated income behind it changes
 /// at once with what changes the income (developing a province, granting a
 /// privilege).
-fn loan_amount(m: &Memory, country: usize) -> GResult<i32> {
-    let size = (m.u8(country + LOAN_SIZE)? as i32).saturating_mul(m.i32(country + ESTIMATED_LOAN)?);
+fn loan_amount(m: &Memory, country: Country) -> GResult<i32> {
+    let size = (m.u8(country.addr() + LOAN_SIZE)? as i32).saturating_mul(m.i32(country.addr() + ESTIMATED_LOAN)?);
     Ok(size.max(1000) / 1000)
 }
 
@@ -138,15 +137,15 @@ fn loan_amount(m: &Memory, country: usize) -> GResult<i32> {
 fn take_loan(m: &Memory, ctx: &Ctx) -> GResult<EconomyOption> {
     let gives = vec![Amount::new(Resource::Ducats, loan_amount(m, ctx.country)? as f64)];
     let option = |choice| Ok(EconomyOption { action: EconomyAction::TakeLoan, choice, gives: gives.clone() });
-    let (may, why) = game_string::written(m, |out| MAY_TAKE_LOAN.call(m, [ctx.country, out]))?;
+    let (may, why) = game_string::written(m, |out| MAY_TAKE_LOAN.call(m, [ctx.country.addr(), out]))?;
     if may & 0xff == 0 {
         let mut reasons = power::tooltip(m, c"NO_MORE_BANKLOANS", &[])?;
         reasons.extend(super::reasons(&why));
         return option(Choice::cannot(reasons, Vec::new()));
     }
-    if RUIN_BLOCKED.call(m, [ctx.country])? & 0xff != 0 {
+    if RUIN_BLOCKED.call(m, [ctx.country.addr()])? & 0xff != 0 {
         let rule = eu4_harmony_core_native::game_text::to_utf8(&game_string::localized(m, c"FE_BLOCK_NATION_RUINING".as_ptr() as usize)?);
-        let until = power::date_text(m, m.i32(ctx.country + RUIN_BLOCKED_UNTIL)?)?;
+        let until = power::date_text(m, m.i32(ctx.country.addr() + RUIN_BLOCKED_UNTIL)?)?;
         return option(Choice::cannot(power::tooltip(m, c"NO_NATION_RUINING_LOANS", &[(c"DATE", until), (c"OPTION", rule)])?, Vec::new()));
     }
     option(Choice::can(Vec::new()))
@@ -157,17 +156,17 @@ fn take_loan(m: &Memory, ctx: &Ctx) -> GResult<EconomyOption> {
 fn reduce_inflation(m: &Memory, ctx: &Ctx) -> GResult<Choice> {
     let cost = power::cost(m, ctx.player, REDUCE_INFLATION, PowerKind::Adm, 0)?;
     let price = vec![Amount::new(Resource::Adm, cost as f64)];
-    if MAY_REDUCE_INFLATION.call(m, [ctx.country, 0])? & 0xff != 0 {
+    if MAY_REDUCE_INFLATION.call(m, [ctx.country.addr(), 0])? & 0xff != 0 {
         return Ok(Choice::can(price));
     }
     let mut reasons = Vec::new();
-    if modifiers::has(m, ctx.country, MAY_NOT_REDUCE_INFLATION)? {
+    if modifiers::has(m, ctx.country.addr(), MAY_NOT_REDUCE_INFLATION)? {
         reasons.extend(power::tooltip(m, c"CAN_NOT_REDUCE_INFLATION_TT", &[(c"VAL", power::whole(0))])?);
     }
-    if m.i32(ctx.country + country::INFLATION)? <= 0 {
+    if ctx.country.inflation(m)? <= 0 {
         reasons.extend(power::tooltip(m, c"NO_INFLATION", &[(c"VAL", power::whole(0))])?);
     }
-    let have = power::points_of(m, ctx.country, PowerKind::Adm)?;
+    let have = power::points_of(m, ctx.country.addr(), PowerKind::Adm)?;
     if cost > have {
         let values = [(c"POWER_COST", power::whole(cost)), (c"POWER_AVAILABLE", power::whole(have))];
         reasons.extend(power::tooltip(m, c"CV_COMBAT_INFLATION_NOPOWER", &values)?);
@@ -181,7 +180,7 @@ fn reduce_inflation(m: &Memory, ctx: &Ctx) -> GResult<Choice> {
 fn raise_mercantilism(m: &Memory, ctx: &Ctx) -> GResult<Choice> {
     let cost = power::cost(m, ctx.player, PROMOTE_MERCANTILISM, PowerKind::Dip, 0)?;
     let price = vec![Amount::new(Resource::Dip, cost as f64)];
-    let (may, why) = game_string::written(m, |out| MAY_PROMOTE_MERCANTILISM.call(m, [ctx.country, out, 0]))?;
+    let (may, why) = game_string::written(m, |out| MAY_PROMOTE_MERCANTILISM.call(m, [ctx.country.addr(), out, 0]))?;
     Ok(if may & 0xff != 0 { Choice::can(price) } else { Choice::cannot(power::plain_lines(&why), price) })
 }
 
@@ -365,9 +364,9 @@ mod tests {
             .function(MAY_PROMOTE_MERCANTILISM.rva(), may_promote as *const ())
             .function(MAY_GO_BANKRUPT.rva(), may_go_bankrupt as *const ())
             .function(eu4_harmony_core_native::objects::campaign::functions::NEXT_MONTH_YEAR.rva(), month_year as *const ());
-        let player = Object::country(tur(), country::MODIFIERS + 8)
-            .i32(country::POWER, adm)
-            .i32(country::INFLATION, inflation)
+        let player = Object::country(tur(), Country::MODIFIERS + 8)
+            .i32(Country::POWER, adm)
+            .i32(Country::INFLATION, inflation)
             .u8(LOAN_SIZE, 12)
             .i32(ESTIMATED_LOAN, 50_000)
             .i32(RUIN_BLOCKED_UNTIL, 1);
@@ -405,7 +404,7 @@ mod tests {
         raise_war_taxes(ottomans.session).unwrap();
         let raised = self::ottomans(LETS, 100, 2);
         let country = raised.session.ctx.country;
-        unsafe { *((country + country::WAR_TAXES) as *mut u8) = 1 };
+        unsafe { country.set_war_taxes_raw(true) };
         assert_eq!(refused(raise_war_taxes(raised.session)), (Status::Rejected, checks::RAISED.into()));
         lower_war_taxes(raised.session).unwrap();
         assert_eq!(
@@ -420,7 +419,7 @@ mod tests {
         declare_bankruptcy(ottomans.session).unwrap();
         assert_eq!(record::posted(), [r#"go_bankrupt={ country="TUR" }"#]);
         let no_loans = self::ottomans(LETS, 100, 2);
-        unsafe { *((no_loans.session.ctx.country + LOAN_SIZE) as *mut u8) = 0 };
+        unsafe { *((no_loans.session.ctx.country.addr() + LOAN_SIZE) as *mut u8) = 0 };
         assert_eq!(refused(declare_bankruptcy(no_loans.session)), (Status::Rejected, "VOLUNTEER_BANKRUPT_NO_LOANS".into()));
         assert!(record::posted().is_empty());
     }

@@ -6,10 +6,10 @@
 //! with no country in view, as the game lets the player run time then too. The evidence is in docs/game/day/time.md.
 use super::{action, context, context_any, fail, paused, questions, world_context_any, Caller, GResult, Status, World, WorldSession};
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::campaign::{
-        globals::{END_DATE, WORLD},
-        pause as pause_state, world,
-    };
+use eu4_harmony_core_native::objects::{
+    campaign::globals::{END_DATE, WORLD},
+    PauseState, World as NativeWorld,
+};
 use eu4_harmony_core_native::points::Point;
 use eu4_harmony_core_world::{pause_game, pause_state_of, toggle_pause};
 use std::sync::Mutex;
@@ -56,13 +56,13 @@ impl Time {
 
 /// The date, the speed, and what holds the game paused.
 pub fn time(WorldSession { m, world: ctx, .. }: WorldSession) -> GResult<Time> {
-    let index = m.i32(ctx.world + world::SPEED)?;
+    let index = ctx.world.speed(m)?;
     if !(0..=4).contains(&index) {
         return Err(format!("unexpected game speed {index}").into());
     }
     let pause = if !paused(m, &ctx)? {
         Pause::Running
-    } else if m.u8(pause_state_of(m, &ctx)? + pause_state::PLAYER_PAUSED)? != 0 {
+    } else if m.u8(pause_state_of(m, &ctx)? + PauseState::PLAYER_PAUSED)? != 0 {
         Pause::Player
     } else {
         Pause::Window
@@ -105,7 +105,7 @@ pub fn resume(WorldSession { m, world: ctx, .. }: WorldSession) -> GResult<()> {
 /// [`lets_time_run`].
 fn over(m: &Memory, ctx: &World) -> GResult<Option<i32>> {
     let end = m.i32(m.at(END_DATE))?;
-    Ok((ctx.date > end && m.u8(ctx.world + world::PLAY_ON)? == 0).then_some(end))
+    Ok((ctx.date > end && !ctx.world.play_on(m)?).then_some(end))
 }
 
 /// Whether the pause key would resume the game, by its other check: the
@@ -114,9 +114,9 @@ fn over(m: &Memory, ctx: &World) -> GResult<Option<i32>> {
 /// the game console's observe, or the game letting time run with no country
 /// to play.
 fn lets_time_run(m: &Memory, ctx: &World) -> GResult<bool> {
-    let in_view = m.u8(ctx.world + world::PLAYER_KIND)? == world::OBSERVE && m.u8(ctx.world + world::IN_VIEW_VALID)? != 0;
-    let last = if in_view { m.u8(ctx.world + world::IN_VIEW_VALID)? } else { m.u8(ctx.world + world::PLAYER + 7)? };
-    Ok(last != 0 || m.u8(ctx.world + world::OBSERVER_RUNS_TIME)? != 0)
+    let in_view = ctx.world.read_at::<u8>(m, NativeWorld::PLAYER_KIND)? == NativeWorld::OBSERVE && ctx.world.read_at::<u8>(m, NativeWorld::IN_VIEW_VALID)? != 0;
+    let last = if in_view { ctx.world.read_at::<u8>(m, NativeWorld::IN_VIEW_VALID)? } else { ctx.world.read_at::<u8>(m, NativeWorld::PLAYER + 7)? };
+    Ok(last != 0 || ctx.world.observer_runs_time(m)?)
 }
 
 /// Sets the game speed, 1 (slowest) to 5 (fastest), as the player's speed
@@ -126,12 +126,12 @@ pub fn set_speed(caller: Caller, speed: u32) -> GResult<()> {
     eu4_harmony_remote::checks::time::speed(speed)?;
     let WorldSession { m, world: ctx, commands, .. } = WorldSession::open(caller)?;
     let target = speed as i32 - 1;
-    let now = m.i32(ctx.world + world::SPEED)?;
+    let now = ctx.world.speed(m)?;
     let command = if target > now { "increase_game_speed={ }" } else { "decrease_game_speed={ }" };
     for _ in 0..(target - now).abs() {
         action::post(commands, command, "change the game speed")?;
     }
-    let set = m.i32(ctx.world + world::SPEED)?;
+    let set = ctx.world.speed(m)?;
     if set != target {
         return Err(format!("the game's speed commands left the speed at {}", set + 1).into());
     }
@@ -326,8 +326,8 @@ pub fn day_passed(m: &Memory, cross_presentation: fn(), has_deferred_events: fn(
 pub fn points() -> Vec<Point> {
     vec![
         Point::keep(SET_SPEED, "48 81 ec 88 00 00 00 41 b8 04 00 00 00 41 3b d0 44 0f 4e c2 33 c0 45 85 c0 41 0f 49 c0 89 81 08 1e 00 00", "set speed")
-            .uses(&[world::SPEED, 4]),
-        Point::keep(SPEED_UP, "48 8b 0d 01 65 7c 01 8b 91 08 1e 00 00 ff c2 e9 6c e0 bd ff", "speed up command").uses(&[WORLD, world::SPEED]),
+            .uses(&[NativeWorld::SPEED, 4]),
+        Point::keep(SPEED_UP, "48 8b 0d 01 65 7c 01 8b 91 08 1e 00 00 ff c2 e9 6c e0 bd ff", "speed up command").uses(&[WORLD, NativeWorld::SPEED]),
     ]
 }
 
@@ -344,7 +344,7 @@ mod tests {
             buffers::{self, Image, Object},
             Fail,
         };
-        use eu4_harmony_core_native::objects::campaign::classes;
+        use eu4_harmony_core_native::objects::{campaign::classes, InGameIdler};
         use std::cell::Cell;
 
         thread_local! {
@@ -363,7 +363,7 @@ mod tests {
             let (player, window) = HELD.get();
             let player = !(player || window);
             HELD.set((player, false));
-            unsafe { *((state + pause_state::PLAYER_PAUSED) as *mut u8) = player as u8 };
+            unsafe { *((state + PauseState::PLAYER_PAUSED) as *mut u8) = player as u8 };
             0
         }
 
@@ -377,11 +377,11 @@ mod tests {
             image.function(eu4_harmony_core_world::IS_PAUSED.rva(), is_paused as *const ()).function(eu4_harmony_core_world::TOGGLE_PAUSE.rva(), toggle as *const ());
             image.i32(END_DATE, 100);
             HELD.set(held);
-            let manager_pause = eu4_harmony_core_native::objects::campaign::map_manager::PAUSE;
+            let manager_pause = InGameIdler::PAUSE;
             let manager = Object::new(manager_pause + 8).u64(0, m.at(classes::MAP_MANAGER) as u64);
-            let state = Object::new(pause_state::MANAGER + 8).u64(pause_state::MANAGER, manager.at() as u64).u8(pause_state::PLAYER_PAUSED, held.0.into());
+            let state = Object::new(PauseState::MANAGER + 8).u64(PauseState::MANAGER, manager.at() as u64).u8(PauseState::PLAYER_PAUSED, held.0.into());
             manager.set(manager_pause, &(state.at() as u64).to_le_bytes());
-            let world = Object::new(world::OBSERVER_RUNS_TIME + 8).points_to(world::MAP_MANAGER, manager).u8(world::PLAYER + 7, plays.into());
+            let world = Object::new(NativeWorld::OBSERVER_RUNS_TIME + 8).points_to(NativeWorld::MAP_MANAGER, manager).u8(NativeWorld::PLAYER + 7, plays.into());
             let result = action(buffers::world_session(m, world.at(), date, tur(), 0, Caller::Remote(As::Player)));
             drop((state, world, image));
             (result, HELD.get())

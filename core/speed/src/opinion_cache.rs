@@ -22,10 +22,9 @@
 //! game's original `0x424380` on every call.
 use crate::pool::Work;
 use eu4_harmony_core_base::called_by_game;
-use eu4_harmony_core_native::objects::campaign::{
-    country::{OWNED_COUNT as COUNTRY_OWNED_COUNT, TAG as COUNTRY_TAG},
-    functions::STATIC_LOGGER_INIT,
-    globals::RANDOM_FORBIDDEN,
+use eu4_harmony_core_native::objects::{
+    campaign::{functions::STATIC_LOGGER_INIT, globals::RANDOM_FORBIDDEN},
+    Country,
 };
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
@@ -36,7 +35,7 @@ use std::time::Duration;
 const FILL_OPINION_CACHE: usize = 0x424380;
 const GET_OPINION: usize = 0x3839b0;
 
-const COUNTRY_TAG_KIND: usize = COUNTRY_TAG + 6;
+const COUNTRY_TAG_KIND: usize = Country::TAG + 6;
 const COUNTRY_OPINION_CACHE: usize = 0x2380;
 const REBEL_KIND: u8 = 7;
 
@@ -61,9 +60,9 @@ fn points() -> Vec<Point> {
         ),
         Point::keep(GET_OPINION, "48 89 5c 24 18 48 89 54 24 10 55 56 57 41 54 41", "country GetOpinion").recorded(GET_OPINION_FN.slot()),
         Point::keep(0x432e8b, "83 ba 44 13 00 00 00 75 06 80 7a 26 07 75 20 48 8b 52 20 41", "opinion cache living/rebel filter and tag read").uses(&[
-            COUNTRY_OWNED_COUNT,
+            Country::OWNED_COUNT,
             COUNTRY_TAG_KIND,
-            COUNTRY_TAG,
+            Country::TAG,
         ]),
         Point::keep(0x432eaf, "48 8b 91 80 23 00 00 66 89 04 7a", "opinion cache store offset").uses(&[COUNTRY_OPINION_CACHE]),
     ]
@@ -101,10 +100,10 @@ impl Work for OpinionWork {
                 if other == 0 {
                     continue;
                 }
-                let owned = unsafe { *((other + COUNTRY_OWNED_COUNT) as *const i32) };
+                let owned = unsafe { *((other + Country::OWNED_COUNT) as *const i32) };
                 let kind = unsafe { *((other + COUNTRY_TAG_KIND) as *const u8) };
                 if owned != 0 || kind == REBEL_KIND {
-                    let other_tag = unsafe { *((other + COUNTRY_TAG) as *const u64) };
+                    let other_tag = unsafe { *((other + Country::TAG) as *const u64) };
                     let val = unsafe { get_opinion(self.country_a, other_tag, 0, 1) };
                     unsafe { *out_ptr.add(idx) = val as i16 };
                 }
@@ -124,10 +123,10 @@ fn fill_serial(countries_ptr: *const usize, count: usize, country_a: usize, out_
         if other == 0 {
             continue;
         }
-        let owned = unsafe { *((other + COUNTRY_OWNED_COUNT) as *const i32) };
+        let owned = unsafe { *((other + Country::OWNED_COUNT) as *const i32) };
         let kind = unsafe { *((other + COUNTRY_TAG_KIND) as *const u8) };
         if owned != 0 || kind == REBEL_KIND {
-            let other_tag = unsafe { *((other + COUNTRY_TAG) as *const u64) };
+            let other_tag = unsafe { *((other + Country::TAG) as *const u64) };
             let val = unsafe { get_opinion(country_a, other_tag, 0, 1) };
             unsafe { *out_ptr.add(idx) = val as i16 };
         }
@@ -200,7 +199,7 @@ unsafe extern "C" fn fill_opinion_cache(countries_vec: usize, country_ptr_ptr: u
             unsafe { ORIGINAL_FILL.get()(countries_vec, country_ptr_ptr) };
             let game = unsafe { std::slice::from_raw_parts(out_ptr, count) };
             speed::compared(&SPEED_UP, fast.as_slice() == game, || {
-                let a_idx = (unsafe { *((country_a + COUNTRY_TAG) as *const u64) } >> 32) as i16;
+                let a_idx = (unsafe { *((country_a + Country::TAG) as *const u64) } >> 32) as i16;
                 format!("opinion cache mismatch for country={a_idx} (len={count})")
             });
         }
