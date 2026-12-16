@@ -71,9 +71,7 @@ const ALLIANCE_KIND: u32 = 0x293d;
 /// player's last alliance offer, when they start something: an alliance, an
 /// invitation into the empire, into a trade league, and asking to join one.
 const RECORDED_AS_ALLIANCE: [u32; 4] = [ALLIANCE_KIND, 0x3b85, 0x331d, 0x3320];
-/// Whether the AI would accept an action, its base's method at `+0xb8`:
-/// (action, factors), filling the `std::vector` of [`AcceptanceFactor`]s given; and
-/// that vector's destructor, (vector).
+/// Destructor of the `std::vector` of [`AcceptanceFactor`]s filled by [`ACCEPTS`]: `(vector)`.
 const FACTORS_FREE: GameFunction<1> = GameFunction::at(0x4183f0);
 /// The most factors the game is believed to give.
 const MOST_FACTORS: usize = 1_000;

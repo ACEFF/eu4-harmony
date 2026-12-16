@@ -388,10 +388,10 @@ pub mod diplomacy_dialog {
     pub const MARK: usize = 0x1c0;
     pub const MARK_CONTEXT: usize = 0x1c8;
     pub const MARK_FUNCTION: usize = 0x1d0;
-    /// Its own copy of the diplomatic action ([`super::DiplomaticAction`]).
+    /// Its own copy of the diplomatic action ([`super::super::DiplomaticAction`]).
     pub const ACTION: usize = 0x238;
     /// How long one about an action takes an answer: up to this many months
-    /// after the action was made ([`super::DiplomaticAction::MADE`]), as
+    /// after the action was made ([`super::super::DiplomaticAction::MADE`]), as
     /// its check ([`super::dialog::VALID`]) adds them with the game's own
     /// adding of months (0x14c8030); after that the check declines it.
     pub const ANSWER_MONTHS: usize = 2;

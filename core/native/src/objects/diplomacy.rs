@@ -52,25 +52,26 @@ native_object! {
     /// (`super::gui::diplomacy_dialog`).
     pub struct DiplomaticAction {
         /// Persistent object type ID (`u32`, [`Self::TYPE_ACTION`] for an action).
-        mut object_type: u32 @ 0x08,
+        object_type: u32 @ 0x08,
         /// Country that makes the action (`Tag`).
-        mut from: Tag @ 0x10,
+        from: Tag @ 0x10,
         /// Acting country (`Tag`, the maker again in actions the framework builds).
-        mut actor: Tag @ 0x18,
+        actor: Tag @ 0x18,
         /// Recipient country (`Tag`).
-        mut to: Tag @ 0x20,
-        /// Date when the action was made (`i32`).
+        to: Tag @ 0x20,
+        /// Date when the action was made (`i32`; updated on send).
         mut made: i32 @ 0x28,
         /// Date when the action was sent (`i32`).
-        mut sent: i32 @ 0x2c,
+        sent: i32 @ 0x2c,
         /// AI plan index (`i32`, `-1` for none).
-        mut plan: i32 @ 0x30,
+        plan: i32 @ 0x30,
         /// Answer state (`i32`: [`Self::UNANSWERED`], [`Self::DECLINED`], or [`Self::ACCEPTED`]).
-        mut state: i32 @ 0x34,
-        /// Nonzero when starting something (an alliance, a war), `0` when ending it.
-        mut offer: bool @ 0x38,
+        state: i32 @ 0x34,
+        /// Nonzero when starting something (an alliance, a war), `0` when ending it
+        /// (the trailing byte at `+0x39` is also zeroed by the game's constructor).
+        offer: bool @ 0x38,
         /// Offer ID assigned when reaching a human player (`u32`, `0` until then).
-        mut id: u32 @ 0x3c,
+        id: u32 @ 0x3c,
     }
 }
 
@@ -131,11 +132,11 @@ native_object! {
     /// The diplomacy panel's list of actions offered toward a country (`classes::ACTION_LIST`).
     pub struct ActionList {
         /// Pointer to array of owned `DiplomaticAction*` pointers.
-        mut items: usize @ 0x08,
+        items: usize @ 0x08,
         /// Capacity of [`Self::ITEMS`] (`i32`).
-        mut capacity: i32 @ 0x10,
+        capacity: i32 @ 0x10,
         /// Number of actions currently stored (`i32`).
-        mut count: i32 @ 0x14,
+        count: i32 @ 0x14,
         /// Inline pointer buffer starting immediately after [`Self::COUNT`].
         addr inline @ 0x18,
     }
@@ -341,7 +342,7 @@ native_object! {
     /// `SIZE` covers the prefix read by the declare-war ally-call check.
     pub struct SendDiplomacyWindow (size = 0x1c8) {
         /// Action being sent (`DiplomaticAction*`).
-        mut action: Option<DiplomaticAction> @ 0x1c0,
+        action: Option<DiplomaticAction> @ 0x1c0,
     }
 }
 
@@ -373,13 +374,13 @@ native_object! {
     /// One ally/enemy entry in the declare war window (`0x80` bytes read by the ally check).
     pub struct WarEntry (size = 0x80) {
         /// Owning declare war window (`SendDiplomacyWindow*`).
-        mut window: Option<SendDiplomacyWindow> @ 0x50,
+        window: Option<SendDiplomacyWindow> @ 0x50,
         /// Embedded copy of the entry's [`WarSide`] item.
         sub side: WarSide @ 0x60,
         /// Nonzero in the allies list (`0` in the enemies list).
-        mut ally: bool @ 0x78,
+        ally: bool @ 0x78,
         /// Promise-land checkbox flag (`1` when created).
-        mut promise_box: bool @ 0x79,
+        promise_box: bool @ 0x79,
     }
 }
 
