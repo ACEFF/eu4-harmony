@@ -34,6 +34,10 @@ pub use country::{
     IdeaGroup, IdeaGroupEntry, Leader, Loan, MercenaryCompany, ModifierType, NamedModifier, OpinionModifier, Person, RebelFaction, Regiment, Religion,
     ReligionDatabase, ReligiousReformEntry, RouteOptions, SubjectRelation, SubjectType, TechGroup, Technology, Unit, UnitType, War,
 };
+pub use diplomacy::{
+    AcceptanceFactor, ActionList, CasusBelli, ColonialRegion, ColonialRegionRef, DeclareWarAction, DiplomaticAction, DiplomaticCommand, PeaceAction, PeaceTerm,
+    PeaceTreaty, ScriptedTreaty, SendDiplomacyWindow, WarEntry, WarGoal, WarGoalList, WarGoalType, WarSide, WarSides,
+};
 pub use province::{
     Adjacency, Building, BuildingSlot, Construction, GreatProject, GreatProjectDef, HistoryEntry, Institution, Map, ModifierSet, Province, ProvinceGeometry,
     Terrain,

@@ -57,10 +57,7 @@
 
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::game_string;
-use eu4_harmony_core_native::objects::{
-    diplomacy::{action, functions::ACCEPTS as WOULD_AI_ACCEPT_FN},
-    map_rva::MINIMAP_REDRAW,
-};
+use eu4_harmony_core_native::objects::{diplomacy::functions::ACCEPTS as WOULD_AI_ACCEPT_FN, map_rva::MINIMAP_REDRAW, DiplomaticAction};
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::SpeedUp;
 use std::cell::RefCell;
@@ -538,7 +535,7 @@ unsafe fn scripted_diplo_has_items(action: usize, begin_off: usize, end_off: usi
     if vtable == 0 {
         return false;
     }
-    let kind_fn: ActionKindMethod = std::mem::transmute(((vtable + action::KIND) as *const usize).read());
+    let kind_fn: ActionKindMethod = std::mem::transmute(((vtable + DiplomaticAction::KIND) as *const usize).read());
     let token = kind_fn(action);
 
     let begin = (table as *const usize).read();
@@ -575,7 +572,7 @@ unsafe extern "C" fn call_ally_execute(action: usize) {
     eu4_harmony_core_base::guarded("war declare batch call ally execute", || {
         // Only the accept branch (`action+0x34 == 2`) adds war participants
         // and calls `0x363f40` / `0x3648b0` / `0xd8f790`.
-        let is_accept = action != 0 && ((action + action::STATE) as *const i32).read() == action::ACCEPTED;
+        let is_accept = action != 0 && ((action + DiplomaticAction::STATE) as *const i32).read() == DiplomaticAction::ACCEPTED;
         let _guard = is_accept.then(|| BatchGuard::enter(false));
         ORIGINAL_CALL_ALLY_EXECUTE.get()(action);
     });

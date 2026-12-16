@@ -20,9 +20,10 @@ use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::hooks::Call;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{
-        diplomacy::{action, casus_belli, classes, command, factor, functions, globals, send_window, side, sides, war_entry, war_goal, war_goal_type, war_goals, world},
-        gui,
-    };
+    diplomacy::{classes, functions::ACCEPTS, globals},
+    gui, AcceptanceFactor, CasusBelli, DeclareWarAction, DiplomaticAction, DiplomaticCommand, PeaceAction, SendDiplomacyWindow, WarEntry,
+    WarGoal as NativeWarGoal, WarGoalList, WarGoalType, WarSide, WarSides, World,
+};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_core_native::game_text;
 use eu4_harmony_remote::{
@@ -52,9 +53,9 @@ const WAR_GOAL_LIST: GameFunction<4> = GameFunction::at(0xd9eb40);
 /// destroys the war goals.
 const WAR_GOAL_LIST_DESTROY: GameFunction<2> = GameFunction::at(0x114b80);
 /// Carrying out a diplomatic action's command, its vtable's
-/// [`command::CARRY_OUT`]: (command).
+/// [`DiplomaticCommand::CARRY_OUT`]: (command).
 const CARRY_OUT: usize = 0x4e7c50;
-/// The command's destructor, its vtable's [`command::DESTROY`]: (command,
+/// The command's destructor, its vtable's [`DiplomaticCommand::DESTROY`]: (command,
 /// flags), flag 1 freeing it.
 const COMMAND_DESTROY: GameFunction<2> = GameFunction::at(0x4e7470);
 const FREE: usize = 1;
@@ -70,21 +71,18 @@ const ALLIANCE_KIND: u32 = 0x293d;
 /// player's last alliance offer, when they start something: an alliance, an
 /// invitation into the empire, into a trade league, and asking to join one.
 const RECORDED_AS_ALLIANCE: [u32; 4] = [ALLIANCE_KIND, 0x3b85, 0x331d, 0x3320];
-/// Whether the AI would accept an action, its base's method at `+0xb8`:
-/// (action, factors), filling the `std::vector` of [`factor`]s given; and
-/// that vector's destructor, (vector).
-const ACCEPTS: GameFunction<2> = functions::ACCEPTS;
+/// Destructor of the `std::vector` of [`AcceptanceFactor`]s filled by [`ACCEPTS`]: `(vector)`.
 const FACTORS_FREE: GameFunction<1> = GameFunction::at(0x4183f0);
 /// The most factors the game is believed to give.
 const MOST_FACTORS: usize = 1_000;
 
 /// What the declare war window gathers about a declaration of war: (action,
-/// out [`sides`], 1 as the window passes it).
+/// out [`WarSides`], 1 as the window passes it).
 const GATHER: GameFunction<3> = GameFunction::at(0x503e70);
-/// Frees a `std::vector` of [`side`] items: (vector).
+/// Frees a `std::vector` of [`WarSide`] items: (vector).
 const SIDES_FREE: GameFunction<1> = GameFunction::at(0x124150);
 /// The declare war window's check whether the player may call the country
-/// of one of its entries ([`war_entry`]): (entry, action, whether the
+/// of one of its entries ([`WarEntry`]): (entry, action, whether the
 /// country is not among those promised land, reasons), the reasons a
 /// `std::string` or null. Its call box asks it before it calls an ally.
 const MAY_CALL: GameFunction<4> = GameFunction::at(0xee03f0);
@@ -112,7 +110,7 @@ struct Kind {
 impl Kind {
     /// The kind of the action at `at`, as its methods and fields say.
     fn of(m: &Memory, at: usize) -> GResult<Self> {
-        Ok(Self { token: m.call(m.vslot(at, action::KIND)?, &[at])? as u32, offer: m.u8(at + action::OFFER)? != 0 })
+        Ok(Self { token: m.call(m.vslot(at, DiplomaticAction::KIND)?, &[at])? as u32, offer: m.u8(at + DiplomaticAction::OFFER)? != 0 })
     }
 }
 
@@ -268,7 +266,7 @@ fn declare(Session { m, ctx, commands, .. }: Session, enemy: Tag, choice: &Choic
     let Some(&(goal, _)) = offered.goals.iter().find(|(_, g)| choice.matches(g)) else {
         return Err(checks::no_such_war_goal(choice.casus_belli.as_deref().unwrap_or(NO_CASUS_BELLI), letters(enemy)));
     };
-    let mut made = Made::new(m, action::DECLARE_WAR_SIZE);
+    let mut made = Made::new(m, DeclareWarAction::SIZE);
     DECLARE_WAR_NEW.call(m, [made.at(), ctx.player.0 as usize, enemy.0 as usize, 0, ctx.date as u32 as usize, goal])?;
     made.built = true;
     verdict(m, made.at())?;
@@ -286,20 +284,20 @@ fn declare(Session { m, ctx, commands, .. }: Session, enemy: Tag, choice: &Choic
 pub fn propose_alliance(Session { m, ctx, commands, .. }: Session, args::ProposeAlliance { country }: args::ProposeAlliance) -> GResult<Ticket> {
     let ally = countries::named(m, &ctx, country)?;
     other(m, &ctx, ally)?;
-    let mut made = Made::new(m, action::ALLIANCE_SIZE);
+    let mut made = Made::new(m, DiplomaticAction::ALLIANCE_SIZE);
     // As the game makes one, field by field: it has no constructor of its own.
     let fields: [(usize, &[u8]); 11] = [
         (0, &(m.at(classes::ALLIANCE) as u64).to_le_bytes()),
-        (action::TYPE, &action::TYPE_ACTION.to_le_bytes()),
-        (action::FROM, &ctx.player.0.to_le_bytes()),
-        (action::ACTOR, &ctx.player.0.to_le_bytes()),
-        (action::TO, &ally.0.to_le_bytes()),
-        (action::MADE, &ctx.date.to_le_bytes()),
-        (action::SENT, &ctx.date.to_le_bytes()),
-        (action::PLAN, &(-1i32).to_le_bytes()),
-        (action::STATE, &action::UNANSWERED.to_le_bytes()),
-        (action::OFFER, &[1, 0]),
-        (action::ID, &0i32.to_le_bytes()),
+        (DiplomaticAction::OBJECT_TYPE, &DiplomaticAction::TYPE_ACTION.to_le_bytes()),
+        (DiplomaticAction::FROM, &ctx.player.0.to_le_bytes()),
+        (DiplomaticAction::ACTOR, &ctx.player.0.to_le_bytes()),
+        (DiplomaticAction::TO, &ally.0.to_le_bytes()),
+        (DiplomaticAction::MADE, &ctx.date.to_le_bytes()),
+        (DiplomaticAction::SENT, &ctx.date.to_le_bytes()),
+        (DiplomaticAction::PLAN, &(-1i32).to_le_bytes()),
+        (DiplomaticAction::STATE, &DiplomaticAction::UNANSWERED.to_le_bytes()),
+        (DiplomaticAction::OFFER, &[1, 0]),
+        (DiplomaticAction::ID, &0i32.to_le_bytes()),
     ];
     for (at, bytes) in fields {
         made.put(at, bytes);
@@ -368,13 +366,13 @@ pub(super) fn acceptance(m: &Memory, at: usize) -> GResult<choices::Acceptance> 
     let factors = unsafe { std::ptr::read_volatile(&factors) };
     let read = accepts.map_err(super::Fail::from).and_then(|accepts| {
         let size = factors[1].wrapping_sub(factors[0]);
-        if factors[1] < factors[0] || size % factor::SIZE != 0 || size / factor::SIZE > MOST_FACTORS {
+        if factors[1] < factors[0] || size % AcceptanceFactor::SIZE != 0 || size / AcceptanceFactor::SIZE > MOST_FACTORS {
             return Err("the factors are out of bounds".to_string().into());
         }
         let mut read = Vec::new();
-        for item in (factors[0]..factors[1]).step_by(factor::SIZE) {
-            let text = game_string::shown(m, item + factor::TEXT)?.trim().to_string();
-            read.push(choices::Factor { text, value: m.i32(item + factor::VALUE)? as f64 });
+        for item in (factors[0]..factors[1]).step_by(AcceptanceFactor::SIZE) {
+            let text = game_string::shown(m, item + AcceptanceFactor::TEXT)?.trim().to_string();
+            read.push(choices::Factor { text, value: m.i32(item + AcceptanceFactor::VALUE)? as f64 });
         }
         Ok((accepts as u8 != 0, read))
     });
@@ -482,7 +480,7 @@ impl Drop for Made<'_> {
             return;
         }
         let at = self.at();
-        if let Err(e) = self.m.vslot(at, action::DESTROY).and_then(|d| self.m.call(d, &[at, 0])) {
+        if let Err(e) = self.m.vslot(at, DiplomaticAction::DESTROY).and_then(|d| self.m.call(d, &[at, 0])) {
             log!("diplomacy: destroying an action: {e}");
         }
     }
@@ -494,10 +492,10 @@ impl Drop for Made<'_> {
 /// keeps the action for [`answer`], with the allies it calls.
 pub(super) fn send(commands: Commands, m: &Memory, ctx: &Ctx, at: usize, to: Tag, called: Vec<Tag>) -> GResult<Ticket> {
     let kind = Kind::of(m, at)?;
-    let answers = m.call(m.vslot(at, action::NEEDS_ANSWER)?, &[at])? as u8 != 0;
-    m.write(at + action::MADE, &ctx.date.to_le_bytes())?;
+    let answers = m.call(m.vslot(at, DiplomaticAction::NEEDS_ANSWER)?, &[at])? as u8 != 0;
+    m.write(at + DiplomaticAction::MADE, &ctx.date.to_le_bytes())?;
     let mut command = 0usize;
-    m.call(m.vslot(at, action::MAKE_COMMAND)?, &[at, &mut command as *mut usize as usize])?;
+    m.call(m.vslot(at, DiplomaticAction::MAKE_COMMAND)?, &[at, &mut command as *mut usize as usize])?;
     if command == 0 || m.ptr(command)? != m.at(classes::ACTION_COMMAND) {
         return Err("the diplomatic action made no command".to_string().into());
     }
@@ -509,9 +507,9 @@ pub(super) fn send(commands: Commands, m: &Memory, ctx: &Ctx, at: usize, to: Tag
     super::action::post(commands, &text?, "send the diplomatic action")?;
     // As the window, so that the panel lets no second one go the same day.
     let record = if kind.offer && RECORDED_AS_ALLIANCE.contains(&kind.token) {
-        Some((world::ALLIANCE_OFFER_FROM, world::ALLIANCE_OFFER_DATE))
+        Some((World::ALLIANCE_OFFER_FROM, World::ALLIANCE_OFFER_DATE))
     } else if kind.token == PEACE_KIND {
-        Some((world::PEACE_OFFER_FROM, world::PEACE_OFFER_DATE))
+        Some((World::PEACE_OFFER_FROM, World::PEACE_OFFER_DATE))
     } else {
         None
     };
@@ -551,7 +549,7 @@ struct Judged {
 
 fn judge(m: &Memory, at: usize) -> GResult<Judged> {
     let mut judged = Judged { can: true, reasons: Vec::new(), description: Vec::new() };
-    for slot in [action::OFFERED, action::ALLOWED] {
+    for slot in [DiplomaticAction::OFFERED, DiplomaticAction::ALLOWED] {
         let allowed = m.call(m.vslot(at, slot)?, &[at, 0, 0])? as u8 != 0;
         let (reasons, description) = said(&reasons(m, at, slot)?);
         if !allowed {
@@ -623,7 +621,7 @@ fn refusal(reasons: &[String]) -> String {
 /// window's check ([`MAY_CALL`]) with the ally not among those promised
 /// land, as none is while the promise land boxes are left alone, and calls
 /// an ally the check allows by putting it into the declaration's
-/// [`action::CALLED`]. The window gathers again after each call, so this
+/// [`DeclareWarAction::CALLED`]. The window gathers again after each call, so this
 /// does too. The check reads the window's enemies list, which [`Asking`]
 /// leaves empty; [`asked_by_enemy`] stands for it.
 ///
@@ -758,7 +756,7 @@ impl<'a> Window<'a> {
 impl CallBoxes for Window<'_> {
     fn gather(&mut self) -> GResult<(Vec<Side>, Vec<Side>)> {
         let sides = Sides::gather(self.m, self.action)?;
-        Ok((sides.side(sides::DECLARER)?, sides.side(sides::OTHER)?))
+        Ok((sides.side(WarSides::DECLARER)?, sides.side(WarSides::OTHER)?))
     }
 
     fn ai_plays(&mut self, country: Tag) -> GResult<bool> {
@@ -778,14 +776,14 @@ impl CallBoxes for Window<'_> {
     }
 
     fn call(&mut self, ally: Tag) -> GResult<()> {
-        push_tag(self.m, self.action + action::CALLED, ally)
+        push_tag(self.m, self.action + DeclareWarAction::CALLED, ally)
     }
 }
 
 /// Whether the declare war window's checks take `country` for the AI's:
 /// the world knows which countries human players play, and none plays it.
 fn ai_plays(m: &Memory, ctx: &Ctx, country: Tag) -> GResult<bool> {
-    let (start, end) = (ctx.world.read_at::<usize>(m, world::HUMANS)?, ctx.world.read_at::<usize>(m, world::HUMANS + 8)?);
+    let (start, end) = (ctx.world.read_at::<usize>(m, World::HUMANS)?, ctx.world.read_at::<usize>(m, World::HUMANS + 8)?);
     let index = country.index();
     if end <= start || index < 0 || (index as usize) >= (end - start) / 4 {
         return Ok(false);
@@ -808,50 +806,50 @@ fn push_tag(m: &Memory, vector: usize, tag: Tag) -> GResult<()> {
     Ok(())
 }
 
-/// One country the declare war window gathers ([`side`]).
+/// One country the declare war window gathers ([`WarSide`]).
 #[derive(Clone, Copy)]
-struct Side([u8; side::SIZE]);
+struct Side([u8; WarSide::SIZE]);
 
 impl Side {
     fn country(&self) -> Tag {
-        Tag(u64::from_le_bytes(self.0[side::COUNTRY..side::COUNTRY + 8].try_into().unwrap()))
+        Tag(u64::from_le_bytes(self.0[WarSide::COUNTRY..WarSide::COUNTRY + 8].try_into().unwrap()))
     }
 
     fn joins(&self) -> bool {
-        self.0[side::JOINS] != 0
+        self.0[WarSide::JOINS] != 0
     }
 }
 
-/// What the declare war window gathers about a declaration, in a [`sides`]
+/// What the declare war window gathers about a declaration, in a [`WarSides`]
 /// of the framework's; its lists freed when dropped.
 struct Sides<'a> {
     m: &'a Memory,
-    raw: [u64; sides::SIZE / 8],
+    raw: [u64; WarSides::SIZE / 8],
 }
 
 impl<'a> Sides<'a> {
     fn gather(m: &'a Memory, action: usize) -> GResult<Self> {
-        let mut sides = Self { m, raw: [0; sides::SIZE / 8] };
+        let mut sides = Self { m, raw: [0; WarSides::SIZE / 8] };
         GATHER.call(m, [action, sides.raw.as_mut_ptr() as usize, 1])?;
         Ok(sides)
     }
 
-    /// The countries on one side, [`sides::DECLARER`] or [`sides::OTHER`].
+    /// The countries on one side, [`WarSides::DECLARER`] or [`WarSides::OTHER`].
     fn side(&self, which: usize) -> GResult<Vec<Side>> {
         let at = self.raw.as_ptr() as usize + which;
         let (start, end) = (self.m.ptr(at)?, self.m.ptr(at + 8)?);
         let size = end.wrapping_sub(start);
-        if end < start || size % side::SIZE != 0 || size / side::SIZE > MOST_ON_A_SIDE {
+        if end < start || size % WarSide::SIZE != 0 || size / WarSide::SIZE > MOST_ON_A_SIDE {
             return Err("the countries gathered on a side are out of bounds".to_string().into());
         }
         let bytes = self.m.bytes(start, size)?;
-        Ok(bytes.chunks_exact(side::SIZE).map(|item| Side(item.try_into().unwrap())).collect())
+        Ok(bytes.chunks_exact(WarSide::SIZE).map(|item| Side(item.try_into().unwrap())).collect())
     }
 }
 
 impl Drop for Sides<'_> {
     fn drop(&mut self) {
-        for which in [sides::DECLARER, sides::OTHER] {
+        for which in [WarSides::DECLARER, WarSides::OTHER] {
             let at = self.raw.as_ptr() as usize + which;
             if let Err(e) = SIDES_FREE.call(self.m, [at]) {
                 log!("diplomacy: freeing the countries gathered: {e}");
@@ -866,7 +864,7 @@ impl Drop for Sides<'_> {
 struct Asking<'a> {
     m: &'a Memory,
     action: usize,
-    window: Box<[usize; send_window::SIZE / 8]>,
+    window: Box<[usize; SendDiplomacyWindow::SIZE / 8]>,
     element: Box<[usize; 2]>,
     methods: Box<[usize; gui::window::FIND_LIST_BOX / 8 + 1]>,
 }
@@ -888,7 +886,7 @@ impl<'a> Asking<'a> {
         let mut asking = Self {
             m,
             action,
-            window: Box::new([0; send_window::SIZE / 8]),
+            window: Box::new([0; SendDiplomacyWindow::SIZE / 8]),
             element: Box::new([0; 2]),
             methods: Box::new([0; gui::window::FIND_LIST_BOX / 8 + 1]),
         };
@@ -896,7 +894,7 @@ impl<'a> Asking<'a> {
         asking.methods[gui::list_box::ENTRIES / 8] = no_entries as *const () as usize;
         asking.element[0] = asking.methods.as_ptr() as usize;
         asking.window[gui::dialog::WINDOW / 8] = asking.element.as_ptr() as usize;
-        asking.window[send_window::ACTION / 8] = action;
+        asking.window[SendDiplomacyWindow::ACTION / 8] = action;
         asking
     }
 
@@ -914,11 +912,11 @@ impl<'a> Asking<'a> {
 
     /// The check, its reasons into the `std::string` at `reasons` unless 0.
     fn ask(&self, country: &Side, ally: bool, reasons: usize) -> GResult<bool> {
-        let mut entry = [0u8; war_entry::SIZE];
-        entry[war_entry::WINDOW..war_entry::WINDOW + 8].copy_from_slice(&(self.window.as_ptr() as u64).to_le_bytes());
-        entry[war_entry::SIDE..war_entry::SIDE + side::SIZE].copy_from_slice(&country.0);
-        entry[war_entry::ALLY] = ally as u8;
-        entry[war_entry::PROMISE_BOX] = 1;
+        let mut entry = [0u8; WarEntry::SIZE];
+        entry[WarEntry::WINDOW..WarEntry::WINDOW + 8].copy_from_slice(&(self.window.as_ptr() as u64).to_le_bytes());
+        entry[WarEntry::SIDE..WarEntry::SIDE + WarSide::SIZE].copy_from_slice(&country.0);
+        entry[WarEntry::ALLY] = ally as u8;
+        entry[WarEntry::PROMISE_BOX] = 1;
         let not_promised_land = 1;
         Ok(MAY_CALL.call(self.m, [entry.as_ptr() as usize, self.action, not_promised_land, reasons])? as u8 != 0)
     }
@@ -930,7 +928,7 @@ impl<'a> Asking<'a> {
 /// when dropped.
 struct WarGoalsOffered<'a> {
     m: &'a Memory,
-    list: Box<[u64; war_goals::SIZE / 8]>,
+    list: Box<[u64; WarGoalList::SIZE / 8]>,
     /// Each war goal's address and what it is, the declaration without a
     /// casus belli last.
     goals: Vec<(usize, WarGoal)>,
@@ -938,17 +936,17 @@ struct WarGoalsOffered<'a> {
 
 impl<'a> WarGoalsOffered<'a> {
     fn list(m: &'a Memory, ctx: &Ctx, enemy: Tag) -> GResult<Self> {
-        let mut list = Box::new([0u64; war_goals::SIZE / 8]);
+        let mut list = Box::new([0u64; WarGoalList::SIZE / 8]);
         list[0] = m.at(classes::WAR_GOALS) as u64;
         let mut offered = Self { m, list, goals: Vec::new() };
         // An empty `std::function`: no filter.
         let filter = [0u64; 8];
         WAR_GOAL_LIST.call(m, [ctx.player.0 as usize, enemy.0 as usize, offered.at(), filter.as_ptr() as usize])?;
-        let count = m.i32(offered.at() + war_goals::COUNT)?;
+        let count = m.i32(offered.at() + WarGoalList::COUNT)?;
         if !(0..=MOST_WAR_GOALS as i32).contains(&count) {
             return Err("war goal list bound".to_string().into());
         }
-        let items = m.ptr(offered.at() + war_goals::ITEMS)?;
+        let items = m.ptr(offered.at() + WarGoalList::ITEMS)?;
         let mut exclusive = false;
         for i in 0..count as usize {
             let goal = m.ptr(items + i * 8)?;
@@ -991,16 +989,16 @@ fn read_goal(m: &Memory, goal: usize) -> GResult<(WarGoal, bool)> {
         }
         Ok(Some(game_string::key(m, object + at)?))
     };
-    let cb = m.ptr(goal + war_goal::CASUS_BELLI)?;
-    let province = m.i32(goal + war_goal::PROVINCE)?;
-    let target = Tag(m.u64(goal + war_goal::TARGET)?);
-    let exclusive = cb != 0 && m.u8(cb + casus_belli::EXCLUSIVE)? != 0;
+    let cb = m.ptr(goal + NativeWarGoal::CASUS_BELLI)?;
+    let province = m.i32(goal + NativeWarGoal::PROVINCE)?;
+    let target = Tag(m.u64(goal + NativeWarGoal::TARGET)?);
+    let exclusive = cb != 0 && m.u8(cb + CasusBelli::EXCLUSIVE)? != 0;
     Ok((
         WarGoal {
-            casus_belli: key(cb, casus_belli::KEY)?,
-            war_goal: key(m.ptr(goal + war_goal::TYPE)?, war_goal_type::KEY)?,
+            casus_belli: key(cb, CasusBelli::KEY)?,
+            war_goal: key(m.ptr(goal + NativeWarGoal::KIND)?, WarGoalType::KEY)?,
             province: (province > 0).then_some(province as u32),
-            target: (m.u8(goal + war_goal::TARGET_VALID)? != 0 && target.normal()).then_some(target),
+            target: (m.u8(goal + NativeWarGoal::TARGET_VALID)? != 0 && target.normal()).then_some(target),
             name: goal_name(m, goal)?,
         },
         exclusive,
@@ -1009,7 +1007,7 @@ fn read_goal(m: &Memory, goal: usize) -> GResult<(WarGoal, bool)> {
 
 /// A war goal's name, as the game shows it.
 fn goal_name(m: &Memory, goal: usize) -> GResult<String> {
-    let name = m.vslot(goal, war_goal::NAME)?;
+    let name = m.vslot(goal, NativeWarGoal::NAME)?;
     Ok(game_text::plain(&game_string::written(m, |s| m.call(name, &[goal, s]))?.1))
 }
 
@@ -1033,7 +1031,7 @@ struct Sent {
 }
 
 /// One of the player's actions the game carried out: a proposal or a
-/// declaration ([`action::UNANSWERED`]), or an answer to one.
+/// declaration ([`DiplomaticAction::UNANSWERED`]), or an answer to one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Carried {
     number: u64,
@@ -1089,8 +1087,10 @@ impl Ledger {
         let mut seen = Seen::Nothing;
         for c in self.carried.iter().filter(|c| c.number > sent.after && c.kind == sent.kind && c.to.index() == sent.to.index()) {
             match (seen, c.state) {
-                (Seen::Nothing, action::UNANSWERED) => seen = Seen::CarriedOut,
-                (Seen::CarriedOut, action::ACCEPTED | action::DECLINED) if sent.answers => return Some((sent, Seen::Answered(c.state == action::ACCEPTED))),
+                (Seen::Nothing, DiplomaticAction::UNANSWERED) => seen = Seen::CarriedOut,
+                (Seen::CarriedOut, DiplomaticAction::ACCEPTED | DiplomaticAction::DECLINED) if sent.answers => {
+                    return Some((sent, Seen::Answered(c.state == DiplomaticAction::ACCEPTED)))
+                }
                 _ => {}
             }
         }
@@ -1114,12 +1114,12 @@ fn carry_out_before(call: &mut Call) {
     }
     let command = call.arg(0);
     let found = (|| -> GResult<Option<(Kind, Tag, i32)>> {
-        let a = m.ptr(command + command::ACTION)?;
+        let a = m.ptr(command + DiplomaticCommand::ACTION)?;
         let Ok(ctx) = context_any(m) else { return Ok(None) };
-        if Tag(m.u64(a + action::FROM)?).index() != ctx.player.index() {
+        if Tag(m.u64(a + DiplomaticAction::FROM)?).index() != ctx.player.index() {
             return Ok(None);
         }
-        Ok(Some((Kind::of(m, a)?, Tag(m.u64(a + action::TO)?), m.i32(a + action::STATE)?)))
+        Ok(Some((Kind::of(m, a)?, Tag(m.u64(a + DiplomaticAction::TO)?), m.i32(a + DiplomaticAction::STATE)?)))
     })();
     match found {
         Ok(Some((kind, to, state))) => ledger(|l| l.carried_out(kind, to, state)),
@@ -1135,38 +1135,38 @@ pub fn points() -> Vec<Point> {
     let method = |class: usize, slot: usize, function: usize, what: &'static str| Point::method(class, slot, function, what);
     let mut points = vec![
         Point::observe(CARRY_OUT, "48 89 5c 24 18 48 89 6c 24 20 56 57 41 56 48 83", "diplomatic action carried out", 1, Some(carry_out_before), None),
-        method(ACTION_COMMAND, command::CARRY_OUT, CARRY_OUT, "diplomatic action command execution"),
-        method(ACTION_COMMAND, command::DESTROY, COMMAND_DESTROY.rva(), "diplomatic action command destructor"),
+        method(ACTION_COMMAND, DiplomaticCommand::CARRY_OUT, CARRY_OUT, "diplomatic action command execution"),
+        method(ACTION_COMMAND, DiplomaticCommand::DESTROY, COMMAND_DESTROY.rva(), "diplomatic action command destructor"),
         Point::keep(
             COMMAND_DESTROY,
             "48 89 5c 24 08 57 48 83 ec 20 8b fa 48 8b d9 48 8d 05 2a a0 79 01 48 89 01 48 8b 49 50",
             "diplomatic action command destructor",
         )
-        .uses(&[ACTION_COMMAND, command::ACTION]),
+        .uses(&[ACTION_COMMAND, DiplomaticCommand::ACTION]),
         // Making the command, which every kind inherits.
         Point::keep(0x4e9930usize, "48 89 5c 24 08 57 48 83 ec 20 48 8b 01 48 8b fa ff 90 b0 00 00 00", "diplomatic action command maker"),
-        method(ALLIANCE, action::MAKE_COMMAND, 0x4e9930, "alliance command"),
-        method(DECLARE_WAR, action::MAKE_COMMAND, 0x4e9930, "declaration of war command"),
-        method(PEACE, action::MAKE_COMMAND, 0x4e9930, "peace offer command"),
+        method(ALLIANCE, DiplomaticAction::MAKE_COMMAND, 0x4e9930, "alliance command"),
+        method(DECLARE_WAR, DiplomaticAction::MAKE_COMMAND, 0x4e9930, "declaration of war command"),
+        method(PEACE, DiplomaticAction::MAKE_COMMAND, 0x4e9930, "peace offer command"),
         // Each kind's checks and destructor.
-        method(ALLIANCE, action::ALLOWED, 0x512c70, "alliance check"),
+        method(ALLIANCE, DiplomaticAction::ALLOWED, 0x512c70, "alliance check"),
         Point::keep(0x512c70usize, "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 40 48 8b da 48 8b f1 e8 76 70 fd ff", "alliance check"),
-        method(ALLIANCE, action::OFFERED, 0x5129d0, "alliance panel check"),
+        method(ALLIANCE, DiplomaticAction::OFFERED, 0x5129d0, "alliance panel check"),
         Point::keep(0x5129d0usize, "48 89 5c 24 10 55 56 57 41 54 41 55 41 56 41 57 48 81 ec c0 00 00 00", "alliance panel check"),
-        method(ALLIANCE, action::DESTROY, 0x129450, "alliance destructor"),
+        method(ALLIANCE, DiplomaticAction::DESTROY, 0x129450, "alliance destructor"),
         Point::keep(0x129450usize, "40 53 48 83 ec 20 48 8d 05 1b 51 b1 01 48 8b d9 48 89 01 f6 c2 01", "alliance destructor"),
-        method(DECLARE_WAR, action::ALLOWED, 0x50a0a0, "declaration of war check"),
+        method(DECLARE_WAR, DiplomaticAction::ALLOWED, 0x50a0a0, "declaration of war check"),
         Point::keep(0x50a0a0usize, "48 89 5c 24 10 55 56 57 41 54 41 55 41 56 41 57 48 8d 6c 24 90 48 81 ec 70 01 00 00", "declaration of war check"),
-        method(DECLARE_WAR, action::OFFERED, 0x509e30, "declaration of war panel check"),
+        method(DECLARE_WAR, DiplomaticAction::OFFERED, 0x509e30, "declaration of war panel check"),
         Point::keep(0x509e30usize, "48 89 5c 24 08 57 48 83 ec 40 48 8b da 48 8b 49 10 e8 aa 00 00 00", "declaration of war panel check"),
-        method(DECLARE_WAR, action::DESTROY, 0x500520, "declaration of war destructor"),
+        method(DECLARE_WAR, DiplomaticAction::DESTROY, 0x500520, "declaration of war destructor"),
         Point::keep(0x500520usize, "48 89 5c 24 08 57 48 83 ec 20 8b da 48 8b f9 e8 2c 00 00 00 f6 c3 01", "declaration of war destructor"),
-        method(PEACE, action::ALLOWED, 0x59b630, "peace offer check"),
+        method(PEACE, DiplomaticAction::ALLOWED, 0x59b630, "peace offer check"),
         Point::keep(0x59b630usize, "48 89 5c 24 08 48 89 6c 24 10 56 57 41 56 48 83 ec 60 4c 8b f2 48 8b d9", "peace offer check"),
-        method(PEACE, action::OFFERED, 0x59b8d0, "peace offer panel check"),
+        method(PEACE, DiplomaticAction::OFFERED, 0x59b8d0, "peace offer panel check"),
         Point::keep(0x59b8d0usize, "48 89 5c 24 08 57 48 83 ec 40 48 8b da 40 b7 01", "peace offer panel check"),
-        method(PEACE, action::DESTROY, 0x598b60, "peace offer destructor"),
-        Point::keep(0x598b60usize, "48 89 5c 24 08 57 48 83 ec 20 48 8b f9 8b da 48 83 c1 48", "peace offer destructor").uses(&[action::TREATY]),
+        method(PEACE, DiplomaticAction::DESTROY, 0x598b60, "peace offer destructor"),
+        Point::keep(0x598b60usize, "48 89 5c 24 08 57 48 83 ec 20 48 8b f9 8b da 48 83 c1 48", "peace offer destructor").uses(&[PeaceAction::TREATY]),
         // The descriptions the checks append last.
         Point::keep(0x512cc3usize, "48 8d 15 f6 10 77 01", "alliance description").uses(&[ALLIANCE_DESCRIPTION]),
         Point::keep(0x59b86dusize, "48 8d 15 4c f3 6e 01", "peace offer description").uses(&[PEACE_DESCRIPTION]),
@@ -1184,17 +1184,17 @@ pub fn points() -> Vec<Point> {
         Point::keep(0xee0d44usize, "48 8d 15 95 e8 e3 00", "ally check allied to enemy").uses(&[ALLIED_TO_ENEMY]),
         Point::keep(TAGS_GROW, "48 89 5c 24 18 56 57 41 56 48 83 ec 20 48 8b 41 08 48 8b da 48 8b 11", "tags grown"),
         // Calls to arms: the call's checks, command and destructor.
-        method(CALL, action::MAKE_COMMAND, 0x4e9930, "call to arms command"),
-        method(CALL, action::ALLOWED, 0x5426d0, "call to arms check"),
+        method(CALL, DiplomaticAction::MAKE_COMMAND, 0x4e9930, "call to arms command"),
+        method(CALL, DiplomaticAction::ALLOWED, 0x5426d0, "call to arms check"),
         Point::keep(0x5426d0usize, "48 89 5c 24 10 48 89 6c 24 18 48 89 74 24 20 57 41 56 41 57", "call to arms check"),
-        method(CALL, action::OFFERED, 0x4e9b10, "call to arms panel check"),
+        method(CALL, DiplomaticAction::OFFERED, 0x4e9b10, "call to arms panel check"),
         Point::keep(0x4e9b10usize, "48 89 5c 24 10 48 89 6c 24 18 56 57 41 56 48 81 ec 90 00 00", "call to arms panel check"),
-        method(CALL, action::DESTROY, 0x506670, "call to arms destructor"),
+        method(CALL, DiplomaticAction::DESTROY, 0x506670, "call to arms destructor"),
         Point::keep(0x506670usize, "48 89 5c 24 08 57 48 83 ec 20 48 8b f9 8b da 48 83 c1 58 e8", "call to arms destructor"),
         // Whether the AI accepts an action, with its factors, which every
         // kind inherits, and the factors' destructor.
-        method(PEACE, action::ACCEPTS, ACCEPTS.rva(), "peace offer acceptance"),
-        method(CALL, action::ACCEPTS, ACCEPTS.rva(), "call to arms acceptance"),
+        method(PEACE, DiplomaticAction::ACCEPTS, ACCEPTS.rva(), "peace offer acceptance"),
+        method(CALL, DiplomaticAction::ACCEPTS, ACCEPTS.rva(), "call to arms acceptance"),
         Point::keep(ACCEPTS, "48 89 5c 24 08 48 89 74 24 18 57 48 83 ec 20 48 85 d2 48 8b da 48 8b f9", "diplomatic action acceptance"),
         Point::keep(FACTORS_FREE, "48 89 5c 24 10 57 48 83 ec 20 48 8b 19 48 8b f9 48 85 db 74 7f 48 89 74", "factors freed"),
         // The war goals and their list.
@@ -1293,9 +1293,9 @@ mod tests {
     }
 
     fn side(country: Tag, joins: bool) -> Side {
-        let mut bytes = [0u8; side::SIZE];
-        bytes[side::COUNTRY..side::COUNTRY + 8].copy_from_slice(&country.0.to_le_bytes());
-        bytes[side::JOINS] = joins as u8;
+        let mut bytes = [0u8; WarSide::SIZE];
+        bytes[WarSide::COUNTRY..WarSide::COUNTRY + 8].copy_from_slice(&country.0.to_le_bytes());
+        bytes[WarSide::JOINS] = joins as u8;
         Side(bytes)
     }
 
@@ -1428,20 +1428,20 @@ mod tests {
         let (byz, ven) = (game_tag(b"BYZ", 33), game_tag(b"VEN", 40));
         let mut l = Ledger::default();
         // Carried out before it was sent: not its.
-        l.carried_out(ALLIANCE, byz, action::DECLINED);
+        l.carried_out(ALLIANCE, byz, DiplomaticAction::DECLINED);
         let alliance = l.send(ALLIANCE, true, game_tag(b"TUR", 154), byz, l.carried_count, 1, Vec::new());
         let war = l.send(WAR, false, game_tag(b"TUR", 154), ven, l.carried_count, 1, Vec::new());
         assert_eq!(l.seen(alliance).unwrap().1, Seen::Nothing);
-        l.carried_out(ALLIANCE, byz, action::UNANSWERED);
-        l.carried_out(ALLIANCE, ven, action::ACCEPTED);
+        l.carried_out(ALLIANCE, byz, DiplomaticAction::UNANSWERED);
+        l.carried_out(ALLIANCE, ven, DiplomaticAction::ACCEPTED);
         assert_eq!(l.seen(alliance).unwrap().1, Seen::CarriedOut);
         assert_eq!(l.seen(war).unwrap().1, Seen::Nothing);
-        l.carried_out(WAR, ven, action::UNANSWERED);
-        l.carried_out(ALLIANCE, byz, action::ACCEPTED);
+        l.carried_out(WAR, ven, DiplomaticAction::UNANSWERED);
+        l.carried_out(ALLIANCE, byz, DiplomaticAction::ACCEPTED);
         assert_eq!(l.seen(alliance).unwrap(), (l.sent[0].clone(), Seen::Answered(true)));
         assert_eq!(l.seen(war).unwrap().1, Seen::CarriedOut);
         // A declaration has no answer.
-        l.carried_out(WAR, ven, action::DECLINED);
+        l.carried_out(WAR, ven, DiplomaticAction::DECLINED);
         assert_eq!(l.seen(war).unwrap().1, Seen::CarriedOut);
         assert_eq!(l.seen(Ticket(99)), None);
     }
@@ -1460,13 +1460,13 @@ mod tests {
         let byz = game_tag(b"BYZ", 33);
         let mut l = Ledger::default();
         // A proposal carried out before this one was sent, its answer after.
-        l.carried_out(PEACE, byz, action::UNANSWERED);
+        l.carried_out(PEACE, byz, DiplomaticAction::UNANSWERED);
         let peace = l.send(PEACE, true, game_tag(b"TUR", 154), byz, l.carried_count, 1, Vec::new());
-        l.carried_out(PEACE, byz, action::ACCEPTED);
+        l.carried_out(PEACE, byz, DiplomaticAction::ACCEPTED);
         assert_eq!(l.seen(peace).unwrap().1, Seen::Nothing);
-        l.carried_out(PEACE, byz, action::UNANSWERED);
+        l.carried_out(PEACE, byz, DiplomaticAction::UNANSWERED);
         assert_eq!(l.seen(peace).unwrap().1, Seen::CarriedOut);
-        l.carried_out(PEACE, byz, action::DECLINED);
+        l.carried_out(PEACE, byz, DiplomaticAction::DECLINED);
         assert_eq!(l.seen(peace).unwrap().1, Seen::Answered(false));
     }
 
@@ -1476,7 +1476,7 @@ mod tests {
         let first = l.send(PEACE, true, game_tag(b"TUR", 154), game_tag(b"BYZ", 33), 0, 1, Vec::new());
         for _ in 0..KEPT {
             l.send(PEACE, true, game_tag(b"TUR", 154), game_tag(b"BYZ", 33), 0, 1, Vec::new());
-            l.carried_out(PEACE, game_tag(b"BYZ", 33), action::UNANSWERED);
+            l.carried_out(PEACE, game_tag(b"BYZ", 33), DiplomaticAction::UNANSWERED);
         }
         assert_eq!(l.seen(first), None);
         assert_eq!((l.sent.len(), l.carried.len()), (KEPT, KEPT));

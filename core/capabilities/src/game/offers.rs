@@ -7,12 +7,11 @@ use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{
-    diplomacy::action,
     gui::{
         classes as gui_classes, dialog, diplomacy_dialog as diplomacy, element, functions as gui_functions, message_icon as icon, message_icon_holder,
         text_box, window as gui_window,
     },
-    InGameIdler,
+    DiplomaticAction, InGameIdler,
 };
 use eu4_harmony_remote::{
     offers::{args, Offer},
@@ -116,12 +115,12 @@ fn held(m: &Memory, ctx: &Ctx) -> GResult<Vec<Held>> {
             continue;
         }
         let action = m.ptr(dialog + diplomacy::ACTION)?;
-        if action == 0 || m.i32(action + action::STATE)? != 0 || Tag(m.u64(action + action::TO)?).index() != ctx.player.index() {
+        if action == 0 || m.i32(action + DiplomaticAction::STATE)? != 0 || Tag(m.u64(action + DiplomaticAction::TO)?).index() != ctx.player.index() {
             continue;
         }
-        let id = m.u32(action + action::ID)?;
+        let id = m.u32(action + DiplomaticAction::ID)?;
         if !out.iter().any(|w| w.id == id) {
-            out.push(Held { dialog, icon, action, id, made: m.i32(action + action::MADE)? });
+            out.push(Held { dialog, icon, action, id, made: m.i32(action + DiplomaticAction::MADE)? });
         }
     }
     Ok(out)
@@ -140,7 +139,7 @@ fn read(m: &Memory, w: &Held) -> GResult<Offer> {
     let window = m.ptr(w.dialog + dialog::WINDOW)?;
     Ok(Offer {
         id: w.id,
-        from: CountryTag(Tag(m.u64(w.action + action::FROM)?).letters()),
+        from: CountryTag(Tag(m.u64(w.action + DiplomaticAction::FROM)?).letters()),
         date: Date(w.made),
 
         title: text(m, window, "Title")?,
@@ -263,7 +262,8 @@ mod tests {
             .u64(dialog::VALID, valid as *const () as u64);
         let ven = Tag(u64::from_le_bytes(*b"VEN\0\0\0\0\0"));
         let dialog = |id: u32, to: Tag, stale: bool| {
-            let action = Object::new(action::ID + 4).u64(action::FROM, tur().0).u64(action::TO, to.0).u32(action::ID, id);
+            let action =
+                Object::new(DiplomaticAction::ID + 4).u64(DiplomaticAction::FROM, tur().0).u64(DiplomaticAction::TO, to.0).u32(DiplomaticAction::ID, id);
             let dialog = Object::new(diplomacy::ACTION + 8).u64(0, vtable.at() as u64).u8(STALE, stale.into());
             let at = dialog.at() as u64;
             dialog
