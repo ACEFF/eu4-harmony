@@ -8,7 +8,7 @@ mod piety;
 
 use super::commands::{write, Block};
 use super::{action, conditions, content, power, Country, GResult, Session, Tag};
-use eu4_harmony_core_native::objects::{ChurchAspect, GuruTeaching, Province, Religion};
+use eu4_harmony_core_native::objects::{ChurchAspect, CountryManager, GuruTeaching, Province, ProvinceState, Religion};
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
@@ -687,12 +687,11 @@ fn school_choice(m: &Memory, player: Tag, country: Country, school: usize) -> GR
         return Ok(Choice::cannot(vec![checks::OWN_SCHOOL.to_string()], Vec::new()));
     }
     let mut followers = Vec::new();
-    for other in containers::countries(m)? {
-        let Some(other) = Country::from_addr(other) else {
-            continue;
-        };
-        if other != country && other.school(m)? == school && other.owned_count(m)? > 0 {
-            followers.push(other.tag(m)?);
+    if let Some(manager) = CountryManager::current(m)? {
+        for other in manager.array().read(m, 32768)? {
+            if other != country && other.school(m)? == school && other.owned_count(m)? > 0 {
+                followers.push(other.tag(m)?);
+            }
         }
     }
     let Some(&first) = followers.first() else {
@@ -776,24 +775,26 @@ fn holy_order_text(country: Tag, province: u32, key: &str) -> String {
     write("establish_holy_order", Block::new().block("members", Block::new().word("dummy", province).quoted("dummy", key).tag("dummy", country.letters())))
 }
 
-/// Establishes a holy order in a state of the player's.
-pub fn establish_holy_order(Session { m, ctx, commands, .. }: Session, args::EstablishHolyOrder { order: key, province: ProvinceId(id) }: args::EstablishHolyOrder) -> GResult<()> {
-    let Some(&(_, order)) = holy_orders(m)?.iter().find(|(k, _)| *k == key) else {
-        return Err(content::checks::not_found("holy order", &key));
-    };
-    let Some(province) = Province::from_addr(super::with_state(|s| s.geography.province_address(m, &ctx, id))?) else {
+/// The state of the player's province `id`, or a refusal if the player does not own it or it is in no state.
+fn own_state(m: &Memory, ctx: &super::Ctx, id: u32) -> GResult<ProvinceState> {
+    let Some(province) = Province::from_addr(super::with_state(|s| s.geography.province_address(m, ctx, id))?) else {
         return Err(content::checks::not_now(format!("province {id} is not the player's")));
     };
     if province.owner(m)? != ctx.player {
         return Err(content::checks::not_now(format!("province {id} is not the player's")));
     }
-    let state = province.state(m)?;
-    if state == 0 {
-        return Err(content::checks::not_now(format!("province {id} is in no state")));
-    }
+    province.state(m)?.ok_or_else(|| content::checks::not_now(format!("province {id} is in no state")))
+}
+
+/// Establishes a holy order in a state of the player's.
+pub fn establish_holy_order(Session { m, ctx, commands, .. }: Session, args::EstablishHolyOrder { order: key, province: ProvinceId(id) }: args::EstablishHolyOrder) -> GResult<()> {
+    let Some(&(_, order)) = holy_orders(m)?.iter().find(|(k, _)| *k == key) else {
+        return Err(content::checks::not_found("holy order", &key));
+    };
+    let state = own_state(m, &ctx, id)?;
     let order_choice = order_choice(m, ctx.player, ctx.country, order)?;
-    let (may, lines) = content::checked(m, |t| Ok(MAY_ORDER_STATE.call(m, [state, ctx.player.0 as usize, t])?))?;
-    let there = m.ptr(state + STATE_ORDER)? != 0;
+    let (may, lines) = content::checked(m, |t| Ok(MAY_ORDER_STATE.call(m, [state.addr(), ctx.player.0 as usize, t])?))?;
+    let there = state.read_at::<usize>(m, STATE_ORDER)? != 0;
     let choice = if order_choice.can && may && !there {
         order_choice
     } else {
@@ -817,17 +818,18 @@ fn icon_choice(m: &Memory, country: Country, icon: usize) -> GResult<Choice> {
 
 /// The player's states, each once: the number of its first province of the
 /// player's and the state.
-fn states(m: &Memory, ctx: &super::Ctx) -> GResult<Vec<(u32, usize)>> {
+fn states(m: &Memory, ctx: &super::Ctx) -> GResult<Vec<(u32, ProvinceState)>> {
     let (ids, count) = (ctx.country.owned(m)?, ctx.country.owned_count(m)?);
-    let mut out: Vec<(u32, usize)> = Vec::new();
+    let mut out: Vec<(u32, ProvinceState)> = Vec::new();
     for i in 0..count.clamp(0, containers::MOST as i32) as usize {
         let id = m.u32(ids + i * 4)?;
         let Some(province) = Province::from_addr(super::with_state(|s| s.geography.province_address(m, ctx, id))?) else {
             continue;
         };
-        let state = province.state(m)?;
-        if state != 0 && out.iter().all(|&(_, s)| s != state) {
-            out.push((id, state));
+        if let Some(state) = province.state(m)? {
+            if out.iter().all(|&(_, s)| s != state) {
+                out.push((id, state));
+            }
         }
     }
     Ok(out)
@@ -835,14 +837,14 @@ fn states(m: &Memory, ctx: &super::Ctx) -> GResult<Vec<(u32, usize)>> {
 
 /// Whether a metropolitan may be consecrated in `state` now, with the
 /// province view's lines.
-fn consecrate_choice(m: &Memory, state: usize) -> GResult<Choice> {
-    let (may, reasons) = content::checked(m, |t| Ok(MAY_CONSECRATE.call(m, [state, t])?))?;
+fn consecrate_choice(m: &Memory, state: ProvinceState) -> GResult<Choice> {
+    let (may, reasons) = content::checked(m, |t| Ok(MAY_CONSECRATE.call(m, [state.addr(), t])?))?;
     Ok(if may { Choice::can(Vec::new()) } else { Choice::cannot(reasons, Vec::new()) })
 }
 
 /// A religion's key, the name of its token.
 fn religion_key(m: &Memory, religion: Religion) -> GResult<String> {
-    let token = m.u32(religion.addr() + Province::RELIGION_TOKEN)?;
+    let token = religion.token(m)?;
     Ok(super::commands::type_name(m, token).ok_or_else(|| format!("no token {token:#x}"))?)
 }
 
@@ -1241,16 +1243,7 @@ pub fn consecrate_metropolitan(Session { m, ctx, commands, .. }: Session, args::
     if !has(m, HAS_ICONS, ctx.country)? {
         return Err(checks::not_of_religion("metropolitans"));
     }
-    let Some(province) = Province::from_addr(super::with_state(|s| s.geography.province_address(m, &ctx, id))?) else {
-        return Err(content::checks::not_now(format!("province {id} is not the player's")));
-    };
-    if province.owner(m)? != ctx.player {
-        return Err(content::checks::not_now(format!("province {id} is not the player's")));
-    }
-    let state = province.state(m)?;
-    if state == 0 {
-        return Err(content::checks::not_now(format!("province {id} is in no state")));
-    }
+    let state = own_state(m, &ctx, id)?;
     action::carry_out(commands, &consecrate_choice(m, state)?, "consecrate a metropolitan there", || Ok(consecrate_text(ctx.player, id)))
 }
 

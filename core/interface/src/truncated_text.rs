@@ -16,6 +16,7 @@
 use eu4_harmony_core_native::{
     game_string, game_text,
     hooks::Call,
+    layout::PtrVec,
     memory::Memory,
     objects::{gui::classes, GuiElement, GuiScene, GuiTextBox, GuiTextRenderer, NativeString},
     points::{GameFunction, Point},
@@ -205,20 +206,17 @@ fn renderer_hit(m: &Memory, node: GuiTextRenderer, cursor: GuiCursor, clip_scale
 /// Finds the topmost truncated read-only `CTextBox` under `client_cursor`:
 /// first checking `alwaystransparent = yes` text boxes drawn above `hit_element`
 /// in `GuiScene::DRAW_LIST`, then falling back to `hit_element` itself.
-pub(crate) fn find_at(m: &Memory, scene_ptr: usize, client_cursor: ClientCursor, hit_element: usize) -> Option<usize> {
-    if let Some(scene) = GuiScene::from_addr(scene_ptr) {
-        let scan = || -> eu4_harmony_core_base::Result<Option<usize>> {
+pub(crate) fn find_at(m: &Memory, scene: Option<GuiScene>, client_cursor: ClientCursor, hit_element: Option<GuiElement>) -> Option<GuiTextBox> {
+    if let Some(scene) = scene {
+        let scan = || -> eu4_harmony_core_base::Result<Option<GuiTextBox>> {
             let cursor_scale = GuiScale { x: scene.cursor_scale_x(m)?, y: scene.cursor_scale_y(m)? };
             let clip_scale = GuiScale { x: scene.clip_scale_x(m)?, y: scene.clip_scale_y(m)? };
             let cursor = GuiCursor { x: client_cursor.x as f32 * cursor_scale.x, y: client_cursor.y as f32 * cursor_scale.y };
-            let hit = GuiElement::from_addr(hit_element);
-            let nodes = scene.draw_list().read(m, MAX_DRAW_NODES)?;
-            for &node_addr in nodes.iter().rev() {
-                let Some(node) = GuiTextRenderer::from_addr(node_addr) else {
-                    continue;
-                };
+            let draw_list = PtrVec::<GuiTextRenderer>::from_addr(scene.draw_list().addr()).expect("non-null draw list");
+            let nodes = draw_list.read(m, MAX_DRAW_NODES)?;
+            for &node in nodes.iter().rev() {
                 let owner = node.owner(m)?;
-                if hit.is_some() && owner == hit {
+                if hit_element.is_some() && owner == hit_element {
                     break;
                 }
                 if !node.is_class(m, classes::TEXT_RENDERER)? || !node.truncated(m)? || !node.transparent(m)? {
@@ -228,7 +226,7 @@ pub(crate) fn find_at(m: &Memory, scene_ptr: usize, client_cursor: ClientCursor,
                     continue;
                 };
                 if is_truncated_text_box(m, tb, Some(node)) && renderer_hit(m, node, cursor, clip_scale) {
-                    return Ok(Some(tb.addr()));
+                    return Ok(Some(tb));
                 }
             }
             Ok(None)
@@ -237,9 +235,9 @@ pub(crate) fn find_at(m: &Memory, scene_ptr: usize, client_cursor: ClientCursor,
             return Some(found);
         }
     }
-    if let Some(tb) = GuiTextBox::from_addr(hit_element) {
+    if let Some(tb) = hit_element.and_then(|el| GuiTextBox::from_addr(el.addr())) {
         if is_truncated_text_box(m, tb, None) {
-            return Some(hit_element);
+            return Some(tb);
         }
     }
     None
@@ -249,8 +247,7 @@ pub(crate) fn find_at(m: &Memory, scene_ptr: usize, client_cursor: ClientCursor,
 /// located during the current tooltip presentation call. Returns `None` if the
 /// text box is no longer truncated, the native main tooltip cannot be read, or
 /// no change is needed.
-pub(crate) fn resolve_tooltip(m: &Memory, text_box: usize, existing: &mut dyn FnMut() -> Option<Vec<u8>>) -> Option<Vec<u8>> {
-    let tb = GuiTextBox::from_addr(text_box)?;
+pub(crate) fn resolve_tooltip(m: &Memory, tb: GuiTextBox, existing: &mut dyn FnMut() -> Option<Vec<u8>>) -> Option<Vec<u8>> {
     if !is_truncated_text_box(m, tb, None) {
         return None;
     }
@@ -583,8 +580,8 @@ mod tests {
             overlay_clipped.renderer_ptr(),
             overlay_scrolling.renderer_ptr(),
         ]);
-        let hit = find_at(&m, scene.ptr(), ClientCursor { x: 50, y: 70 }, button_elem);
-        assert_eq!(hit, Some(overlay_truncated.tb_ptr()));
+        let hit = find_at(&m, GuiScene::from_addr(scene.ptr()), ClientCursor { x: 50, y: 70 }, GuiElement::from_addr(button_elem));
+        assert_eq!(hit, GuiTextBox::from_addr(overlay_truncated.tb_ptr()));
         let merged = resolve_tooltip(&m, hit.unwrap(), &mut || Some(b"Mercenary".to_vec())).unwrap();
         assert_eq!(merged, b"\xa7Y4 / 3 / 2 / 1\xa7!\nMercenary".to_vec());
 
@@ -592,17 +589,17 @@ mod tests {
         assert_eq!(resolve_tooltip(&m, hit.unwrap(), &mut || None), None);
 
         // Moving onto the non-truncated area of the same button yields None.
-        assert_eq!(find_at(&m, scene.ptr(), ClientCursor { x: 50, y: 45 }, button_elem), None);
+        assert_eq!(find_at(&m, GuiScene::from_addr(scene.ptr()), ClientCursor { x: 50, y: 45 }, GuiElement::from_addr(button_elem)), None);
 
         // An occluding dialog drawn above the overlay blocks peeking through to the lower layer.
         let occluded_scene = FakeScene::new(vec![button_node.ptr(), overlay_truncated.renderer_ptr(), dialog_node.ptr()]);
-        assert_eq!(find_at(&m, occluded_scene.ptr(), ClientCursor { x: 50, y: 70 }, dialog_elem), None);
+        assert_eq!(find_at(&m, GuiScene::from_addr(occluded_scene.ptr()), ClientCursor { x: 50, y: 70 }, GuiElement::from_addr(dialog_elem)), None);
 
         // A directly hovered non-transparent truncated text box is also found and merges with its own tooltip.
         let clickable = FakeTextBox::new([10, 10], [80, 18], false, true, b"Direct");
         let direct_scene = FakeScene::new(vec![clickable.renderer_ptr()]);
-        let direct_hit = find_at(&m, direct_scene.ptr(), ClientCursor { x: 20, y: 20 }, clickable.tb_ptr());
-        assert_eq!(direct_hit, Some(clickable.tb_ptr()));
+        let direct_hit = find_at(&m, GuiScene::from_addr(direct_scene.ptr()), ClientCursor { x: 20, y: 20 }, GuiElement::from_addr(clickable.tb_ptr()));
+        assert_eq!(direct_hit, GuiTextBox::from_addr(clickable.tb_ptr()));
         let direct_merged = resolve_tooltip(&m, direct_hit.unwrap(), &mut || Some(b"Own details".to_vec())).unwrap();
         assert_eq!(direct_merged, b"\xa7YDirect\xa7!\nOwn details".to_vec());
     }

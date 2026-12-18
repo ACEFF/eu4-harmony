@@ -148,7 +148,7 @@ static PAGES: LazyLock<Shared<PageTexture, Look>> = LazyLock::new(Default::defau
 #[derive(Default)]
 struct FilledState {
     device: Option<IDirect3DDevice9>,
-    fonts: HashMap<usize, usize>,
+    fonts: HashMap<BitmapFont, usize>,
 }
 
 // `IDirect3DDevice9` is verified `D3DCREATE_MULTITHREADED` in `device()`.
@@ -162,14 +162,10 @@ const LARGEST: u32 = 16384;
 
 /// The texture manager's entry for `font`'s page.
 fn page_entry(m: &Memory, font: BitmapFont) -> eu4_harmony_core_base::Result<(TextureManager, TextureEntry)> {
-    let index = font.page_index(m)?;
+    let index = usize::try_from(font.page_index(m)?).map_err(|_| "font page index out of range")?;
     let ctx = font.context(m)?.ok_or("missing graphics context")?;
     let manager = ctx.texture_manager(m)?.ok_or("missing texture manager")?;
-    let (begin, end) = manager.entries().bounds(m)?;
-    if index < 0 || begin + (index as usize + 1) * TextureEntry::SIZE > end {
-        return Err("font page index out of range".into());
-    }
-    let entry = TextureEntry::from_addr(begin + index as usize * TextureEntry::SIZE).ok_or("null texture entry")?;
+    let entry = manager.entries().get(m, index, eu4_harmony_core_native::containers::MOST)?.ok_or("font page index out of range")?;
     Ok((manager, entry))
 }
 
@@ -386,7 +382,7 @@ pub fn glyph(font: usize, scalar: u32) -> *const Glyph {
 /// Borrows the live Direct3D 9 device backing filled font pages without locking
 /// `PAGES` or bumping COM reference counts. Returns `None` when `font` is not
 /// filled or no device is active.
-pub fn with_device_of<R>(font: usize, f: impl FnOnce(&IDirect3DDevice9) -> R) -> Option<R> {
+pub fn with_device_of<R>(font: BitmapFont, f: impl FnOnce(&IDirect3DDevice9) -> R) -> Option<R> {
     let state = FILLED_STATE.read().unwrap_or_else(|e| e.into_inner());
     if !state.fonts.contains_key(&font) {
         return None;
@@ -896,10 +892,8 @@ impl LoadHost<PageTexture, Look> for FillHost<'_> {
 /// `font` has loaded: gives it a page of system glyphs. Returns whether the
 /// font now draws every character from the system font, so that the glyphs
 /// its file brought no longer apply.
-fn loaded(font_addr: usize) -> bool {
-    let Some(font) = BitmapFont::from_addr(font_addr) else {
-        return false;
-    };
+fn loaded(font: BitmapFont) -> bool {
+    let font_addr = font.addr();
     let m = eu4_harmony_core_native::hooked_memory();
     let result = (|| -> eu4_harmony_core_base::Result<bool> {
         let (manager, entry) = page_entry(&m, font)?;
@@ -936,7 +930,7 @@ fn loaded(font_addr: usize) -> bool {
                     if state.device.is_none() {
                         state.device = pages.texture_of(font_addr).map(|t| t.device.clone());
                     }
-                    state.fonts.insert(font_addr, wrapper);
+                    state.fonts.insert(font, wrapper);
                 }
             }
         }
@@ -1098,9 +1092,9 @@ pub fn release_d3d9() -> usize {
 }
 
 /// The font is being destroyed.
-fn forget(font: usize) {
+fn forget(font: BitmapFont) {
     let mut pages = PAGES.lock();
-    pages.forget(font);
+    pages.forget(font.addr());
     FILLED_STATE.write().unwrap_or_else(|e| e.into_inner()).fonts.remove(&font);
 }
 
@@ -1109,18 +1103,22 @@ fn font_load_after(call: &mut Call) {
     if call.faulted() {
         return;
     }
-    let font = call.arg(0);
+    let Some(font) = BitmapFont::from_addr(call.arg(0)) else {
+        return;
+    };
     // The font's file has been parsed: its glyphs above 0xFF are all in.
-    glyphs::seal(font);
+    glyphs::seal(font.addr());
     if loaded(font) {
-        glyphs::clear(font);
+        glyphs::clear(font.addr());
     }
 }
 
 fn font_table_destroy_before(call: &mut Call) {
     // The function frees the font's own table, which it is given.
-    let font = call.arg(0) - BitmapFont::OWN_GLYPHS;
-    glyphs::forget(font);
+    let Some(font) = call.arg(0).checked_sub(BitmapFont::OWN_GLYPHS).and_then(BitmapFont::from_addr) else {
+        return;
+    };
+    glyphs::forget(font.addr());
     forget(font);
 }
 

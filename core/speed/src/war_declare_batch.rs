@@ -115,7 +115,6 @@ type DispatchCallAlly = unsafe extern "C" fn(usize, usize, usize, usize, usize, 
 type AddTempModifier = unsafe extern "C" fn(usize, usize, i32, u8, u8, usize, usize, u8);
 type OnActionExecute = unsafe extern "C" fn(usize, usize, usize);
 type OnActionHasWork = unsafe extern "C" fn(usize) -> u8;
-type ActionKindMethod = unsafe extern "C" fn(usize) -> i32;
 type ScriptedDiploAllowed = unsafe extern "C" fn(usize, usize) -> u8;
 type ScriptedDiploEffect = unsafe extern "C" fn(usize);
 type MinimapUpdate = unsafe extern "C" fn(usize, u32);
@@ -522,21 +521,16 @@ impl Drop for BarrierGuard {
 /// Looks up the `common/diplomatic_actions` entry for `action` (matching
 /// `0x4ebdb0` and `0x4ec4d0`) and checks whether the pointer vector at
 /// `[begin_off, end_off)` is non-empty.
-unsafe fn scripted_diplo_has_items(action: usize, begin_off: usize, end_off: usize) -> bool {
-    if action == 0 {
-        return false;
-    }
+unsafe fn scripted_diplo_has_items(action: DiplomaticAction, begin_off: usize, end_off: usize) -> bool {
     let m = eu4_harmony_core_native::hooked_memory();
     let table = (m.at(SCRIPTED_DIPLO_TABLE) as *const usize).read();
     if table == 0 || ((table + SCRIPTED_DIPLO_TABLE_READY) as *const u8).read() == 0 {
         return false;
     }
-    let vtable = (action as *const usize).read();
-    if vtable == 0 {
+    let Some(token) = action.kind_token_raw() else {
         return false;
-    }
-    let kind_fn: ActionKindMethod = std::mem::transmute(((vtable + DiplomaticAction::KIND) as *const usize).read());
-    let token = kind_fn(action);
+    };
+    let token = token as i32;
 
     let begin = (table as *const usize).read();
     let end = ((table + 8) as *const usize).read();
@@ -680,7 +674,8 @@ unsafe extern "C" fn on_action_execute(a1: usize, on_action: usize, scope: usize
 unsafe extern "C" fn scripted_diplo_allowed(action: usize, reason: usize) -> u8 {
     eu4_harmony_core_base::guarded("war declare batch scripted diplo allowed barrier", || {
         let in_batch = STATE.try_with(|s| s.borrow().depth > 0).unwrap_or(false);
-        let needs_barrier = in_batch && scripted_diplo_has_items(action, SCRIPTED_DIPLO_TRIGGERS_BEGIN, SCRIPTED_DIPLO_TRIGGERS_END);
+        let needs_barrier = in_batch
+            && DiplomaticAction::from_addr(action).is_some_and(|a| scripted_diplo_has_items(a, SCRIPTED_DIPLO_TRIGGERS_BEGIN, SCRIPTED_DIPLO_TRIGGERS_END));
         let _guard = needs_barrier.then(|| BarrierGuard::enter());
         ORIGINAL_SCRIPTED_DIPLO_ALLOWED.get()(action, reason)
     })
@@ -690,7 +685,8 @@ unsafe extern "C" fn scripted_diplo_allowed(action: usize, reason: usize) -> u8 
 unsafe extern "C" fn scripted_diplo_effect(action: usize) {
     eu4_harmony_core_base::guarded("war declare batch scripted diplo effect barrier", || {
         let in_batch = STATE.try_with(|s| s.borrow().depth > 0).unwrap_or(false);
-        let needs_barrier = in_batch && scripted_diplo_has_items(action, SCRIPTED_DIPLO_EFFECTS_BEGIN, SCRIPTED_DIPLO_EFFECTS_END);
+        let needs_barrier = in_batch
+            && DiplomaticAction::from_addr(action).is_some_and(|a| scripted_diplo_has_items(a, SCRIPTED_DIPLO_EFFECTS_BEGIN, SCRIPTED_DIPLO_EFFECTS_END));
         let _guard = needs_barrier.then(|| BarrierGuard::enter());
         ORIGINAL_SCRIPTED_DIPLO_EFFECT.get()(action);
     });

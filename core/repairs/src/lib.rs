@@ -53,7 +53,11 @@ mod war_overview;
 pub use cursor::simulation_suppressed_rvas as cursor_simulation_suppressed_rvas;
 pub use session_interface::around_in_process_reset;
 
-use eu4_harmony_core_native::{memory::Memory, objects::World, points::Point};
+use eu4_harmony_core_native::{
+    memory::Memory,
+    objects::{InGameIdler, World},
+    points::Point,
+};
 use std::sync::OnceLock;
 
 /// Where the world's own reset begins to clear the world (`0x74a260`), as
@@ -158,7 +162,7 @@ mid_hook! {
 
 /// An in-process return is tearing down the leaving map manager: each repair
 /// that cleans up map-manager-owned panels acts on it in turn.
-fn map_manager_going(m: &Memory, manager: usize) {
+fn map_manager_going(m: &Memory, manager: InGameIdler) {
     for (_, repair) in REPAIRS {
         if let Some(act) = repair.map_manager_going {
             act(m, manager);
@@ -202,7 +206,7 @@ struct Repair {
     /// country is cleared.
     world_clearing: Option<fn(&Memory)>,
     /// As the map manager torn down by an in-process return enters its destructor.
-    map_manager_going: Option<fn(&Memory, usize)>,
+    map_manager_going: Option<fn(&Memory, InGameIdler)>,
     /// After every world reset, of the world given.
     world_reset: Option<fn(&Memory, usize)>,
     /// After a world reset that read the game's history.

@@ -238,7 +238,7 @@ mid_hook! {
 /// order: the first steps, the off-screen passes' rebuilds, the map's names,
 /// and retaining always-visible ambient map-frame meshes across all three
 /// camera views so L1 panning never exposes the red out-of-bounds strip.
-pub(super) fn frame(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<()> {
+pub(super) fn frame(m: &Memory, idler: InGameIdler) -> eu4_harmony_core_base::Result<()> {
     first_steps(m, idler)?;
     passes(m, idler)?;
     make_names(m)?;
@@ -246,26 +246,26 @@ pub(super) fn frame(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<(
 }
 
 /// The drawing's first steps, as the drawing does them (`0x8185e7`–`0x81865c`).
-fn first_steps(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<()> {
-    let idler_obj = InGameIdler::from_addr(idler).ok_or_else(|| "null idler".to_string())?;
+fn first_steps(m: &Memory, idler: InGameIdler) -> eu4_harmony_core_base::Result<()> {
+    let idler_addr = idler.addr();
     let settings = m.ptr(m.at(SETTINGS))?;
     let volume = f32::from_bits(m.u32(settings + MASTER_VOLUME)?);
     let floor = f32::from_bits(m.u32(m.at(VOLUME_FLOOR))?);
     if volume > floor {
-        let map = m.ptr(idler + IDLER_MAP)?;
-        let camera = idler_obj.camera(m)?.map_or(0, Camera::addr);
-        unsafe { direct3(m, AMBIENT)(idler + IDLER_SOUND, map, camera) };
+        let map = m.ptr(idler_addr + IDLER_MAP)?;
+        let camera = idler.camera(m)?.map_or(0, Camera::addr);
+        unsafe { direct3(m, AMBIENT)(idler_addr + IDLER_SOUND, map, camera) };
     }
-    if m.u8(idler + IDLER_COLORS_DUE)? != 0 || m.u8(idler + IDLER_COLORS_ASKED)? != 0 {
+    if m.u8(idler_addr + IDLER_COLORS_DUE)? != 0 || m.u8(idler_addr + IDLER_COLORS_ASKED)? != 0 {
         let mut now = 0i64;
         let at = unsafe { direct1(m, CLOCK)(&mut now as *mut i64 as usize) };
         let now = if at != 0 { m.u64(at)? as i64 } else { now };
-        if now >= m.u64(idler + IDLER_COLORS_AT)? as i64 {
+        if now >= m.u64(idler_addr + IDLER_COLORS_AT)? as i64 {
             let map = Application::current(m)?.map(|a| a.map(m)).transpose()?.flatten().map_or(0, GraphicalMap::addr);
-            let (mode, arg) = (m.u32(idler + IDLER_MAP_MODE)? as usize, m.u32(idler + IDLER_MAP_MODE_ARG)? as usize);
+            let (mode, arg) = (m.u32(idler_addr + IDLER_MAP_MODE)? as usize, m.u32(idler_addr + IDLER_MAP_MODE_ARG)? as usize);
             unsafe { direct3(m, COLORS)(map, mode, arg) };
-            m.write(idler + IDLER_COLORS_DUE, &[0])?;
-            m.write(idler + IDLER_COLORS_ASKED, &[0])?;
+            m.write(idler_addr + IDLER_COLORS_DUE, &[0])?;
+            m.write(idler_addr + IDLER_COLORS_ASKED, &[0])?;
         }
     }
     Ok(())
@@ -277,16 +277,17 @@ fn first_steps(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<()> {
 /// state and is skipped, and when a rebuild runs, `passes_suffix_stub` skips
 /// the camera-dependent suffix (`0x12dac1d..0x12dac7a`) so the drawing thread
 /// runs it once without colliding with `Present`.
-fn passes(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<()> {
+fn passes(m: &Memory, idler: InGameIdler) -> eu4_harmony_core_base::Result<()> {
     let Some(map) = Application::current(m)?.map(|a| a.map(m)).transpose()?.flatten() else {
         return Ok(());
     };
-    let Some(camera) = InGameIdler::from_addr(idler).map(|i| i.camera(m)).transpose()?.flatten() else {
+    let Some(camera) = idler.camera(m)? else {
         return Ok(());
     };
+    let idler_addr = idler.addr();
     let mut asked = false;
     for i in [0usize, 1, 2, 4, 5] {
-        if m.u8(idler + IDLER_PASSES + i)? != 0 {
+        if m.u8(idler_addr + IDLER_PASSES + i)? != 0 {
             asked = true;
             break;
         }
@@ -302,7 +303,7 @@ fn passes(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<()> {
     }
     SKIP_PASSES_SUFFIX_THREAD.store(eu4_harmony_core_base::thread_id(), Ordering::Release);
     let _guard = SkipSuffixGuard;
-    let byte = |i: usize| (idler + IDLER_PASSES + i) as *mut u8;
+    let byte = |i: usize| (idler_addr + IDLER_PASSES + i) as *mut u8;
     type Passes = unsafe extern "C" fn(usize, usize, *mut u8, *mut u8, *mut u8, *mut u8, *mut u8);
     let run: Passes = unsafe { std::mem::transmute(m.at(PASSES)) };
     unsafe { run(map.addr(), camera.addr(), byte(0), byte(1), byte(2), byte(4), byte(5)) };
@@ -376,11 +377,11 @@ const MESH_SUBMIT: GameFunction<3> = GameFunction::at(0x15400a0);
 /// Ensures every non-hidden `always_visible = yes` ambient object is spawned
 /// and submitted to all three camera views (`0..3`) before releasing
 /// `WorldGate` to concurrent/L1 presentation.
-fn keep_map_frame_meshes(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<()> {
+fn keep_map_frame_meshes(m: &Memory, idler: InGameIdler) -> eu4_harmony_core_base::Result<()> {
     let Some(map) = Application::current(m)?.map(|a| a.map(m)).transpose()?.flatten() else {
         return Ok(());
     };
-    let Some(camera) = InGameIdler::from_addr(idler).map(|i| i.camera(m)).transpose()?.flatten() else {
+    let Some(camera) = idler.camera(m)? else {
         return Ok(());
     };
     pre_spawn_always_visible_ambient(m, map.addr())?;

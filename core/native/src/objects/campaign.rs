@@ -185,13 +185,13 @@ pub fn points() -> Vec<Point> {
     use self::{functions::*, globals::*, *};
     use super::{
         country::{
-            AiKing, Battle, BattleSide, Country, CountryDiplomacy, CountryModifiers, Leader, MercenaryCompany, OpinionModifier, ReligionDatabase,
-            SubjectRelation, SubjectType, Unit, UnitType, War,
+            AiKing, Battle, BattleSide, Country, CountryDiplomacy, CountryModifiers, CountryRelation, Leader, MercenaryCompany, OpinionModifier,
+            OpinionModifierType, ReligionDatabase, SubjectEntry, SubjectRelation, SubjectType, Unit, UnitType, War,
         },
         province::{Adjacency, Building, Map, ModifierSet, Province, ProvinceGeometry, Terrain},
         world::{
-            Achievements, CountryManager, Event, EventOption, EventWindow, InGameIdler, LoadRequest, MessageWindow, Outliner, PauseState, PendingEvent,
-            UnitView, World,
+            Achievements, CountryManager, Event, EventOption, EventWindow, InGameIdler, LoadRequest, MessageWindow, Outliner, OutlinerCategory, PauseState,
+            PendingEvent, UnitView, World,
         },
     };
     vec![
@@ -271,11 +271,11 @@ pub fn points() -> Vec<Point> {
             "48 0f be c6 48 8d 0c 80 49 8d 3c ce 48 8b 5f 08 48 85 db 74 1e 48 8b 0b 48 85 c9 74 0a 48 8b 01 ba 01 00 00 00 ff 10",
             "outliner entries deleted",
         )
-        .uses(&[Outliner::ENTRIES]),
+        .uses(&[OutlinerCategory::ENTRIES]),
         Point::keep(0x12906a2usize, "ff c6 83 fe 1a", "outliner categories").uses(&[Outliner::CATEGORY_COUNT]),
         Point::keep(0x1290618usize, "49 8b 8f b0 04 00 00 48 85 c9 74 06 48 8b 01 ff 50 48", "outliner view emptied").uses(&[Outliner::VIEW, Outliner::VIEW_EMPTIED]),
         Point::keep(0x81dcb8usize, "48 8d 4b 18 4c 8d 0d 1d f0 a6 00 ba 28 00 00 00 44 8d 42 f2", "outliner categories' nodes let go")
-            .uses(&[Outliner::CATEGORIES, Outliner::CATEGORY_SIZE]),
+            .uses(&[Outliner::CATEGORIES, OutlinerCategory::SIZE]),
         // A country's modifiers keep the sets they copy, and their destructor
         // frees only the vector.
         Point::keep(0x931d69usize, "48 8b 5d 67 48 8b 0b 48 81 c1 40 64 00 00 48 8b 51 08 48 3b 51 10 74 14 4c 89 2a", "modifier copies kept")
@@ -388,8 +388,8 @@ pub fn points() -> Vec<Point> {
         // country keeps of the player, the trust and the favors in it.
         Point::keep(0xeebc95usize, "49 8b 82 10 15 00 00 8b 4c d0 20 44 0f b6 4c d0 1e", "relation's trust and favors").uses(&[
             Country::RELATIONS,
-            Country::RELATION_FAVORS,
-            Country::RELATION_TRUST,
+            CountryRelation::FAVORS,
+            CountryRelation::TRUST,
         ]),
         // A relation's writer in saves: its country's opinion modifiers
         // toward the other, by the other's index, each written in turn.
@@ -402,7 +402,7 @@ pub fn points() -> Vec<Point> {
         // An opinion modifier's writer in saves: its type's key, then (after
         // the date) the token of `current_opinion` and its value.
         Point::keep(0x94963fusize, "48 8b 59 10 48 8b fa 48 8b f1 ba 68 29 00 00 48 8b cf 48 83 c3 10", "opinion modifier type key")
-            .uses(&[OpinionModifier::TYPE, OpinionModifier::TYPE_KEY]),
+            .uses(&[OpinionModifier::TYPE, OpinionModifierType::KEY]),
         Point::keep(0x94969busize, "8b 5e 20 ba ca 2d 00 00", "opinion modifier value").uses(&[OpinionModifier::VALUE]),
         // The sell province window leaving out the capital.
         Point::keep(0x13a3397usize, "48 8b 80 18 01 00 00 48 8b 0c d0 48 8b 03 48 39 81 b0 14 00 00", "country capital").uses(&[Country::CAPITAL]),
@@ -423,11 +423,11 @@ pub fn points() -> Vec<Point> {
             Country::OVERLORD + tag::VALID / 8,
             Country::OVERLORD,
             Country::RELATIONS,
-            Country::RELATION_OTHER,
+            CountryRelation::OTHER,
             CountryDiplomacy::SUBJECTS,
             CountryDiplomacy::SUBJECT_COUNT,
-            CountryDiplomacy::SUBJECT_SIZE,
-            CountryDiplomacy::SUBJECT_RELATION,
+            SubjectEntry::SIZE,
+            SubjectEntry::RELATION,
             SubjectRelation::TYPE,
         ]),
         Point::keep(NO, "32 c0 c3", "answers no"),

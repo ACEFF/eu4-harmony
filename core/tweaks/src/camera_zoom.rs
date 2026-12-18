@@ -585,8 +585,7 @@ unsafe extern "C" fn wheel_zoom(camera: usize, notches: f32, cursor: *const [i32
     });
 }
 
-fn prepare_glide_dt(camera: usize, dt: f32) -> f32 {
-    let Some(camera) = Camera::from_addr(camera) else { return dt };
+fn prepare_glide_dt(camera: Camera, dt: f32) -> f32 {
     if !dt.is_finite() || dt <= 0.0 {
         return dt;
     }
@@ -604,8 +603,7 @@ fn prepare_glide_dt(camera: usize, dt: f32) -> f32 {
     effective_glide_dt(dt, k_vanilla, k_desired)
 }
 
-fn finish_glide(camera: usize, dt: f32) {
-    let Some(camera) = Camera::from_addr(camera) else { return };
+fn finish_glide(camera: Camera, dt: f32) {
     let m = eu4_harmony_core_native::hooked_memory();
     let moving = m.u8(camera.addr() + CAMERA_MOVING).unwrap_or(0) != 0;
     if let Ok(goal) = camera.goal_position().read_array(&m) {
@@ -615,9 +613,12 @@ fn finish_glide(camera: usize, dt: f32) {
 
 #[called_by_game]
 unsafe extern "C" fn glide(camera: usize, dt: f32) {
-    let effective_dt = eu4_harmony_core_base::guarded("camera glide", || prepare_glide_dt(camera, dt));
+    let cam = Camera::from_addr(camera);
+    let effective_dt = cam.map_or(dt, |cam| eu4_harmony_core_base::guarded("camera glide", || prepare_glide_dt(cam, dt)));
     unsafe { ORIGINAL_GLIDE.get()(camera, effective_dt) };
-    eu4_harmony_core_base::guarded("camera glide after", || finish_glide(camera, dt));
+    if let Some(cam) = cam {
+        eu4_harmony_core_base::guarded("camera glide after", || finish_glide(cam, dt));
+    }
 }
 
 #[cfg(test)]

@@ -291,9 +291,8 @@ fn halves(id: u64) -> (i32, i32) {
     (id as u32 as i32, (id >> 32) as u32 as i32)
 }
 
-/// Whether the player's army `unit`, of ID `id`, can do `which` where it is.
-pub fn by_army(m: &Memory, ctx: &Ctx, unit: usize, which: ByArmy) -> GResult<Choice> {
-    let unit = Unit::from_addr(unit).ok_or_else(|| "null unit".to_string())?;
+/// Whether the player's army `unit` can do `which` where it is.
+pub fn by_army(m: &Memory, ctx: &Ctx, unit: Unit, which: ByArmy) -> GResult<Choice> {
     let (data, second) = halves(unit.id(m)?);
     let points = power::Spending::new(m, which.kind(), PowerKind::Mil, data)?.with_second(second).cost(m, ctx.player)?;
     let cost = vec![Amount::new(Resource::Mil, f64::from(points))];

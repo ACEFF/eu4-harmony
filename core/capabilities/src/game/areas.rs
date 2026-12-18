@@ -193,7 +193,7 @@ pub fn area(Session { m, ctx, .. }: Session, args::Area { province: ProvinceId(i
     let ids = m.bytes(start, count * 4)?;
     let country_values = modifiers::values(m, ctx.country.addr())?;
     let statics = STATICS.call(m, []);
-    let in_state = prov.state(m)? != 0;
+    let in_state = prov.state(m)?.is_some();
     let mut members = Vec::new();
     let mut provinces = Vec::new();
     let mut trade_company = false;
@@ -204,7 +204,7 @@ pub fn area(Session { m, ctx, .. }: Session, args::Area { province: ProvinceId(i
         if p.owner(m)?.index() != ctx.player.index() {
             continue;
         }
-        if (p.state(m)? != 0) != in_state {
+        if p.state(m)?.is_some() != in_state {
             return Err("owned provinces of an area disagree on statehood".to_string().into());
         }
         provinces.push(ProvinceId(id));

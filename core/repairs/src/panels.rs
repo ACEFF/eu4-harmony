@@ -45,7 +45,7 @@ fn kill_field(m: &Memory, owner: usize, field: usize) -> eu4_harmony_core_base::
     Ok(())
 }
 
-fn kill(m: &Memory, window: usize) -> eu4_harmony_core_base::Result<()> {
+fn kill(m: &Memory, window: GuiWindow) -> eu4_harmony_core_base::Result<()> {
     teardown::kill_window(m, "panel's window", window)?;
     KILLED.fetch_add(1, Ordering::Relaxed);
     Ok(())
@@ -330,13 +330,12 @@ fn lobby_going(call: &mut Call) {
 
 /// The hot join's lost window, which its destructor still hides: killed
 /// once it is done, keyed by `hot_join` so nested teardowns never collide.
-static HOT_JOIN_LOST_WINDOW: InFlight<usize> = InFlight::new();
+static HOT_JOIN_LOST_WINDOW: InFlight<GuiWindow> = InFlight::new();
 
 fn hot_join_going(call: &mut Call) {
     let hot_join = call.arg(0);
     going(call.memory(), "the hot join's windows", |m| {
-        let lost = m.ptr(hot_join + HOT_JOIN_LOST)?;
-        if lost != 0 {
+        if let Some(lost) = GuiWindow::from_addr(m.ptr(hot_join + HOT_JOIN_LOST)?) {
             HOT_JOIN_LOST_WINDOW.push(hot_join, lost);
         }
         if teardown::detach_and_kill_field(m, "panel's window", hot_join, HOT_JOIN_REQUEST, HOT_JOIN_MAP_MANAGER, InGameIdler::TAKE_WINDOW_OFF)? {
@@ -364,7 +363,7 @@ const COLONISATION: usize = 0x1d2a028;
 const COLONISATION_WINDOW: usize = 0x558;
 
 /// The colonisation panel's window, killed once the panel is gone.
-static COLONISATION_WINDOW_GOING: InFlight<usize> = InFlight::new();
+static COLONISATION_WINDOW_GOING: InFlight<GuiWindow> = InFlight::new();
 
 fn province_view_going(call: &mut Call) {
     let view = call.arg(0);
@@ -380,8 +379,7 @@ fn province_view_going(call: &mut Call) {
 fn colonisation_going(call: &mut Call) {
     let panel = call.arg(0);
     going(call.memory(), "the colonisation panel's window", |m| {
-        let window = m.ptr(panel + COLONISATION_WINDOW)?;
-        if window != 0 {
+        if let Some(window) = GuiWindow::from_addr(m.ptr(panel + COLONISATION_WINDOW)?) {
             COLONISATION_WINDOW_GOING.push(panel, window);
         }
         Ok(())
@@ -450,7 +448,8 @@ const FLAGSHIP_DESIGNER_WINDOW: usize = 0x570;
 /// As the map manager an in-process return lets go is going: the last made
 /// first. The country history and the papacy are closed first, as the
 /// papacy open is listed by the GUI; they stay, without their windows.
-fn map_manager_going(m: &Memory, manager: usize) {
+fn map_manager_going(m: &Memory, manager: InGameIdler) {
+    let manager = manager.addr();
     going(*m, "the map manager's panels", |m| {
         for (field, close) in [(COUNTRY_HISTORY, CLOSE_COUNTRY_HISTORY), (PAPACY, CLOSE_PAPACY)] {
             let panel = m.ptr(manager + field)?;
@@ -459,9 +458,8 @@ fn map_manager_going(m: &Memory, manager: usize) {
                 kill_field(m, panel, 0)?;
             }
         }
-        let icons = teardown::take_ptr_field(m, manager, MESSAGE_ICONS_WINDOW)?;
-        if icons != 0 {
-            InGameIdler::TAKE_WINDOW_OFF.call(m, [manager, icons])?;
+        if let Some(icons) = GuiWindow::from_addr(teardown::take_ptr_field(m, manager, MESSAGE_ICONS_WINDOW)?) {
+            InGameIdler::TAKE_WINDOW_OFF.call(m, [manager, icons.addr()])?;
             kill(m, icons)?;
         }
         let designer = m.ptr(manager + FLAGSHIP_DESIGNER)?;

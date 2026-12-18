@@ -63,8 +63,7 @@ pub(super) fn take_ptr_field(m: &Memory, owner: usize, field: usize) -> Result<u
 
 /// Kills a native GUI window through its `GuiWindow::KILL` vtable slot under
 /// `LettingGo` quarantine.
-pub(super) fn kill_window(m: &Memory, repair: &'static str, window: usize) -> Result<()> {
-    let win = GuiWindow::from_addr(window).ok_or_else(|| "null window".to_string())?;
+pub(super) fn kill_window(m: &Memory, repair: &'static str, win: GuiWindow) -> Result<()> {
     let _letting_go = LettingGo::new(repair);
     m.call(win.vslot(m, GuiWindow::KILL)?, &[win.addr()])?;
     Ok(())
@@ -73,10 +72,9 @@ pub(super) fn kill_window(m: &Memory, repair: &'static str, window: usize) -> Re
 /// Takes the window pointer at `owner + field`, zeroes it, and kills it under
 /// `LettingGo` quarantine. Returns `true` when a non-null window was killed.
 pub(super) fn kill_window_field(m: &Memory, repair: &'static str, owner: usize, field: usize) -> Result<bool> {
-    let window = take_ptr_field(m, owner, field)?;
-    if window == 0 {
+    let Some(window) = GuiWindow::from_addr(take_ptr_field(m, owner, field)?) else {
         return Ok(false);
-    }
+    };
     kill_window(m, repair, window)?;
     Ok(true)
 }

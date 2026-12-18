@@ -3,7 +3,7 @@
 //! Evidence: research/window-input-refresh.md and window-activation.md.
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
-    containers,
+    layout::PtrVec,
     memory::Memory,
     points::{GameFunction, Point},
 };
@@ -65,7 +65,7 @@ pub(super) fn window_node(m: &Memory, root: GuiWindow) -> Result<usize> {
 }
 
 /// Only the checked ordinary window GUI interface permits subtracting 0x30.
-pub(super) fn window_of(m: &Memory, node: usize) -> Result<Option<usize>> {
+pub(super) fn window_of(m: &Memory, node: usize) -> Result<Option<GuiWindow>> {
     let Some(node_obj) = GuiTextRenderer::from_addr(node) else {
         return Ok(None);
     };
@@ -76,7 +76,7 @@ pub(super) fn window_of(m: &Memory, node: usize) -> Result<Option<usize>> {
         return Ok(None);
     }
     let root = owner.addr().checked_sub(GuiWindow::GUI).and_then(GuiWindow::from_addr).ok_or("invalid window GUI address")?;
-    Ok((window_node(m, root)? == node).then_some(root.addr()))
+    Ok((window_node(m, root)? == node).then_some(root))
 }
 
 /// Bounded cycle detector for scene-tree parent walks: keeps up to 16 ancestors
@@ -157,27 +157,25 @@ pub(super) fn is_ancestor(m: &Memory, mut node: usize, ancestor: usize, first_ro
     Ok(false)
 }
 
-pub(super) fn target_node(m: &Memory, scene: GuiScene, gui: usize) -> Result<Option<usize>> {
-    for node in containers::pointers(m, scene.addr() + HIT_LIST, 100_000)? {
-        if let Some(node_obj) = GuiTextRenderer::from_addr(node) {
-            if node_obj.owner(m)?.map(GuiElement::addr) == Some(gui) {
-                return Ok(Some(node));
-            }
+pub(super) fn target_node(m: &Memory, scene: GuiScene, gui: GuiElement) -> Result<Option<usize>> {
+    let hit_list = PtrVec::<GuiTextRenderer>::from_addr(scene.addr() + HIT_LIST).ok_or("null hit list")?;
+    for node in hit_list.read(m, 100_000)? {
+        if node.owner(m)? == Some(gui) {
+            return Ok(Some(node.addr()));
         }
     }
     Ok(None)
 }
 
-pub(super) fn press_unhandled(m: &Memory, event: usize) -> Result<bool> {
-    let input = MouseInput::from_addr(event).ok_or("null mouse input")?;
+pub(super) fn press_unhandled(m: &Memory, input: MouseInput) -> Result<bool> {
     Ok(input.device(m)? == MouseInput::MOUSE
         && [MouseInput::PRESSED, MouseInput::DOUBLE].contains(&input.kind(m)?)
         && [1, MouseInput::RIGHT].contains(&input.button(m)?)
         && m.u16(input.addr() + HANDLED)? == 0)
 }
 
-pub(super) fn event_handled(m: &Memory, event: usize) -> bool {
-    m.u16(event + HANDLED).is_ok_and(|mask| mask != 0)
+pub(super) fn event_handled(m: &Memory, input: MouseInput) -> bool {
+    m.u16(input.addr() + HANDLED).is_ok_and(|mask| mask != 0)
 }
 
 pub(super) fn host_nodes(
@@ -411,12 +409,9 @@ fn validate_draw_list_len(draw_begin: usize, draw_end: usize) -> Result<Option<u
     Ok(Some(draw_len))
 }
 
-fn any_matching_owner(m: &Memory, nodes: &[usize], matches: fn(&Memory, usize) -> bool) -> Result<bool> {
-    for &node in nodes.iter().rev() {
-        let Some(node_obj) = GuiTextRenderer::from_addr(node) else {
-            continue;
-        };
-        let Some(owner) = node_obj.owner(m)? else {
+fn any_matching_owner(m: &Memory, nodes: &[Option<GuiTextRenderer>], matches: fn(&Memory, usize) -> bool) -> Result<bool> {
+    for &node in nodes.iter().rev().flatten() {
+        let Some(owner) = node.owner(m)? else {
             continue;
         };
         if owner.visible(m)? && !owner.dead(m)? && matches(m, owner.addr()) {
@@ -435,6 +430,9 @@ fn any_matching_owner(m: &Memory, nodes: &[usize], matches: fn(&Memory, usize) -
 /// Safe to call on L1 presentation turns while holding `PresentationLock` and
 /// no simulation crossing has invalidated the prepared frame.
 pub(super) fn hit_list_any_owner_at(m: &Memory, cursor: GameCursor, matches: fn(&Memory, usize) -> bool) -> Result<bool> {
+    const {
+        assert!(std::mem::size_of::<Option<GuiTextRenderer>>() == std::mem::size_of::<usize>());
+    }
     if m.u8(m.at(globals::OTHER_CAMERA))? != 0 {
         return Ok(false);
     }
@@ -451,7 +449,7 @@ pub(super) fn hit_list_any_owner_at(m: &Memory, cursor: GameCursor, matches: fn(
     let scaled = scale_cursor_to_gui(cursor, scale_x, scale_y);
     // Pre-size storage to `draw_len` so `0x14dda50` appends at most one entry
     // per draw node without ever invoking native vector growth (`0xcc220`).
-    let mut storage = vec![0usize; draw_len];
+    let mut storage = vec![None::<GuiTextRenderer>; draw_len];
     let begin = storage.as_mut_ptr() as usize;
     let end_cap = begin + draw_len * elem;
     let mut header = [begin, begin, end_cap];
@@ -465,12 +463,11 @@ pub(super) fn hit_list_any_owner_at(m: &Memory, cursor: GameCursor, matches: fn(
 }
 
 fn top_owner_in_hit_list(m: &Memory, hit_list: usize) -> Result<Option<usize>> {
-    let nodes = containers::pointers(m, hit_list, 100_000)?;
-    for node in nodes.into_iter().rev() {
-        let Some(node_obj) = GuiTextRenderer::from_addr(node) else {
-            continue;
-        };
-        let Some(owner) = node_obj.owner(m)? else {
+    let Some(list) = PtrVec::<GuiTextRenderer>::from_addr(hit_list) else {
+        return Ok(None);
+    };
+    for node in list.read(m, 100_000)?.into_iter().rev() {
+        let Some(owner) = node.owner(m)? else {
             continue;
         };
         if owner.visible(m)? && !owner.dead(m)? {
@@ -489,11 +486,15 @@ fn rebuild_lists(m: &Memory, scene: GuiScene, manager_for_input_reset: Option<Gu
         let identity: [f32; 16] = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.];
         WALK.call(m, [scene.addr(), identity.as_ptr() as usize, scene.addr() + ROOT, 0, scene.draw_list().addr()])?;
         let other_camera = m.u8(m.at(globals::OTHER_CAMERA))? != 0;
-        let nodes = if manager_for_input_reset.is_some() || !other_camera { scene.draw_list().read(m, 100_000)? } else { Vec::new() };
+        let nodes = if manager_for_input_reset.is_some() || !other_camera {
+            PtrVec::<GuiTextRenderer>::from_addr(scene.draw_list().addr()).expect("non-null draw list").read(m, 100_000)?
+        } else {
+            Vec::new()
+        };
         if let Some(manager) = manager_for_input_reset {
             m.write(manager.addr() + CURRENT_HIT, &0usize.to_le_bytes())?;
             for &node in &nodes {
-                if let Some(owner) = GuiTextRenderer::from_addr(node).map(|n| n.owner(m)).transpose()?.flatten() {
+                if let Some(owner) = node.owner(m)? {
                     m.write(owner.addr() + HIT_STATE, &[0])?;
                 }
             }
@@ -503,8 +504,8 @@ fn rebuild_lists(m: &Memory, scene: GuiScene, manager_for_input_reset: Option<Gu
             HITS.call(m, [scene.addr(), scene.draw_list().addr(), scene.addr() + CURSOR, scene.addr() + HIT_LIST])?;
             let mut owners = Vec::with_capacity(nodes.len());
             for node in nodes {
-                if GuiTextRenderer::from_addr(node).map(|n| n.owner(m)).transpose()?.flatten().is_some() {
-                    owners.push(node);
+                if node.owner(m)?.is_some() {
+                    owners.push(node.addr());
                 }
             }
             append_all(m, scene.addr() + OWNER_LIST, &owners)?;
@@ -619,9 +620,19 @@ mod tests {
         let n_hidden = make_node(hidden_blocking.as_ptr() as usize);
 
         // Overlay in front of blocking panel still matches the panel underneath.
-        assert!(any_matching_owner(&m, &[n_panel.as_ptr() as usize, n_overlay.as_ptr() as usize], blocks_wheel).unwrap());
+        assert!(any_matching_owner(
+            &m,
+            &[GuiTextRenderer::from_addr(n_panel.as_ptr() as usize), GuiTextRenderer::from_addr(n_overlay.as_ptr() as usize)],
+            blocks_wheel,
+        )
+        .unwrap());
         // Hidden blocking panel behind a non-blocking overlay does not match.
-        assert!(!any_matching_owner(&m, &[n_hidden.as_ptr() as usize, n_overlay.as_ptr() as usize], blocks_wheel).unwrap());
+        assert!(!any_matching_owner(
+            &m,
+            &[GuiTextRenderer::from_addr(n_hidden.as_ptr() as usize), GuiTextRenderer::from_addr(n_overlay.as_ptr() as usize)],
+            blocks_wheel,
+        )
+        .unwrap());
     }
 
     #[test]

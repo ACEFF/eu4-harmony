@@ -40,13 +40,13 @@ pub const MODIFIER_CTRL: u32 = 2;
 /// The buttons the framework's subscriptions take right clicks of
 /// ([`Subscription::link`]): on them a quick second right press is a press
 /// ([`button_input`]).
-static TAKING_RIGHT: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+static TAKING_RIGHT: Mutex<Vec<GuiButton>> = Mutex::new(Vec::new());
 
 /// A callback the framework subscribes to a button's signal (see [`GuiCallback`]).
 pub(super) type Callback = Box<[usize; GuiCallback::SIZE / 8]>;
 
 /// Drops `button` from the right-click double-press override set when it is destroyed.
-pub(super) fn drop_taking_right(button: usize) {
+pub(super) fn drop_taking_right(button: GuiButton) {
     TAKING_RIGHT.lock().unwrap_or_else(|e| e.into_inner()).retain(|&b| b != button);
 }
 
@@ -148,15 +148,15 @@ impl Subscription {
         SET_RIGHT_CLICK.call(m, [self.object.addr(), 1])?;
         SET_DOUBLE_CLICK.call(m, [self.object.addr(), 1])?;
         let mut taking = TAKING_RIGHT.lock().unwrap_or_else(|e| e.into_inner());
-        if !taking.contains(&self.object.addr()) {
-            taking.push(self.object.addr());
+        if !taking.contains(&self.object) {
+            taking.push(self.object);
         }
         Ok(())
     }
 
     /// Unsubscribes it while the button is still alive.
     pub(super) fn unlink(&mut self, m: &Memory) -> Result<()> {
-        drop_taking_right(self.object.addr());
+        drop_taking_right(self.object);
         if !self.linked {
             return Ok(());
         }
@@ -197,7 +197,7 @@ pub(super) fn lookup(m: &Memory, root: GuiWindow, (offset, function): (usize, Ga
 }
 
 /// Name an element reports, through the getter shared by all GUI element classes.
-pub(super) fn element_name(m: &Memory, object: GuiElement) -> Result<Vec<u8>> {
+pub(super) fn element_name(m: &Memory, object: impl NativeObject) -> Result<Vec<u8>> {
     if object.vslot(m, GuiElement::NAME)? != m.at(functions::ELEMENT_NAME) {
         return Err("element has an unexpected name getter".into());
     }
@@ -225,8 +225,7 @@ pub(super) fn keep_still(m: &Memory, window: GuiWindow, name: &str) -> Result<()
     let Some(background) = window.background(m)? else {
         return Err("the window has no background".into());
     };
-    let element = GuiElement::from_addr(background.addr()).expect("non-null background");
-    if !background.is_class(m, classes::BACKGROUND)? || element_name(m, element)? != name.as_bytes() {
+    if !background.is_class(m, classes::BACKGROUND)? || element_name(m, background)? != name.as_bytes() {
         return Err(format!("the window's background is not its {name}"));
     }
     if background.vslot(m, GuiElement::ENABLE)? != m.at(SET_ENABLED) {
@@ -279,14 +278,15 @@ pub(super) fn set_country(m: &Memory, object: GuiButton, letters: &str) -> Resul
 /// On the framework's buttons it is made a press, whose release is then a
 /// right click as the first's was.
 fn button_input(call: &mut Call) {
-    let (button, input_addr) = (call.arg(0), call.arg(1));
+    let (Some(button), Some(input)) = (GuiButton::from_addr(call.arg(0)), MouseInput::from_addr(call.arg(1))) else {
+        return;
+    };
     let Ok(taking) = TAKING_RIGHT.try_lock() else { return };
     if !taking.contains(&button) {
         return;
     }
     drop(taking);
     let m = call.memory();
-    let Some(input) = MouseInput::from_addr(input_addr) else { return };
     if input.kind(&m).ok() == Some(MouseInput::DOUBLE) && input.button(&m).ok() == Some(MouseInput::RIGHT) && input.device(&m).ok() == Some(MouseInput::MOUSE) {
         if let Err(e) = input.set_kind(&m, MouseInput::PRESSED) {
             log!("ui: a quick second right click stays a double click: {e}");
@@ -385,22 +385,23 @@ mod tests {
             .u8(GuiButton::RIGHT_CLICK, 0)
             .u8(GuiButton::DOUBLE_CLICK, 1);
 
-        let mut sub = Subscription::new(m, GuiButton::from_addr(btn.at()).unwrap(), 0x1111, 0x2222).unwrap();
+        let btn_handle = GuiButton::from_addr(btn.at()).unwrap();
+        let mut sub = Subscription::new(m, btn_handle, 0x1111, 0x2222).unwrap();
         sub.link(m).unwrap();
         assert!(sub.linked() && sub.subscribed(m).unwrap());
-        assert!(TAKING_RIGHT.lock().unwrap().contains(&btn.at()));
+        assert!(TAKING_RIGHT.lock().unwrap().contains(&btn_handle));
         assert_eq!((m.u8(btn.at() + GuiButton::RIGHT_CLICK).unwrap(), m.u8(btn.at() + GuiButton::DOUBLE_CLICK).unwrap()), (1, 1));
 
         // Clean unlink restores original right/double flags and removes TAKING_RIGHT.
         sub.unlink(m).unwrap();
         assert!(!sub.linked() && !sub.subscribed(m).unwrap());
-        assert!(!TAKING_RIGHT.lock().unwrap().contains(&btn.at()));
+        assert!(!TAKING_RIGHT.lock().unwrap().contains(&btn_handle));
         assert_eq!((m.u8(btn.at() + GuiButton::RIGHT_CLICK).unwrap(), m.u8(btn.at() + GuiButton::DOUBLE_CLICK).unwrap()), (0, 1));
 
         // Even if unlink is refused because the signal is dispatching (CHANGING = 1), TAKING_RIGHT drops the dead button.
         sub.link(m).unwrap();
         unsafe { *((btn.at() + GuiButton::SIGNAL + GuiSignal::LISTENERS + list::CHANGING) as *mut u8) = 1 };
         assert!(sub.unlink(m).is_err());
-        assert!(!TAKING_RIGHT.lock().unwrap().contains(&btn.at()));
+        assert!(!TAKING_RIGHT.lock().unwrap().contains(&btn_handle));
     }
 }

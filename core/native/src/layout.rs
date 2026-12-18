@@ -69,6 +69,30 @@ pub unsafe trait NativeObject: Copy + Sized {
     fn vslot(self, m: &Memory, slot: usize) -> Result<usize> {
         m.vslot(self.addr(), slot)
     }
+
+    /// Reads this object's vtable pointer (`+0x00`) without SEH overhead.
+    ///
+    /// # Safety
+    /// `self` must point to a live, readable polymorphic game object.
+    #[inline(always)]
+    unsafe fn vtable_raw(self) -> usize {
+        unsafe { core::ptr::read_unaligned(self.addr() as *const usize) }
+    }
+
+    /// Reads the function pointer at byte offset `slot` in this object's vtable
+    /// without SEH overhead, returning `None` if the vtable pointer is null.
+    ///
+    /// # Safety
+    /// `self` must point to a live, readable polymorphic game object whose
+    /// vtable (when non-null) has a valid entry at `slot`.
+    #[inline(always)]
+    unsafe fn vslot_raw(self, slot: usize) -> Option<usize> {
+        let vtable = unsafe { self.vtable_raw() };
+        if vtable == 0 {
+            return None;
+        }
+        Some(unsafe { core::ptr::read_unaligned((vtable + slot) as *const usize) })
+    }
 }
 
 /// Marker trait for a [`NativeObject`] whose total inline byte size in

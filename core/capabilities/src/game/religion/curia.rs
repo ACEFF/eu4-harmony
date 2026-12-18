@@ -245,11 +245,10 @@ fn bulls(m: &Memory) -> GResult<Vec<(String, usize)>> {
 }
 
 fn bull_choice(m: &Memory, ctx: &Ctx, curia: usize, bull: usize) -> GResult<Choice> {
-    let base = ctx.world.age(m)?;
-    let cost = match base {
-        0 => Vec::new(),
-        base => {
-            let thousandths = i64::from(m.i32(base + CURIA_BASE_VALUE)?) * i64::from(m.i32(m.at(BULL_COST_FACTOR))?) / 1000;
+    let cost = match ctx.world.age(m)? {
+        None => Vec::new(),
+        Some(base) => {
+            let thousandths = i64::from(m.i32(base.addr() + CURIA_BASE_VALUE)?) * i64::from(m.i32(m.at(BULL_COST_FACTOR))?) / 1000;
             vec![Amount::new(Resource::CuriaTreasury, thousandths as f64 / 1000.0)]
         }
     };

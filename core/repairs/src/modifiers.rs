@@ -28,10 +28,10 @@ pub(super) const REPAIR: super::Repair = super::Repair { points, since_reset: So
 struct Tracker {
     /// Sets to delete once a country's modifiers finish destructing, or to
     /// queue into `waiting` once a copy finishes, keyed by the modifiers object.
-    left: InFlight<Vec<usize>>,
+    left: InFlight<Vec<ModifierSet>>,
     /// Sets a country's modifiers held before being copied over, still listed
     /// by their own set until those modifiers are destroyed.
-    waiting: InFlight<Vec<usize>>,
+    waiting: InFlight<Vec<ModifierSet>>,
     deleted: AtomicUsize,
     waiting_count: AtomicUsize,
     waited: AtomicUsize,
@@ -51,18 +51,18 @@ impl Tracker {
         )
     }
 
-    fn keep_left(&self, modifiers: usize, sets: eu4_harmony_core_base::Result<Vec<usize>>) {
+    fn keep_left(&self, modifiers: CountryModifiers, sets: eu4_harmony_core_base::Result<Vec<ModifierSet>>) {
         match sets {
             Ok(sets) if sets.is_empty() => {}
-            Ok(sets) => self.left.push(modifiers, sets),
+            Ok(sets) => self.left.push(modifiers.addr(), sets),
             Err(e) => log!("repair: a country's sets of modifiers were not read: {e}"),
         }
     }
 
-    fn on_going(&self, m: &Memory, modifiers: usize) {
-        let waiting = self.waiting.take_or_default(modifiers);
+    fn on_going(&self, m: &Memory, modifiers: CountryModifiers) {
+        let waiting = self.waiting.take_or_default(modifiers.addr());
         if !waiting.is_empty() {
-            CountryModifiers::clear_waiting(modifiers);
+            CountryModifiers::clear_waiting(modifiers.addr());
         }
         self.waiting_count.fetch_sub(waiting.len(), Ordering::Relaxed);
         self.waited.fetch_add(waiting.len(), Ordering::Relaxed);
@@ -77,15 +77,12 @@ impl Tracker {
         self.keep_left(modifiers, sets);
     }
 
-    fn on_gone(&self, m: &Memory, modifiers: usize) {
-        let sets = self.left.take_or_default(modifiers);
-        for set_addr in sets {
+    fn on_gone(&self, m: &Memory, modifiers: CountryModifiers) {
+        let sets = self.left.take_or_default(modifiers.addr());
+        for set in sets {
             let deleted = (|| {
-                let Some(set) = ModifierSet::from_addr(set_addr) else {
-                    return Err(format!("{set_addr:#x} is not a set of modifiers"));
-                };
                 if !set.is_class(m, classes::MODIFIER_SET)? {
-                    return Err(format!("{set_addr:#x} is not a set of modifiers"));
+                    return Err(format!("{:#x} is not a set of modifiers", set.addr()));
                 }
                 let _letting_go = LettingGo::new("set of modifiers");
                 m.call(set.vslot(m, 0)?, &[set.addr(), 1])
@@ -99,7 +96,7 @@ impl Tracker {
         }
     }
 
-    fn on_copying(&self, m: &Memory, modifiers: usize, other: usize) {
+    fn on_copying(&self, m: &Memory, modifiers: CountryModifiers, other: CountryModifiers) {
         let lost = (|| {
             let kept = modifier_copies(m, other)?;
             Ok(modifier_copies(m, modifiers)?.into_iter().filter(|s| !kept.contains(s)).collect())
@@ -107,20 +104,18 @@ impl Tracker {
         self.keep_left(modifiers, lost);
     }
 
-    fn on_copied(&self, m: &Memory, modifiers: usize, other: usize) {
-        let lost = self.left.take_or_default(modifiers);
+    fn on_copied(&self, m: &Memory, modifiers: CountryModifiers, other: CountryModifiers) {
+        let lost = self.left.take_or_default(modifiers.addr());
         if !lost.is_empty() {
             if super::config().check_repairs {
                 check_listed(m, modifiers, &lost);
             }
             self.waiting_count.fetch_add(lost.len(), Ordering::Relaxed);
-            CountryModifiers::mark_waiting(modifiers);
-            self.waiting.extend(modifiers, lost);
+            CountryModifiers::mark_waiting(modifiers.addr());
+            self.waiting.extend(modifiers.addr(), lost);
         }
-        let moved = CountryModifiers::from_addr(other).ok_or_else(|| "null source modifiers".to_string()).and_then(|src| {
-            let copies = src.copies();
-            copies.begin(m).and_then(|begin| copies.set_end(m, begin))
-        });
+        let copies = other.copies();
+        let moved = copies.begin(m).and_then(|begin| copies.set_end(m, begin));
         if let Err(e) = moved {
             log!("repair: the sets of modifiers copied were not moved: {e}");
         }
@@ -136,17 +131,15 @@ fn since_reset() -> String {
 }
 
 /// The sets a country's modifiers copied, which nothing else points to.
-fn modifier_copies(m: &Memory, modifiers: usize) -> eu4_harmony_core_base::Result<Vec<usize>> {
-    let Some(mods) = CountryModifiers::from_addr(modifiers) else {
-        return Ok(Vec::new());
-    };
-    let (begin, end) = mods.copies().bounds(m)?;
+fn modifier_copies(m: &Memory, modifiers: CountryModifiers) -> eu4_harmony_core_base::Result<Vec<ModifierSet>> {
+    let (begin, end) = modifiers.copies().bounds(m)?;
     let mut sets = Vec::new();
     if end > begin {
         for at in (begin..end).step_by(8) {
-            let set = m.ptr(at)?;
-            if set != 0 && !sets.contains(&set) {
-                sets.push(set);
+            if let Some(set) = ModifierSet::from_addr(m.ptr(at)?) {
+                if !sets.contains(&set) {
+                    sets.push(set);
+                }
             }
         }
     }
@@ -159,18 +152,24 @@ fn modifier_copies(m: &Memory, modifiers: usize) -> eu4_harmony_core_base::Resul
 /// deleted once they are gone ([`modifiers_gone`]) with what of them points
 /// to the sets.
 fn modifiers_going(call: &mut Call) {
-    TRACKER.on_going(&call.memory(), call.arg(0));
+    if let Some(modifiers) = CountryModifiers::from_addr(call.arg(0)) {
+        TRACKER.on_going(&call.memory(), modifiers);
+    }
 }
 
 fn modifiers_gone(call: &mut Call) {
-    TRACKER.on_gone(&call.memory(), call.arg(0));
+    if let Some(modifiers) = CountryModifiers::from_addr(call.arg(0)) {
+        TRACKER.on_gone(&call.memory(), modifiers);
+    }
 }
 
 /// A country's modifiers are copied over from other modifiers: the sets
 /// they copied that the others do not hold would be lost, and wait for them
 /// to go once the copy is made ([`modifiers_copied`]).
 fn modifiers_copying(call: &mut Call) {
-    TRACKER.on_copying(&call.memory(), call.arg(0), call.arg(1));
+    if let (Some(modifiers), Some(other)) = (CountryModifiers::from_addr(call.arg(0)), CountryModifiers::from_addr(call.arg(1))) {
+        TRACKER.on_copying(&call.memory(), modifiers, other);
+    }
 }
 
 /// The copy is made: their own set still lists the lost sets, as a set's
@@ -178,19 +177,22 @@ fn modifiers_copying(call: &mut Call) {
 /// go; and the other modifiers no longer point to the sets they now share,
 /// so that the sets go with these alone: the copy moves them.
 fn modifiers_copied(call: &mut Call) {
-    TRACKER.on_copied(&call.memory(), call.arg(0), call.arg(1));
+    if let (Some(modifiers), Some(other)) = (CountryModifiers::from_addr(call.arg(0)), CountryModifiers::from_addr(call.arg(1))) {
+        TRACKER.on_copied(&call.memory(), modifiers, other);
+    }
 }
 
 /// Logs the lost sets the modifiers' own set does not list: a check, when the
 /// heap census is enabled, of what the repair takes the game to do.
-fn check_listed(m: &Memory, modifiers: usize, lost: &[usize]) {
+fn check_listed(m: &Memory, modifiers: CountryModifiers, lost: &[ModifierSet]) {
     let listed = (|| {
-        let mods = CountryModifiers::from_addr(modifiers).ok_or_else(|| "null CountryModifiers".to_string())?;
-        let (begin, end) = mods.own().added().bounds(m)?;
+        let (begin, end) = modifiers.own().added().bounds(m)?;
         let mut sets = Vec::new();
         if end > begin {
             for at in (begin..end).step_by(8) {
-                sets.push(m.ptr(at)?);
+                if let Some(set) = ModifierSet::from_addr(m.ptr(at)?) {
+                    sets.push(set);
+                }
             }
         }
         eu4_harmony_core_base::Result::Ok(sets)
@@ -262,26 +264,28 @@ mod tests {
             .vector(CountryModifiers::COPIES, &[shared_set.at() as u64, new_set.at() as u64, wrong_class.at() as u64]);
 
         let tracker = Tracker::new();
-        tracker.on_copying(m, dst.at(), src.at());
+        let dst_handle = CountryModifiers::from_addr(dst.at()).unwrap();
+        let src_handle = CountryModifiers::from_addr(src.at()).unwrap();
+        tracker.on_copying(m, dst_handle, src_handle);
         // Simulate native copy assigning src's COPIES into dst.
         let src_begin = m.ptr(src.at() + CountryModifiers::COPIES).unwrap();
         let src_end = m.ptr(src.at() + CountryModifiers::COPIES + 8).unwrap();
         dst.set(CountryModifiers::COPIES, &src_begin.to_le_bytes());
         dst.set(CountryModifiers::COPIES + 8, &src_end.to_le_bytes());
-        tracker.on_copied(m, dst.at(), src.at());
+        tracker.on_copied(m, dst_handle, src_handle);
 
         // Ownership moved out of `src`: its COPIES vector is now empty, while `lost_set` waits for `dst`.
         assert_eq!(m.ptr(src.at() + CountryModifiers::COPIES + 8).unwrap(), src_begin);
         assert_eq!(tracker.waiting_count.load(Ordering::Relaxed), 1);
 
         // Destroying `src` deletes nothing because its sets were moved to `dst`.
-        tracker.on_going(m, src.at());
-        tracker.on_gone(m, src.at());
+        tracker.on_going(m, src_handle);
+        tracker.on_gone(m, src_handle);
         assert!(DELETED.with(|d| d.borrow().is_empty()));
 
         // Destroying `dst` deletes `shared_set`, `new_set`, and `lost_set` once each, skipping `wrong_class`.
-        tracker.on_going(m, dst.at());
-        tracker.on_gone(m, dst.at());
+        tracker.on_going(m, dst_handle);
+        tracker.on_gone(m, dst_handle);
         assert_eq!(DELETED.with(|d| d.borrow().clone()), vec![(shared_set.at(), 1), (new_set.at(), 1), (lost_set.at(), 1)]);
         assert_eq!(tracker.waiting_count.load(Ordering::Relaxed), 0);
         assert_eq!(tracker.waited.load(Ordering::Relaxed), 1);

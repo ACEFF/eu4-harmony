@@ -26,13 +26,14 @@ use crate::campaign_cache::FastMap;
 use crate::pool::{Work, WorkerPool};
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::hooks;
+use eu4_harmony_core_native::layout::NativeObject;
 use eu4_harmony_core_native::objects::{
     campaign::{
         classes::ARMY as ARMY_VTABLE,
         functions::{COUNTRY_ARMY_STRENGTH, STATIC_LOGGER_INIT},
         tag,
     },
-    Country, CountryCachedData, Leader, NamedModifier, Province, Technology, Unit, UnitType, World,
+    Country, CountryCachedData, CountryTable, Leader, NamedModifier, Province, Technology, Unit, UnitType, World,
 };
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
@@ -187,7 +188,7 @@ unsafe fn fingerprint_country(country: Country, army_vtable: usize) -> Option<u6
         let Some(unit) = Unit::from_addr(u) else {
             continue;
         };
-        let vtable = unsafe { *(u as *const usize) };
+        let vtable = unsafe { unit.vtable_raw() };
         if vtable == 0 {
             return None;
         }
@@ -297,13 +298,10 @@ impl Work for Batch {
     }
 }
 
-fn precompute_daily_strengths(world_ptr: usize) {
+fn precompute_daily_strengths(world: World) {
     ACTIVE.store(false, Ordering::Relaxed);
     CACHE.with(|c| c.borrow_mut().clear());
 
-    let Some(world) = World::from_addr(world_ptr) else {
-        return;
-    };
     if speed::game_path(&SPEED_UP) {
         return;
     }
@@ -316,16 +314,15 @@ fn precompute_daily_strengths(world_ptr: usize) {
     if count <= 0 {
         return;
     }
-    let data = unsafe { world.countries_raw() } as *const usize;
-    if data.is_null() {
+    let Some(table) = CountryTable::from_addr(unsafe { world.countries_raw() }) else {
         return;
-    }
+    };
 
     let Some(pool) = pool() else { return };
 
     let mut countries = Vec::with_capacity(count as usize);
     for i in 0..(count as usize) {
-        let Some(c) = Country::from_addr(unsafe { *data.add(i) }) else {
+        let Some(c) = (unsafe { table.get_raw(i) }) else {
             continue;
         };
         // `0x2ee280` returns early for rebel/observer tags (`tag_kind == 7`).
@@ -411,11 +408,11 @@ mid_hook! {
     /// daily countries loop in `0x75b0d0`: precomputes daily army strengths in
     /// parallel across active countries before entering the loop body.
     COUNTRY_LOOP_HOOK(ctx) -> Body = COUNTRY_LOOP_BODY, Done = COUNTRY_LOOP_DONE => {
-        if World::from_addr(ctx.rdi).is_none_or(|w| unsafe { w.countries_count_raw() } <= 0) {
-            Exit::Done
-        } else {
-            precompute_daily_strengths(ctx.rdi);
+        if let Some(world) = World::from_addr(ctx.rdi).filter(|w| unsafe { w.countries_count_raw() } > 0) {
+            precompute_daily_strengths(world);
             Exit::Body
+        } else {
+            Exit::Done
         }
     }
 }

@@ -39,7 +39,7 @@ use eu4_harmony_core_native::{
     objects::{
         campaign,
         gui::{classes, functions},
-        GuiElement, GuiListBox, GuiManager, GuiWindow, InGameIdler, World,
+        GuiElement, GuiListBox, GuiManager, GuiTextBox, GuiWindow, InGameIdler, World,
     },
     points::{GameFunction, Point},
 };
@@ -115,7 +115,7 @@ struct Bound {
 
 struct Built {
     key: Key,
-    root: usize,
+    root: GuiWindow,
     /// Where the framework put it last, to tell a drag.
     placed: (i32, i32),
     moveable: bool,
@@ -128,10 +128,10 @@ struct Built {
 struct Entry {
     extension: usize,
     window: String,
-    strip: usize,
+    strip: GuiWindow,
     element: BoundElement,
-    background: BoundElement,
-    number: usize,
+    background: Option<BoundElement>,
+    number: GuiTextBox,
     number_text: Option<String>,
 }
 
@@ -379,7 +379,7 @@ fn wants(last_read: Option<u64>) -> Wants {
 fn sync_pending_entries(m: &Memory, live: &mut Live, pending_entries: &[entries::EntrySpec]) {
     if !pending_entries.is_empty() {
         match idler(m) {
-            Ok(idler) => entries::sync(m, live, idler.addr(), pending_entries),
+            Ok(idler) => entries::sync(m, live, idler, pending_entries),
             Err(e) => {
                 STRIP_DIRTY.store(true, Ordering::Release);
                 log_once!("windows: cannot resolve idler for deferred strip sync: {e}");
@@ -466,7 +466,7 @@ fn open_diplomacy(m: &Memory, number: u32, side: usize) -> Result<()> {
 /// built, its subscriptions are let go while its elements are alive, and
 /// one still wanted open is built again at the next frame. Ignored while
 /// the framework kills it itself, holding the lock.
-pub fn killed(m: &Memory, root: usize) {
+pub fn killed(m: &Memory, root: GuiWindow) {
     let Ok(mut guard) = LIVE.try_lock() else { return };
     let Some(live) = guard.as_mut() else { return };
     if let Err(e) = entries::retire(m, live, |entry| entry.strip == root) {
@@ -569,8 +569,10 @@ fn strip_after(call: &mut Call) {
     if call.faulted() || eu4_harmony_core_base::thread_id() != eu4_harmony_core_base::main_thread() {
         return;
     }
+    let Some(idler) = InGameIdler::from_addr(call.arg(0)) else {
+        return;
+    };
     let m = call.memory();
-    let idler = call.arg(0);
     let specs = entry_specs();
     if specs.is_empty() {
         return;
@@ -728,21 +730,28 @@ mod tests {
             built: vec![
                 Built {
                     key: Key::Window(1, "tools".into()),
-                    root: 10,
+                    root: GuiWindow::from_addr(10).unwrap(),
                     placed: (0, 0),
                     moveable: false,
                     elements: vec![btn, row_btn, close_btn],
                     rows: BTreeMap::new(),
                 },
-                Built { key: Key::Popup(popup_id), root: 20, placed: (0, 0), moveable: true, elements: vec![popup_btn, shield_btn], rows: BTreeMap::new() },
+                Built {
+                    key: Key::Popup(popup_id),
+                    root: GuiWindow::from_addr(20).unwrap(),
+                    placed: (0, 0),
+                    moveable: true,
+                    elements: vec![popup_btn, shield_btn],
+                    rows: BTreeMap::new(),
+                },
             ],
             entries: vec![Entry {
                 extension: 1,
                 window: "tools".into(),
-                strip: 30,
+                strip: GuiWindow::from_addr(30).unwrap(),
                 element: entry_el,
-                background: BoundElement::new(302, Look::Icon),
-                number: 303,
+                background: Some(BoundElement::new(302, Look::Icon)),
+                number: GuiTextBox::from_addr(303).unwrap(),
                 number_text: None,
             }],
             ..Live::default()
@@ -791,7 +800,7 @@ mod tests {
         let mut live = Live {
             built: vec![Built {
                 key: Key::Window(1, "tools".into()),
-                root: 10,
+                root: GuiWindow::from_addr(10).unwrap(),
                 placed: (0, 0),
                 moveable: false,
                 elements: vec![Bound { name: "results".into(), element: list_el, tooltip_object: 500 + GuiListBox::ELEMENT, row: None }, row_btn],
@@ -800,10 +809,10 @@ mod tests {
             entries: vec![Entry {
                 extension: 1,
                 window: "tools".into(),
-                strip: 30,
+                strip: GuiWindow::from_addr(30).unwrap(),
                 element: entry_el,
-                background: BoundElement::new(601, Look::Icon),
-                number: 602,
+                background: Some(BoundElement::new(601, Look::Icon)),
+                number: GuiTextBox::from_addr(602).unwrap(),
                 number_text: None,
             }],
             ..Live::default()

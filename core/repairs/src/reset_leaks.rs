@@ -5,12 +5,13 @@
 use super::teardown::{self, InFlight};
 use super::LettingGo;
 use eu4_harmony_core_native::{
+    containers,
     hooks::Call,
     layout::NativeObject,
     memory::Memory,
     objects::{
         campaign::{classes, functions},
-        AiKing, Country, Leader, MercenaryCompany, RebelFaction,
+        AiKing, Country, CountryManager, Leader, MercenaryCompany,
     },
     points::Point,
 };
@@ -112,17 +113,16 @@ fn company_going(call: &mut Call) {
 /// leaves its provinces be.
 fn delete_rebel_factions(m: &Memory) {
     let deleted = (|| {
-        for country_addr in eu4_harmony_core_native::containers::countries(m)? {
-            let Some(country) = Country::from_addr(country_addr) else {
-                continue;
-            };
+        let Some(manager) = CountryManager::current(m)? else {
+            return eu4_harmony_core_base::Result::Ok(());
+        };
+        for country in manager.array().read(m, containers::MOST)? {
             let factions_vec = country.rebel_factions();
             let (begin, end) = factions_vec.bounds(m)?;
             if begin == end {
                 continue;
             }
-            let factions = (begin..end).step_by(8).map(|at| m.ptr(at)).collect::<eu4_harmony_core_base::Result<Vec<_>>>()?;
-            for faction in factions.into_iter().filter_map(RebelFaction::from_addr) {
+            for faction in factions_vec.read(m, containers::MOST)? {
                 let _letting_go = LettingGo::new("rebel faction");
                 m.call(faction.vslot(m, 0)?, &[faction.addr(), 1])?;
                 FACTIONS.fetch_add(1, Ordering::Relaxed);

@@ -47,10 +47,14 @@ pub fn session_ended() {
     }
 }
 
+fn call_world_date(call: &Call) -> Option<i32> {
+    let m = call.memory();
+    eu4_harmony_core_native::objects::World::from_addr(call.arg(0))?.date(&m).ok()
+}
+
 fn day_begins(call: &mut Call) {
     if performance::active() {
-        let m = call.memory();
-        match eu4_harmony_core_native::objects::World::from_addr(call.arg(0)).and_then(|w| w.date(&m).ok()) {
+        match call_world_date(call) {
             Some(date) => performance::day_begins(date),
             None => performance::interruption("day date unavailable"),
         }
@@ -59,8 +63,7 @@ fn day_begins(call: &mut Call) {
 
 fn day_ends(call: &mut Call) {
     if performance::active() {
-        let m = call.memory();
-        match eu4_harmony_core_native::objects::World::from_addr(call.arg(0)).and_then(|w| w.date(&m).ok()) {
+        match call_world_date(call) {
             Some(date) => performance::day_ends(date, call.faulted()),
             None => performance::interruption("day date unavailable"),
         }

@@ -145,7 +145,9 @@ fn as_action_dialog(m: &Memory, dialog: GuiDialog) -> GResult<Option<DiplomacyDi
 }
 
 fn read(m: &Memory, w: &Held) -> GResult<Offer> {
-    let window = w.dialog.window(m)?;
+    let Some(window) = w.dialog.window(m)? else {
+        return Err("a dialog window with an unexpected lookup method".to_string().into());
+    };
     Ok(Offer {
         id: w.id,
         from: CountryTag(w.action.from(m)?.letters()),
@@ -158,10 +160,7 @@ fn read(m: &Memory, w: &Held) -> GResult<Offer> {
 
 /// The text of the dialog window's text box `name`, as the player sees it;
 /// empty when it has none.
-fn text(m: &Memory, window: Option<GuiWindow>, name: &str) -> GResult<String> {
-    let Some(window) = window else {
-        return Err("a dialog window with an unexpected lookup method".to_string().into());
-    };
+fn text(m: &Memory, window: GuiWindow, name: &str) -> GResult<String> {
     if window.vslot(m, GuiWindow::FIND_TEXT)? != m.at(gui_functions::FIND_TEXT) {
         return Err("a dialog window with an unexpected lookup method".to_string().into());
     }

@@ -13,9 +13,7 @@ use eu4_harmony_remote::{
     ProvinceId,
 };
 
-/// The province's center of trade, or null; its level is at `+0x14` of the
-/// object at its `+8`.
-use eu4_harmony_core_native::objects::Province;
+use eu4_harmony_core_native::objects::{CenterOfTrade, CenterOfTradeData, Province};
 /// The rules of both ways, the upgrade's and the downgrade's: each
 /// `(center, tag, reasons or null) -> bool`, writing every line.
 const MAY_CHANGE: GameFunction<3> = GameFunction::at(0x476ac0);
@@ -32,7 +30,7 @@ pub fn points() -> Vec<Point> {
     vec![
         Point::keep(0x1392d4fusize, "4d 8b b7 60 09 00 00", "center of trade").uses(&[Province::CENTER_OF_TRADE]),
         // The upgrade dialog posts the level after the center's.
-        Point::keep(0x1392dc4usize, "44 8b 41 14 41 ff c0", "center of trade level").uses(&[Province::CENTER_OF_TRADE_LEVEL]),
+        Point::keep(0x1392dc4usize, "44 8b 41 14 41 ff c0", "center of trade level").uses(&[CenterOfTradeData::LEVEL]),
         Point::keep(MAY_CHANGE, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 48", "may change a center of trade"),
         Point::keep(MAY_UPGRADE, "48 89 5c 24 10 48 89 4c 24 08 55 56 57 41 54 41", "may upgrade a center of trade"),
         Point::keep(MAY_DOWNGRADE, "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 40 49", "may downgrade a center of trade"),
@@ -57,14 +55,14 @@ pub fn options(Session { m, ctx, .. }: Session, args::Options { province: Provin
 
 /// The options, and the level now.
 fn read(m: &Memory, ctx: &Ctx, province: Province, id: u32) -> GResult<(CenterOfTradeOptions, u32)> {
-    let center = province.center_of_trade(m)?;
-    if center == 0 {
+    let Some(center) = province.center_of_trade(m)? else {
         let none = Choice::cannot(Vec::new(), Vec::new());
         return Ok((CenterOfTradeOptions { province: ProvinceId(id), level: 0, upgrade: none.clone(), downgrade: none }, 0));
-    }
-    let level = m.i32(m.ptr(center + Province::CENTER_OF_TRADE_DATA)? + Province::CENTER_OF_TRADE_LEVEL)?.max(0) as u32;
+    };
+    let data = center.data(m)?.ok_or_else(|| "center of trade has no data".to_string())?;
+    let level = data.level(m)?.max(0) as u32;
     let mut cost = 0i32;
-    UPGRADE_COST.call(m, [center, &mut cost as *mut i32 as usize, ctx.player.0 as usize])?;
+    UPGRADE_COST.call(m, [center.addr(), &mut cost as *mut i32 as usize, ctx.player.0 as usize])?;
     let upgrade = choice(m, center, ctx.player, MAY_UPGRADE, vec![Amount::new(Resource::Ducats, super::thousandths(cost))])?;
     let prestige = m.i32(m.at(DOWNGRADE_PRESTIGE))?.unsigned_abs() as f64;
     let downgrade = choice(m, center, ctx.player, MAY_DOWNGRADE, vec![Amount::new(Resource::Prestige, prestige)])?;
@@ -73,9 +71,9 @@ fn read(m: &Memory, ctx: &Ctx, province: Province, id: u32) -> GResult<(CenterOf
 
 /// Whether the player may change the center one way (`check`): the rules of
 /// both ways, then that way's, each line the game writes for them.
-fn choice(m: &Memory, center: usize, player: Tag, check: GameFunction<3>, cost: Vec<Amount>) -> GResult<Choice> {
-    let (both, first) = game_string::written(m, |out| MAY_CHANGE.call(m, [center, player.0 as usize, out]))?;
-    let (way, second) = game_string::written(m, |out| check.call(m, [center, player.0 as usize, out]))?;
+fn choice(m: &Memory, center: CenterOfTrade, player: Tag, check: GameFunction<3>, cost: Vec<Amount>) -> GResult<Choice> {
+    let (both, first) = game_string::written(m, |out| MAY_CHANGE.call(m, [center.addr(), player.0 as usize, out]))?;
+    let (way, second) = game_string::written(m, |out| check.call(m, [center.addr(), player.0 as usize, out]))?;
     if both as u8 != 0 && way as u8 != 0 {
         return Ok(Choice::can(cost));
     }
@@ -181,8 +179,8 @@ mod tests {
             .function(UPGRADE_COST.rva(), upgrade_cost as *const ())
             .i32(DOWNGRADE_PRESTIGE, -20);
         let provinces = Provinces::new(&image, 3);
-        let levels = Object::new(Province::CENTER_OF_TRADE_LEVEL + 4).i32(Province::CENTER_OF_TRADE_LEVEL, 1);
-        let center = Object::new(Province::CENTER_OF_TRADE_DATA + 8).points_to(Province::CENTER_OF_TRADE_DATA, levels);
+        let levels = Object::new(CenterOfTradeData::LEVEL + 4).i32(CenterOfTradeData::LEVEL, 1);
+        let center = Object::new(CenterOfTrade::DATA + 8).points_to(CenterOfTrade::DATA, levels);
         provinces.owner(1, tur()).u64(1, Province::CENTER_OF_TRADE, center.at() as u64).owner(2, tur());
         let player = Object::country(tur(), 0);
         let countries = Object::countries(&[&player]);

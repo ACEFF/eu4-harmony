@@ -8,7 +8,13 @@
 use super::tooltip_state::{self, with_handoff, Content, Handoff};
 use super::truncated_text::{self, ClientCursor};
 use eu4_harmony_core_base::Result;
-use eu4_harmony_core_native::{game_string, hooks::Call, memory::Memory, objects::NativeString, points::Point};
+use eu4_harmony_core_native::{
+    game_string,
+    hooks::Call,
+    memory::Memory,
+    objects::{GuiElement, GuiScene, NativeString},
+    points::Point,
+};
 pub use tooltip_state::{clear, discard_late, draw_late};
 
 const PRESENT: usize = 0x1415390;
@@ -45,7 +51,7 @@ fn hit_after(call: &mut Call) {
                         .i32(cursor_ptr)
                         .and_then(|x| m.i32(cursor_ptr + 4).map(|y| ClientCursor { x, y }))
                         .ok()
-                        .and_then(|cursor| truncated_text::find_at(&m, call.arg(0), cursor, element))
+                        .and_then(|cursor| truncated_text::find_at(&m, GuiScene::from_addr(call.arg(0)), cursor, GuiElement::from_addr(element)))
                     {
                         tooltip_state::hit_truncated(truncated);
                     }

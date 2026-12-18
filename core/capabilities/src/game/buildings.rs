@@ -5,12 +5,11 @@
 use super::administration::checks as refuse;
 use super::commands::{write, Block};
 use super::{action, administration::MOST_CONSTRUCTIONS, context_any, game, geography, signals, thousandths, with_state, Ctx, GResult, Session, Tag};
-use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::game_text;
 use eu4_harmony_core_native::hooks::Call;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{list, Building, Construction, Province, PtrVec};
+use eu4_harmony_core_native::objects::{Building, Construction, Province, PtrVec};
 use eu4_harmony_core_native::physfs;
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::buildings::{
@@ -115,7 +114,7 @@ fn finished(call: &mut Call) {
             return Ok(None);
         }
         let province = Province::from_addr(m.ptr(c.addr() + PROVINCE)?).ok_or_else(|| "null province".to_string())?;
-        let building = Building::from_addr(c.makes(m)?).ok_or_else(|| "null building".to_string())?;
+        let building = constructed_building(m, c)?;
         let owner = province.owner(m)?;
         let index = building.index(m)? as u32;
         let province = province.id(m)? as u32;
@@ -174,12 +173,14 @@ fn stands(m: &Memory, province: Province, index: u32) -> GResult<bool> {
     }
 }
 
+/// The building a construction is building.
+fn constructed_building(m: &Memory, c: Construction) -> eu4_harmony_core_base::Result<Building> {
+    Building::from_addr(c.makes(m)?).ok_or_else(|| "null building".to_string())
+}
+
 /// The building being built in the province: the construction.
 fn construction(m: &Memory, province: Province) -> GResult<Option<Construction>> {
-    for node in containers::chain(m, province.constructions().head(m)?, list::NEXT, MOST_CONSTRUCTIONS)? {
-        let Some(c) = Construction::from_addr(m.ptr(node)?) else {
-            continue;
-        };
+    for c in province.constructions().read(m, MOST_CONSTRUCTIONS)? {
         if c.kind(m)? == BUILDING_CONSTRUCTION {
             return Ok(Some(c));
         }
@@ -288,11 +289,10 @@ pub fn candidates(Session { m, ctx, .. }: Session, args::Candidates { building: 
                 if db_ptr == 0 {
                     continue;
                 }
-                let trade_good = province.trade_good(m)?;
-                if trade_good == 0 {
+                let Some(trade_good) = province.trade_good(m)? else {
                     continue;
-                }
-                let Some(resolved) = Building::from_addr(RESOLVE_MANUFACTORY.call(m, [db_ptr, trade_good])?) else {
+                };
+                let Some(resolved) = Building::from_addr(RESOLVE_MANUFACTORY.call(m, [db_ptr, trade_good.addr()])?) else {
                     continue;
                 };
                 let idx = resolved.index(m)? as u32;
@@ -378,7 +378,7 @@ pub fn options(session: Session, args::Options { province: asked }: args::Option
     let constructing = match construction(m, province)?.filter(|_| seen) {
         None => None,
         Some(c) => {
-            let building = Building::from_addr(c.makes(m)?).ok_or_else(|| "null building".to_string())?;
+            let building = constructed_building(m, c)?;
             let builder = c.builder(m)?;
             let (may, text) = game_string::written(m, |out| CAN_CANCEL.call(m, [province.addr(), building.addr(), ctx.player.0 as usize, out]).map_err(super::Fail::from))?;
             let choice = if may as u8 != 0 { Choice::can(Vec::new()) } else { Choice::cannot(super::administration::reasons(&text), Vec::new()) };
@@ -441,7 +441,7 @@ pub fn cancel(Session { m, ctx, commands, .. }: Session, args::Cancel { province
     let Some(c) = construction(m, province)? else {
         return Err(refuse::not_doing("building in", id));
     };
-    let building = Building::from_addr(c.makes(m)?).ok_or_else(|| "null building".to_string())?;
+    let building = constructed_building(m, c)?;
     let (may, text) = game_string::written(m, |out| CAN_CANCEL.call(m, [province.addr(), building.addr(), ctx.player.0 as usize, out]).map_err(super::Fail::from))?;
     if may as u8 == 0 {
         return Err(action::not_allowed("cancel it there", &super::administration::reasons(&text)));
@@ -826,7 +826,7 @@ crate::catalogue::bind! {
 mod tests {
     use super::*;
     use crate::game::As;
-    use eu4_harmony_core_native::objects::Country;
+    use eu4_harmony_core_native::objects::{list, Country};
 
     const CAS: Tag = Tag(0x0100_0001_0053_4143);
 

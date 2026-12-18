@@ -13,7 +13,7 @@
 //! Hook callbacks only touch `BOUNDARY` and their own `Call` stack state; they
 //! never take the runtime state, since some fire inside game functions that
 //! capabilities call.
-use super::{army, context_any, fail, orders, world_context, world_context_any, GResult, InWorld, Status, Tag, World};
+use super::{army, context_any, fail, orders, world_context, world_context_any, GResult, InWorld, NativeWorld, Status, Tag, World};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::hooks::Call;
@@ -83,9 +83,9 @@ pub struct Battle {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Proof {
-    world: usize,
+    world: NativeWorld,
     date: i32,
-    player: u64,
+    player: Tag,
     revision: u64,
     thread: u32,
     fog: u8,
@@ -175,7 +175,7 @@ fn fow_after(call: &mut Call) {
         let Some((before, fog, revision)) = before else { return };
         let Ok(after) = world_context_any(m) else { return };
         if before == after && revision == b.revision && fog_mode(m, &after).ok() == Some(fog) {
-            b.proof = Some(Proof { world: after.world.addr(), date: after.date, player: after.player.seen_as().0, revision: b.revision, thread, fog });
+            b.proof = Some(Proof { world: after.world, date: after.date, player: after.player.seen_as(), revision: b.revision, thread, fog });
         }
     });
 }
@@ -215,7 +215,7 @@ pub fn raise(change: Change) {
 /// Own land army `unit`, if it is one.
 fn own_army_id(m: &Memory, unit: Unit) -> Option<u64> {
     let ctx = context_any(m).ok()?;
-    if !army::is_own_army(m, ctx.player, unit.addr()).ok()? {
+    if !army::is_own_army(m, ctx.player, unit).ok()? {
         return None;
     }
     unit.id(m).ok()
@@ -235,7 +235,7 @@ fn route_before(call: &mut Call) {
     }
     let Some(unit) = Unit::from_addr(call.arg(0)) else { return };
     let Some(id) = own_army_id(m, unit) else { return };
-    let watched: Watched = (id, orders::read_path(m, unit.path().addr()).ok());
+    let watched: Watched = (id, orders::read_path(m, unit.path()).ok());
     call.set_state(Box::into_raw(Box::new(watched)) as usize);
 }
 
@@ -250,7 +250,7 @@ fn route_after(call: &mut Call) {
     }
     call.set_state(0);
     let (id, before) = *unsafe { Box::from_raw(ptr) };
-    let after = call.result().and_then(|_| Unit::from_addr(call.arg(0))).and_then(|u| orders::read_path(&call.memory(), u.path().addr()).ok());
+    let after = call.result().and_then(|_| Unit::from_addr(call.arg(0))).and_then(|u| orders::read_path(&call.memory(), u.path()).ok());
     if route_changed(before.as_ref(), after.as_ref()) {
         record(Change::Ordered(id));
     }
@@ -323,7 +323,7 @@ fn defeat_before(call: &mut Call) {
         }
         let mut ids = Vec::new();
         for army in loser.units().read(m, count as usize)? {
-            if !army::is_army(m, army.addr()).map_err(|e| e.message)? {
+            if !army::is_army(m, army).map_err(|e| e.message)? {
                 return Ok(Vec::new());
             }
             if army.owner(m)? == player {
@@ -349,19 +349,19 @@ fn results_before(call: &mut Call) {
     if back == m.at(UNIT_TAKEN_OUT) {
         return;
     }
-    match super::signal_costs::BATTLES.time(|| battle(m, a[0], a[1] & 255 == 0)) {
+    let Some(combat) = NativeBattle::from_addr(a[0]) else {
+        return;
+    };
+    match super::signal_costs::BATTLES.time(|| battle(m, combat, a[1] & 255 == 0)) {
         Ok(Some(battle)) => record(Change::Battle(battle)),
         Ok(None) => {}
         Err(e) => log!("signals: battle: {e}"),
     }
 }
 
-/// The battle `combat`, its attacker the winner when `attacker_won`; None
+/// The battle `battle`, its attacker the winner when `attacker_won`; None
 /// for a siege or a combat already settled.
-fn battle(m: &Memory, combat: usize, attacker_won: bool) -> Result<Option<Battle>> {
-    let Some(battle) = NativeBattle::from_addr(combat) else {
-        return Ok(None);
-    };
+fn battle(m: &Memory, battle: NativeBattle, attacker_won: bool) -> Result<Option<Battle>> {
     let kind = m.call(battle.vslot(m, COMBAT_KIND)?, &[battle.addr()])? as u32;
     if !(1..=2).contains(&kind) || battle.settled(m)? {
         return Ok(None);
@@ -486,9 +486,9 @@ fn proof_matches(b: &Boundary, ctx: &World, fog: u8, tid: u32, sim: u32) -> bool
         b.depth == 0
             && p.revision == b.revision
             && (p.thread == tid || (sim != 0 && p.thread == sim))
-            && p.world == ctx.world.addr()
+            && p.world == ctx.world
             && p.date == ctx.date
-            && p.player == ctx.player.seen_as().0
+            && p.player == ctx.player.seen_as()
             && p.fog == fog
     })
 }
@@ -548,7 +548,7 @@ mod tests {
             depth: 0,
             refresh_thread: 0,
             before: None,
-            proof: Some(Proof { world: 0x1000, date: 50_000, player: 0x1122_3344, revision: 7, thread, fog: 1 }),
+            proof: Some(Proof { world: world.world, date: 50_000, player: Tag(0x1122_3344), revision: 7, thread, fog: 1 }),
             changes: Vec::new(),
         };
 

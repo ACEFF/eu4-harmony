@@ -55,7 +55,6 @@ const MAX_WITNESS_ENTRIES: usize = 32_768;
 const WORLD_PROVINCES_END: usize = World::PROVINCES + 8;
 
 const COUNTRY_GOV: usize = 0x1420;
-const COUNTRY_RELATIONS_END: usize = Country::RELATIONS + 8;
 const SUBJECT_TYPE_LENDS_TRADE_RANGE: usize = 0x11f;
 const GOV_REFORM_FLAG_OFFSET: usize = 0x38;
 const DEFAULT_GOV_1_OFFSET: usize = 0x78;
@@ -108,7 +107,7 @@ thread_local! {
 /// list.
 #[inline]
 unsafe fn has_city_and_core(prov: Province, owner_idx: i16) -> bool {
-    unsafe { prov.is_city_raw() && province_has_core(prov.addr(), owner_idx) }
+    unsafe { prov.is_city_raw() && province_has_core(prov, owner_idx) }
 }
 
 /// Verifies live ownership on `prov + 0x468` (including the tag validity byte
@@ -121,7 +120,7 @@ unsafe fn is_owned_by(prov: Province, owner_idx: i16) -> bool {
 
 /// Checks whether relation `rel_idx` of `country` lends trade range (`+0x11f != 0`).
 unsafe fn relation_lends_range(country: Country, rel_idx: usize) -> bool {
-    unsafe { subject_relation_type(country.addr(), rel_idx) }.is_some_and(|stype| unsafe { *((stype + SUBJECT_TYPE_LENDS_TRADE_RANGE) as *const u8) } != 0)
+    unsafe { subject_relation_type(country, rel_idx) }.is_some_and(|stype| unsafe { *((stype.addr() + SUBJECT_TYPE_LENDS_TRADE_RANGE) as *const u8) } != 0)
 }
 
 /// Computes the exact trade-range divisor for `country` (own-country path via
@@ -317,10 +316,7 @@ unsafe fn find_witness(m: &eu4_harmony_core_native::memory::Memory, q: &TradeQue
     }
 
     // 2. Range-lending subjects (`+0x11f`).
-    let rel_begin = unsafe { q.country.relations_raw() };
-    let rel_end = unsafe { *((q.country.addr() + COUNTRY_RELATIONS_END) as *const usize) };
-    let rel_count = rel_end.saturating_sub(rel_begin) / Country::RELATION_SIZE;
-    if rel_begin != 0 && rel_count > 0 {
+    if let Some((_, rel_count)) = unsafe { q.country.relations().raw_bounds() } {
         let all_countries = unsafe { q.world.all_countries_raw() };
         if all_countries.is_empty() {
             return WalkOutcome::Fallback;

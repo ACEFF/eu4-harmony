@@ -7,7 +7,7 @@ use super::{action, thousandths, Country, Ctx, GResult, NativeWorld, Session, Ta
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::gui::functions::ADD_MONTHS;
-use eu4_harmony_core_native::objects::{AgeAbility, PtrVec};
+use eu4_harmony_core_native::objects::{Age as NativeAge, AgeAbility, PtrVec};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::ages::{args, Age, AgeAbilityOption, GoldenEra};
 use eu4_harmony_remote::choices::{Amount, Choice, Resource};
@@ -40,7 +40,7 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x3f8da7usize, "49 8b 4e 38 49 8b 46 30", "age abilities taken").uses(&[Country::AGE_ABILITIES]),
         Point::keep(0x3f8fe5usize, "8b 05 f9 54 f4 01 41 39 46 48", "age ability cost").uses(&[ABILITY_COST, Country::SPLENDOR]),
         // The world's save writer writes the age's key.
-        Point::keep(0x750a43usize, "49 8b 9e 20 24 00 00 48 83 c3 10", "the age").uses(&[NativeWorld::AGE, AgeAbility::AGE_KEY]),
+        Point::keep(0x750a43usize, "49 8b 9e 20 24 00 00 48 83 c3 10", "the age").uses(&[NativeWorld::AGE, NativeAge::KEY]),
         // The age's reader makes each ability: its index and its age.
         Point::keep(0x8c65ausize, "89 4f 10 4c 89 6f 18", "age ability index and age").uses(&[AgeAbility::INDEX, AgeAbility::AGE]),
         // The country's save writer writes each ability taken by its key.
@@ -57,11 +57,8 @@ pub fn points() -> Vec<Point> {
 }
 
 /// The age the world is in.
-fn age(m: &Memory, world: NativeWorld) -> GResult<usize> {
-    match world.age(m)? {
-        0 => Err(checks::not_now("the world is in no age yet")),
-        age => Ok(age),
-    }
+fn age(m: &Memory, world: NativeWorld) -> GResult<NativeAge> {
+    world.age(m)?.ok_or_else(|| checks::not_now("the world is in no age yet"))
 }
 
 /// The player's golden era: the day it ends while the player is in one, and
@@ -84,7 +81,7 @@ fn golden_era(m: &Memory, ctx: &Ctx) -> GResult<GoldenEra> {
 
 /// The age the world is in, the player's splendor and its golden era.
 pub fn get(Session { m, ctx, .. }: Session) -> GResult<Age> {
-    let key = game_string::key(m, age(m, ctx.world)? + AgeAbility::AGE_KEY)?;
+    let key = age(m, ctx.world)?.key().key(m)?;
     let golden_era = golden_era(m, &ctx)?;
     Ok(Age { name: content::name(m, &key)?, age: key, splendor: thousandths(ctx.country.splendor(m)?), golden_era })
 }
@@ -117,7 +114,7 @@ fn abilities(m: &Memory, world: NativeWorld) -> GResult<Vec<AgeAbility>> {
     let now = age(m, world)?;
     let mut out = Vec::new();
     for ab in all_abilities(m)? {
-        if ab.age(m)? == now {
+        if ab.age(m)? == Some(now) {
             out.push(ab);
         }
     }

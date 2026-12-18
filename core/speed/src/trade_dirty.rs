@@ -45,7 +45,7 @@ use eu4_harmony_core_native::objects::{
         globals::{COUNTRY_MANAGER, WORLD},
         tag,
     },
-    Country, CountryManager, World,
+    Country, CountryManager, CountryRelation, World,
 };
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
@@ -178,13 +178,13 @@ unsafe extern "C" fn update_trade_routes_hook(country: usize) {
     }
 
     if speed::checked(&SPEED_UP) {
-        let rel_begin = unsafe { c.relations_raw() };
-        let rel_end = unsafe { *((c.addr() + Country::RELATIONS + 8) as *const usize) };
         let mut dirty_slot = None;
-        if rel_begin != 0 {
-            let rel_count = rel_end.saturating_sub(rel_begin) / Country::RELATION_SIZE;
+        if let Some((rel_begin, rel_count)) = unsafe { c.relations().raw_bounds() } {
             for i in 0..rel_count {
-                let flags46 = unsafe { *((rel_begin + i * Country::RELATION_SIZE + REL_FLAGS_46) as *const u8) };
+                let Some(rel) = CountryRelation::at_index(rel_begin, i) else {
+                    break;
+                };
+                let flags46 = unsafe { *((rel.addr() + REL_FLAGS_46) as *const u8) };
                 if (flags46 & 4) != 0 {
                     dirty_slot = Some(i);
                     break;

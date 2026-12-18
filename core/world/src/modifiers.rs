@@ -57,32 +57,32 @@ pub fn points() -> Vec<Point> {
     ]
 }
 
-/// The country's modifiers, brought up to date, as the game's getter
+/// The country's modifiers handle, brought up to date, as the game's getter
 /// answers them.
-pub fn of_country(m: &Memory, country: usize) -> GResult<usize> {
+fn of_country_handle(m: &Memory, country: usize) -> GResult<CountryModifiers> {
     let Some(country) = Country::from_addr(country) else {
         return Err("no country".to_string().into());
     };
-    match OF_COUNTRY.call(m, [country.modifiers().addr()])? {
-        0 => Err("no modifier values".to_string().into()),
-        modifiers => Ok(modifiers),
-    }
+    CountryModifiers::from_addr(OF_COUNTRY.call(m, [country.modifiers().addr()])?).ok_or_else(|| "no modifier values".to_string().into())
+}
+
+/// The country's modifiers, brought up to date, as the game's getter
+/// answers them.
+pub fn of_country(m: &Memory, country: usize) -> GResult<usize> {
+    Ok(of_country_handle(m, country)?.addr())
 }
 
 /// The values of the modifiers of the country at `country`, as the game's
 /// getters of one modifier take them.
 pub fn values(m: &Memory, country: usize) -> GResult<usize> {
-    let Some(modifiers) = CountryModifiers::from_addr(of_country(m, country)?) else {
-        return Err("no modifier values".to_string().into());
-    };
-    Ok(modifiers.own().addr())
+    Ok(of_country_handle(m, country)?.own().addr())
 }
 
 /// Whether the yes-or-no modifier `modifier`, by its index, is set for the
 /// country at `country`.
 pub fn has(m: &Memory, country: usize, modifier: usize) -> GResult<bool> {
-    let values = values(m, country)?;
-    Ok(HAS.call(m, [values, modifier])? & 0xff != 0)
+    let values = of_country_handle(m, country)?.own();
+    Ok(HAS.call(m, [values.addr(), modifier])? & 0xff != 0)
 }
 
 /// The kinds of modifier, by index.

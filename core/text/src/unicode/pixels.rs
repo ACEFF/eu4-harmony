@@ -176,15 +176,15 @@ thread_local! {
 }
 
 /// Main text with `font` begins.
-fn main_text_begins(font: usize) {
-    MAIN.set(fill::with_device_of(font, Transform::of).flatten());
+fn main_text_begins(font: Option<BitmapFont>) {
+    MAIN.set(font.and_then(|f| fill::with_device_of(f, Transform::of)).flatten());
 }
 
 /// Button/tooltip text with `font` begins: captures the render target's
 /// viewport and projection once before the glyph loop (and before any inline
 /// icon draw can overwrite vertex-shader constants).
-fn button_text_begins(font: usize) {
-    BUTTON.set(fill::with_device_of(font, Transform::of).flatten());
+fn button_text_begins(font: Option<BitmapFont>) {
+    BUTTON.set(font.and_then(|f| fill::with_device_of(f, Transform::of)).flatten());
 }
 
 /// Main text's glyph `glyph`: its corners, `left` and `bottom` and the
@@ -231,7 +231,7 @@ mid_hook! {
     /// Replaces `mov rax, -1` once main text has set its origin; the font is in
     /// `r14`.
     MAIN_TEXT_BEGIN_HOOK(ctx) -> Begun = MAIN_TEXT_BEGUN => {
-        main_text_begins(ctx.r14);
+        main_text_begins(BitmapFont::from_addr(ctx.r14));
         ctx.rax = usize::MAX;
         Exit::Begun
     }
@@ -246,7 +246,7 @@ mid_hook! {
         let edx = ctx.rsi as u32;
         ctx.set_edx(edx);
         unsafe { *(ctx.frame_addr(-0x10) as *mut u32) = edx };
-        button_text_begins(ctx.rdi);
+        button_text_begins(BitmapFont::from_addr(ctx.rdi));
         Exit::Begun
     }
 }

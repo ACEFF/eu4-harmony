@@ -392,7 +392,7 @@ fn normalized_camera_dir(pos: [f32; 3], look_at: [f32; 3]) -> [f32; 3] {
 /// Advances 3D skeletal animations and particle effects during an L1 frame on
 /// the OS main thread (holding `PresentationLock`, after L1 camera update and
 /// before `0x8183b0`).
-pub(super) fn advance_l1(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<()> {
+pub(super) fn advance_l1(m: &Memory, idler: InGameIdler) -> eu4_harmony_core_base::Result<()> {
     let now = Instant::now();
     let Some(app) = Application::current(m)? else {
         return Ok(());
@@ -442,7 +442,7 @@ fn advance_skeletal_l1(m: &Memory, services: usize, now: Instant) -> eu4_harmony
     Ok(())
 }
 
-fn advance_particles_l1(m: &Memory, idler: usize, services: usize, now: Instant) -> eu4_harmony_core_base::Result<()> {
+fn advance_particles_l1(m: &Memory, idler: InGameIdler, services: usize, now: Instant) -> eu4_harmony_core_base::Result<()> {
     let Some(dt) = PARTICLE_CLOCK.with(|c| c.borrow_mut().take_l1(now)) else {
         return Ok(());
     };
@@ -490,7 +490,7 @@ fn advance_particles_l1(m: &Memory, idler: usize, services: usize, now: Instant)
             let step_range: unsafe extern "C" fn(*const ParticleStepCtx, *const ParticleRange) = unsafe { std::mem::transmute(m.at(PARTICLE_STEP_RANGE)) };
             unsafe { step_range(&step_ctx, &range) };
 
-            if let Some(camera) = InGameIdler::from_addr(idler).map(|i| i.camera(m)).transpose()?.flatten() {
+            if let Some(camera) = idler.camera(m)? {
                 let cam_pos = camera.position().read_array(m)?;
                 let cam_look = camera.look_at().read_array(m)?;
                 let sort_ctx = ParticleSortCtx { part_mgr, cam_pos, cam_dir_norm: normalized_camera_dir(cam_pos, cam_look) };

@@ -499,9 +499,9 @@ unsafe fn build_fingerprint(
 
     let owner_hist = unsafe { read_hist_vec_sig(prov.owner_history()) };
     let core_hist = unsafe { read_hist_vec_sig(prov.core_history()) };
-    let has_owner_core = unsafe { province_has_core(prov_addr, owner_idx) };
+    let has_owner_core = unsafe { province_has_core(prov, owner_idx) };
 
-    let owner_hist_tree = unsafe { read_hist_tree_sig(owner.addr() + Country::HISTORY_HEAD) };
+    let owner_hist_tree = unsafe { read_hist_tree_sig(owner.history_head_addr()) };
 
     Some(NatFingerprint {
         owner_tag: owner_tag.0,

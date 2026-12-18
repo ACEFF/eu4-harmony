@@ -8,7 +8,7 @@
 //! same check before the game carries it out.
 use super::commands::{write, Block};
 use super::peace::checks;
-use super::{action, countries, diplomacy, with_state, Country, GResult, Session, Tag};
+use super::{action, countries, diplomacy, with_state, Country, Ctx, GResult, Session, Tag};
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::Province;
@@ -33,10 +33,15 @@ mod receivers {
 /// The most allies a list is believed to hold.
 const MOST: usize = 1_000;
 
+fn province(m: &Memory, ctx: &Ctx, id: u32) -> GResult<Province> {
+    let addr = with_state(|s| s.geography.province_address(m, ctx, id))?;
+    Province::from_addr(addr).ok_or_else(|| "null province".to_string().into())
+}
+
 /// Whether the player can hand `province` over, and to which allies, as the
 /// transfer occupation button and window tell the player.
-pub fn options(Session { m, ctx, .. }: Session, args::Options { province: ProvinceId(province) }: args::Options) -> GResult<Transfers> {
-    let province = Province::from_addr(with_state(|s| s.geography.province_address(m, &ctx, province))?).ok_or_else(|| "null province".to_string())?;
+pub fn options(Session { m, ctx, .. }: Session, args::Options { province: ProvinceId(id) }: args::Options) -> GResult<Transfers> {
+    let province = province(m, &ctx, id)?;
     let (allies, reasons) = check(m, ctx.country, province)?;
     Ok(match allies {
         Some(allies) => Transfers { choice: Choice::can(Vec::new()), allies: allies.into_iter().map(|a| CountryTag(a.letters())).collect() },
@@ -46,18 +51,18 @@ pub fn options(Session { m, ctx, .. }: Session, args::Options { province: Provin
 
 /// Hands `province` over to the ally `country`, as picking it in the window
 /// does; the country that occupies it after.
-pub fn transfer(Session { m, ctx, commands, .. }: Session, args::Transfer { province: ProvinceId(province), country }: args::Transfer) -> GResult<Transferred> {
+pub fn transfer(Session { m, ctx, commands, .. }: Session, args::Transfer { province: ProvinceId(id), country }: args::Transfer) -> GResult<Transferred> {
     let ally = countries::named(m, &ctx, country)?;
     diplomacy::other(m, &ctx, ally)?;
-    let province_obj = Province::from_addr(with_state(|s| s.geography.province_address(m, &ctx, province))?).ok_or_else(|| "null province".to_string())?;
+    let province_obj = province(m, &ctx, id)?;
     let (allies, reasons) = check(m, ctx.country, province_obj)?;
     let Some(allies) = allies else {
         return Err(action::not_allowed("hand it over", &reasons));
     };
     if !allies.iter().any(|a| a.index() == ally.index()) {
-        return Err(checks::not_a_receiver(diplomacy::letters(ally), province));
+        return Err(checks::not_a_receiver(diplomacy::letters(ally), id));
     }
-    action::post(commands, &command(ally, province, ctx.player), "hand it over")?;
+    action::post(commands, &command(ally, id, ctx.player), "hand it over")?;
     let controller = province_obj.controller(m)?;
     Ok(Transferred { controller: (controller.valid() && controller.normal()).then(|| CountryTag(controller.letters())) })
 }

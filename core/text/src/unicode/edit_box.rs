@@ -351,10 +351,13 @@ mid_hook! {
             let key = unsafe { *(ctx.rsi as *const u32) };
             if key == 0x4000_0050 || key == 0x4000_004f {
                 let slot = if key == 0x4000_0050 { GuiEditor::SELECT_LEFT } else { GuiEditor::SELECT_RIGHT };
-                unsafe {
-                    let vtable = *(ctx.rdi as *const usize);
-                    let f: unsafe extern "C" fn(usize) = std::mem::transmute(*((vtable + slot) as *const usize));
-                    f(ctx.rdi);
+                if let Some(editor) = GuiEditor::from_addr(ctx.rdi) {
+                    unsafe {
+                        if let Some(method) = editor.vslot_raw(slot) {
+                            let f: unsafe extern "C" fn(usize) = std::mem::transmute(method);
+                            f(editor.addr());
+                        }
+                    }
                 }
                 return Exit::Handled;
             }

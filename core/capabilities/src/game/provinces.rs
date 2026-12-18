@@ -5,11 +5,13 @@
 //! (docs/game/provinces/provinces.md).
 use super::{commands, modifiers, player::Eyes, signals, thousandths, with_state, Ctx, GResult, InWorld, Tag, World, WorldSession};
 use eu4_harmony_core_native::game_string;
+use eu4_harmony_core_native::layout::NativeObject;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{
     campaign::{classes, functions::SUPPLY_LIMIT},
-    list, Building, Construction as NativeConstruction, Country as NativeCountry, Institution, Map, Province as NativeProvince, ProvinceGeometry, PtrVec,
-    UnitType, World as NativeWorld,
+    list, Building, CenterOfTrade, CenterOfTradeData, Construction as NativeConstruction, Country as NativeCountry, Culture, EdictDefinition, Institution,
+    Map, Province as NativeProvince, ProvinceEdict, ProvinceGeometry, ProvinceState, PtrVec, Religion, TradeGood, TradeNode, TradeNodeDefinition, UnitType,
+    World as NativeWorld,
 };
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_core_native::game_text;
@@ -103,8 +105,8 @@ pub(super) fn readable(m: &Memory, world: &impl InWorld, eyes: Eyes, id: u32) ->
 /// out its unrest, its constructions and its missionary, and one the player
 /// has not discovered is refused as terra incognita.
 pub fn province(session: WorldSession, args::Get { province: ProvinceId(id) }: args::Get) -> GResult<Box<ProvinceSnapshot>> {
-    let address = session.readable_province(id)?;
-    Ok(Box::new(snapshot(session.m, &session.world, address, session.eyes())?))
+    let prov = NativeProvince::from_addr(session.readable_province(id)?).ok_or_else(|| "null province".to_string())?;
+    Ok(Box::new(snapshot(session.m, &session.world, prov, session.eyes())?))
 }
 
 /// What a province has of each modifier `keys` name, as the game totals
@@ -157,23 +159,23 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x9d782ausize, "49 8b 8f 40 04 00 00 48 8b 01 ff 50 40 84 c0 74 29 49 8b 87 40 04 00 00 8b 58 10", "province culture").uses(&[
             NativeProvince::CULTURE,
             NativeProvince::VALID,
-            NativeProvince::CULTURE_TOKEN,
+            Culture::TOKEN,
         ]),
         Point::keep(0x9d7864usize, "49 8b 8f 48 04 00 00 48 8b 01 ff 50 40 84 c0 74 2c 49 8b 87 48 04 00 00 8b 98 d0 00 00 00", "province religion").uses(&[
             NativeProvince::RELIGION,
             NativeProvince::VALID,
-            NativeProvince::RELIGION_TOKEN,
+            Religion::TOKEN,
         ]),
-        Point::keep(0x9d7d15usize, "49 8b 87 58 04 00 00 8b 58 10", "province trade good").uses(&[NativeProvince::TRADE_GOOD, NativeProvince::TRADE_GOOD_TOKEN]),
+        Point::keep(0x9d7d15usize, "49 8b 87 58 04 00 00 8b 58 10", "province trade good").uses(&[NativeProvince::TRADE_GOOD, TradeGood::TOKEN]),
         Point::keep(0x9d758eusize, "49 8b 87 e8 00 00 00 48 8b 98 a8 00 00 00 48 83 c3 10", "province trade node").uses(&[
             NativeProvince::TRADE_NODE,
-            NativeProvince::TRADE_NODE_DEFINITION,
-            NativeProvince::TRADE_NODE_KEY,
+            TradeNode::DEFINITION,
+            TradeNodeDefinition::KEY,
         ]),
         Point::keep(0x9d8ea7usize, "49 8b 87 60 09 00 00 48 85 c0 74 15 48 8b 40 08 44 8b 40 14", "province center of trade").uses(&[
             NativeProvince::CENTER_OF_TRADE,
-            NativeProvince::CENTER_OF_TRADE_DATA,
-            NativeProvince::CENTER_OF_TRADE_LEVEL,
+            CenterOfTrade::DATA,
+            CenterOfTradeData::LEVEL,
         ]),
         Point::keep(0x9d75c8usize, "41 f6 87 58 09 00 00 04", "province in a trade company").uses(&[NativeProvince::HIDDEN, NativeProvince::TRADE_COMPANY_BIT as usize]),
         // is_city: the bit 4 of the byte.
@@ -195,8 +197,8 @@ pub fn points() -> Vec<Point> {
         // is_state, and has_state_edict through the state.
         Point::keep(0xce2eb2usize, "48 83 bc 0a e0 02 00 00 00", "province state").uses(&[NativeProvince::STATE]),
         Point::keep(0xcf57f2usize, "48 8b 8c 0a e0 02 00 00 48 85 c9 74 c3 48 8b 49 28 48 85 c9 74 ba 48 8b 43 68 48 39 41 10", "province state edict")
-            .uses(&[NativeProvince::STATE, NativeProvince::STATE_EDICT, NativeProvince::EDICT_DEFINITION]),
-        Point::keep(0xcf585eusize, "48 83 c2 10", "state edict key").uses(&[NativeProvince::EDICT_KEY]),
+            .uses(&[NativeProvince::STATE, ProvinceState::EDICT, ProvinceEdict::DEFINITION]),
+        Point::keep(0xcf585eusize, "48 83 c2 10", "state edict key").uses(&[EdictDefinition::KEY]),
         // The writer walks the constructions, writing each under its kind.
         Point::keep(
             0x9d8a5busize,
@@ -226,14 +228,11 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x9d7fc7usize, "41 8b 9f 2c 04 00 00", "province devastation").uses(&[NativeProvince::DEVASTATION]),
         Point::keep(0x9d88f0usize, "45 8b 87 a0 05 00 00", "province separatism").uses(&[NativeProvince::SEPARATISM]),
         // The country state's writer, before the token prosperity.
-        Point::keep(0xabbae8usize, "8b 59 18", "state prosperity").uses(&[NativeProvince::STATE_PROSPERITY]),
+        Point::keep(0xabbae8usize, "8b 59 18", "state prosperity").uses(&[ProvinceState::PROSPERITY]),
     ]
 }
 
-fn snapshot(m: &Memory, ctx: &World, address: usize, eyes: Eyes) -> GResult<ProvinceSnapshot> {
-    let Some(prov) = NativeProvince::from_addr(address) else {
-        return Err("null province".to_string().into());
-    };
+fn snapshot(m: &Memory, ctx: &World, prov: NativeProvince, eyes: Eyes) -> GResult<ProvinceSnapshot> {
     let Some(geometry) = prov.geometry(m)? else {
         return Err("province has no geometry".to_string().into());
     };
@@ -248,9 +247,21 @@ fn snapshot(m: &Memory, ctx: &World, address: usize, eyes: Eyes) -> GResult<Prov
     let constructions = constructions(m, ctx, prov)?;
     let missionary = constructions.iter().any(|c| c.kind == "missionary_construction");
     let colony = prov.colony_size(m)?;
-    let (tax, production, manpower) = super::geography::development_parts(m, address)?;
+    let (tax, production, manpower) = super::geography::development_parts(m, prov.addr())?;
     let cores = prov.cores().read(m, MOST_KINDS)?.into_iter().map(|t| country_tag(m, ctx, t)).collect::<GResult<_>>()?;
     let claims = prov.claims().read(m, MOST_KINDS)?.into_iter().filter(|t| t.0 != 0).map(|t| country_tag(m, ctx, t)).collect::<GResult<_>>()?;
+    let culture = match prov.culture(m)? {
+        Some(c) if is_valid(m, c)? => Some(token_name(m, c.token(m)?)?),
+        _ => None,
+    };
+    let religion = match prov.religion(m)? {
+        Some(r) if is_valid(m, r)? => Some(token_name(m, r.token(m)?)?),
+        _ => None,
+    };
+    let trade_good = match prov.trade_good(m)? {
+        None => None,
+        Some(good) => Some(token_name(m, good.token(m)?)?),
+    };
     Ok(ProvinceSnapshot {
         id: ProvinceId(prov.id(m)? as u32),
         name: geometry.name().key(m)?,
@@ -261,9 +272,9 @@ fn snapshot(m: &Memory, ctx: &World, address: usize, eyes: Eyes) -> GResult<Prov
         fort: Fort { level: if mothballed { prov.fort_level_mothballed(m)? } else { prov.fort_level(m)? }, mothballed },
         buildings: buildings(m, prov)?,
         autonomy: thousandths(shown(m, AUTONOMY, prov)?),
-        culture: token_key(m, prov.culture(m)?, NativeProvince::CULTURE_TOKEN, true)?,
-        religion: token_key(m, prov.religion(m)?.map_or(0, |r| r.addr()), NativeProvince::RELIGION_TOKEN, true)?,
-        trade_good: token_key(m, prov.trade_good(m)?, NativeProvince::TRADE_GOOD_TOKEN, false)?,
+        culture,
+        religion,
+        trade_good,
         unrest: if all { Some(thousandths(shown(m, UNREST, prov)?)) } else { None },
         trade_node: trade_node_of(m, prov)?,
         center_of_trade: center_of_trade(m, prov)?,
@@ -287,11 +298,10 @@ fn snapshot(m: &Memory, ctx: &World, address: usize, eyes: Eyes) -> GResult<Prov
 
 /// The prosperity of the province's state; none in a territory.
 fn prosperity(m: &Memory, province: NativeProvince) -> GResult<Option<f64>> {
-    let state = province.state(m)?;
-    if state == 0 {
+    let Some(state) = province.state(m)? else {
         return Ok(None);
-    }
-    Ok(Some(thousandths(m.i32(state + NativeProvince::STATE_PROSPERITY)?)))
+    };
+    Ok(Some(thousandths(state.prosperity(m)?)))
 }
 
 /// The manpower the province gives its owner, fixed point, as the province
@@ -364,35 +374,35 @@ fn shown(m: &Memory, getter: GameFunction<3>, province: NativeProvince) -> GResu
     Ok(out)
 }
 
-/// The key of `object`, the name of its token at `token`; None for none, or,
-/// when `valid`, for one its validity method says is not.
-fn token_key(m: &Memory, object: usize, token: usize, valid: bool) -> GResult<Option<String>> {
-    if object == 0 || (valid && m.call(m.vslot(object, NativeProvince::VALID)?, &[object])? as u8 == 0) {
-        return Ok(None);
-    }
-    let token = m.u32(object + token)?;
-    Ok(Some(commands::type_name(m, token).ok_or_else(|| format!("token {token:#x} has no name"))?))
+/// Whether `object`'s validity vtable method says it is not the game's null placeholder.
+fn is_valid<T: NativeObject>(m: &Memory, object: T) -> GResult<bool> {
+    Ok(m.call(object.vslot(m, NativeProvince::VALID)?, &[object.addr()])? as u8 != 0)
+}
+
+/// The name of `token` in the game's token table.
+fn token_name(m: &Memory, token: u32) -> GResult<String> {
+    Ok(commands::type_name(m, token).ok_or_else(|| format!("token {token:#x} has no name"))?)
 }
 
 /// The key of the province's trade node.
 fn trade_node_of(m: &Memory, province: NativeProvince) -> GResult<Option<String>> {
-    let node = province.trade_node(m)?;
-    if node == 0 {
+    let Some(node) = province.trade_node(m)? else {
         return Ok(None);
-    }
-    let definition = m.ptr(node + NativeProvince::TRADE_NODE_DEFINITION)?;
-    if definition == 0 {
+    };
+    let Some(definition) = node.definition(m)? else {
         return Err("a trade node without its definition".to_string().into());
-    }
-    Ok(Some(text_at(m, definition + NativeProvince::TRADE_NODE_KEY)?))
+    };
+    Ok(Some(definition.key().key(m)?))
 }
 
 fn center_of_trade(m: &Memory, province: NativeProvince) -> GResult<i32> {
-    let center = province.center_of_trade(m)?;
-    if center == 0 {
+    let Some(center) = province.center_of_trade(m)? else {
         return Ok(0);
-    }
-    Ok(m.i32(m.ptr(center + NativeProvince::CENTER_OF_TRADE_DATA)? + NativeProvince::CENTER_OF_TRADE_LEVEL)?)
+    };
+    let Some(data) = center.data(m)? else {
+        return Err("a center of trade without its data".to_string().into());
+    };
+    Ok(data.level(m)?)
 }
 
 /// Whether it is in its owner's state or a territory, and the state's
@@ -401,12 +411,16 @@ fn state_of(m: &Memory, province: NativeProvince, owner: Option<Tag>) -> GResult
     if owner.is_none() {
         return Ok((None, None));
     }
-    let state = province.state(m)?;
-    if state == 0 {
+    let Some(state) = province.state(m)? else {
         return Ok((Some(StateKind::Territory), None));
-    }
-    let edict = m.ptr(state + NativeProvince::STATE_EDICT)?;
-    let key = if edict == 0 { None } else { Some(text_at(m, m.ptr(edict + NativeProvince::EDICT_DEFINITION)? + NativeProvince::EDICT_KEY)?) };
+    };
+    let key = match state.edict(m)? {
+        None => None,
+        Some(edict) => {
+            let def = edict.definition(m)?.ok_or_else(|| "a state edict without its definition".to_string())?;
+            Some(def.key().key(m)?)
+        }
+    };
     Ok((Some(StateKind::State), key))
 }
 
@@ -443,12 +457,6 @@ fn constructions(m: &Memory, ctx: &impl InWorld, province: NativeProvince) -> GR
     Ok(out)
 }
 
-/// The game text of the `std::string` at `string`, as Unicode: a name or a
-/// key.
-fn text_at(m: &Memory, string: usize) -> GResult<String> {
-    Ok(game_string::key(m, string)?)
-}
-
 /// The key of the province's terrain, checked to be one of the map's.
 fn terrain_of(m: &Memory, geometry: ProvinceGeometry) -> GResult<Option<String>> {
     let Some(terrain) = geometry.terrain_type(m)? else {
@@ -482,10 +490,7 @@ fn buildings(m: &Memory, province: NativeProvince) -> GResult<Vec<String>> {
 
 /// The unit type a country recruits of a kind; None for the placeholder
 /// that stands for none.
-pub fn unit_type(m: &Memory, country_address: usize, kind: UnitKind) -> GResult<Option<usize>> {
-    let Some(c) = NativeCountry::from_addr(country_address) else {
-        return Err("null country".to_string().into());
-    };
+fn unit_type_of(m: &Memory, c: NativeCountry, kind: UnitKind) -> GResult<Option<UnitType>> {
     let Some(ut) = c.unit_types().get(m, kind.index())? else {
         return Ok(None);
     };
@@ -495,7 +500,16 @@ pub fn unit_type(m: &Memory, country_address: usize, kind: UnitKind) -> GResult<
     if ut.kind(m)? as usize != kind.index() {
         return Err(format!("the {kind:?} unit type is of another kind").into());
     }
-    Ok(Some(ut.addr()))
+    Ok(Some(ut))
+}
+
+/// The unit type a country recruits of a kind; None for the placeholder
+/// that stands for none.
+pub fn unit_type(m: &Memory, country_address: usize, kind: UnitKind) -> GResult<Option<usize>> {
+    let Some(c) = NativeCountry::from_addr(country_address) else {
+        return Err("null country".to_string().into());
+    };
+    Ok(unit_type_of(m, c, kind)?.map(UnitType::addr))
 }
 
 /// Whether the player can recruit one of a unit type in a province now, and
@@ -519,11 +533,11 @@ pub(super) fn recruit(m: &Memory, ctx: &Ctx, province: usize) -> GResult<Vec<Rec
     UnitKind::ALL
         .into_iter()
         .map(|kind| {
-            let Some(unit_type) = unit_type(m, ctx.country.addr(), kind)? else {
+            let Some(ut) = unit_type_of(m, ctx.country, kind)? else {
                 return Ok(Recruit { kind: kind.into(), unit_type: None, allowed: false, reasons: Vec::new() });
             };
-            let (allowed, reasons) = can_recruit(m, ctx, province, unit_type)?;
-            let name = UnitType::from_addr(unit_type).ok_or_else(|| "null unit type".to_string())?.name().key(m)?;
+            let (allowed, reasons) = can_recruit(m, ctx, province, ut.addr())?;
+            let name = ut.name().key(m)?;
             Ok(Recruit { kind: kind.into(), unit_type: Some(name), allowed, reasons: if allowed { Vec::new() } else { reasons } })
         })
         .collect()
@@ -550,7 +564,8 @@ mod tests {
         let mut geometry = [0u8; ProvinceGeometry::NAME + game_string::OBJECT];
         geometry[ProvinceGeometry::NAME..].copy_from_slice(&on_heap(&text));
         let m = Memory { base: 0 };
-        assert_eq!(text_at(&m, geometry.as_ptr() as usize + ProvinceGeometry::NAME).unwrap(), "Île-de-France · 巴黎");
+        let geom = ProvinceGeometry::from_addr(geometry.as_ptr() as usize).unwrap();
+        assert_eq!(geom.name().key(&m).unwrap(), "Île-de-France · 巴黎");
     }
 
     #[test]

@@ -360,14 +360,14 @@ mid_hook! {
 /// Writes runs' bytes into the game's stream, in their order, with its own
 /// write. A stream that fills keeps what the game's loop would have left in
 /// it, the bytes being the same, and says so as the game's does.
-fn append(m: Memory, stream: usize, outputs: &[Vec<u8>]) -> Result<()> {
+fn append(m: Memory, stream: MemoryStream, outputs: &[Vec<u8>]) -> Result<()> {
     write_pieces(m, stream, &outputs.iter().map(Vec::as_slice).collect::<Vec<_>>())
 }
 
-fn write_pieces(m: Memory, stream: usize, pieces: &[&[u8]]) -> Result<()> {
-    let write = m.vslot(stream, MemoryStream::WRITE_SLOT)?;
+fn write_pieces(m: Memory, stream: MemoryStream, pieces: &[&[u8]]) -> Result<()> {
+    let write = stream.vslot(&m, MemoryStream::WRITE_SLOT)?;
     for piece in pieces.iter().filter(|p| !p.is_empty()) {
-        m.call(write, &[stream, piece.as_ptr() as usize, piece.len()])?;
+        m.call(write, &[stream.addr(), piece.as_ptr() as usize, piece.len()])?;
     }
     Ok(())
 }
@@ -395,14 +395,13 @@ impl Work for Ahead {
 /// Puts runs' bytes into the stream at the places given, in order, and after
 /// them what the stream held from each place on: the stream as if each
 /// loop's bytes had been written where it began.
-fn splice(m: Memory, stream_addr: usize, inserts: &[(u32, Vec<Vec<u8>>)]) -> Result<()> {
+fn splice(m: Memory, stream: MemoryStream, inserts: &[(u32, Vec<Vec<u8>>)]) -> Result<()> {
     let Some(&(first, _)) = inserts.first() else { return Ok(()) };
-    let stream = MemoryStream::from_addr(stream_addr).ok_or_else(|| "the stream is null".to_string())?;
-    let end = position(m, stream_addr)?;
+    let end = position(m, stream)?;
     if inserts.windows(2).any(|w| w[1].0 < w[0].0) || inserts.last().is_some_and(|(at, _)| *at > end) {
         return Err("the places to put the loops' bytes are out of order".into());
     }
-    let tail = read(m, stream_addr, first, end)?;
+    let tail = read(m, stream, first, end)?;
     let mut pieces: Vec<&[u8]> = Vec::new();
     let mut from = first;
     for (at, runs) in inserts {
@@ -413,24 +412,22 @@ fn splice(m: Memory, stream_addr: usize, inserts: &[(u32, Vec<Vec<u8>>)]) -> Res
     pieces.push(&tail[(from - first) as usize..]);
     // The stream writes over what it holds from where it stands.
     stream.set_at(&m, first as i32)?;
-    write_pieces(m, stream_addr, &pieces)?;
+    write_pieces(m, stream, &pieces)?;
     let expected = end as usize + inserts.iter().flat_map(|(_, runs)| runs).map(Vec::len).sum::<usize>();
-    match position(m, stream_addr)? as usize {
+    match position(m, stream)? as usize {
         at if at == expected => Ok(()),
         at => Err(format!("the stream stands at {at}, not {expected}")),
     }
 }
 
 /// Where a memory stream stands: how many bytes were written into it.
-fn position(m: Memory, stream: usize) -> Result<u32> {
-    let stream = MemoryStream::from_addr(stream).ok_or_else(|| "the stream is null".to_string())?;
+fn position(m: Memory, stream: MemoryStream) -> Result<u32> {
     Ok(stream.at(&m)? as u32)
 }
 
 /// The bytes a memory stream holds from `from` to `to`: in its buffer up to
 /// its capacity, and past that in its growing part.
-fn read(m: Memory, stream: usize, from: u32, to: u32) -> Result<Vec<u8>> {
-    let stream = MemoryStream::from_addr(stream).ok_or_else(|| "the stream is null".to_string())?;
+fn read(m: Memory, stream: MemoryStream, from: u32, to: u32) -> Result<Vec<u8>> {
     let (from, to) = (from as usize, to as usize);
     let capacity = stream.capacity(&m)? as u32 as usize;
     let mut out = Vec::with_capacity(to.saturating_sub(from));
@@ -462,14 +459,34 @@ fn comparing() -> bool {
     speed::checked(&SPEED_UP)
 }
 
+enum WriteItems {
+    Provinces(Vec<Province>),
+    Countries(Vec<Country>),
+}
+
+impl WriteItems {
+    fn len(&self) -> usize {
+        match self {
+            Self::Provinces(items) => items.len(),
+            Self::Countries(items) => items.len(),
+        }
+    }
+
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Provinces(_) => "provinces",
+            Self::Countries(_) => "countries",
+        }
+    }
+}
+
 /// A loop to write: its items, cut into runs, and what each run needs.
 struct Writing {
     m: Memory,
-    which: Loop,
     /// The game's stream, which the runs' bytes go into.
-    stream: usize,
-    /// The items' addresses, in the loop's order.
-    items: Vec<usize>,
+    stream: MemoryStream,
+    /// The typed items in the loop's order.
+    items: WriteItems,
     runs: Vec<std::ops::Range<usize>>,
     /// The next run to write.
     next: AtomicUsize,
@@ -491,28 +508,30 @@ struct Writing {
 
 impl Writing {
     /// The loop to write, or None when it is better left to the game.
-    fn new(m: Memory, which: Loop, world: usize, writer: usize) -> Result<Option<Self>> {
+    fn new(m: Memory, which: Loop, world: World, writer: usize) -> Result<Option<Self>> {
         if m.ptr(writer)? != m.at(WRITER_VTABLE) {
             return Err("the writer is not the save's".into());
         }
-        let stream = m.ptr(writer + WRITER_STREAM)?;
-        let stream_obj = MemoryStream::from_addr(stream).ok_or_else(|| "the writer's stream is not a memory stream".to_string())?;
+        let stream = MemoryStream::from_addr(m.ptr(writer + WRITER_STREAM)?).ok_or_else(|| "the writer's stream is not a memory stream".to_string())?;
         // By the vtable's write, which a point checks.
-        let vtable = stream_obj.vtable(&m)?;
+        let vtable = stream.vtable(&m)?;
         if !MEMORY_STREAM.iter().any(|&v| vtable + MemoryStream::WRITE_SLOT == m.at(v + MemoryStream::WRITE_SLOT)) {
             return Err("the writer's stream is not a memory stream".into());
         }
-        let world_obj = World::from_addr(world).ok_or_else(|| "the world is null".to_string())?;
         let items = match which {
             Loop::Provinces => {
-                let count = ((world_obj.province_slots_end(&m)?.wrapping_sub(world_obj.province_slots_begin(&m)?) as i64 >> 3) as i32).max(0) as usize;
-                let array = world_obj.provinces(&m)?;
-                (0..count).map(|i| array + i * Province::SIZE).collect::<Vec<_>>()
+                let count = ((world.province_slots_end(&m)?.wrapping_sub(world.province_slots_begin(&m)?) as i64 >> 3) as i32).max(0) as usize;
+                let array = world.provinces(&m)?;
+                let provs = (0..count).map(|i| Province::at_index(array, i).ok_or_else(|| "province item is null".to_string())).collect::<Result<Vec<_>>>()?;
+                WriteItems::Provinces(provs)
             }
             Loop::Countries => {
-                let count = (m.call(world_obj.vslot(&m, COUNTRY_COUNT)?, &[world])? as i32).max(0) as usize;
-                let array = world_obj.all_countries_begin(&m)?;
-                (0..count).map(|i| m.ptr(array + i * 8)).collect::<Result<Vec<_>>>()?
+                let count = (m.call(world.vslot(&m, COUNTRY_COUNT)?, &[world.addr()])? as i32).max(0) as usize;
+                let array = world.all_countries_begin(&m)?;
+                let countries = (0..count)
+                    .map(|i| Country::from_addr(m.ptr(array + i * 8)?).ok_or_else(|| "country item is null".to_string()))
+                    .collect::<Result<Vec<_>>>()?;
+                WriteItems::Countries(countries)
             }
         };
         let threads = pool().map_or(1, WorkerPool::width);
@@ -540,7 +559,6 @@ impl Writing {
         let last = LAST_RUN[which as usize].load(Ordering::Relaxed);
         Ok(Some(Self {
             m,
-            which,
             stream,
             outputs: runs.iter().map(|_| Mutex::new(None)).collect(),
             items,
@@ -548,7 +566,7 @@ impl Writing {
             next: AtomicUsize::new(0),
             failed: AtomicBool::new(false),
             writer: m.bytes(writer, WRITER_SIZE)?.try_into().unwrap(),
-            stream_copy: m.bytes(stream, MemoryStream::SIZE)?.try_into().unwrap(),
+            stream_copy: m.bytes(stream.addr(), MemoryStream::SIZE)?.try_into().unwrap(),
             holders,
             equals,
             mxcsr: mxcsr(),
@@ -604,49 +622,55 @@ impl Writing {
             let mut writer = Object::<WRITER_SIZE>(self.writer);
             writer.set(WRITER_STREAM, stream.address());
             let depth: i32 = writer.get(WRITER_DEPTH);
-            for &item in &self.items[items.clone()] {
-                self.write_item(m, writer.address(), item)?;
+            match &self.items {
+                WriteItems::Provinces(provs) => {
+                    for &prov in &provs[items.clone()] {
+                        self.write_province(m, writer.address(), prov)?;
+                    }
+                }
+                WriteItems::Countries(countries) => {
+                    for &country in &countries[items.clone()] {
+                        self.write_country(m, writer.address(), country)?;
+                    }
+                }
             }
             if stream.get::<u8>(MemoryStream::FULL) != 0 {
                 capacity *= 2;
                 if capacity > MOST_BUFFER {
-                    return Err(format!("a run of the {} writes more than {MOST_BUFFER} bytes", self.which.name()));
+                    return Err(format!("a run of the {} writes more than {MOST_BUFFER} bytes", self.items.name()));
                 }
                 continue;
             }
             if writer.get::<i32>(WRITER_DEPTH) != depth {
-                return Err(format!("a run of the {} ends at another depth", self.which.name()));
+                return Err(format!("a run of the {} ends at another depth", self.items.name()));
             }
             unsafe { out.set_len(stream.get::<u32>(MemoryStream::AT) as usize) };
             return Ok(out);
         }
     }
 
-    /// What the game's loop does for one item.
-    fn write_item(&self, m: Memory, writer: usize, item: usize) -> Result<()> {
-        match self.which {
-            Loop::Provinces => {
-                let prov = Province::from_addr(item).ok_or_else(|| "province item is null".to_string())?;
-                let id = prov.id(&m)?;
-                if id == 0 {
-                    return Ok(());
-                }
-                let key = GameToken::new(NUMBER, &id.wrapping_neg().to_string());
-                WRITE_TOKEN.call(&m, [writer, &key as *const _ as usize])?;
-                let equals = GameToken::from_bytes(EQUALS, &self.equals);
-                WRITE_TOKEN.call(&m, [writer, &equals as *const _ as usize])?;
-                m.call(prov.vslot(&m, WRITE_ITSELF)?, &[item, writer])?;
-            }
-            Loop::Countries => {
-                let country = Country::from_addr(item).ok_or_else(|| "country item is null".to_string())?;
-                let tag = country.tag(&m)?.0;
-                let mut key = Object::<0x20>([0; 0x20]);
-                TAG_STRING.call(&m, [key.address(), &tag as *const u64 as usize])?;
-                let written = WRITE_COUNTRY.call(&m, [writer, key.address(), item]);
-                eu4_harmony_core_native::game_string::destroy_checked(&m, key.address())?;
-                written?;
-            }
+    /// What the game's loop does for one province.
+    fn write_province(&self, m: Memory, writer: usize, prov: Province) -> Result<()> {
+        let id = prov.id(&m)?;
+        if id == 0 {
+            return Ok(());
         }
+        let key = GameToken::new(NUMBER, &id.wrapping_neg().to_string());
+        WRITE_TOKEN.call(&m, [writer, &key as *const _ as usize])?;
+        let equals = GameToken::from_bytes(EQUALS, &self.equals);
+        WRITE_TOKEN.call(&m, [writer, &equals as *const _ as usize])?;
+        m.call(prov.vslot(&m, WRITE_ITSELF)?, &[prov.addr(), writer])?;
+        Ok(())
+    }
+
+    /// What the game's loop does for one country.
+    fn write_country(&self, m: Memory, writer: usize, country: Country) -> Result<()> {
+        let tag = country.tag(&m)?.0;
+        let mut key = Object::<0x20>([0; 0x20]);
+        TAG_STRING.call(&m, [key.address(), &tag as *const u64 as usize])?;
+        let written = WRITE_COUNTRY.call(&m, [writer, key.address(), country.addr()]);
+        eu4_harmony_core_native::game_string::destroy_checked(&m, key.address())?;
+        written?;
         Ok(())
     }
 
@@ -657,7 +681,7 @@ impl Writing {
             match out.lock().unwrap_or_else(|e| e.into_inner()).take() {
                 Some(Ok(bytes)) => all.push(bytes),
                 Some(Err(e)) => return Err(e),
-                None => return Err(format!("run {i} of the {} was not written", self.which.name())),
+                None => return Err(format!("run {i} of the {} was not written", self.items.name())),
             }
         }
         Ok(all)
@@ -1017,19 +1041,20 @@ mod tests {
             Self { vtable, stream, fixed, growing_buf, growing_hdr }
         }
 
-        fn addr(&mut self) -> usize {
-            self.stream.address()
+        fn stream(&mut self) -> MemoryStream {
+            MemoryStream::from_addr(self.stream.address()).unwrap()
         }
 
         fn write_all(&mut self, data: &[u8]) {
-            let ptr = self.addr();
+            let ptr = self.stream().addr();
             fake_stream_write(ptr, data.as_ptr() as usize, data.len());
         }
 
         fn contents(&mut self) -> Vec<u8> {
             let m = Memory { base: 0 };
-            let end = position(m, self.addr()).unwrap();
-            read(m, self.addr(), 0, end).unwrap()
+            let stream = self.stream();
+            let end = position(m, stream).unwrap();
+            read(m, stream, 0, end).unwrap()
         }
     }
 
@@ -1039,19 +1064,19 @@ mod tests {
         // Initial stream: "HEADER|MID|TAIL!" (16 bytes: 10 in fixed, 6 in growing).
         s.write_all(b"HEADER|MID|TAIL!");
         let m = Memory { base: 0 };
-        let addr = s.addr();
-        assert_eq!(read(m, addr, 0, 16).unwrap(), b"HEADER|MID|TAIL!");
-        assert_eq!(read(m, addr, 7, 13).unwrap(), b"MID|TA");
-        assert_eq!(read(m, addr, 11, 16).unwrap(), b"TAIL!");
+        let stream = s.stream();
+        assert_eq!(read(m, stream, 0, 16).unwrap(), b"HEADER|MID|TAIL!");
+        assert_eq!(read(m, stream, 7, 13).unwrap(), b"MID|TA");
+        assert_eq!(read(m, stream, 11, 16).unwrap(), b"TAIL!");
 
         // Splice provinces at offset 7 (in fixed) and countries at offset 11 (in growing).
-        splice(m, addr, &[(7, vec![b"[P1]".to_vec(), b"[P2]".to_vec()]), (11, vec![b"[C1]".to_vec()])]).unwrap();
+        splice(m, stream, &[(7, vec![b"[P1]".to_vec(), b"[P2]".to_vec()]), (11, vec![b"[C1]".to_vec()])]).unwrap();
         assert_eq!(s.contents(), b"HEADER|[P1][P2]MID|[C1]TAIL!");
 
         // Out-of-order or past-end insert offsets fail cleanly without mutating.
-        let end = position(m, addr).unwrap();
-        assert!(splice(m, addr, &[(10, vec![]), (5, vec![])]).is_err());
-        assert!(splice(m, addr, &[(end + 1, vec![])]).is_err());
+        let end = position(m, stream).unwrap();
+        assert!(splice(m, stream, &[(10, vec![]), (5, vec![])]).is_err());
+        assert!(splice(m, stream, &[(end + 1, vec![])]).is_err());
         let _ = (&s.vtable, &s.fixed, &s.growing_buf, &s.growing_hdr);
     }
 }

@@ -113,6 +113,17 @@ impl DiplomaticAction {
         Ok(m.call(self.vslot(m, Self::KIND)?, &[self.addr()])? as u32)
     }
 
+    /// Calls [`Self::KIND`] directly through the vtable without SEH overhead.
+    ///
+    /// # Safety
+    /// `self` must point to a live, readable `CDiplomaticAction` on the simulation thread.
+    #[inline(always)]
+    pub unsafe fn kind_token_raw(self) -> Option<u32> {
+        let method = unsafe { self.vslot_raw(Self::KIND)? };
+        let kind_fn: unsafe extern "C" fn(usize) -> u32 = unsafe { std::mem::transmute(method) };
+        Some(unsafe { kind_fn(self.addr()) })
+    }
+
     /// Calls [`Self::NEEDS_ANSWER`] to ask whether this action expects a recipient reply.
     #[inline]
     pub fn needs_answer(self, m: &Memory) -> Result<bool> {

@@ -52,8 +52,7 @@ unsafe fn walk_list(list: usize, from: usize, step: usize, day: usize) {
 }
 
 /// The two walks, in the switch's order.
-unsafe fn walk(top: usize, day: usize) {
-    let Some(king) = AiKing::from_addr(top) else { return };
+unsafe fn walk(king: AiKing, day: usize) {
     let (from, step) = if order() == AgentsOrder::Reversed { (LAST, PREVIOUS) } else { (0, NEXT) };
     for list in [king.children_addr(), king.agents_addr()] {
         unsafe { walk_list(list, from, step, day) };
@@ -65,7 +64,9 @@ mid_hook! {
     /// argument; the registers the step uses after them (`rdi`, `rsi`, `rbp`)
     /// stay as they were.
     WALKS_HOOK(ctx) -> Walked = WALKED => {
-        unsafe { walk(ctx.rdi, ctx.rbp) };
+        if let Some(king) = AiKing::from_addr(ctx.rdi) {
+            unsafe { walk(king, ctx.rbp) };
+        }
         Exit::Walked
     }
 }

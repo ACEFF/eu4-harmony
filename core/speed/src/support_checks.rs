@@ -19,6 +19,7 @@
 //! original `0x106320`.
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::game_heap::DELETE;
+use eu4_harmony_core_native::layout::NativeObject;
 use eu4_harmony_core_native::objects::{
     campaign::{
         functions::{ARMY_STRENGTH, MAP_DISTANCE_SQ, ROUTE_QUERY},
@@ -65,8 +66,8 @@ static ORIGINAL_SUPPORT_CHECK: Function<SupportCheck> = Function::new();
 
 #[derive(Clone, Copy)]
 struct PendingUnit {
-    unit: usize,
-    start_province: usize,
+    unit: Unit,
+    start_province: Option<Province>,
     strength: i64,
     leader: i32,
     regiments: i32,
@@ -152,8 +153,8 @@ struct ScanParams {
 #[derive(Clone, Copy)]
 struct SupportArgs {
     agent: usize,
-    target_province: usize,
-    self_army: usize,
+    target_province: Province,
+    self_army: Unit,
     strength_ptr: *const i64,
     share_ptr: *const i32,
     route_arg: usize,
@@ -178,11 +179,8 @@ unsafe fn check_unit_eligible(m: &eu4_harmony_core_native::memory::Memory, unit:
     if !valid_owner && unit_loc != Some(p.target_province) {
         return Ok(None);
     }
-    let vtable = unsafe { *(u as *const usize) };
-    if vtable == 0 {
-        return Err(());
-    }
-    let is_fleet: unsafe extern "C" fn(usize) -> u8 = unsafe { std::mem::transmute(*((vtable + UNIT_IS_FLEET_SLOT) as *const usize)) };
+    let is_fleet_addr = unsafe { unit.vslot_raw(UNIT_IS_FLEET_SLOT) }.ok_or(())?;
+    let is_fleet: unsafe extern "C" fn(usize) -> u8 = unsafe { std::mem::transmute(is_fleet_addr) };
     if unsafe { is_fleet(u) } != 0 {
         return Ok(None);
     }
@@ -341,7 +339,13 @@ unsafe fn scaled_unit_strength(m: &eu4_harmony_core_native::memory::Memory, unit
 
 /// Runs `0x96c520` with the exact policy and options layout built by `0x106320`
 /// and frees any returned path nodes.
-unsafe fn unit_can_reach(m: &eu4_harmony_core_native::memory::Memory, unit: usize, start_province: usize, target_province: usize, route_arg: usize) -> bool {
+unsafe fn unit_can_reach(
+    m: &eu4_harmony_core_native::memory::Memory,
+    unit: Unit,
+    start_province: Option<Province>,
+    target_province: Province,
+    route_arg: usize,
+) -> bool {
     #[repr(C)]
     struct RouteList {
         head: usize,
@@ -361,7 +365,9 @@ unsafe fn unit_can_reach(m: &eu4_harmony_core_native::memory::Memory, unit: usiz
 
     type RouteQueryFn = unsafe extern "C" fn(usize, usize, usize, usize, *mut RouteList, *mut u8, usize, usize) -> u8;
     let query: RouteQueryFn = unsafe { std::mem::transmute(m.at(ROUTE_QUERY.rva())) };
-    let reachable = unsafe { query(policy.as_ptr() as usize, unit, start_province, target_province, &mut list, opts.as_mut_ptr(), 0, 0) } != 0;
+    let reachable = unsafe {
+        query(policy.as_ptr() as usize, unit.addr(), start_province.map_or(0, Province::addr), target_province.addr(), &mut list, opts.as_mut_ptr(), 0, 0)
+    } != 0;
 
     let delete_fn: unsafe extern "C" fn(usize, usize) = unsafe { std::mem::transmute(m.at(DELETE.rva())) };
     let mut node = list.head;
@@ -381,8 +387,8 @@ unsafe fn evaluate_support(m: &eu4_harmony_core_native::memory::Memory, args: &S
     if args.agent == 0 || args.strength_ptr.is_null() || args.share_ptr.is_null() {
         return None;
     }
-    let target_province = Province::from_addr(args.target_province)?;
-    let self_army = Unit::from_addr(args.self_army)?;
+    let target_province = args.target_province;
+    let self_army = args.self_army;
     let mut l_min = 0i32;
     let attached = unsafe { self_army.attached_to_raw() };
     if !attached.is_some_and(|a| unsafe { a.location_raw() } == unsafe { self_army.location_raw() }) {
@@ -496,8 +502,8 @@ unsafe fn evaluate_support(m: &eu4_harmony_core_native::memory::Memory, args: &S
                     bounds.b_max += strength;
                     bounds.e_max = bounds.e_max.max(leader);
                     bounds.regs_max += regiments;
-                    let start_province = unsafe { unit.location_raw() }.map_or(0, Province::addr);
-                    scratch.enemies.push(PendingUnit { unit: unit.addr(), start_province, strength, leader, regiments });
+                    let start_province = unsafe { unit.location_raw() };
+                    scratch.enemies.push(PendingUnit { unit, start_province, strength, leader, regiments });
                 }
             }
         }
@@ -534,8 +540,8 @@ unsafe fn evaluate_support(m: &eu4_harmony_core_native::memory::Memory, args: &S
                     } else {
                         bounds.f_max += strength;
                         bounds.l_max = bounds.l_max.max(leader);
-                        let start_province = unsafe { unit.location_raw() }.map_or(0, Province::addr);
-                        scratch.friends.push(PendingUnit { unit: unit.addr(), start_province, strength, leader, regiments: 0 });
+                        let start_province = unsafe { unit.location_raw() };
+                        scratch.friends.push(PendingUnit { unit, start_province, strength, leader, regiments: 0 });
                     }
                 }
                 Ok(())
@@ -639,8 +645,14 @@ unsafe extern "C" fn support_check(
     a7: usize,
 ) -> u8 {
     let m = eu4_harmony_core_native::hooked_memory();
-    let args = SupportArgs { agent, target_province: province, self_army: army, strength_ptr, share_ptr, route_arg, only_enemies };
-    let Some(ours) = (unsafe { evaluate_support(&m, &args) }) else {
+    let ours = match (Province::from_addr(province), Unit::from_addr(army)) {
+        (Some(target_province), Some(self_army)) => {
+            let args = SupportArgs { agent, target_province, self_army, strength_ptr, share_ptr, route_arg, only_enemies };
+            unsafe { evaluate_support(&m, &args) }
+        }
+        _ => None,
+    };
+    let Some(ours) = ours else {
         log_once!("support-checks: fast path returned None (army={army:#x}, province={province:#x}); falling back to game");
         return unsafe { ORIGINAL_SUPPORT_CHECK.get()(agent, province, army, strength_ptr, share_ptr, route_arg, only_enemies, a7) };
     };

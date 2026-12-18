@@ -111,11 +111,7 @@ unsafe fn read_prov_hist_sig(prov: Province) -> ProvHistSig {
 /// Returns `(1 << 32) | (last_core_date as u32)` on an unchecked cache hit
 /// (writing `last_lost_date` into `*out_lost`), or `0` to let the game run its
 /// own scans and record the result at `0x303114`.
-unsafe fn lookup_core_history(country: usize, prov: usize, out_lost: *mut i32) -> u64 {
-    let (Some(country), Some(prov)) = (Country::from_addr(country), Province::from_addr(prov)) else {
-        CACHE.with(|c| c.borrow_mut().pending = None);
-        return 0;
-    };
+unsafe fn lookup_core_history(country: Country, prov: Province, out_lost: *mut i32) -> u64 {
     let m = eu4_harmony_core_native::hooked_memory();
     let Some(world) = (unsafe { World::current_raw(&m) }) else {
         CACHE.with(|c| c.borrow_mut().pending = None);
@@ -173,9 +169,17 @@ mid_hook! {
         // Game state at `0x302ff2`: `r12 = country`, `r13 = prov`.
         // On cache hit, `lookup_core_history` writes `last_lost_date` to `[rbp - 0x7c]`
         // and returns `(1 << 32) | (last_core_date as u32)` (`0` on miss).
+        let country = Country::from_addr(ctx.r12);
+        let prov = Province::from_addr(ctx.r13);
         let out_lost = ctx.frame_addr(-0x7c) as *mut i32;
-        let res = unsafe { lookup_core_history(ctx.r12, ctx.r13, out_lost) };
-        ctx.r10 = Country::from_addr(ctx.r12).map_or(0, |c| unsafe { c.tag_raw() }.0 as usize);
+        let res = match (country, prov) {
+            (Some(country), Some(prov)) => unsafe { lookup_core_history(country, prov, out_lost) },
+            _ => {
+                CACHE.with(|c| c.borrow_mut().pending = None);
+                0
+            }
+        };
+        ctx.r10 = country.map_or(0, |c| unsafe { c.tag_raw() }.0 as usize);
         if res != 0 {
             ctx.set_ebx(res as u32);
             let m = eu4_harmony_core_native::hooked_memory();
@@ -185,7 +189,7 @@ mid_hook! {
             Exit::AfterEnd
         } else {
             unsafe { *(ctx.frame_addr(0x1a0) as *mut u32) = 0x29c77f8 };
-            if let Some(prov) = Province::from_addr(ctx.r13) {
+            if let Some(prov) = prov {
                 let oh = prov.owner_history().addr();
                 ctx.rcx = unsafe { *((oh + 8) as *const usize) };
                 ctx.rdx = unsafe { *(oh as *const usize) };

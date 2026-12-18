@@ -35,6 +35,11 @@ fn toggle_text(country: [u8; 3], province: u32) -> String {
     write("mothball_fort", Block::new().word("province", province).tag("country", country))
 }
 
+fn province(m: &Memory, ctx: &Ctx, id: u32) -> GResult<Province> {
+    let addr = with_state(|s| s.geography.province_address(m, ctx, id))?;
+    Province::from_addr(addr).ok_or_else(|| "null province".to_string().into())
+}
+
 fn read(m: &Memory, ctx: &Ctx, id: u32, province: Province) -> GResult<PlayerFort> {
     let (may, text) = game_string::written(m, |t| MAY_MOTHBALL.call(m, [ctx.player.0 as usize, id as usize, t]))?;
     let choice = if may as u8 != 0 { Choice::can(Vec::new()) } else { Choice::cannot(super::reasons(&text), Vec::new()) };
@@ -51,7 +56,7 @@ pub fn list(Session { m, ctx, .. }: Session) -> GResult<Vec<PlayerFort>> {
     let mut out = Vec::new();
     for i in 0..count as usize {
         let id = m.u32(ids + i * 4)?;
-        let province = Province::from_addr(with_state(|s| s.geography.province_address(m, &ctx, id))?).ok_or_else(|| "null province".to_string())?;
+        let province = province(m, &ctx, id)?;
         if m.u8(province.addr() + HAS_FORT)? != 0 {
             out.push(read(m, &ctx, id, province)?);
         }
@@ -61,7 +66,7 @@ pub fn list(Session { m, ctx, .. }: Session) -> GResult<Vec<PlayerFort>> {
 
 /// Mothballs the fort (`mothball` true) or reopens it.
 fn set(Session { m, ctx, commands, .. }: Session, id: u32, mothball: bool) -> GResult<()> {
-    let province = Province::from_addr(with_state(|s| s.geography.province_address(m, &ctx, id))?).ok_or_else(|| "null province".to_string())?;
+    let province = province(m, &ctx, id)?;
     if m.u8(province.addr() + HAS_FORT)? == 0 || province.owner(m)? != ctx.player {
         return Err(checks::no_fort(id));
     }

@@ -147,7 +147,7 @@ fn mine(m: &Memory, ctx: &Ctx) -> GResult<Vec<Mine>> {
         if id <= 0 {
             continue;
         }
-        let place = Province::from_addr(with_state(|s| s.geography.province_address(m, ctx, id as u32))?).ok_or_else(|| "null province".to_string())?;
+        let place = place(m, ctx, id as u32)?;
         if place.owner(m)?.index() != ctx.player.index() {
             continue;
         }

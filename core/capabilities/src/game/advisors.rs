@@ -7,7 +7,7 @@ use super::{action, commands, content, thousandths, Ctx, GResult, Session, Tag};
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{campaign::functions, Province};
+use eu4_harmony_core_native::objects::{campaign::functions, Culture, Province, Religion};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::advisors::args;
 use eu4_harmony_remote::{
@@ -151,8 +151,8 @@ fn read(m: &Memory, ctx: &Ctx, advisor: usize) -> GResult<Advisor> {
         kind: game_string::key(m, m.ptr(advisor + advisor::TYPE)? + kind::KEY)?,
         power,
         skill: skill.max(0) as u32,
-        culture: token_key(m, culture, Province::CULTURE_TOKEN)?,
-        religion: token_key(m, religion, Province::RELIGION_TOKEN)?,
+        culture: token_key(m, culture, Culture::TOKEN)?,
+        religion: token_key(m, religion, Religion::TOKEN)?,
         salary: thousandths(salary),
     })
 }

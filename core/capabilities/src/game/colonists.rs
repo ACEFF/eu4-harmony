@@ -97,13 +97,13 @@ pub fn options(Session { m, ctx, .. }: Session, args::Options { province: Provin
 }
 
 /// The colonial upkeep a month the player's colonies cost, in thousandths of
-/// ducats, with the province at `extra` counted too when it is not 0.
-fn upkeep(m: &Memory, ctx: &Ctx, extra: usize) -> GResult<i64> {
+/// ducats, with `extra` counted too when present.
+fn upkeep(m: &Memory, ctx: &Ctx, extra: Option<NativeProvince>) -> GResult<i64> {
     let (mut out, factor) = (0i32, 1000i32);
-    let provinces = [extra];
+    let provinces = [extra.map_or(0, NativeProvince::addr)];
     let range = provinces.as_ptr_range();
     let vector = [range.start as usize, range.end as usize, range.end as usize];
-    let list = if extra == 0 { 0 } else { vector.as_ptr() as usize };
+    let list = if extra.is_some() { vector.as_ptr() as usize } else { 0 };
     UPKEEP.call(m, [ctx.country.addr(), &mut out as *mut i32 as usize, 0, &factor as *const i32 as usize, list])?;
     Ok(i64::from(out) * i64::from(m.i32(ctx.country.addr() + UPKEEP_FACTOR)?) / 1000)
 }
@@ -111,7 +111,7 @@ fn upkeep(m: &Memory, ctx: &Ctx, extra: usize) -> GResult<i64> {
 /// What a colonist the player sends to the province costs: the colonist, and
 /// the colonial upkeep a month its work there adds.
 fn cost(m: &Memory, ctx: &Ctx, p: NativeProvince) -> GResult<Vec<Amount>> {
-    let added = upkeep(m, ctx, p.addr())? - upkeep(m, ctx, 0)?;
+    let added = upkeep(m, ctx, Some(p))? - upkeep(m, ctx, None)?;
     Ok(vec![Amount::new(Resource::Colonist, 1.0), Amount::new(Resource::MonthlyDucats, added as f64 / 1000.0)])
 }
 

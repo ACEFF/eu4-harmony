@@ -200,12 +200,9 @@ fn mission_kind(m: &Memory, unit: Unit) -> GResult<u32> {
 /// The player's units of the same kind as `unit` in its province, it first:
 /// what the player selects to merge.
 fn mergeable(m: &Memory, ctx: &Ctx, unit: Unit) -> GResult<Vec<(u64, Unit)>> {
-    let (land, at) = (army::is_army(m, unit.addr())?, unit.location(m)?);
+    let (land, at) = (army::is_army(m, unit)?, unit.location(m)?);
     let mut out = vec![(unit.id(m)?, unit)];
-    for (id, other_addr, other_land) in army::roster(m, ctx)? {
-        let Some(other) = Unit::from_addr(other_addr) else {
-            continue;
-        };
+    for (id, other, other_land) in army::roster(m, ctx)? {
         if other != unit && other_land == land && other.location(m)? == at {
             out.push((id, other));
         }
@@ -231,7 +228,7 @@ fn may_merge(m: &Memory, ctx: &Ctx, units: &[Unit]) -> GResult<Choice> {
 }
 
 fn may_split(m: &Memory, unit: Unit) -> GResult<Choice> {
-    let can = MAY_SPLIT.call(m, [unit.addr(), 0])? as u8 != 0 && army::regiments(m, unit.addr())? > 1;
+    let can = MAY_SPLIT.call(m, [unit.addr(), 0])? as u8 != 0 && army::regiments(m, unit)? > 1;
     Ok(if can { Choice::can(Vec::new()) } else { Choice::cannot(Vec::new(), Vec::new()) })
 }
 
@@ -256,7 +253,7 @@ fn may_detach_kind(m: &Memory, unit: Unit, kind: UnitKind) -> GResult<Choice> {
 /// The kinds of regiment or ship the unit has, in the game's order, as its
 /// card shows an icon for each.
 fn kinds(m: &Memory, unit: Unit) -> GResult<Vec<UnitKind>> {
-    let mut kinds: Vec<UnitKind> = army::regiments_of(m, unit.addr())?.into_iter().map(|r| r.kind.into()).collect();
+    let mut kinds: Vec<UnitKind> = army::regiments_of(m, unit)?.into_iter().map(|r| r.kind.into()).collect();
     kinds.sort();
     kinds.dedup();
     Ok(kinds)
@@ -326,7 +323,7 @@ fn entry(action: &str, choice: Choice) -> ArmyAction {
 
 /// What the panel's buttons offer for one of the player's armies or fleets.
 pub fn options(Session { m, ctx, .. }: Session, args::Options { army: ArmyId(id) }: args::Options) -> GResult<Vec<ArmyAction>> {
-    let unit = Unit::from_addr(army::own(m, &ctx, id)?).ok_or_else(|| "null unit".to_string())?;
+    let unit = army::own(m, &ctx, id)?;
     let others: Vec<Unit> = mergeable(m, &ctx, unit)?.into_iter().map(|(_, u)| u).collect();
     let mut out = vec![entry("split", may_split(m, unit)?), entry("merge", may_merge(m, &ctx, &others)?), entry("disband", may_disband(m, &ctx, unit)?)];
     for kind in kinds(m, unit)? {
@@ -340,7 +337,7 @@ pub fn options(Session { m, ctx, .. }: Session, args::Options { army: ArmyId(id)
         let ids = targets.iter().map(|t| Ok(ArmyId(t.id(m)?))).collect::<GResult<Vec<_>>>()?;
         out.push(ArmyAction { targets: Some(ids), ..entry("attach", may_attach(m, &targets)?) });
     }
-    if army::is_army(m, unit.addr())? {
+    if army::is_army(m, unit)? {
         out.push(entry("consolidate", may_consolidate(m, unit)?));
         let drilling = mission_kind(m, unit)? == DRILLING;
         out.push(entry(if drilling { "stop_drill" } else { "drill" }, if drilling { Choice::can(Vec::new()) } else { may_drill(m, unit)? }));
@@ -348,10 +345,10 @@ pub fn options(Session { m, ctx, .. }: Session, args::Options { army: ArmyId(id)
         out.push(entry(if to_transport { "detach_from_transport" } else { "attach_to_transport" }, may_to_transport(m, unit)?));
         out.push(entry("detach_special_units", may_detach_special(m, &ctx, unit)?));
         for which in super::spendings::ByArmy::ALL {
-            out.push(entry(which.name(), super::spendings::by_army(m, &ctx, unit.addr(), which)?));
+            out.push(entry(which.name(), super::spendings::by_army(m, &ctx, unit, which)?));
         }
     } else {
-        let location = army::location(m, unit.addr())?;
+        let location = army::location(m, unit)?;
         for mission in ["patrol", "evade"] {
             let text = mission_text(mission, id, location, None).map_err(|e| e.to_string())?;
             out.push(entry(mission, passes(&text)?));
@@ -378,17 +375,17 @@ fn split_off(m: &Memory, ctx: &Ctx, commands: commands::Commands, text: &str, wh
 }
 
 pub fn detach_kind(Session { m, ctx, commands, .. }: Session, args::DetachKind { army: ArmyId(id), kind }: args::DetachKind) -> GResult<u64> {
-    let unit = Unit::from_addr(army::own(m, &ctx, id)?).ok_or_else(|| "null unit".to_string())?;
+    let unit = army::own(m, &ctx, id)?;
     action::allowed(&may_detach_kind(m, unit, kind)?, "detach these regiments")?;
     split_off(m, &ctx, commands, &detach_kind_text(id, kind), "detach these regiments")
 }
 
 pub fn attach(Session { m, ctx, commands, .. }: Session, args::Attach { army: ArmyId(id), target: ArmyId(target) }: args::Attach) -> GResult<()> {
-    let unit = Unit::from_addr(army::own(m, &ctx, id)?).ok_or_else(|| "null unit".to_string())?;
+    let unit = army::own(m, &ctx, id)?;
     if unit.attached_to(m)?.is_some() {
         return Err(checks::state("the unit is attached already; detach it first"));
     }
-    let to = army::by_id(m, target)?.and_then(Unit::from_addr).ok_or_else(|| checks::not_there(target))?;
+    let to = army::by_id(m, target)?.ok_or_else(|| checks::not_there(target))?;
     if to.location(m)? != unit.location(m)? {
         return Err(checks::not_there(target));
     }
@@ -399,7 +396,7 @@ pub fn attach(Session { m, ctx, commands, .. }: Session, args::Attach { army: Ar
 }
 
 pub fn detach(Session { m, ctx, commands, .. }: Session, args::Detach { army: ArmyId(id) }: args::Detach) -> GResult<()> {
-    let unit = Unit::from_addr(army::own(m, &ctx, id)?).ok_or_else(|| "null unit".to_string())?;
+    let unit = army::own(m, &ctx, id)?;
     if unit.attached_to(m)?.is_none() {
         return Err(checks::state("the unit is not attached"));
     }
@@ -408,7 +405,7 @@ pub fn detach(Session { m, ctx, commands, .. }: Session, args::Detach { army: Ar
 
 /// Attaches an army to the transports in its port, or detaches it.
 fn to_transport(Session { m, ctx, commands, .. }: Session, id: u64, attach: bool) -> GResult<()> {
-    let unit = own_army(m, &ctx, id)?;
+    let unit = army::own_land(m, &ctx, id)?;
     if unit.to_transport(m)? == attach {
         return Err(checks::state(if attach { "the army is attached to transport already" } else { "the army is not attached to transport" }));
     }
@@ -429,7 +426,7 @@ pub fn detach_special_units(
     Session { m, ctx, commands, .. }: Session,
     args::DetachSpecialUnits { army: ArmyId(id) }: args::DetachSpecialUnits,
 ) -> GResult<u64> {
-    let unit = own_army(m, &ctx, id)?;
+    let unit = army::own_land(m, &ctx, id)?;
     action::allowed(&may_detach_special(m, &ctx, unit)?, "detach this army's special units")?;
     split_off(m, &ctx, commands, &detach_special_text(id), "detach this army's special units")
 }
@@ -455,10 +452,10 @@ pub fn stop_auto_transport(session: Session, args::StopAutoTransport { army: Arm
 }
 
 pub fn split(Session { m, ctx, commands, .. }: Session, args::Split { army: ArmyId(id) }: args::Split) -> GResult<u64> {
-    let unit = Unit::from_addr(army::own(m, &ctx, id)?).ok_or_else(|| "null unit".to_string())?;
+    let unit = army::own(m, &ctx, id)?;
     action::allowed(&may_split(m, unit)?, "split this unit")?;
     let before: Vec<u64> = army::roster(m, &ctx)?.into_iter().map(|(i, _, _)| i).collect();
-    action::post(commands, &split_text(id, army::regiments(m, unit.addr())?.div_ceil(2) as usize), "split this unit")?;
+    action::post(commands, &split_text(id, army::regiments(m, unit)?.div_ceil(2) as usize), "split this unit")?;
     match army::roster(m, &ctx)?.into_iter().find(|(i, _, _)| !before.contains(i)) {
         Some((new, _, _)) => Ok(new),
         None => Err("the game split off no unit".to_string().into()),
@@ -466,33 +463,28 @@ pub fn split(Session { m, ctx, commands, .. }: Session, args::Split { army: Army
 }
 
 pub fn merge(Session { m, ctx, commands, .. }: Session, args::Merge { armies: ArmyList(ids) }: args::Merge) -> GResult<()> {
-    let units = ids.iter().map(|id| Unit::from_addr(army::own(m, &ctx, id.0)?).ok_or_else(|| "null unit".to_string().into())).collect::<GResult<Vec<_>>>()?;
+    let units = ids.iter().map(|id| army::own(m, &ctx, id.0)).collect::<GResult<Vec<_>>>()?;
     action::allowed(&may_merge(m, &ctx, &units)?, "merge these units")?;
     action::post(commands, &merge_text(&ids.iter().map(|id| id.0).collect::<Vec<_>>()), "merge these units")?;
     Ok(())
 }
 
 pub fn disband(Session { m, ctx, commands, .. }: Session, args::Disband { army: ArmyId(id) }: args::Disband) -> GResult<()> {
-    let unit = Unit::from_addr(army::own(m, &ctx, id)?).ok_or_else(|| "null unit".to_string())?;
+    let unit = army::own(m, &ctx, id)?;
     action::allowed(&may_disband(m, &ctx, unit)?, "disband this unit")?;
     action::post(commands, &disband_text(id), "disband this unit")?;
     Ok(())
 }
 
-/// One of the player's land armies, or the refusal.
-fn own_army(m: &Memory, ctx: &Ctx, id: u64) -> GResult<Unit> {
-    Unit::from_addr(army::own_land(m, ctx, id)?).ok_or_else(|| "null unit".to_string().into())
-}
-
 pub fn consolidate(Session { m, ctx, commands, .. }: Session, args::Consolidate { army: ArmyId(id) }: args::Consolidate) -> GResult<()> {
-    let unit = own_army(m, &ctx, id)?;
+    let unit = army::own_land(m, &ctx, id)?;
     action::allowed(&may_consolidate(m, unit)?, "consolidate this army")?;
     action::post(commands, &consolidate_text(id, m.ptr(unit.addr() + COMPANY)? != 0), "consolidate this army")?;
     Ok(())
 }
 
 pub fn drill(Session { m, ctx, commands, .. }: Session, args::Drill { army: ArmyId(id) }: args::Drill) -> GResult<()> {
-    let unit = own_army(m, &ctx, id)?;
+    let unit = army::own_land(m, &ctx, id)?;
     if mission_kind(m, unit)? == DRILLING {
         return Err(checks::state("the army drills already"));
     }
@@ -501,7 +493,7 @@ pub fn drill(Session { m, ctx, commands, .. }: Session, args::Drill { army: Army
 }
 
 pub fn stop_drill(Session { m, ctx, commands, .. }: Session, args::StopDrill { army: ArmyId(id) }: args::StopDrill) -> GResult<()> {
-    let unit = own_army(m, &ctx, id)?;
+    let unit = army::own_land(m, &ctx, id)?;
     if mission_kind(m, unit)? != DRILLING {
         return Err(checks::state("the army does not drill"));
     }
@@ -510,8 +502,8 @@ pub fn stop_drill(Session { m, ctx, commands, .. }: Session, args::StopDrill { a
 
 /// One of the player's fleets, or the refusal.
 fn own_fleet(m: &Memory, ctx: &Ctx, id: u64) -> GResult<Unit> {
-    let unit = Unit::from_addr(army::own(m, ctx, id)?).ok_or_else(|| "null unit".to_string())?;
-    match army::is_army(m, unit.addr())? {
+    let unit = army::own(m, ctx, id)?;
+    match army::is_army(m, unit)? {
         true => Err(checks::not_fleet(id)),
         false => Ok(unit),
     }
@@ -522,7 +514,7 @@ pub fn mission(Session { m, ctx, commands, .. }: Session, args::Mission { army: 
     if !MISSIONS.contains(&mission.as_str()) {
         return Err(checks::unknown("mission", &mission, &MISSIONS));
     }
-    let text = mission_text(&mission, id, army::location(m, fleet.addr())?, target).map_err(|needs| checks::needs_target(&mission, needs))?;
+    let text = mission_text(&mission, id, army::location(m, fleet)?, target).map_err(|needs| checks::needs_target(&mission, needs))?;
     // The evade button stops evading instead, when the fleet evades.
     if mission == "evade" && mission_kind(m, fleet)? == EVADING {
         return Err(checks::state("the fleet evades already"));

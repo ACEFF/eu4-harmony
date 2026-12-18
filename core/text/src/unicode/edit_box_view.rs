@@ -125,34 +125,34 @@ struct Ellipsized {
 /// held mutex.
 #[derive(Default)]
 struct EditBoxViews {
-    boxes: HashMap<usize, BoxState>,
+    boxes: HashMap<GuiEditBox, BoxState>,
 }
 
 impl EditBoxViews {
-    fn get(&self, id: usize) -> Option<BoxState> {
+    fn get(&self, id: GuiEditBox) -> Option<BoxState> {
         self.boxes.get(&id).copied()
     }
 
-    fn set(&mut self, id: usize, state: BoxState) {
+    fn set(&mut self, id: GuiEditBox, state: BoxState) {
         self.boxes.insert(id, state);
     }
 
-    fn on_blur(&mut self, id: usize) {
+    fn on_blur(&mut self, id: GuiEditBox) {
         if let Some(state) = self.boxes.get_mut(&id) {
             state.scroll_byte = 0;
         }
     }
 
-    fn forget(&mut self, id: usize) {
+    fn forget(&mut self, id: GuiEditBox) {
         self.boxes.remove(&id);
     }
 
-    fn is_truncated(&self, id: usize) -> bool {
+    fn is_truncated(&self, id: GuiEditBox) -> bool {
         self.boxes.get(&id).is_some_and(|s| s.truncated)
     }
 
     #[cfg(test)]
-    fn refresh(&mut self, id: usize, view: &ViewSnapshot<'_>, measure: &mut impl FnMut(&[u8]) -> i32) -> RefreshOutcome {
+    fn refresh(&mut self, id: GuiEditBox, view: &ViewSnapshot<'_>, measure: &mut impl FnMut(&[u8]) -> i32) -> RefreshOutcome {
         let prev = self.get(id);
         let (next, outcome) = compute_refresh(prev, view, measure);
         self.set(id, next);
@@ -160,17 +160,17 @@ impl EditBoxViews {
     }
 
     #[cfg(test)]
-    fn pixel_offset(&self, id: usize, query: &PixelOffsetQuery<'_>, measure: &mut impl FnMut(&[u8]) -> i32) -> PixelPos {
+    fn pixel_offset(&self, id: GuiEditBox, query: &PixelOffsetQuery<'_>, measure: &mut impl FnMut(&[u8]) -> i32) -> PixelPos {
         compute_pixel_offset(self.get(id), query, measure)
     }
 
     #[cfg(test)]
-    fn click_column(&self, id: usize, full_text: &[u8], rel_x: i32, measure: &mut impl FnMut(&[u8]) -> i32) -> usize {
+    fn click_column(&self, id: GuiEditBox, full_text: &[u8], rel_x: i32, measure: &mut impl FnMut(&[u8]) -> i32) -> usize {
         compute_click_column(self.get(id), full_text, rel_x, measure)
     }
 
     #[cfg(test)]
-    fn tooltip_for(&self, id: usize, full_text: &[u8], existing: &mut dyn FnMut() -> Vec<u8>) -> Option<Vec<u8>> {
+    fn tooltip_for(&self, id: GuiEditBox, full_text: &[u8], existing: &mut dyn FnMut() -> Vec<u8>) -> Option<Vec<u8>> {
         if !self.is_truncated(id) || full_text.is_empty() || full_text.contains(&b'\n') {
             return None;
         }
@@ -366,14 +366,16 @@ unsafe fn measure_width(font: BitmapFont, bytes: &[u8], formatting: u8) -> i32 {
     if bytes.is_empty() {
         return 0;
     }
-    let vtable = *(font.addr() as *const *const usize);
-    let get_width: FontGetWidth = std::mem::transmute(*vtable.add(BitmapFont::GET_WIDTH / 8));
+    let Some(get_width_ptr) = font.vslot_raw(BitmapFont::GET_WIDTH) else {
+        return 0;
+    };
+    let get_width: FontGetWidth = std::mem::transmute(get_width_ptr);
     get_width(font.addr(), bytes.as_ptr(), bytes.len() as i32, formatting)
 }
 
 unsafe fn is_single_line_edit_box(edit_box: GuiEditBox) -> bool {
     let m = eu4_harmony_core_native::hooked_memory();
-    if *(edit_box.addr() as *const usize) != m.at(classes::EDIT_BOX) {
+    if edit_box.vtable_raw() != m.at(classes::EDIT_BOX) {
         return false;
     }
     if edit_box.text_node_raw() == 0 {
@@ -408,10 +410,10 @@ unsafe fn is_single_line_edit_box(edit_box: GuiEditBox) -> bool {
     !text.raw_bytes().contains(&b'\n')
 }
 
-unsafe fn single_line_box_from_editor(inner: usize) -> Option<GuiEditBox> {
-    let edit_box = inner.checked_sub(GuiEditBox::EDITOR).and_then(GuiEditBox::from_addr)?;
+unsafe fn single_line_box_from_editor(editor: GuiEditor) -> Option<GuiEditBox> {
+    let edit_box = editor.addr().checked_sub(GuiEditBox::EDITOR).and_then(GuiEditBox::from_addr)?;
     let m = eu4_harmony_core_native::hooked_memory();
-    if *(inner as *const usize) != m.at(classes::EDITOR) {
+    if editor.vtable_raw() != m.at(classes::EDITOR) {
         return None;
     }
     is_single_line_edit_box(edit_box).then_some(edit_box)
@@ -450,10 +452,9 @@ unsafe fn refresh_single_line(edit_box: GuiEditBox) -> bool {
     let formatting = u8::from(editor.formatting_raw());
     let mut measure = |slice: &[u8]| measure_width(font, slice, formatting);
 
-    let id = edit_box.addr();
-    let prev = VIEWS.lock().unwrap_or_else(|e| e.into_inner()).get(id);
+    let prev = VIEWS.lock().unwrap_or_else(|e| e.into_inner()).get(edit_box);
     let (next, outcome) = compute_refresh(prev, &view, &mut measure);
-    VIEWS.lock().unwrap_or_else(|e| e.into_inner()).set(id, next);
+    VIEWS.lock().unwrap_or_else(|e| e.into_inner()).set(edit_box, next);
     set_text_node_display(edit_box, &outcome.displayed);
     outcome.scroll_changed
 }
@@ -462,7 +463,7 @@ unsafe fn refresh_single_line(edit_box: GuiEditBox) -> bool {
 unsafe extern "C" fn split_lines(inner: usize, text_ptr: *mut u8, out: usize) {
     let original = ORIGINAL_SPLIT_LINES.get();
     if let Some(editor) = GuiEditor::from_addr(inner)
-        .filter(|ed| single_line_box_from_editor(inner).is_some() && !ed.no_wrap_raw() && !game_string::text(text_ptr).contains(&b'\n'))
+        .filter(|&ed| single_line_box_from_editor(ed).is_some() && !ed.no_wrap_raw() && !game_string::text(text_ptr).contains(&b'\n'))
     {
         editor.set_no_wrap_raw(true);
         original(inner, text_ptr, out);
@@ -474,14 +475,18 @@ unsafe extern "C" fn split_lines(inner: usize, text_ptr: *mut u8, out: usize) {
 
 #[called_by_game]
 unsafe extern "C" fn update_text(edit_box_addr: usize) {
-    if let Some(edit_box) = GuiEditBox::from_addr(edit_box_addr).filter(|&eb| is_single_line_edit_box(eb)) {
+    let Some(edit_box) = GuiEditBox::from_addr(edit_box_addr) else {
+        ORIGINAL_UPDATE_TEXT.get()(edit_box_addr);
+        return;
+    };
+    if is_single_line_edit_box(edit_box) {
         let scroll_changed = eu4_harmony_core_base::guarded("edit box display update", || refresh_single_line(edit_box));
         if scroll_changed {
             let m = eu4_harmony_core_native::hooked_memory();
             let _ = UPDATE_CARET.call(&m, [edit_box.addr()]);
         }
     } else {
-        VIEWS.lock().unwrap_or_else(|e| e.into_inner()).forget(edit_box_addr);
+        VIEWS.lock().unwrap_or_else(|e| e.into_inner()).forget(edit_box);
         ORIGINAL_UPDATE_TEXT.get()(edit_box_addr);
     }
 }
@@ -503,7 +508,7 @@ unsafe fn single_line_pixel_offset(editor: GuiEditor, edit_box: GuiEditBox, slot
         extra_x,
         font_offset: FontOffset { x: font.offset_x_raw(), y: font.offset_y_raw() },
     };
-    let state = VIEWS.lock().unwrap_or_else(|e| e.into_inner()).get(edit_box.addr());
+    let state = VIEWS.lock().unwrap_or_else(|e| e.into_inner()).get(edit_box);
     let mut measure = |slice: &[u8]| measure_width(font, slice, formatting);
     let pos = compute_pixel_offset(state, &query, &mut measure);
 
@@ -526,7 +531,7 @@ unsafe fn single_line_pixel_offset(editor: GuiEditor, edit_box: GuiEditBox, slot
 
 #[called_by_game]
 unsafe extern "C" fn caret_pixel_offset(inner: usize, out: *mut u16) -> *mut u16 {
-    if let Some(edit_box) = single_line_box_from_editor(inner) {
+    if let Some(edit_box) = GuiEditor::from_addr(inner).and_then(|ed| single_line_box_from_editor(ed)) {
         return eu4_harmony_core_base::guarded("edit box caret offset", || single_line_pixel_offset(edit_box.editor(), edit_box, OffsetSlot::Caret, 0, out));
     }
     ORIGINAL_CARET_OFFSET.get()(inner, out)
@@ -534,7 +539,7 @@ unsafe extern "C" fn caret_pixel_offset(inner: usize, out: *mut u16) -> *mut u16
 
 #[called_by_game]
 unsafe extern "C" fn selection_pixel_offset(inner: usize, out: *mut u16) -> *mut u16 {
-    if let Some(edit_box) = single_line_box_from_editor(inner) {
+    if let Some(edit_box) = GuiEditor::from_addr(inner).and_then(|ed| single_line_box_from_editor(ed)) {
         return eu4_harmony_core_base::guarded("edit box selection offset", || {
             single_line_pixel_offset(edit_box.editor(), edit_box, OffsetSlot::Selection, 3, out)
         });
@@ -563,7 +568,7 @@ unsafe extern "C" fn edit_box_click(edit_box_addr: usize, pos: *mut [i32; 2]) {
             if let Some(font) = editor.font_raw() {
                 let text = editor.text();
                 let formatting = u8::from(editor.formatting_raw());
-                let state = VIEWS.lock().unwrap_or_else(|e| e.into_inner()).get(edit_box.addr());
+                let state = VIEWS.lock().unwrap_or_else(|e| e.into_inner()).get(edit_box);
                 let mut measure = |slice: &[u8]| measure_width(font, slice, formatting);
                 let col = compute_click_column(state, text.raw_bytes(), rel_x, &mut measure);
                 editor.set_line_raw(0);
@@ -591,17 +596,21 @@ fn blur_after(call: &mut Call) {
     if call.faulted() {
         return;
     }
-    let edit_box_addr = call.arg(0);
-    VIEWS.lock().unwrap_or_else(|e| e.into_inner()).on_blur(edit_box_addr);
+    let Some(edit_box) = GuiEditBox::from_addr(call.arg(0)) else {
+        return;
+    };
+    VIEWS.lock().unwrap_or_else(|e| e.into_inner()).on_blur(edit_box);
     unsafe {
-        if let Some(edit_box) = GuiEditBox::from_addr(edit_box_addr).filter(|&eb| is_single_line_edit_box(eb)) {
+        if is_single_line_edit_box(edit_box) {
             refresh_single_line(edit_box);
         }
     }
 }
 
 fn destroy_before(call: &mut Call) {
-    VIEWS.lock().unwrap_or_else(|e| e.into_inner()).forget(call.arg(0));
+    if let Some(edit_box) = GuiEditBox::from_addr(call.arg(0)) {
+        VIEWS.lock().unwrap_or_else(|e| e.into_inner()).forget(edit_box);
+    }
 }
 
 /// Returns the merged native tooltip text when `target` is a live, visible,
@@ -610,11 +619,11 @@ fn destroy_before(call: &mut Call) {
 /// truncated, and returning `None` skips the merge so an unreadable native
 /// tooltip is never overwritten.
 pub fn merged_tooltip(m: &Memory, target: usize, existing: &mut dyn FnMut() -> Option<Vec<u8>>) -> Option<Vec<u8>> {
-    if !VIEWS.lock().unwrap_or_else(|e| e.into_inner()).is_truncated(target) {
+    let edit_box = GuiEditBox::from_addr(target)?;
+    if !VIEWS.lock().unwrap_or_else(|e| e.into_inner()).is_truncated(edit_box) {
         return None;
     }
-    let edit_box = GuiEditBox::from_addr(target)?;
-    let elem = GuiElement::from_addr(target)?;
+    let elem = GuiElement::from_addr(edit_box.addr())?;
     if !edit_box.is_class(m, classes::EDIT_BOX).ok()? {
         return None;
     }
@@ -679,7 +688,7 @@ mod tests {
     #[test]
     fn lifecycle_unfocused_ellipsis_tooltip_focus_scroll_click_blur_and_destroy() {
         let mut views = EditBoxViews::default();
-        let id = 0x1000;
+        let id = GuiEditBox::from_addr(0x1000).unwrap();
         let name = game_text::from_str("弗里斯兰自由佣兵团"); // 9 chars, 27 bytes, 144 px
 
         // 1. Unfocused in a 130 px box: ellipsized at 7 chars (21 bytes) + "..." (124 px <= 130).
@@ -762,7 +771,7 @@ mod tests {
     #[test]
     fn exact_fit_ultra_narrow_box_stale_bounds_and_formatted_tooltip() {
         let mut views = EditBoxViews::default();
-        let id = 0x2000;
+        let id = GuiEditBox::from_addr(0x2000).unwrap();
         let name = game_text::from_str("弗里斯兰自由佣兵团"); // 144 px
 
         // Exact 144 px fit does not truncate (no vanilla "O" margin subtracted).

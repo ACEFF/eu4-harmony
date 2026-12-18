@@ -9,7 +9,7 @@
 use super::{drawing_on, on_main, IDLER_MAP, OTHER_CAMERA};
 use crate::input::{GameCursor, GuiPos};
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{GuiElement, GuiScene};
+use eu4_harmony_core_native::objects::{GuiElement, GuiScene, InGameIdler};
 use eu4_harmony_core_native::points::Point;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -165,7 +165,8 @@ pub(super) fn clear() {
 
 /// At every in-game frame, as it calls its drawing, by the main thread: the
 /// tooltips updated as the frame would after its drawing ([`UPDATE`]).
-pub(super) fn update(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<()> {
+pub(super) fn update(m: &Memory, idler: InGameIdler) -> eu4_harmony_core_base::Result<()> {
+    let idler = idler.addr();
     let map = m.ptr(idler + IDLER_MAP)?;
     if map == 0 || m.u8(map + MAP_TOOLTIPS_ON)? == 0 {
         return Ok(());
@@ -215,14 +216,14 @@ pub(super) fn owner_invalidated(owner: usize) {
     }
 }
 
-pub(super) fn follow_cursor(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<bool> {
+pub(super) fn follow_cursor(m: &Memory, idler: InGameIdler) -> eu4_harmony_core_base::Result<bool> {
     let mut placing = PLACING.lock().unwrap_or_else(|e| e.into_inner());
     let Some((placed, set)) = placing.as_mut() else {
         return Ok(false);
     };
     // A tooltip placed by another idler's tooltips (the main menu's, before
     // a game was loaded) is not this frame's, and they may be gone.
-    if m.ptr(idler + IDLER_TOOLTIPS)? != placed.tooltips {
+    if m.ptr(idler.addr() + IDLER_TOOLTIPS)? != placed.tooltips {
         *placing = None;
         return Ok(false);
     }

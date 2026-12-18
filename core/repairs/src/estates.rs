@@ -15,7 +15,9 @@
 //! wait ([`super::waiting`]), as the trade nodes are.
 use super::waiting::{Kind, Moment, Waiting};
 use eu4_harmony_core_native::{
+    containers,
     memory::Memory,
+    objects::{Country, CountryManager},
     points::{GameFunction, Point},
 };
 use std::{
@@ -23,7 +25,6 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-use eu4_harmony_core_native::objects::Country;
 /// The size of an entry of a country's estates ([`Country::ESTATES`]).
 const ESTATE_SIZE: usize = 0xa8;
 /// An estate's class, and its two vectors of modifiers (begin, end).
@@ -66,12 +67,12 @@ fn world_clearing(m: &Memory) {
 
 /// Every country's estates' modifiers, each once.
 fn modifiers(m: &Memory) -> eu4_harmony_core_base::Result<Vec<usize>> {
+    let Some(manager) = CountryManager::current(m)? else {
+        return Ok(Vec::new());
+    };
     let mut found = Vec::new();
     let mut seen = HashSet::new();
-    for country_addr in eu4_harmony_core_native::containers::countries(m)? {
-        let Some(country) = Country::from_addr(country_addr) else {
-            continue;
-        };
+    for country in manager.array().read(m, containers::MOST)? {
         let (begin, end) = country.estates().bounds(m)?;
         for estate in (begin..end).step_by(ESTATE_SIZE) {
             if m.ptr(estate)? != m.at(ESTATE) {

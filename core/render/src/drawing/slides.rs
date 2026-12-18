@@ -133,7 +133,7 @@ fn safe_l1_slide_step(elapsed: f32, duration: f32, dt: f32) -> Option<f32> {
 /// Advances in-flight `CWindow` slide animations on `idler + 0x90` during an
 /// L1 frame (under `PresentationLock`). Returns `true` if any window changed
 /// its packed `(x, y)` position so the caller marks the GUI scene dirty.
-pub(super) fn advance_l1(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<bool> {
+pub(super) fn advance_l1(m: &Memory, idler: InGameIdler) -> eu4_harmony_core_base::Result<bool> {
     let Some(dt) = SLIDE_CLOCK.with(|c| c.borrow_mut().take_l1(Instant::now())) else {
         return Ok(false);
     };
@@ -144,10 +144,7 @@ pub(super) fn advance_l1(m: &Memory, idler: usize) -> eu4_harmony_core_base::Res
     let set_pos_addr = m.at(WINDOW_SET_POSITION.rva());
     let update_fn: unsafe extern "C" fn(usize, f32) = unsafe { std::mem::transmute(update_addr) };
 
-    let Some(idler_obj) = InGameIdler::from_addr(idler) else {
-        return Ok(false);
-    };
-    let mut node = idler_obj.windows().head(m)?;
+    let mut node = idler.windows().head(m)?;
     let mut visited = 0usize;
     let mut any_moved = false;
     while node != 0 && visited < MAX_SLIDE_NODES {

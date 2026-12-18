@@ -51,7 +51,7 @@ const ICON_DEAD: usize = 0xf4;
 /// point on the map, and what the matrix is in.
 #[derive(Clone, Copy, Debug)]
 struct Icon {
-    window: usize,
+    window: GuiWindow,
     put: [i32; 2],
     last_put: [i32; 2],
     screen: [f32; 2],
@@ -101,6 +101,9 @@ fn placed(window: usize, frame: usize) {
     if !should_record(super::on_main(), super::drawing_on(), super::recording_icons(), window) {
         return;
     }
+    let Some(window) = GuiWindow::from_addr(window) else {
+        return;
+    };
     let m = eu4_harmony_core_native::hooked_memory();
     let read = || -> eu4_harmony_core_base::Result<Icon> {
         let put = m.u64(frame + 0xb8)?;
@@ -194,7 +197,7 @@ fn project_across_views(views: &[[[f32; 4]; 4]], point: [f32; 3], half: f32, min
 /// the prepared frame to where its map point projects under the live camera
 /// (across all active world-wrap views), parking behind-camera icons off-screen.
 /// Returns whether any icon changed position.
-pub(super) fn follow_camera(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<bool> {
+pub(super) fn follow_camera(m: &Memory, idler: InGameIdler) -> eu4_harmony_core_base::Result<bool> {
     let mut icons = PREPARED.lock().unwrap_or_else(|e| e.into_inner());
     if icons.is_empty() {
         return Ok(false);
@@ -208,7 +211,7 @@ pub(super) fn follow_camera(m: &Memory, idler: usize) -> eu4_harmony_core_base::
 
     let mut camera_view_addrs = [0usize; 3];
     let mut active_views = Vec::with_capacity(3);
-    if let Some(camera) = InGameIdler::from_addr(idler).map(|i| i.camera(m)).transpose()?.flatten() {
+    if let Some(camera) = idler.camera(m)? {
         let views = camera.views(m)?;
         camera_view_addrs = views.all_addrs();
         let (addrs, count) = views.active_addrs();
@@ -240,9 +243,7 @@ pub(super) fn follow_camera(m: &Memory, idler: usize) -> eu4_harmony_core_base::
         if put == icon.last_put {
             continue;
         }
-        let Some(window) = GuiWindow::from_addr(icon.window) else {
-            continue;
-        };
+        let window = icon.window;
         if window.dead(m)? {
             continue;
         }
@@ -255,7 +256,7 @@ pub(super) fn follow_camera(m: &Memory, idler: usize) -> eu4_harmony_core_base::
             continue;
         }
         let set: unsafe extern "C" fn(usize, u64) = unsafe { std::mem::transmute(set_addr) };
-        unsafe { set(icon.window, put[0] as u32 as u64 | (put[1] as u32 as u64) << 32) };
+        unsafe { set(window.addr(), put[0] as u32 as u64 | (put[1] as u32 as u64) << 32) };
         icon.last_put = put;
         any_moved = true;
     }

@@ -127,7 +127,7 @@ fn database(m: &Memory) -> GResult<Vec<(usize, String)>> {
 
 fn investments(m: &Memory, ctx: &Ctx, province: Province) -> GResult<Vec<Investment>> {
     let geometry = province.geometry(m)?.ok_or_else(|| "province has no geometry".to_string())?;
-    let area = m.ptr(geometry.addr() + AREA)?;
+    let area = geometry.read_at::<usize>(m, AREA)?;
     database(m)?
         .into_iter()
         .map(|(at, key)| {

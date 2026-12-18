@@ -93,8 +93,7 @@ pub struct Path {
 }
 
 /// Reads a native route (see [`list`]).
-pub fn read_path(m: &Memory, header: usize) -> GResult<Path> {
-    let list = ValList::<i32>::from_addr(header).ok_or_else(|| "null path header".to_string())?;
+pub fn read_path(m: &Memory, list: ValList<i32>) -> GResult<Path> {
     let count = list.count(m)?;
     if !(0..=50_000).contains(&count) || list.changing(m)? {
         return Err("invalid or pending path header".to_string().into());
@@ -143,7 +142,7 @@ struct OrderState {
 /// right-click on the map queries the route and submits it as these do,
 /// docs/game/military/army-orders.md).
 fn preflight(m: &Memory, ctx: &Ctx, army: Unit, caller: Caller) -> GResult<OrderState> {
-    let kind = army::kind(m, army.addr())?;
+    let kind = army::kind(m, army)?;
     if kind == army::Kind::Other {
         return Err(checks::not_land().into());
     }
@@ -152,7 +151,7 @@ fn preflight(m: &Memory, ctx: &Ctx, army: Unit, caller: Caller) -> GResult<Order
     }
     // A fleet's own state is the game's move command's to check.
     if kind == army::Kind::Army {
-        checks::orderable(&army::record(m, &super::special_countries(m)?, army.addr())?.condition())?;
+        checks::orderable(&army::record(m, &super::special_countries(m)?, army)?.condition())?;
     }
     let Some(origin_prov) = army.location(m)? else {
         return Err("army has no location".to_string().into());
@@ -165,7 +164,7 @@ fn preflight(m: &Memory, ctx: &Ctx, army: Unit, caller: Caller) -> GResult<Order
     containers::span(begin, end, 8, MAX_UNITS)?;
     Ok(OrderState {
         origin,
-        path: read_path(m, army.path().addr())?,
+        path: read_path(m, army.path())?,
         identity: vec![ctx.world.addr(), army.addr(), army.id(m)? as usize, ctx.player.0 as usize, ctx.date as usize, origin_prov.addr(), begin, end],
     })
 }
@@ -222,13 +221,12 @@ impl Orders {
         self.receipts.remove(&army);
     }
 
-    pub fn route_source(&self, m: &Memory, army: usize, id: u64, caller: Caller) -> GResult<RouteSource> {
-        let unit = Unit::from_addr(army).ok_or_else(|| "null unit".to_string())?;
-        let path = read_path(m, unit.path().addr())?;
+    pub fn route_source(&self, m: &Memory, unit: Unit, id: u64, caller: Caller) -> GResult<RouteSource> {
+        let path = read_path(m, unit.path())?;
         if path.ids.is_empty() {
             return Ok(RouteSource::None);
         }
-        let origin = army::location(m, unit.addr())?;
+        let origin = army::location(m, unit)?;
         Ok(self.source(id, origin, &path, caller))
     }
 
@@ -300,6 +298,7 @@ impl Orders {
         options_obj.set_tag(m, Tag(RouteOptions::NO_TAG))?;
         let mut header = [0u64; list::SIZE / 8];
         let h = header.as_mut_ptr() as usize;
+        let temp_list = ValList::<i32>::from_addr(h).expect("stack path header is non-null");
         let queried = ROUTE_QUERY.call(m, [&mut policy as *mut usize as usize, army.addr(), origin.addr(), goal_address, h, options_obj.addr(), 0, 0]);
         let result = (|| {
             let found = match queried {
@@ -309,7 +308,7 @@ impl Orders {
                     return Err(format!("native route query failed: {e}").into());
                 }
             };
-            let path = read_path(m, h)?;
+            let path = read_path(m, temp_list)?;
             if preflight(m, ctx, army, caller)? != before {
                 return Err("route query changed the army".to_string().into());
             }
@@ -325,9 +324,9 @@ impl Orders {
         })();
         // Free the temporary list, after making sure it shares no node with the army's route.
         let cleaned = (|| -> GResult<()> {
-            let current = read_path(m, army.path().addr())?;
+            let current = read_path(m, army.path())?;
             let protected: BTreeSet<_> = before.path.nodes.iter().chain(current.nodes.iter()).copied().collect();
-            let temp = read_path(m, h)?;
+            let temp = read_path(m, temp_list)?;
             if temp.nodes.iter().any(|n| protected.contains(n)) {
                 return Err("temporary route shares nodes with the army route".to_string().into());
             }
@@ -343,8 +342,7 @@ impl Orders {
         result
     }
 
-    pub fn find_route(&mut self, m: &Memory, ctx: &Ctx, geography: &mut geography::Geography, army: usize, goal: u32, caller: Caller) -> GResult<Vec<u32>> {
-        let unit = Unit::from_addr(army).ok_or_else(|| "null unit".to_string())?;
+    pub fn find_route(&mut self, m: &Memory, ctx: &Ctx, geography: &mut geography::Geography, unit: Unit, goal: u32, caller: Caller) -> GResult<Vec<u32>> {
         match self.with_route(m, ctx, geography, unit, goal, caller, |path, _| Ok(path.ids.clone()))? {
             Some(ids) => Ok(ids),
             None => Err(checks::no_route(goal).into()),
@@ -356,12 +354,11 @@ impl Orders {
     /// refused when the game finds none. To the province it is in, it stops
     /// the army, as the right click there does. Returns the army's ID when the
     /// caller acts as the player.
-    pub fn move_army(&mut self, session: &Session, geography: &mut geography::Geography, army: usize, id: u64, goal: u32) -> GResult<Option<u64>> {
+    pub fn move_army(&mut self, session: &Session, geography: &mut geography::Geography, unit: Unit, id: u64, goal: u32) -> GResult<Option<u64>> {
         let (m, ctx, caller) = (session.m, &session.ctx, session.caller);
-        let unit = Unit::from_addr(army).ok_or_else(|| "null unit".to_string())?;
         let before = preflight(m, ctx, unit, caller)?;
         if goal == before.origin {
-            return self.stop_army(session, unit.addr(), id);
+            return self.stop_army(session, unit, id);
         }
         // The route query the command makes, asked first: the command does
         // nothing, and says nothing, when it finds no route.
@@ -370,7 +367,7 @@ impl Orders {
             return Err(boarding_refused(m, ctx, unit, sea, goal)?.unwrap_or_else(|| checks::no_route(goal)).into());
         }
         order(session.commands, &move_text(unit.id(m)?, before.origin, goal))?;
-        let after = read_path(m, unit.path().addr())?;
+        let after = read_path(m, unit.path())?;
         if after.ids.last() != Some(&goal) {
             return Err("the game's move command left the army without a route to its goal".to_string().into());
         }
@@ -380,14 +377,13 @@ impl Orders {
     /// Stops the army where it is, with the game's command that cancels its
     /// movement, as the player's right click on the province it is in does.
     /// Returns the army's ID when the caller acts as the player.
-    pub fn stop_army(&mut self, session: &Session, army: usize, id: u64) -> GResult<Option<u64>> {
+    pub fn stop_army(&mut self, session: &Session, unit: Unit, id: u64) -> GResult<Option<u64>> {
         let (m, caller) = (session.m, session.caller);
-        let unit = Unit::from_addr(army).ok_or_else(|| "null unit".to_string())?;
         let before = preflight(m, &session.ctx, unit, caller)?;
         if !before.path.ids.is_empty() {
             order(session.commands, &stop_text(unit.id(m)?))?;
         }
-        if !read_path(m, unit.path().addr())?.ids.is_empty() {
+        if !read_path(m, unit.path())?.ids.is_empty() {
             return Err("army still has a route after stop".to_string().into());
         }
         Ok(self.settle(caller, id, before.origin, Path::default()))
@@ -407,12 +403,12 @@ const SHIP_ROOM: GameFunction<1> = GameFunction::at(0xae1a40);
 /// whole army, which a step onto the sea needs. None when a fleet there may
 /// take it, or `sea` is land, or the unit a fleet.
 fn boarding_refused(m: &Memory, ctx: &Ctx, army: Unit, sea: Province, goal: u32) -> GResult<Option<eu4_harmony_remote::Error>> {
-    if !army::is_army(m, army.addr())? || sea.geometry(m)?.ok_or_else(|| "province has no geometry".to_string())?.terrain(m)? & ProvinceGeometry::LAND != 0 {
+    if !army::is_army(m, army)? || sea.geometry(m)?.ok_or_else(|| "province has no geometry".to_string())?.terrain(m)? & ProvinceGeometry::LAND != 0 {
         return Ok(None);
     }
     let mut fleets = Vec::new();
     for unit in sea.units().read(m, MAX_UNITS)? {
-        if army::kind(m, unit.addr())? == army::Kind::Fleet && unit.owner(m)? == ctx.player {
+        if army::kind(m, unit)? == army::Kind::Fleet && unit.owner(m)? == ctx.player {
             fleets.push(unit);
         }
     }
@@ -425,14 +421,14 @@ fn boarding_refused(m: &Memory, ctx: &Ctx, army: Unit, sea: Province, goal: u32)
         for ship in fleet.regiments().slots(m, MAX_UNITS)? {
             room += SHIP_ROOM.call(m, [ship.map_or(0, |s| s.addr())])? as i32 as i64;
         }
-        for aboard in army::aboard(m, fleet.addr())? {
+        for aboard in army::aboard(m, fleet)? {
             room -= army::regiments(m, aboard)? as i64;
         }
         most = most.max(room.max(0) as u32);
     }
     Ok(Some(match fleets.is_empty() {
         true => checks::no_fleet_to_board(goal),
-        false => checks::no_room_aboard(goal, army::regiments(m, army.addr())?, most),
+        false => checks::no_room_aboard(goal, army::regiments(m, army)?, most),
     }))
 }
 
@@ -443,18 +439,18 @@ pub const TRANSPORTS: GameFunction<3> = GameFunction::at(0x342170);
 /// Has the player's fleets carry an own land army to `goal`, as the right
 /// click's automatic transport does once the player accepts its dialog: the
 /// fleets that may carry it, and the game's transport command for them.
-pub fn transport(session: &Session, army: usize, id: u64, goal: u32) -> GResult<()> {
+pub fn transport(session: &Session, army: Unit, id: u64, goal: u32) -> GResult<()> {
     let (m, ctx) = (session.m, &session.ctx);
     let mut vector = [0u64; 3];
     let at = vector.as_mut_ptr() as usize;
-    let called = TRANSPORTS.call(m, [ctx.country.addr(), at, army]);
+    let called = TRANSPORTS.call(m, [ctx.country.addr(), at, army.addr()]);
     let (begin, capacity) = (vector[0] as usize, vector[2] as usize);
     let fleets = (|| -> GResult<Vec<u64>> {
         called?;
         let vec = PtrVec::<Unit>::from_addr(at).expect("stack transport vector is non-null");
         let mut ids = Vec::new();
         for fleet in vec.read(m, MAX_UNITS)? {
-            if army::kind(m, fleet.addr())? == army::Kind::Fleet {
+            if army::kind(m, fleet)? == army::Kind::Fleet {
                 ids.push(fleet.id(m)?);
             }
         }
@@ -604,11 +600,12 @@ mod tests {
         put(a + 16, b as u64);
         put(b, 3);
         put(b + 8, a as u64);
-        assert_eq!(read_path(&m, h).unwrap(), path(&[2, 3], &[a, b]));
+        let list = ValList::<i32>::from_addr(h).unwrap();
+        assert_eq!(read_path(&m, list).unwrap(), path(&[2, 3], &[a, b]));
         put(b + 8, 0);
-        assert!(read_path(&m, h).is_err());
+        assert!(read_path(&m, list).is_err());
         put(b + 8, a as u64);
         m.write(b + 0x18, &[1]).unwrap();
-        assert!(read_path(&m, h).is_err());
+        assert!(read_path(&m, list).is_err());
     }
 }

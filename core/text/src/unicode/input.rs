@@ -175,11 +175,11 @@ unsafe extern "C" fn ime_message(window: HWND, message: u32, wparam: usize, lpar
 fn caret_on_screen(m: &eu4_harmony_core_native::memory::Memory, edit_box: GuiEditBox, offset: u32) -> eu4_harmony_core_base::Result<(i32, i32)> {
     let mut place = [0i32; 2];
     m.call(edit_box.vslot(m, GuiEditBox::PLACE)?, &[edit_box.addr(), place.as_mut_ptr() as usize])?;
-    let shift = edit_box.shift_holder(m)? + GuiEditBox::SHIFT;
+    let shift = edit_box.shift_holder(m)?.ok_or("null shift holder")?.shift().read_array(m)?;
     let inset_x = edit_box.inset_x_outer(m)? + edit_box.inset_x_inner(m)?;
     let inset_y = edit_box.inset_y_outer(m)? + edit_box.inset_y_inner(m)?;
-    let x = place[0] + inset_x + m.i32(shift)? + (offset & 0xffff) as i32;
-    let y = place[1] + inset_y + m.i32(shift + 4)? + (offset >> 16) as i32;
+    let x = place[0] + inset_x + shift[0] + (offset & 0xffff) as i32;
+    let y = place[1] + inset_y + shift[1] + (offset >> 16) as i32;
     Ok((x, y))
 }
 

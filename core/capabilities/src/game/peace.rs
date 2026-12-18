@@ -18,7 +18,7 @@ use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::game_text;
 use eu4_harmony_core_native::layout::NativeObject;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{PeaceAction, PeaceTerm, PeaceTreaty};
+use eu4_harmony_core_native::objects::{DiplomaticAction, PeaceAction, PeaceTerm, PeaceTreaty};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::{
     choices::{Amount, Choice, Resource},
@@ -122,11 +122,11 @@ pub fn evaluate(Session { m, ctx, .. }: Session, args::Evaluate { country, terms
     let treaty = composed(m, &ctx, enemy, &terms, offer)?;
     let cost = vec![Amount::new(Resource::WarScore, TREATY_COST.call(m, [treaty.at(), 1])? as i32 as f64)];
     let offered = Offer::new(m, &ctx, enemy, &treaty, offer)?;
-    let choice = match diplomacy::refusals(m, offered.at())? {
+    let choice = match diplomacy::refusals(m, offered.action())? {
         None => Choice::can(cost),
         Some(reasons) => Choice::cannot(reasons, cost),
     };
-    Ok(Evaluation { choice, acceptance: diplomacy::acceptance(m, offered.at())? })
+    Ok(Evaluation { choice, acceptance: diplomacy::acceptance(m, offered.action())? })
 }
 
 /// Demands `terms` of `country`, as the peace view's demand tab sends them.
@@ -157,16 +157,16 @@ pub fn offer_white_peace(
     }
     let treaty = Treaty::new(m, &ctx, enemy, false)?;
     let offer = Offer::new(m, &ctx, enemy, &treaty, false)?;
-    diplomacy::verdict(m, offer.at())?;
-    diplomacy::send(commands, m, &ctx, offer.at(), enemy, Vec::new())
+    diplomacy::verdict(m, offer.action())?;
+    diplomacy::send(commands, m, &ctx, offer.action(), enemy, Vec::new())
 }
 
 fn send(Session { m, ctx, commands, .. }: Session, enemy: Tag, terms: &[Term], offer: bool) -> GResult<Ticket> {
     at_war(m, &ctx, enemy)?;
     let treaty = composed(m, &ctx, enemy, terms, offer)?;
     let offered = Offer::new(m, &ctx, enemy, &treaty, offer)?;
-    diplomacy::verdict(m, offered.at())?;
-    diplomacy::send(commands, m, &ctx, offered.at(), enemy, Vec::new())
+    diplomacy::verdict(m, offered.action())?;
+    diplomacy::send(commands, m, &ctx, offered.action(), enemy, Vec::new())
 }
 
 /// Whether `enemy` is a country the player is at war with.
@@ -397,8 +397,8 @@ impl<'a> Offer<'a> {
         Ok(Self(made))
     }
 
-    pub(super) fn at(&self) -> usize {
-        self.0.at()
+    pub(super) fn action(&self) -> DiplomaticAction {
+        self.0.action()
     }
 }
 

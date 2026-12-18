@@ -270,10 +270,10 @@ fn declare(Session { m, ctx, commands, .. }: Session, enemy: Tag, choice: &Choic
     let mut made = Made::new(m, DeclareWarAction::SIZE);
     DECLARE_WAR_NEW.call(m, [made.at(), ctx.player.0 as usize, enemy.0 as usize, 0, ctx.date as u32 as usize, goal.addr()])?;
     made.built = true;
-    verdict_action(m, made.action())?;
+    verdict(m, made.action())?;
     let declare_action = DeclareWarAction::from_addr(made.at()).expect("made action is non-null");
     let (called, passed_over) = call_allies(&mut Window::new(m, &ctx, declare_action), ctx.player, enemy, calls)?;
-    let ticket = send_action(commands, m, &ctx, made.action(), enemy, called.clone())?;
+    let ticket = send(commands, m, &ctx, made.action(), enemy, called.clone())?;
     let letters = |tag: Tag| CountryTag(tag.letters());
     Ok(Declaration {
         ticket,
@@ -305,8 +305,8 @@ pub fn propose_alliance(Session { m, ctx, commands, .. }: Session, args::Propose
         made.put(at, bytes);
     }
     made.built = true;
-    verdict_action(m, made.action())?;
-    send_action(commands, m, &ctx, made.action(), ally, Vec::new())
+    verdict(m, made.action())?;
+    send(commands, m, &ctx, made.action(), ally, Vec::new())
 }
 
 /// Makes the country a request names one of the player's rivals, with the
@@ -358,11 +358,10 @@ pub fn call_to_arms(session: Session, args::CallToArms { country }: args::CallTo
     })
 }
 
-/// Whether the other country would accept the action at `at`, as the
+/// Whether the other country would accept `action`, as the
 /// window that sends it shows (the peace view's, for a peace offer): the verdict, the sum, and each factor, with
 /// its text as the window's tooltip writes it.
-pub(super) fn acceptance(m: &Memory, at: usize) -> GResult<choices::Acceptance> {
-    let action = DiplomaticAction::from_addr(at).ok_or_else(|| "null diplomatic action".to_string())?;
+pub(super) fn acceptance(m: &Memory, action: DiplomaticAction) -> GResult<choices::Acceptance> {
     let mut factors = [0usize; 3];
     let factors_at = factors.as_mut_ptr() as usize;
     let accepts = ACCEPTS.call(m, [action.addr(), factors_at]);
@@ -468,7 +467,7 @@ impl<'a> Made<'a> {
         self.object.as_ptr() as usize
     }
 
-    fn action(&self) -> DiplomaticAction {
+    pub(super) fn action(&self) -> DiplomaticAction {
         DiplomaticAction::from_addr(self.at()).expect("made action is non-null")
     }
 
@@ -489,16 +488,11 @@ impl Drop for Made<'_> {
     }
 }
 
-/// Sends the action at `at`, which the game lets the player send
+/// Sends `action`, which the game lets the player send
 /// ([`verdict`]): dates it and has it make its command, as the diplomacy
 /// window does, posts the command's written form through `commands`, and
 /// keeps the action for [`answer`], with the allies it calls.
-pub(super) fn send(commands: Commands, m: &Memory, ctx: &Ctx, at: usize, to: Tag, called: Vec<Tag>) -> GResult<Ticket> {
-    let action = DiplomaticAction::from_addr(at).ok_or_else(|| "null diplomatic action".to_string())?;
-    send_action(commands, m, ctx, action, to, called)
-}
-
-fn send_action(commands: Commands, m: &Memory, ctx: &Ctx, action: DiplomaticAction, to: Tag, called: Vec<Tag>) -> GResult<Ticket> {
+pub(super) fn send(commands: Commands, m: &Memory, ctx: &Ctx, action: DiplomaticAction, to: Tag, called: Vec<Tag>) -> GResult<Ticket> {
     let kind = Kind::of(m, action)?;
     let answers = action.needs_answer(m)?;
     action.set_made(m, ctx.date)?;
@@ -528,12 +522,7 @@ fn send_action(commands: Commands, m: &Memory, ctx: &Ctx, action: DiplomaticActi
 /// Asks the action the checks the diplomacy panel and the window ask before
 /// the player can send it; [`Status::Rejected`] with the game's reasons when
 /// either says no.
-pub(super) fn verdict(m: &Memory, at: usize) -> GResult<()> {
-    let action = DiplomaticAction::from_addr(at).ok_or_else(|| "null diplomatic action".to_string())?;
-    verdict_action(m, action)
-}
-
-fn verdict_action(m: &Memory, action: DiplomaticAction) -> GResult<()> {
+pub(super) fn verdict(m: &Memory, action: DiplomaticAction) -> GResult<()> {
     let judged = judge(m, action)?;
     if judged.can {
         return Ok(());
@@ -543,8 +532,7 @@ fn verdict_action(m: &Memory, action: DiplomaticAction) -> GResult<()> {
 
 /// The checks [`verdict`] asks: None when both let the player send it, and
 /// otherwise the reasons they give, each once; empty when they give none.
-pub(super) fn refusals(m: &Memory, at: usize) -> GResult<Option<Vec<String>>> {
-    let action = DiplomaticAction::from_addr(at).ok_or_else(|| "null diplomatic action".to_string())?;
+pub(super) fn refusals(m: &Memory, action: DiplomaticAction) -> GResult<Option<Vec<String>>> {
     let judged = judge(m, action)?;
     Ok((!judged.can).then_some(judged.reasons))
 }

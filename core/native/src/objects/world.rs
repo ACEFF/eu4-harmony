@@ -7,7 +7,7 @@ use crate::{
         application::{self, Application},
         camera::Camera,
         campaign::{globals, Tag},
-        country::Country,
+        country::{Age, Country},
         gui::{GuiDialog, GuiWindow, MessageIconHolder},
         province::Province,
     },
@@ -107,9 +107,17 @@ native_object! {
 }
 
 native_object! {
+    /// One inline category entry in [`Outliner::CATEGORIES`] (`0x28` bytes).
+    pub struct OutlinerCategory (size = 0x28) {
+        /// Linked-list header of entries in this category.
+        addr entries @ 0x08,
+    }
+}
+
+native_object! {
     /// The outliner (at `InGameIdler + 0x1418`).
     pub struct Outliner {
-        /// Inline category headers (`CATEGORY_COUNT` entries of `CATEGORY_SIZE` bytes).
+        /// Inline category headers (`CATEGORY_COUNT` entries of [`OutlinerCategory`]).
         addr categories @ 0x18,
         /// Outliner view object pointer.
         view: usize @ 0x4b0,
@@ -117,10 +125,23 @@ native_object! {
 }
 
 impl Outliner {
-    pub const CATEGORY_SIZE: usize = 0x28;
     pub const CATEGORY_COUNT: usize = 0x1a;
-    pub const ENTRIES: usize = 8;
     pub const VIEW_EMPTIED: usize = 0x48;
+
+    /// Returns the typed handle for category `index` (`0..CATEGORY_COUNT`).
+    #[inline(always)]
+    pub const fn category(self, index: usize) -> Option<OutlinerCategory> {
+        if index >= Self::CATEGORY_COUNT {
+            return None;
+        }
+        match index.checked_mul(OutlinerCategory::SIZE) {
+            Some(off) => match self.categories_addr().checked_add(off) {
+                Some(addr) => OutlinerCategory::from_addr(addr),
+                None => None,
+            },
+            None => None,
+        }
+    }
 }
 
 native_object! {
@@ -238,10 +259,31 @@ native_object! {
 }
 
 native_object! {
+    /// One inline per-religion world state record (`0x50` bytes, in [`ReligionStates::DATA`]).
+    pub struct ReligionState (size = 0x50) {
+        /// Defender of the faith country tag (`Tag`).
+        defender: Tag @ 0x34,
+    }
+}
+
+native_object! {
     /// Per-religion world state table (`World::RELIGION_STATES`).
     pub struct ReligionStates {
-        /// Contiguous array of `World::RELIGION_STATE_SIZE`-byte records by religion index minus one.
+        /// Contiguous array of [`ReligionState`] records by religion index minus one.
         data: usize @ 0x30,
+    }
+}
+
+impl ReligionStates {
+    /// Returns the state record for zero-based religion slot `index`.
+    #[inline]
+    pub fn get(self, m: &Memory, index: usize) -> Result<Option<ReligionState>> {
+        let base = self.data(m)?;
+        if base == 0 {
+            return Ok(None);
+        }
+        let addr = index.checked_mul(ReligionState::SIZE).and_then(|off| base.checked_add(off)).ok_or_else(|| "religion state address overflow".to_string())?;
+        Ok(ReligionState::from_addr(addr))
     }
 }
 
@@ -390,7 +432,7 @@ native_object! {
         /// HRE religious status (`hre_religion_status`, `0` at a new start).
         mut hre_religion_status: u32 @ 0x2418,
         /// Current age pointer.
-        age: usize @ 0x2420,
+        age: Option<Age> @ 0x2420,
         /// Nonzero when the session is ironman.
         ironman: bool @ 0x24d0,
         /// Per-religion world state table (defender of the faith, etc.).
@@ -415,10 +457,12 @@ impl World {
     pub const OBSERVE: u8 = 7;
     /// Byte offset of the `in_view` tag's validity byte (`Self::IN_VIEW + 7`).
     pub const IN_VIEW_VALID: usize = Self::IN_VIEW + 7;
-    /// Size in bytes of each entry in [`ReligionStates::DATA`].
-    pub const RELIGION_STATE_SIZE: usize = 0x50;
-    /// Offset of the defender-of-the-faith tag inside a religion state record.
-    pub const RELIGION_DEFENDER: usize = 0x34;
+
+    /// Address of the embedded game date field (`+0x1dd0`).
+    #[inline(always)]
+    pub const fn date_addr(self) -> usize {
+        self.addr() + Self::DATE
+    }
 
     /// Reads the global `CWorld` singleton, returning `None` if null.
     #[inline]

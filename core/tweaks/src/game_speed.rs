@@ -149,8 +149,7 @@ fn day_interval_at(index: i32) -> f32 {
     f32::from_bits(DAY_INTERVAL_BITS[idx].load(Ordering::Relaxed))
 }
 
-fn advance_accumulator(world_ptr: usize) {
-    let Some(world) = World::from_addr(world_ptr) else { return };
+fn advance_accumulator(world: World) {
     let m = eu4_harmony_core_native::hooked_memory();
     let speed = match world.speed(&m) {
         Ok(v) => v,
@@ -181,9 +180,14 @@ fn clamped_speed_index(raw: i32) -> usize {
     }
 }
 
+#[inline]
+unsafe fn speed_index_of(world: usize) -> usize {
+    World::from_addr(world).map_or(0, |w| clamped_speed_index(unsafe { w.speed_raw() }))
+}
+
 mid_hook! {
     STEP_THRESHOLD_HOOK(ctx) -> Done = STEP_COMPARE => {
-        let idx = World::from_addr(ctx.rcx).map_or(0, |w| clamped_speed_index(unsafe { w.speed_raw() }));
+        let idx = unsafe { speed_index_of(ctx.rcx) };
         ctx.rax = idx;
         ctx.set_xmm_f32(0, f32::from_bits(DAY_INTERVAL_BITS[idx].load(Ordering::Relaxed)));
         Exit::Done
@@ -192,7 +196,9 @@ mid_hook! {
 
 mid_hook! {
     STEP_RESET_HOOK(ctx) -> Done = STEP_POST => {
-        advance_accumulator(ctx.rbp);
+        if let Some(world) = World::from_addr(ctx.rbp) {
+            advance_accumulator(world);
+        }
         Exit::Done
     }
 }
@@ -209,7 +215,7 @@ mid_hook! {
 
 mid_hook! {
     UNIT_SMOOTH_GRACE_HOOK(ctx) -> Keep = UNIT_SMOOTH_GRACE_KEEP, Skip = UNIT_SMOOTH_GRACE_SKIP => {
-        let idx = World::from_addr(ctx.rax).map_or(0, |w| clamped_speed_index(unsafe { w.speed_raw() }));
+        let idx = unsafe { speed_index_of(ctx.rax) };
         if UNIT_SMOOTHING[idx].load(Ordering::Relaxed) != 0 {
             Exit::Keep
         } else {
@@ -220,7 +226,7 @@ mid_hook! {
 
 mid_hook! {
     UNIT_SMOOTH_FLOOR_HOOK(ctx) -> Done = UNIT_SMOOTH_FLOOR_NEXT => {
-        let idx = World::from_addr(ctx.r9).map_or(0, |w| clamped_speed_index(unsafe { w.speed_raw() }));
+        let idx = unsafe { speed_index_of(ctx.r9) };
         if UNIT_SMOOTHING[idx].load(Ordering::Relaxed) != 0 {
             ctx.xmm[1] = [0; 16];
         } else {

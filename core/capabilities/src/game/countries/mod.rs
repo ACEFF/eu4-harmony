@@ -9,7 +9,7 @@ use eu4_harmony_core_native::layout::NativeObject;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{
     campaign::classes,
-    CountryDiplomacy, CountryModifiers, Dynasty, IdeaGroup as NativeIdeaGroup, Loan as NativeLoan, Person as NativePerson, RebelFaction, SubjectRelation,
+    CountryModifiers, Dynasty, IdeaGroup as NativeIdeaGroup, Loan as NativeLoan, Person as NativePerson, RebelFaction, RebelFactionType, SubjectEntry,
     Technology as NativeTechnology, War as NativeWar,
 };
 use eu4_harmony_core_native::points::{GameFunction, Point};
@@ -153,7 +153,7 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x86b24busize, "48 8d 4e 30", "loan due date").uses(&[NativeLoan::DUE]),
         // The rebel faction's save writer.
         Point::keep(0xa949beusize, "49 8d 56 60", "rebel faction name").uses(&[RebelFaction::NAME]),
-        Point::keep(0xa949dausize, "49 8b 5e 20 48 83 c3 18", "rebel faction type").uses(&[RebelFaction::TYPE, RebelFaction::TYPE_KEY]),
+        Point::keep(0xa949dausize, "49 8b 5e 20 48 83 c3 18", "rebel faction type").uses(&[RebelFaction::TYPE, RebelFactionType::KEY]),
         Point::keep(0xa94a36usize, "41 8b 9e 48 01 00 00", "rebel faction progress").uses(&[RebelFaction::PROGRESS]),
         // The economy view's budget reads both tables.
         Point::keep(0x11a9f76usize, "48 63 94 86 b4 0a 00 00", "budget income").uses(&[NativeCountry::INCOME]),
@@ -511,11 +511,10 @@ fn loans_of(m: &Memory, ctx: &impl InWorld, c: NativeCountry) -> GResult<Vec<Loa
 
 /// The rebel faction of `kind` against the country, the first when there are
 /// more.
-pub(crate) fn rebel_faction(m: &Memory, c: usize, kind: &str) -> GResult<Option<usize>> {
-    let c = NativeCountry::from_addr(c).ok_or_else(|| "null country".to_string())?;
+pub(crate) fn rebel_faction(m: &Memory, c: NativeCountry, kind: &str) -> GResult<Option<RebelFaction>> {
     for faction in factions(m, c)? {
         if faction_kind(m, faction)? == kind {
-            return Ok(Some(faction.addr()));
+            return Ok(Some(faction));
         }
     }
     Ok(None)
@@ -560,7 +559,8 @@ fn factions(m: &Memory, c: NativeCountry) -> GResult<Vec<RebelFaction>> {
 
 /// A rebel faction's kind, its type's key.
 fn faction_kind(m: &Memory, f: RebelFaction) -> GResult<String> {
-    Ok(game_text::to_utf8(&game_string::read(m, f.r#type(m)? + RebelFaction::TYPE_KEY)?))
+    let kind = f.r#type(m)?.ok_or_else(|| "rebel faction has no type".to_string())?;
+    Ok(kind.key().key(m)?)
 }
 
 /// A country's budget as the economy view shows it: this month's income and
@@ -607,19 +607,25 @@ fn subject_of(m: &Memory, country: NativeCountry) -> GResult<Option<(Tag, String
     if overlord.index() < 0 {
         return Err(format!("{:#x} is no overlord's tag", overlord.0).into());
     }
-    let record = country.relations(m)? + overlord.index() as usize * NativeCountry::RELATION_SIZE;
-    let diplomacy = CountryDiplomacy::from_addr(m.ptr(record)?).ok_or_else(|| "null country diplomacy".to_string())?;
-    let other = Tag(m.u64(record + NativeCountry::RELATION_OTHER)?).index() as i32;
+    let record = country
+        .relations()
+        .get(m, overlord.index() as usize, 32768)?
+        .ok_or_else(|| format!("no relation record for overlord {:#x}", overlord.0))?;
+    let diplomacy = record.diplomacy(m)?.ok_or_else(|| "null country diplomacy".to_string())?;
+    let other = record.other(m)?.index() as i32;
     let items = diplomacy.subjects(m)?;
     let count = diplomacy.subject_count(m)?;
     if !(0..=MOST as i32).contains(&count) {
         return Err("subject relation array bound".to_string().into());
     }
-    for item in (0..count as usize).map(|i| items + i * CountryDiplomacy::SUBJECT_SIZE) {
-        if m.i32(item)? != other {
+    for i in 0..count as usize {
+        let Some(entry) = SubjectEntry::at_index(items, i) else {
+            break;
+        };
+        if entry.target(m)? != other {
             continue;
         }
-        let Some(relation) = SubjectRelation::from_addr(m.ptr(item + CountryDiplomacy::SUBJECT_RELATION)?) else {
+        let Some(relation) = entry.relation(m)? else {
             break;
         };
         if !relation.is_class(m, classes::SUBJECT_RELATION)? {
@@ -836,17 +842,26 @@ mod tests {
     /// relation that is not of the game's class fails.
     #[test]
     fn a_subject_s_type_is_read_as_the_game_reads_it() {
-        use eu4_harmony_core_native::objects::SubjectType;
+        use eu4_harmony_core_native::objects::{CountryDiplomacy, CountryRelation, SubjectRelation, SubjectType};
         let m = Memory { base: 0x1_4000_0000 };
         let overlord = game_tag(b"TUR", 2);
         let kind = Object::new(SubjectType::KEY + game_string::OBJECT).string(SubjectType::KEY, "march");
         let relation = Object::new(SubjectRelation::TYPE + 8).u64(0, m.at(classes::SUBJECT_RELATION) as u64).points_to(SubjectRelation::TYPE, kind);
-        let items = Object::new(32).u64(0, 5).u64(16, overlord.index() as u64).u64(24, relation.at() as u64);
+        let items = Object::new(SubjectEntry::SIZE * 2)
+            .u64(0, 5)
+            .u64(SubjectEntry::SIZE, overlord.index() as u64)
+            .u64(SubjectEntry::SIZE + SubjectEntry::RELATION, relation.at() as u64);
         let diplomacy =
             Object::new(CountryDiplomacy::SUBJECT_COUNT + 8).points_to(CountryDiplomacy::SUBJECTS, items).i32(CountryDiplomacy::SUBJECT_COUNT, 2);
-        let record = overlord.index() as usize * NativeCountry::RELATION_SIZE;
-        let records = Object::new(NativeCountry::RELATION_SIZE * 3).points_to(record, diplomacy).u64(record + NativeCountry::RELATION_OTHER, overlord.0);
-        let country = |overlord: u64| Object::new(NativeCountry::OVERLORD + 8).u64(NativeCountry::OVERLORD, overlord).u64(NativeCountry::RELATIONS, records.at() as u64);
+        let record = overlord.index() as usize * CountryRelation::SIZE;
+        let records_len = CountryRelation::SIZE * 3;
+        let records = Object::new(records_len).points_to(record, diplomacy).u64(record + CountryRelation::OTHER, overlord.0);
+        let country = |overlord: u64| {
+            Object::new(NativeCountry::OVERLORD + 8)
+                .u64(NativeCountry::OVERLORD, overlord)
+                .u64(NativeCountry::RELATIONS, records.at() as u64)
+                .u64(NativeCountry::RELATIONS + 8, (records.at() + records_len) as u64)
+        };
         let subject = country(overlord.0);
         let independent = country(0);
         assert_eq!(subject_of(&m, NativeCountry::from_addr(subject.at()).unwrap()).unwrap(), Some((overlord, "march".to_string())));

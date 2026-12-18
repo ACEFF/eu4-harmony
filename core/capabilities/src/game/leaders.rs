@@ -260,7 +260,7 @@ pub fn assign(Session { m, ctx, commands, .. }: Session, args::Assign { leader: 
     }
     let (leaves, text) = game_string::written(m, |t| MAY_LEAVE.call(m, [leader.addr(), t]))?;
     let mut reasons = super::reasons(&text);
-    let (takes, text) = game_string::written(m, |t| MAY_TAKE.call(m, [leader.addr(), unit, t]))?;
+    let (takes, text) = game_string::written(m, |t| MAY_TAKE.call(m, [leader.addr(), unit.addr(), t]))?;
     reasons.extend(super::reasons(&text));
     if leaves as u8 == 0 || takes as u8 == 0 {
         return Err(action::not_allowed("give this leader to this unit", &reasons));
@@ -272,8 +272,7 @@ pub fn assign(Session { m, ctx, commands, .. }: Session, args::Assign { leader: 
 /// The number of the leader leading `unit`, an army or fleet of any
 /// country's; none when it has none (the game's null leader, or one that
 /// leads another unit).
-pub fn leading(m: &Memory, unit: usize) -> GResult<Option<u32>> {
-    let unit = Unit::from_addr(unit).ok_or_else(|| "null unit".to_string())?;
+pub fn leading(m: &Memory, unit: Unit) -> GResult<Option<u32>> {
     let Some(leader) = unit.leader(m)? else {
         return Ok(None);
     };
@@ -286,8 +285,7 @@ pub fn leading(m: &Memory, unit: usize) -> GResult<Option<u32>> {
 /// Takes the leader from one of the player's armies or fleets, as the
 /// panel's remove button does: the command with the empty leader ID.
 pub fn remove(Session { m, ctx, commands, .. }: Session, args::Remove { army: ArmyId(army) }: args::Remove) -> GResult<()> {
-    let unit_addr = army::own(m, &ctx, army)?;
-    let unit = Unit::from_addr(unit_addr).ok_or_else(|| "null unit".to_string())?;
+    let unit = army::own(m, &ctx, army)?;
     if let Some(leader) = unit.leader(m)? {
         if leader.unit(m)? == Some(unit) {
             let (leaves, text) = game_string::written(m, |t| MAY_LEAVE.call(m, [leader.addr(), t]))?;

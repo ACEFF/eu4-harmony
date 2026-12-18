@@ -74,7 +74,7 @@ pub(super) fn points() -> Vec<Point> {
 /// began, and the label of the subject's refresh that waits for its end, 0
 /// while none does.
 struct Walk {
-    subject: usize,
+    subject: Country,
     listed: String,
     waiting: usize,
 }
@@ -87,13 +87,13 @@ struct WalkStack {
 }
 
 impl WalkStack {
-    fn begin(&mut self, subject: usize, listed: String) {
+    fn begin(&mut self, subject: Country, listed: String) {
         self.walks.push(Walk { subject, listed, waiting: 0 });
     }
 
     /// Returns `true` if `country` is currently being walked and its refresh
     /// was deferred (retaining `label`), `false` if it should run immediately.
-    fn defer_refresh(&mut self, country: usize, label: usize) -> bool {
+    fn defer_refresh(&mut self, country: Country, label: usize) -> bool {
         match self.walks.iter_mut().rev().find(|walk| walk.subject == country) {
             Some(walk) => {
                 walk.waiting = label;
@@ -117,7 +117,7 @@ thread_local! {
 /// this thread, the game's otherwise.
 #[called_by_game]
 unsafe extern "C" fn refresh(country: usize, label: usize) {
-    let waits = WALKS.with(|walks| walks.borrow_mut().defer_refresh(country, label));
+    let waits = Country::from_addr(country).is_some_and(|c| WALKS.with(|walks| walks.borrow_mut().defer_refresh(c, label)));
     if !waits {
         unsafe { ORIGINAL_REFRESH.get()(country, label) };
     }
@@ -133,7 +133,7 @@ fn walk_begins(subject: Country) {
     if game_ends_dependencies() {
         log!("repair: off (game-ends-dependencies): a subject relation's end walks {}'s list ({listed}) as the game does", tag(subject));
     } else {
-        WALKS.with(|walks| walks.borrow_mut().begin(subject.addr(), listed));
+        WALKS.with(|walks| walks.borrow_mut().begin(subject, listed));
     }
 }
 
@@ -146,12 +146,12 @@ fn walk_ended() {
     let Some(walk) = WALKS.with(|walks| walks.borrow_mut().end()) else { return };
     log!(
         "repair: a subject relation's end walked {}'s list ({}){}",
-        Country::from_addr(walk.subject).map_or_else(|| "?".into(), tag),
+        tag(walk.subject),
         walk.listed,
         if walk.waiting != 0 { "; its refresh waited for the walk's end" } else { "" }
     );
     if walk.waiting != 0 {
-        unsafe { refresh(walk.subject, walk.waiting) };
+        unsafe { refresh(walk.subject.addr(), walk.waiting) };
     }
 }
 
@@ -219,36 +219,39 @@ mod tests {
     #[test]
     fn walk_stack_defers_subject_refreshes_across_nested_walks_and_passes_other_countries_through() {
         let mut stack = WalkStack::default();
-        assert!(!stack.defer_refresh(0x100, 1), "no walk active");
+        let a = Country::from_addr(0x100).unwrap();
+        let b = Country::from_addr(0x200).unwrap();
+        let c = Country::from_addr(0x300).unwrap();
+        assert!(!stack.defer_refresh(a, 1), "no walk active");
 
         // Outer walk on subject A, nested walk on subject B.
-        stack.begin(0x100, "FRA CAS".into());
-        assert!(!stack.defer_refresh(0x300, 99), "unrelated country refreshes immediately");
-        assert!(stack.defer_refresh(0x100, 10));
-        assert!(stack.defer_refresh(0x100, 11), "later label replaces earlier pending refresh");
+        stack.begin(a, "FRA CAS".into());
+        assert!(!stack.defer_refresh(c, 99), "unrelated country refreshes immediately");
+        assert!(stack.defer_refresh(a, 10));
+        assert!(stack.defer_refresh(a, 11), "later label replaces earlier pending refresh");
 
-        stack.begin(0x200, "HAB".into());
-        assert!(stack.defer_refresh(0x200, 20));
-        assert!(stack.defer_refresh(0x100, 12), "outer subject remains deferred during inner walk");
+        stack.begin(b, "HAB".into());
+        assert!(stack.defer_refresh(b, 20));
+        assert!(stack.defer_refresh(a, 12), "outer subject remains deferred during inner walk");
 
         // Ending inner walk on B emits only B's pending refresh; ending outer walk emits A's latest label.
         let inner = stack.end().unwrap();
-        assert_eq!((inner.subject, inner.waiting), (0x200, 20));
-        assert!(!stack.defer_refresh(0x200, 21), "inner subject is no longer walked");
+        assert_eq!((inner.subject, inner.waiting), (b, 20));
+        assert!(!stack.defer_refresh(b, 21), "inner subject is no longer walked");
 
         let outer = stack.end().unwrap();
-        assert_eq!((outer.subject, outer.waiting), (0x100, 12));
-        assert!(!stack.defer_refresh(0x100, 13));
+        assert_eq!((outer.subject, outer.waiting), (a, 12));
+        assert!(!stack.defer_refresh(a, 13));
 
         // Nested walk on the same subject holds refresh until the outermost walk finishes.
-        stack.begin(0x100, "FRA".into());
-        stack.begin(0x100, "FRA".into());
-        assert!(stack.defer_refresh(0x100, 30));
+        stack.begin(a, "FRA".into());
+        stack.begin(a, "FRA".into());
+        assert!(stack.defer_refresh(a, 30));
         let inner_same = stack.end().unwrap();
-        assert_eq!((inner_same.subject, inner_same.waiting), (0x100, 30));
+        assert_eq!((inner_same.subject, inner_same.waiting), (a, 30));
         // Re-feeding inner's waiting refresh while outer is still active defers it onto outer!
         assert!(stack.defer_refresh(inner_same.subject, inner_same.waiting));
         let outer_same = stack.end().unwrap();
-        assert_eq!((outer_same.subject, outer_same.waiting), (0x100, 30));
+        assert_eq!((outer_same.subject, outer_same.waiting), (a, 30));
     }
 }

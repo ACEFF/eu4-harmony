@@ -388,8 +388,7 @@ unsafe fn collect_unloaded_ui_textures_from_db(db: usize) -> Vec<(String, String
             let Some(sprite) = SpriteType::from_addr(obj) else {
                 continue;
             };
-            let vtable = unsafe { *(obj as *const usize) };
-            if vtable == 0 || unsafe { *((vtable + SpriteType::UNLOAD) as *const usize) } != sprite_unload_addr {
+            if unsafe { sprite.unload_fn_raw() } != Some(sprite_unload_addr) {
                 continue;
             }
             if unsafe { *((obj + GRAPHIC_OBJ_GROUP) as *const i32) } == GRAPHIC_MAIN_MENU_GROUP {

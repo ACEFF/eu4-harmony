@@ -24,7 +24,7 @@ use eu4_harmony_core_native::{
     memory::Memory,
     objects::{
         gui::{classes, functions},
-        ArmyPanel, GuiWindow,
+        ArmyPanel, GuiButton, GuiWindow,
     },
     points::Point,
     splice::{read_fragments, ButtonSlotSource, Element, ElementKind, Plan},
@@ -195,11 +195,11 @@ struct Binding {
     /// The game object that owns the root: the army panel, the top bar
     /// object, or the main menu.
     holder: usize,
-    root: usize,
+    root: GuiWindow,
     bound: Vec<Bound>,
     /// The frame under its button area, which shows while any of the
     /// area's buttons and icons does.
-    frame: Option<usize>,
+    frame: Option<GuiWindow>,
 }
 
 /// Which button clicked a mod's button.
@@ -251,14 +251,14 @@ pub fn set_elements(elements: Vec<(Element, Option<usize>)>, frames: Vec<Host>) 
 }
 
 trait HostNative: ElementOps {
-    fn check_window_kill(&self, root: usize) -> Result<()>;
-    fn bind_frame(&self, root: usize) -> Result<usize>;
-    fn bind_element(&self, root: usize, declared: &Element) -> Result<Option<BoundElement>>;
-    fn attach_ordering(&mut self, host: Host, root: usize, frame: Option<usize>, controls: &[(usize, Look)]) -> Result<()>;
-    fn detach_ordering(&mut self, root: usize);
+    fn check_window_kill(&self, root: GuiWindow) -> Result<()>;
+    fn bind_frame(&self, root: GuiWindow) -> Result<GuiWindow>;
+    fn bind_element(&self, root: GuiWindow, declared: &Element) -> Result<Option<BoundElement>>;
+    fn attach_ordering(&mut self, host: Host, root: GuiWindow, frame: Option<GuiWindow>, controls: &[(usize, Look)]) -> Result<()>;
+    fn detach_ordering(&mut self, root: GuiWindow);
     fn element_visible(&self, element: &BoundElement) -> Result<bool>;
-    fn frame_open(&self, frame: usize) -> Result<bool>;
-    fn show_frame(&mut self, frame: usize, open: bool) -> Result<()>;
+    fn frame_open(&self, frame: GuiWindow) -> Result<bool>;
+    fn show_frame(&mut self, frame: GuiWindow, open: bool) -> Result<()>;
     fn resolve_text(&self, owner: &str, text: &eu4_harmony_lua::Text) -> String;
     fn take_clicks(&mut self) -> Vec<bound_element::Clicked>;
     fn fall_back_notice(&mut self, message: &str);
@@ -285,27 +285,26 @@ impl ElementOps for GameHost<'_> {
 }
 
 impl HostNative for GameHost<'_> {
-    fn check_window_kill(&self, root: usize) -> Result<()> {
-        let root = GuiWindow::from_addr(root).ok_or("window has an unexpected kill method")?;
+    fn check_window_kill(&self, root: GuiWindow) -> Result<()> {
         if root.vslot(self.0, GuiWindow::KILL)? != self.0.at(native_gui::WINDOW_KILL) {
             return Err("window has an unexpected kill method".into());
         }
         Ok(())
     }
 
-    fn bind_frame(&self, root: usize) -> Result<usize> {
+    fn bind_frame(&self, root: GuiWindow) -> Result<GuiWindow> {
         bind_frame(self.0, root)
     }
 
-    fn bind_element(&self, root: usize, declared: &Element) -> Result<Option<BoundElement>> {
+    fn bind_element(&self, root: GuiWindow, declared: &Element) -> Result<Option<BoundElement>> {
         bind_one(self.0, root, declared)
     }
 
-    fn attach_ordering(&mut self, host: Host, root: usize, frame: Option<usize>, controls: &[(usize, Look)]) -> Result<()> {
+    fn attach_ordering(&mut self, host: Host, root: GuiWindow, frame: Option<GuiWindow>, controls: &[(usize, Look)]) -> Result<()> {
         crate::window_ordering::attach(self.0, host, root, frame, controls)
     }
 
-    fn detach_ordering(&mut self, root: usize) {
+    fn detach_ordering(&mut self, root: GuiWindow) {
         crate::window_ordering::detach_host(root);
     }
 
@@ -313,12 +312,11 @@ impl HostNative for GameHost<'_> {
         element.visible(self.0)
     }
 
-    fn frame_open(&self, frame: usize) -> Result<bool> {
-        GuiWindow::from_addr(frame).ok_or("null button area frame")?.open(self.0)
+    fn frame_open(&self, frame: GuiWindow) -> Result<bool> {
+        frame.open(self.0)
     }
 
-    fn show_frame(&mut self, frame: usize, open: bool) -> Result<()> {
-        let frame = GuiWindow::from_addr(frame).ok_or("null button area frame")?;
+    fn show_frame(&mut self, frame: GuiWindow, open: bool) -> Result<()> {
         native_gui::show_window(self.0, frame, open)
     }
 
@@ -335,8 +333,7 @@ impl HostNative for GameHost<'_> {
     }
 }
 
-fn bind_one(m: &Memory, root: usize, element: &Element) -> Result<Option<BoundElement>> {
-    let root = GuiWindow::from_addr(root).ok_or_else(|| format!("{} not found in {:?}", element.prefixed, element.window))?;
+fn bind_one(m: &Memory, root: GuiWindow, element: &Element) -> Result<Option<BoundElement>> {
     let method = match element.kind {
         ElementKind::Button => (GuiWindow::FIND_BUTTON, functions::FIND_BUTTON),
         ElementKind::Text => (GuiWindow::FIND_TEXT, functions::FIND_TEXT),
@@ -386,12 +383,17 @@ impl Ui {
         result
     }
 
-    fn bind(&mut self, native: &mut impl HostNative, host: Host, holder: usize, root: usize) -> Result<()> {
-        if self.bindings.iter().any(|b| b.host == host && b.holder == holder && b.root == root) {
-            return Ok(());
+    fn bind(&mut self, native: &mut impl HostNative, host: Host, holder: usize, root: Option<GuiWindow>) -> Result<()> {
+        if let Some(root) = root {
+            if self.bindings.iter().any(|b| b.host == host && b.holder == holder && b.root == root) {
+                return Ok(());
+            }
         }
         self.detach(native, |b| b.host == host)?;
-        if root == 0 || !self.elements.declared.iter().any(|d| d.host == host) {
+        let Some(root) = root else {
+            return Ok(());
+        };
+        if !self.elements.declared.iter().any(|d| d.host == host) {
             return Ok(());
         }
         // Teardown is noticed through the kill hook, so it must be this window's.
@@ -504,8 +506,7 @@ impl Ui {
 
 /// The frame under the button area of the window at `root`, a subwindow of
 /// it, checked to be a window of the kind the framework knows.
-fn bind_frame(m: &Memory, root: usize) -> Result<usize> {
-    let root = GuiWindow::from_addr(root).ok_or("null host window")?;
+fn bind_frame(m: &Memory, root: GuiWindow) -> Result<GuiWindow> {
     if root.vslot(m, GuiWindow::FIND_WINDOW)? != m.at(functions::FIND_WINDOW) {
         return Err("the window's subwindow lookup is not the one the framework knows".into());
     }
@@ -517,7 +518,7 @@ fn bind_frame(m: &Memory, root: usize) -> Result<usize> {
         return Err("not found".into());
     }
     native_gui::keep_still(m, frame, FRAME_BACKGROUND)?;
-    Ok(frame.addr())
+    Ok(frame)
 }
 
 fn panel_after(call: &mut Call) {
@@ -536,7 +537,7 @@ fn panel_after(call: &mut Call) {
             if !panel.is_class(&m, classes::ARMY_PANEL)? {
                 return Err("unexpected army panel class".into());
             }
-            let root = panel.window(&m)?.map_or(0, GuiWindow::addr);
+            let root = panel.window(&m)?;
             ui.bind(&mut native, Host::ArmyPanel, panel.addr(), root)?;
             ui.apply(&mut native, Host::ArmyPanel)
         })();
@@ -561,11 +562,11 @@ fn panel_recreate(call: &mut Call) {
     retire(call.memory(), |b| b.host == Host::ArmyPanel && Some(b.holder) == panel);
 }
 
-pub(super) fn button_gone(m: Memory, button: usize) {
-    retire(m, |b| b.bound.iter().any(|x| x.element.object == button));
+pub(super) fn button_gone(m: Memory, button: GuiButton) {
+    retire(m, |b| b.bound.iter().any(|x| x.element.object == button.addr()));
 }
 
-pub(super) fn window_gone(m: Memory, window: usize) {
+pub(super) fn window_gone(m: Memory, window: GuiWindow) {
     retire(m, |b| b.root == window);
 }
 
@@ -631,10 +632,10 @@ pub enum SelectedArmyPanel {
 
 /// The native army object shown in the open single-army panel, if open.
 pub fn selected_army_ptr(m: &Memory) -> Result<SelectedArmyPanel> {
-    let Some((panel_addr, root_addr)) = with_ui(|ui| ui.bindings.iter().find(|b| b.host == Host::ArmyPanel).map(|b| (b.holder, b.root))) else {
+    let Some((panel_addr, root)) = with_ui(|ui| ui.bindings.iter().find(|b| b.host == Host::ArmyPanel).map(|b| (b.holder, b.root))) else {
         return Ok(SelectedArmyPanel::NotOpen);
     };
-    let (Some(panel), Some(root)) = (ArmyPanel::from_addr(panel_addr), GuiWindow::from_addr(root_addr)) else {
+    let Some(panel) = ArmyPanel::from_addr(panel_addr) else {
         return Err("army panel changed".to_string());
     };
     let ours = panel.is_class(m, classes::ARMY_PANEL)? && panel.window(m)? == Some(root);
@@ -670,8 +671,8 @@ mod tests {
         objects: BTreeMap<String, usize>,
         linked: Vec<usize>,
         unlinked: Vec<usize>,
-        attached_roots: Vec<(usize, Option<usize>, usize)>,
-        detached_roots: Vec<usize>,
+        attached_roots: Vec<(GuiWindow, Option<GuiWindow>, usize)>,
+        detached_roots: Vec<GuiWindow>,
         frame_open: bool,
         frame_shows: Vec<bool>,
         fail_link_on: Option<usize>,
@@ -716,15 +717,15 @@ mod tests {
     }
 
     impl HostNative for RecordingHost {
-        fn check_window_kill(&self, _root: usize) -> Result<()> {
+        fn check_window_kill(&self, _root: GuiWindow) -> Result<()> {
             Ok(())
         }
 
-        fn bind_frame(&self, root: usize) -> Result<usize> {
-            Ok(root + 0x10)
+        fn bind_frame(&self, root: GuiWindow) -> Result<GuiWindow> {
+            Ok(GuiWindow::from_addr(root.addr() + 0x10).unwrap())
         }
 
-        fn bind_element(&self, _root: usize, declared: &Element) -> Result<Option<BoundElement>> {
+        fn bind_element(&self, _root: GuiWindow, declared: &Element) -> Result<Option<BoundElement>> {
             let object = *self.objects.get(&declared.prefixed).ok_or_else(|| format!("{} missing", declared.prefixed))?;
             let bound = match declared.kind {
                 ElementKind::Button => BoundElement::test_listening(object, Look::Button),
@@ -735,7 +736,7 @@ mod tests {
             Ok(Some(bound))
         }
 
-        fn attach_ordering(&mut self, _host: Host, root: usize, frame: Option<usize>, controls: &[(usize, Look)]) -> Result<()> {
+        fn attach_ordering(&mut self, _host: Host, root: GuiWindow, frame: Option<GuiWindow>, controls: &[(usize, Look)]) -> Result<()> {
             if let Some(error) = self.fail_attach.take() {
                 return Err(error);
             }
@@ -743,7 +744,7 @@ mod tests {
             Ok(())
         }
 
-        fn detach_ordering(&mut self, root: usize) {
+        fn detach_ordering(&mut self, root: GuiWindow) {
             self.detached_roots.push(root);
         }
 
@@ -751,11 +752,11 @@ mod tests {
             Ok(element.wanted_visible())
         }
 
-        fn frame_open(&self, _frame: usize) -> Result<bool> {
+        fn frame_open(&self, _frame: GuiWindow) -> Result<bool> {
             Ok(self.frame_open)
         }
 
-        fn show_frame(&mut self, _frame: usize, open: bool) -> Result<()> {
+        fn show_frame(&mut self, _frame: GuiWindow, open: bool) -> Result<()> {
             self.frame_open = open;
             self.frame_shows.push(open);
             Ok(())
@@ -877,18 +878,19 @@ mod tests {
         let go_obj = host.objects["eu4harmony_m_go"];
         let glow_obj = host.objects["eu4harmony_m_glow"];
         let note_obj = host.objects["eu4harmony_m_note"];
+        let root = GuiWindow::from_addr(0x600).unwrap();
         // Failure during attach rolls back ordering and all bound elements, leaving bindings empty for retry.
         host.fail_attach = Some("ordering busy".into());
-        assert_eq!(ui.bind(&mut host, Host::ArmyPanel, 0x500, 0x600).unwrap_err(), "ordering busy");
+        assert_eq!(ui.bind(&mut host, Host::ArmyPanel, 0x500, Some(root)).unwrap_err(), "ordering busy");
         assert!(ui.bindings.is_empty());
-        assert_eq!(host.detached_roots, [0x600]);
+        assert_eq!(host.detached_roots, [root]);
         assert_eq!(host.unlinked, [go_obj, glow_obj, note_obj]);
         assert_eq!(ui.retired.len(), 1);
 
         // Next update succeeds cleanly and is idempotent on identical (holder, root).
-        ui.bind(&mut host, Host::ArmyPanel, 0x500, 0x600).unwrap();
+        ui.bind(&mut host, Host::ArmyPanel, 0x500, Some(root)).unwrap();
         assert_eq!(ui.bindings.len(), 1);
-        ui.bind(&mut host, Host::ArmyPanel, 0x500, 0x600).unwrap();
+        ui.bind(&mut host, Host::ArmyPanel, 0x500, Some(root)).unwrap();
         assert_eq!(host.attached_roots.len(), 1);
 
         // Frame visibility follows area buttons/icons while excluding non-area elements.
@@ -917,7 +919,7 @@ mod tests {
 
         // Failing to unlink on retire latches fatal and triggers notice fallback.
         host.fail_unlink_on = Some(go_obj);
-        ui.retire(&mut host, |b| b.root == 0x600);
+        ui.retire(&mut host, |b| b.root == root);
         assert!(ui.fatal.as_ref().is_some_and(|e| e.contains("unlink failed")));
         assert_eq!(host.notices.len(), 1);
     }

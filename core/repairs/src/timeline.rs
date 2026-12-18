@@ -47,13 +47,14 @@
 
 use eu4_harmony_core_base::{called_by_game, Result};
 use eu4_harmony_core_native::{
+    containers,
     game_heap::{self, delete},
     game_string,
     hooks::Call,
     memory::Memory,
     objects::{
         campaign::{globals, tag},
-        Application, Country, GraphicalMap, InGameIdler, Province, World,
+        Application, GraphicalMap, InGameIdler, Province, World,
     },
     points::{Function, GameFunction, Point},
 };
@@ -459,19 +460,22 @@ fn active_timeline_state(m: &Memory, timeline: usize) -> Result<usize> {
 mid_hook! {
     BORDER_OWNERS_HOOK(ctx) -> Done = BORDER_OWNERS_RESUME_AT => {
         let non_timeline = unsafe { *(ctx.stack_addr(0x118) as *const u8) };
+        let (p1, p2) = (Province::from_addr(ctx.rbx), Province::from_addr(ctx.r13));
         if non_timeline == 0 {
-            if let Some((t1, t2)) = timeline_border_owners(ctx.rbx, ctx.r13) {
-                ctx.r9 = t1 as usize;
-                ctx.rcx = t1 as usize;
-                ctx.r10 = t2 as usize;
-                ctx.rax = t2 as usize;
-                ctx.rdx = NULL_TAG as usize;
-                ctx.r8 = NULL_TAG as usize;
-                return Exit::Done;
+            if let (Some(p1), Some(p2)) = (p1, p2) {
+                if let Some((t1, t2)) = timeline_border_owners(p1, p2) {
+                    ctx.r9 = t1 as usize;
+                    ctx.rcx = t1 as usize;
+                    ctx.r10 = t2 as usize;
+                    ctx.rax = t2 as usize;
+                    ctx.rdx = NULL_TAG as usize;
+                    ctx.r8 = NULL_TAG as usize;
+                    return Exit::Done;
+                }
             }
         }
-        let owner1 = Province::from_addr(ctx.rbx).map_or(0, |p| unsafe { p.owner_raw() }.0 as usize);
-        let owner2 = Province::from_addr(ctx.r13).map_or(0, |p| unsafe { p.owner_raw() }.0 as usize);
+        let owner1 = p1.map_or(0, |p| unsafe { p.owner_raw() }.0 as usize);
+        let owner2 = p2.map_or(0, |p| unsafe { p.owner_raw() }.0 as usize);
         unsafe {
             ctx.r9 = owner1;
             ctx.r10 = owner2;
@@ -487,17 +491,20 @@ mid_hook! {
 mid_hook! {
     STATE_BORDER_OWNERS_HOOK(ctx) -> Valid = STATE_BORDER_VALID_AT, Invalid = STATE_BORDER_INVALID_AT => {
         let non_timeline = unsafe { *(ctx.stack_addr(0x118) as *const u8) };
+        let (p1, p2) = (Province::from_addr(ctx.rdi), Province::from_addr(ctx.r13));
         if non_timeline == 0 {
-            if let Some(both_owned) = timeline_border_both_owned(ctx.rdi, ctx.r13) {
-                return if both_owned { Exit::Valid } else { Exit::Invalid };
+            if let (Some(p1), Some(p2)) = (p1, p2) {
+                if let Some(both_owned) = timeline_border_both_owned(p1, p2) {
+                    return if both_owned { Exit::Valid } else { Exit::Invalid };
+                }
             }
         }
-        let o1 = Province::from_addr(ctx.rdi).map_or(0, |p| unsafe { p.owner_raw() }.0) >> tag::VALID;
+        let o1 = p1.map_or(0, |p| unsafe { p.owner_raw() }.0) >> tag::VALID;
         ctx.rax = o1 as usize;
         if (o1 as u8) == 0 {
             return Exit::Invalid;
         }
-        let o2 = Province::from_addr(ctx.r13).map_or(0, |p| unsafe { p.owner_raw() }.0) >> tag::VALID;
+        let o2 = p2.map_or(0, |p| unsafe { p.owner_raw() }.0) >> tag::VALID;
         ctx.rax = o2 as usize;
         if (o2 as u8) == 0 {
             return Exit::Invalid;
@@ -506,7 +513,7 @@ mid_hook! {
     }
 }
 
-fn timeline_border_owners(prov1: usize, prov2: usize) -> Option<(u64, u64)> {
+fn timeline_border_owners(prov1: Province, prov2: Province) -> Option<(u64, u64)> {
     let m = eu4_harmony_core_native::hooked_memory();
     match read_timeline_pair(&m, prov1, prov2) {
         Ok(Some((t1, t2))) => Some((normalize_border_tag(t1), normalize_border_tag(t2))),
@@ -519,7 +526,7 @@ fn timeline_border_owners(prov1: usize, prov2: usize) -> Option<(u64, u64)> {
     }
 }
 
-fn timeline_border_both_owned(prov1: usize, prov2: usize) -> Option<bool> {
+fn timeline_border_both_owned(prov1: Province, prov2: Province) -> Option<bool> {
     let m = eu4_harmony_core_native::hooked_memory();
     match read_timeline_pair(&m, prov1, prov2) {
         Ok(Some((t1, t2))) => Some(is_tag_valid(t1) && is_tag_valid(t2)),
@@ -543,7 +550,7 @@ fn normalize_border_tag(raw: u64) -> u64 {
     }
 }
 
-fn read_timeline_pair(m: &Memory, prov1: usize, prov2: usize) -> Result<Option<(u64, u64)>> {
+fn read_timeline_pair(m: &Memory, prov1: Province, prov2: Province) -> Result<Option<(u64, u64)>> {
     let timeline = m.ptr(m.at(TIMELINE_SINGLETON))?;
     if timeline == 0 {
         return Ok(None);
@@ -570,8 +577,8 @@ fn read_timeline_pair(m: &Memory, prov1: usize, prov2: usize) -> Result<Option<(
     Ok(Some((t1, t2)))
 }
 
-fn province_index(provinces_base: usize, count: usize, prov: usize) -> Option<usize> {
-    let offset = prov.checked_sub(provinces_base)?;
+fn province_index(provinces_base: usize, count: usize, prov: Province) -> Option<usize> {
+    let offset = prov.addr().checked_sub(provinces_base)?;
     if !offset.is_multiple_of(Province::SIZE) {
         return None;
     }
@@ -826,11 +833,10 @@ fn collect_province_history(m: &Memory, world: World) -> Result<Vec<RawProvinceO
 }
 
 fn collect_country_history(m: &Memory, world: World) -> Result<Vec<RawCountry>> {
-    let (begin, end) = world.all_countries_vec().bounds(m)?;
-    let count = end.saturating_sub(begin) / 8;
-    let mut out = Vec::with_capacity(count);
-    for i in 0..count {
-        let country = Country::from_addr(m.ptr(begin + i * 8)?).ok_or_else(|| "null country in world list".to_string())?;
+    let slots = world.all_countries(m, containers::MOST)?;
+    let mut out = Vec::with_capacity(slots.len());
+    for slot in slots {
+        let country = slot.ok_or_else(|| "null country in world list".to_string())?;
         let final_tag = country.tag(m)?.0;
         let mut items = Vec::new();
         let mut node = country.history_head(m)?;

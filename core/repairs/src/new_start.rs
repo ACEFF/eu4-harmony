@@ -30,7 +30,8 @@ pub(super) const REPAIR: super::Repair =
 /// session is put back as a new start has it ([`as_a_new_start`]). A load
 /// sets it again from its save.
 fn world_reset(m: &Memory, world: usize) {
-    match as_a_new_start(m, world, true) {
+    let fixed = World::from_addr(world).ok_or_else(|| "no world".to_string()).and_then(|w| as_a_new_start(m, w, true));
+    match fixed {
         Ok(found) if found.is_empty() => {}
         Ok(found) => log!("repair: the world reset left {found}; put back as a new start has them"),
         Err(e) => log!("repair: what the world reset leaves was not put back: {e}"),
@@ -62,8 +63,7 @@ fn main_menu_shown(m: &Memory) {
 /// Puts back what a world reset leaves of a session as a new start has it:
 /// the Empire's religious status and its religions; and, when `achievements`,
 /// the campaign's achievements. Answers what it found otherwise.
-pub(super) fn as_a_new_start(m: &Memory, world: usize, with_achievements: bool) -> eu4_harmony_core_base::Result<String> {
-    let world = World::from_addr(world).ok_or_else(|| "no world".to_string())?;
+pub(super) fn as_a_new_start(m: &Memory, world: World, with_achievements: bool) -> eu4_harmony_core_base::Result<String> {
     let mut found = Vec::new();
     let status = world.hre_religion_status(m)?;
     if status != 0 {
@@ -161,7 +161,7 @@ fn clear_achievement_player_tag(m: &Memory) -> eu4_harmony_core_base::Result<boo
 /// fresh process even when `continue_game.json` is absent or unreadable.
 fn after_history(m: &Memory) {
     let fixed = World::current(m).and_then(|world| match world {
-        Some(w) => as_a_new_start(m, w.addr(), false),
+        Some(w) => as_a_new_start(m, w, false),
         None => Err("no world".to_string()),
     });
     match fixed {
@@ -196,7 +196,7 @@ mod tests {
         let m = image.memory();
 
         assert!(clear_achievement_player_tag(m).unwrap());
-        assert_eq!(m.u64(ach.at() + Achievements::PLAYER_TAG).unwrap(), Achievements::EMPTY_PLAYER_TAG);
+        assert_eq!(Achievements::from_addr(ach.at()).unwrap().player_tag(m).unwrap().0, Achievements::EMPTY_PLAYER_TAG);
         assert!(!clear_achievement_player_tag(m).unwrap());
 
         let no_ach = Image::new();

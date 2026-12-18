@@ -24,7 +24,7 @@ use crate::pool::Work;
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::objects::{
     campaign::{functions::STATIC_LOGGER_INIT, globals::RANDOM_FORBIDDEN},
-    Country, PtrVec,
+    Country, CountryTable, PtrVec,
 };
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
@@ -73,9 +73,9 @@ const PARALLEL_THRESHOLD: usize = 64;
 const TIMEOUT: Duration = Duration::from_secs(30);
 
 struct OpinionWork {
-    countries: usize,
+    countries: CountryTable,
     count: usize,
-    country_a: usize,
+    country_a: Country,
     out_ptr: usize,
     next: AtomicUsize,
     abandoned: AtomicBool,
@@ -83,7 +83,6 @@ struct OpinionWork {
 
 impl Work for OpinionWork {
     fn work(&self, _on_worker: bool) {
-        let countries = self.countries as *const usize;
         let out_ptr = self.out_ptr as *mut i16;
         let get_opinion = GET_OPINION_FN.get();
         loop {
@@ -96,13 +95,13 @@ impl Work for OpinionWork {
             }
             let end = (start + CHUNK_SIZE).min(self.count);
             for idx in start..end {
-                let Some(other) = Country::from_addr(unsafe { *countries.add(idx) }) else {
+                let Some(other) = (unsafe { self.countries.get_raw(idx) }) else {
                     continue;
                 };
                 let owned = unsafe { other.owned_count_raw() };
                 let other_tag = unsafe { other.tag_raw() };
                 if owned != 0 || other_tag.kind() == REBEL_KIND {
-                    let val = unsafe { get_opinion(self.country_a, other_tag.0, 0, 1) };
+                    let val = unsafe { get_opinion(self.country_a.addr(), other_tag.0, 0, 1) };
                     unsafe { *out_ptr.add(idx) = val as i16 };
                 }
             }
@@ -114,16 +113,16 @@ impl Work for OpinionWork {
     }
 }
 
-fn fill_serial(countries_ptr: *const usize, count: usize, country_a: usize, out_ptr: *mut i16) {
+fn fill_serial(countries: CountryTable, count: usize, country_a: Country, out_ptr: *mut i16) {
     let get_opinion = GET_OPINION_FN.get();
     for idx in 0..count {
-        let Some(other) = Country::from_addr(unsafe { *countries_ptr.add(idx) }) else {
+        let Some(other) = (unsafe { countries.get_raw(idx) }) else {
             continue;
         };
         let owned = unsafe { other.owned_count_raw() };
         let other_tag = unsafe { other.tag_raw() };
         if owned != 0 || other_tag.kind() == REBEL_KIND {
-            let val = unsafe { get_opinion(country_a, other_tag.0, 0, 1) };
+            let val = unsafe { get_opinion(country_a.addr(), other_tag.0, 0, 1) };
             unsafe { *out_ptr.add(idx) = val as i16 };
         }
     }
@@ -139,6 +138,9 @@ unsafe extern "C" fn fill_opinion_cache(countries_vec: usize, country_ptr_ptr: u
             return;
         }
         let Some((begin, count)) = (unsafe { vec.raw_bounds() }) else {
+            return;
+        };
+        let Some(countries) = CountryTable::from_addr(begin) else {
             return;
         };
 
@@ -166,9 +168,9 @@ unsafe extern "C" fn fill_opinion_cache(countries_vec: usize, country_ptr_ptr: u
             let pool = crate::loading::pool();
             if !pool.is_broken() {
                 let work = Arc::new(OpinionWork {
-                    countries: begin,
+                    countries,
                     count,
-                    country_a: country_a.addr(),
+                    country_a,
                     out_ptr: out_ptr as usize,
                     next: AtomicUsize::new(0),
                     abandoned: AtomicBool::new(false),
@@ -181,7 +183,7 @@ unsafe extern "C" fn fill_opinion_cache(countries_vec: usize, country_ptr_ptr: u
             false
         };
         if !ran_parallel {
-            fill_serial(begin as *const usize, count, country_a.addr(), out_ptr);
+            fill_serial(countries, count, country_a, out_ptr);
         }
 
         unsafe { *forbidden = prev_forbidden };

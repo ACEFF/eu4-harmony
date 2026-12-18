@@ -15,6 +15,7 @@
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::game_text;
+use eu4_harmony_core_native::layout::NativeObject;
 use eu4_harmony_core_native::objects::MemoryStream;
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::text_lexer::{self, LAST_RESULT, PEEKED, STREAM as LEXER_STREAM, TOK_TEXT as TEXT, TOK_TEXT_SIZE as TEXT_SIZE};
@@ -254,21 +255,30 @@ unsafe fn skip_utf8_bom(stream: MemoryStream, mem_vtable: usize, file_vtable: us
     if stream.last_char_raw() != 0 || stream.putback_raw() != 0 {
         return false;
     }
-    let addr = stream.addr();
-    let vtable = *(addr as *const usize);
-    if vtable != mem_vtable && vtable != file_vtable {
+    let vtable = stream.vtable_raw();
+    if vtable == 0 || (vtable != mem_vtable && vtable != file_vtable) {
         return false;
     }
-    let get_pos: StreamPosition = std::mem::transmute(*((vtable + MemoryStream::POSITION_SLOT) as *const usize));
+    let addr = stream.addr();
+    let Some(get_pos_ptr) = stream.vslot_raw(MemoryStream::POSITION_SLOT) else {
+        return false;
+    };
+    let get_pos: StreamPosition = std::mem::transmute(get_pos_ptr);
     if get_pos(addr) != 0 {
         return false;
     }
-    let read_bytes: StreamReadBytes = std::mem::transmute(*((vtable + MemoryStream::READ_BYTES_SLOT) as *const usize));
+    let Some(read_bytes_ptr) = stream.vslot_raw(MemoryStream::READ_BYTES_SLOT) else {
+        return false;
+    };
+    let read_bytes: StreamReadBytes = std::mem::transmute(read_bytes_ptr);
     let mut buf = [0u8; 3];
     if read_bytes(addr, buf.as_mut_ptr(), 3) != 0 && buf == UTF8_BOM {
         return true;
     }
-    let seek: StreamSeek = std::mem::transmute(*((vtable + MemoryStream::SEEK_SLOT) as *const usize));
+    let Some(seek_ptr) = stream.vslot_raw(MemoryStream::SEEK_SLOT) else {
+        return false;
+    };
+    let seek: StreamSeek = std::mem::transmute(seek_ptr);
     if seek(addr, 0) == 0 {
         log_once!("unicode: stream seek(0) failed after non-BOM probe on stream {addr:#x}");
     }

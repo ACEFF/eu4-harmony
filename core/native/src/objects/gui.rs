@@ -386,6 +386,14 @@ impl MainMenu {
     pub const FIRST_PAGE: u32 = 0;
     /// Page 3 (single-player setup, [`super::GameSetup`]).
     pub const SETUP_PAGE: u32 = 3;
+
+    /// Reads the page interface pointer at slot `page` in [`Self::PAGES`].
+    #[inline]
+    pub fn page_interface(self, m: &Memory, page: u32) -> Result<usize> {
+        let base = self.pages(m)?;
+        let addr = (page as usize).checked_mul(8).and_then(|off| base.checked_add(off)).ok_or_else(|| "main menu page address overflow".to_string())?;
+        m.ptr(addr)
+    }
 }
 
 native_object! {
@@ -466,6 +474,15 @@ native_object! {
 impl SpriteType {
     /// Vtable offset of the group unload method (`functions::SPRITE_TYPE_UNLOAD`).
     pub const UNLOAD: usize = 0x48;
+
+    /// Reads the unload method pointer from this sprite type's vtable without SEH overhead.
+    ///
+    /// # Safety
+    /// `self` must point to a live, readable `CSpriteType`.
+    #[inline(always)]
+    pub unsafe fn unload_fn_raw(self) -> Option<usize> {
+        unsafe { self.vslot_raw(Self::UNLOAD) }
+    }
 }
 
 native_object! {
@@ -592,14 +609,22 @@ impl GuiEditor {
 }
 
 native_object! {
+    /// Object pointed to by [`GuiEditBox::SHIFT_HOLDER`] holding the caret shift.
+    pub struct EditBoxShiftHolder {
+        /// `[x, y]` caret shift in GUI units (`[i32; 2]`).
+        sub shift: InlineArray<i32, 2> @ 0x32604,
+    }
+}
+
+native_object! {
     /// An edit box (`classes::EDIT_BOX`).
     pub struct GuiEditBox {
         /// Embedded text editor ([`GuiEditor`]).
         sub editor: GuiEditor @ 0xc8,
         /// Embedded keyboard listener interface (`classes::EDIT_BOX_LISTENER`).
         addr listener @ 0x1d0,
-        /// Pointer to object holding the caret shift at `+0x32604` ([`Self::SHIFT`]).
-        shift_holder: usize @ 0x1e0,
+        /// Pointer to object holding the caret shift ([`EditBoxShiftHolder`]).
+        shift_holder: Option<EditBoxShiftHolder> @ 0x1e0,
         /// Text drawing node (`CTextBoxRenderer` or standalone text node).
         text_node: usize @ 0x1e8,
         /// Caret sprite pointer.
@@ -636,8 +661,6 @@ impl GuiEditBox {
     pub const INSET_X: [usize; 2] = [Self::INSET_X_OUTER, Self::INSET_X_INNER];
     /// Pair of vertical caret insets summed by `UpdateCaret`.
     pub const INSET_Y: [usize; 2] = [Self::INSET_Y_OUTER, Self::INSET_Y_INNER];
-    /// Offset of the `[x, y]` caret shift inside `*[self + SHIFT_HOLDER]`.
-    pub const SHIFT: usize = 0x32604;
 
     /// Vtable offset releasing keyboard focus.
     pub const BLUR: usize = 0xc0;
@@ -798,7 +821,7 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x1534216usize, "48 81 c1 c8 00 00 00", "edit box editor").uses(&[GuiEditBox::EDITOR]),
         Point::keep(0x1535266usize, "c6 81 60 02 00 00 01", "edit box focus flag").uses(&[GuiEditBox::FOCUSED]),
         Point::keep(0x153427eusize, "48 8b 81 e0 01 00 00 4c 8b 98 04 26 03 00", "edit box caret shift")
-            .uses(&[GuiEditBox::SHIFT_HOLDER, GuiEditBox::SHIFT]),
+            .uses(&[GuiEditBox::SHIFT_HOLDER, EditBoxShiftHolder::SHIFT]),
         Point::keep(0x15342adusize, "44 8b bf 8c 02 00 00 44 03 bf 40 02 00 00 44 03 7d 30 45 03 fb", "edit box caret x")
             .uses(&[GuiEditBox::INSET_X[0], GuiEditBox::INSET_X[1]]),
         Point::keep(0x15342c2usize, "8b 87 90 02 00 00 03 87 44 02 00 00 03 45 34", "edit box caret y")
