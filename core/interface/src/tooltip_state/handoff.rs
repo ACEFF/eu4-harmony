@@ -2,6 +2,7 @@
 //! Presentation scope, invalidation and the pending frame meet here. Native
 //! observers supply facts; both the game and the tests drive this same process.
 use eu4_harmony_core_base::Result;
+use eu4_harmony_core_native::objects::GuiTextBox;
 use std::cell::Cell;
 
 #[derive(Clone, PartialEq, Eq)]
@@ -15,13 +16,13 @@ pub(super) struct Display {
 
 struct Presentation {
     target: Option<usize>,
-    truncated_text_box: Option<usize>,
+    truncated_text_box: Option<GuiTextBox>,
     self_drawn: bool,
 }
 
 pub(crate) enum Content {
     Framework(Vec<u8>),
-    Managed { target: usize, truncated_text_box: Option<usize> },
+    Managed { target: usize, truncated_text_box: Option<GuiTextBox> },
 }
 
 /// Shared by presentation on the main thread and the drawing thread. A saved
@@ -47,7 +48,7 @@ impl Handoff {
         }
     }
 
-    pub fn hit_truncated(&mut self, text_box: usize) {
+    pub fn hit_truncated(&mut self, text_box: GuiTextBox) {
         if let Some(presentation) = &mut self.presentation {
             presentation.truncated_text_box = Some(text_box);
         }
@@ -600,16 +601,17 @@ mod tests {
     #[test]
     fn hit_targets_belong_only_to_the_current_presentation_call() {
         let mut state = Handoff::new();
+        let tb = GuiTextBox::from_addr(34).unwrap();
         state.hit(9);
-        state.hit_truncated(34);
+        state.hit_truncated(tb);
         assert!(state.content(None).is_none());
         state.begin();
         assert!(state.content(None).is_none());
         state.hit(12);
-        state.hit_truncated(34);
+        state.hit_truncated(tb);
         // Subsequent provider hit notifications keep the detected truncated text box.
         state.hit(12);
-        assert!(matches!(state.content(None), Some(Content::Managed { target: 12, truncated_text_box: Some(34) })));
+        assert!(matches!(state.content(None), Some(Content::Managed { target: 12, truncated_text_box: Some(found) }) if found == tb));
         state.end(false);
         assert!(!state.presenting());
         state.begin();

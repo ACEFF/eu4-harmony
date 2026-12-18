@@ -5,11 +5,13 @@
 use super::teardown::{self, InFlight};
 use super::LettingGo;
 use eu4_harmony_core_native::{
+    containers,
     hooks::Call,
+    layout::NativeObject,
     memory::Memory,
     objects::{
         campaign::{classes, functions},
-        AiKing, Country, Leader, MercenaryCompany,
+        AiKing, Country, CountryManager, Leader, MercenaryCompany,
     },
     points::Point,
 };
@@ -82,15 +84,17 @@ fn country_going(call: &mut Call) {
 /// in its place.
 fn company_going(call: &mut Call) {
     let m = call.memory();
-    let company = call.arg(0);
+    let Some(company) = MercenaryCompany::from_addr(call.arg(0)) else { return };
     let deleted = (|| {
-        let leader = m.ptr(company + MercenaryCompany::LEADER)?;
-        if leader == 0 || m.call(m.vslot(leader, Leader::REAL)?, &[leader])? as u8 == 0 {
+        let Some(leader) = company.leader(&m)? else {
+            return Ok(());
+        };
+        if m.call(leader.vslot(&m, Leader::REAL)?, &[leader.addr()])? as u8 == 0 {
             return Ok(());
         }
-        m.write_in_process(company + MercenaryCompany::LEADER, &0usize.to_le_bytes())?;
+        company.set_leader(&m, None)?;
         let _letting_go = LettingGo::new("mercenary company's leader");
-        m.call(m.vslot(leader, 0)?, &[leader, 1])?;
+        m.call(leader.vslot(&m, 0)?, &[leader.addr(), 1])?;
         LEADERS.fetch_add(1, Ordering::Relaxed);
         eu4_harmony_core_base::Result::Ok(())
     })();
@@ -109,22 +113,24 @@ fn company_going(call: &mut Call) {
 /// leaves its provinces be.
 fn delete_rebel_factions(m: &Memory) {
     let deleted = (|| {
-        for country in eu4_harmony_core_native::containers::countries(m)? {
-            let vector = country + Country::REBEL_FACTIONS;
-            let (begin, end) = (m.ptr(vector)?, m.ptr(vector + 8)?);
+        let Some(manager) = CountryManager::current(m)? else {
+            return eu4_harmony_core_base::Result::Ok(());
+        };
+        for country in manager.array().read(m, containers::MOST)? {
+            let factions_vec = country.rebel_factions();
+            let (begin, end) = factions_vec.bounds(m)?;
             if begin == end {
                 continue;
             }
-            let factions = (begin..end).step_by(8).map(|at| m.ptr(at)).collect::<eu4_harmony_core_base::Result<Vec<_>>>()?;
-            for faction in factions.into_iter().filter(|&f| f != 0) {
+            for faction in factions_vec.read(m, containers::MOST)? {
                 let _letting_go = LettingGo::new("rebel faction");
-                m.call(m.vslot(faction, 0)?, &[faction, 1])?;
+                m.call(faction.vslot(m, 0)?, &[faction.addr(), 1])?;
                 FACTIONS.fetch_add(1, Ordering::Relaxed);
             }
             // Each took itself off; clear the vector only if anything remains.
-            let cur_begin = m.ptr(vector)?;
-            if m.ptr(vector + 8)? != cur_begin {
-                m.write_in_process(vector + 8, &cur_begin.to_le_bytes())?;
+            let cur_begin = factions_vec.begin(m)?;
+            if factions_vec.end(m)? != cur_begin {
+                factions_vec.set_end(m, cur_begin)?;
             }
         }
         eu4_harmony_core_base::Result::Ok(())
@@ -144,19 +150,20 @@ fn list_items(m: &Memory, header: usize) -> eu4_harmony_core_base::Result<Vec<us
 /// destructor leaves, are kept to be deleted once it is gone
 /// ([`ai_king_gone`]), when nothing of it can use them any more.
 fn ai_king_going(call: &mut Call) {
-    let (king, flags) = (call.arg(0), call.arg(1));
+    let (king_addr, flags) = (call.arg(0), call.arg(1));
     if flags & 1 == 0 {
         return;
     }
+    let Some(king) = AiKing::from_addr(king_addr) else { return };
     let m = call.memory();
     let kept = (|| {
-        let mut agents = list_items(&m, king + AiKing::AGENTS)?;
-        agents.extend(list_items(&m, king + AiKing::RETIRED)?);
+        let mut agents = list_items(&m, king.agents_addr())?;
+        agents.extend(list_items(&m, king.retired_addr())?);
         agents.retain(|&a| a != 0);
         eu4_harmony_core_base::Result::Ok(agents)
     })();
     match kept {
-        Ok(agents) => AGENTS_LEFT.push(king, agents),
+        Ok(agents) => AGENTS_LEFT.push(king_addr, agents),
         Err(e) => log!("repair: the agents of a country's AI were not read: {e}"),
     }
 }

@@ -9,11 +9,9 @@ use super::LettingGo;
 use eu4_harmony_core_native::{
     containers,
     hooks::Call,
+    layout::NativeObject,
     memory::Memory,
-    objects::{
-        campaign::{classes, globals::WORLD},
-        list, InGameIdler, MessageWindow, World,
-    },
+    objects::{campaign::classes, GuiWindow, InGameIdler, MessageWindow, World},
     points::{GameFunction, Point},
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -57,10 +55,10 @@ static RECLAIMED_POPUPS: AtomicUsize = AtomicUsize::new(0);
 /// in-process return takes the session down
 /// (ADR return-to-the-main-menu-in-process).
 struct SessionInterface {
-    manager: usize,
+    manager: InGameIdler,
     /// Those of the session's windows open as popups, the end-of-game
     /// summary the player left from say, which the world reset lets go.
-    popups: Vec<usize>,
+    popups: Vec<GuiWindow>,
 }
 
 /// The map manager an in-process return lets go at the idler switch.
@@ -83,11 +81,11 @@ fn popup_safe_to_delete(kind: i32, has_open_land_combat_popup: bool) -> bool {
 
 /// Reads a `CMessagePopup`'s message kind (`[popup + 0x1c8] + 0x58`) after
 /// checking its vtable is `MESSAGE_POPUP_CLASS`.
-fn message_popup_kind(m: &Memory, popup: usize) -> eu4_harmony_core_base::Result<Option<i32>> {
-    if popup == 0 || m.ptr(popup)? != m.at(MESSAGE_POPUP_CLASS) {
+fn message_popup_kind(m: &Memory, popup: GuiWindow) -> eu4_harmony_core_base::Result<Option<i32>> {
+    if popup.vtable(m)? != m.at(MESSAGE_POPUP_CLASS) {
         return Ok(None);
     }
-    let msg_type = m.ptr(popup + POPUP_MESSAGE_TYPE)?;
+    let msg_type = m.ptr(popup.addr() + POPUP_MESSAGE_TYPE)?;
     if msg_type == 0 {
         return Ok(None);
     }
@@ -98,19 +96,21 @@ fn message_popup_kind(m: &Memory, popup: usize) -> eu4_harmony_core_base::Result
 /// `window` is destroyed or torn down before an in-process reset.
 fn release_message_window_popup(
     m: &Memory,
-    window: usize,
-    manager: usize,
-    popups: &[usize],
+    window: MessageWindow,
+    manager: InGameIdler,
+    popups: &[GuiWindow],
     protect_open_land_combat: bool,
 ) -> eu4_harmony_core_base::Result<bool> {
-    let popup = m.ptr(window + MessageWindow::POPUP)?;
-    if popup == 0 || popups.contains(&popup) {
+    let Some(popup) = window.popup(m)? else {
+        return Ok(false);
+    };
+    if popups.contains(&popup) {
         return Ok(false);
     }
     let Some(kind) = message_popup_kind(m, popup)? else {
         return Ok(false);
     };
-    if m.ptr(popup + POPUP_IDLER)? != manager {
+    if m.ptr(popup.addr() + POPUP_IDLER)? != manager.addr() {
         return Ok(false);
     }
     let has_open_land_combat = protect_open_land_combat
@@ -119,9 +119,9 @@ fn release_message_window_popup(
     if !popup_safe_to_delete(kind, has_open_land_combat) {
         return Ok(false);
     }
-    m.write_in_process(window + MessageWindow::POPUP, &0usize.to_le_bytes())?;
+    window.set_popup(m, None)?;
     let _letting_go = LettingGo::new("message window's popup");
-    m.call(m.vslot(popup, 0)?, &[popup, 1])?;
+    m.call(popup.vslot(m, 0)?, &[popup.addr(), 1])?;
     RECLAIMED_POPUPS.fetch_add(1, Ordering::Relaxed);
     Ok(true)
 }
@@ -131,24 +131,24 @@ fn release_message_window_popup(
 /// `CMessagePopup` it still owns at `+0x130` (unless clicked open into
 /// `POPUPS`, which zeroes `+0x130` in `0x123ffb0`).
 fn message_window_going(call: &mut Call) {
-    let window = call.arg(0);
-    if window == 0 {
+    let Some(window) = MessageWindow::from_addr(call.arg(0)) else {
         return;
-    }
+    };
     let m = call.memory();
     let result = (|| -> eu4_harmony_core_base::Result<()> {
-        if m.ptr(window + MessageWindow::POPUP)? == 0 {
+        if window.popup(&m)?.is_none() {
             return Ok(());
         }
-        let world = m.ptr(m.at(WORLD))?;
-        if world == 0 {
+        let Some(world) = World::current(&m)? else {
+            return Ok(());
+        };
+        let Some(manager) = world.map_manager(&m)? else {
+            return Ok(());
+        };
+        if !manager.is_class(&m, classes::MAP_MANAGER)? {
             return Ok(());
         }
-        let manager = m.ptr(world + World::MAP_MANAGER)?;
-        if manager == 0 || m.ptr(manager)? != m.at(classes::MAP_MANAGER) {
-            return Ok(());
-        }
-        let popups = containers::items(&m, manager + InGameIdler::POPUPS, containers::MOST)?;
+        let popups = manager.popups().read(&m, containers::MOST)?;
         let _ = release_message_window_popup(&m, window, manager, &popups, true)?;
         Ok(())
     })();
@@ -173,15 +173,10 @@ impl SessionInterface {
     /// popups. All open `POPUPS` are about to be torn down before another
     /// frame draws, so protecting an open land-combat 3D preview is
     /// unnecessary here.
-    fn before_reset(m: &Memory, manager: usize) -> eu4_harmony_core_base::Result<Self> {
-        let popups = containers::items(m, manager + InGameIdler::POPUPS, containers::MOST)?;
-        let mut node = m.ptr(manager + InGameIdler::MESSAGE_WINDOWS + list::HEAD)?;
-        while node != 0 {
-            let window = m.ptr(node + list::ITEM)?;
-            if window != 0 && m.u8(node + list::REMOVED)? == 0 {
-                let _ = release_message_window_popup(m, window, manager, &popups, false)?;
-            }
-            node = m.ptr(node + list::NEXT)?;
+    fn before_reset(m: &Memory, manager: InGameIdler) -> eu4_harmony_core_base::Result<Self> {
+        let popups = manager.popups().read(m, containers::MOST)?;
+        for window in manager.message_windows().read(m, containers::MOST)? {
+            let _ = release_message_window_popup(m, window, manager, &popups, false)?;
         }
         Ok(Self { manager, popups })
     }
@@ -190,12 +185,14 @@ impl SessionInterface {
     /// ([`let_session_interface_go`]), but for the popups the reset let go.
     fn let_go_with_map_manager(self, m: &Memory) -> eu4_harmony_core_base::Result<()> {
         for field in InGameIdler::SESSION_WINDOWS {
-            if self.popups.contains(&m.ptr(self.manager + field)?) {
-                log!("repair: the reset let the popup at {field:#x} go");
-                m.write_in_process(self.manager + field, &0usize.to_le_bytes())?;
+            if let Some(window) = GuiWindow::from_addr(m.ptr(self.manager.addr() + field)?) {
+                if self.popups.contains(&window) {
+                    log!("repair: the reset let the popup at {field:#x} go");
+                    m.write_in_process(self.manager.addr() + field, &0usize.to_le_bytes())?;
+                }
             }
         }
-        LEAVING.push(self.manager, ());
+        LEAVING.push(self.manager.addr(), ());
         Ok(())
     }
 }
@@ -205,6 +202,7 @@ impl SessionInterface {
 /// clears reset-freed popup pointers and arms the map manager destructor
 /// repair once `reset` succeeds.
 pub fn around_in_process_reset(m: &Memory, manager: usize, reset: &mut dyn FnMut() -> eu4_harmony_core_base::Result<()>) -> eu4_harmony_core_base::Result<()> {
+    let manager = InGameIdler::from_addr(manager).ok_or_else(|| "null map manager".to_string())?;
     let interface = SessionInterface::before_reset(m, manager)?;
     reset()?;
     interface.let_go_with_map_manager(m)
@@ -215,17 +213,20 @@ pub fn around_in_process_reset(m: &Memory, manager: usize, reset: &mut dyn FnMut
 /// ([`let_session_interface_go`]). Not before: until the idler switch has
 /// switched the map manager out, it uses that interface.
 fn map_manager_going(call: &mut Call) {
-    let manager = call.arg(0);
-    if LEAVING.take(manager).is_none() {
+    let manager_addr = call.arg(0);
+    if LEAVING.take(manager_addr).is_none() {
         return;
     }
+    let Some(manager) = InGameIdler::from_addr(manager_addr) else {
+        return;
+    };
     let m = call.memory();
     match let_session_interface_go(&m, manager) {
         Ok(gone) => log!("repair: {gone} parts of the session's interface the map manager leaves were let go"),
         Err(e) => log!("repair: the session's interface was not let go: {e}"),
     }
     super::map_manager_going(&m, manager);
-    GOING.push(manager, ());
+    GOING.push(manager_addr, ());
 }
 
 /// The map manager that return lets go is gone, and its interface with it:
@@ -247,11 +248,11 @@ fn map_manager_gone(call: &mut Call) {
 /// the main menu, its buttons calling into the map manager that went: what
 /// it never lets go is let go first, the last made first, as the game lets
 /// its windows go.
-fn let_session_interface_go(m: &Memory, manager: usize) -> eu4_harmony_core_base::Result<usize> {
+fn let_session_interface_go(m: &Memory, manager: InGameIdler) -> eu4_harmony_core_base::Result<usize> {
     let _letting_go = LettingGo::new("session's interface");
     let mut gone = 0;
     let mut take = |field: usize| -> eu4_harmony_core_base::Result<usize> {
-        let object = teardown::take_ptr_field(m, manager, field)?;
+        let object = teardown::take_ptr_field(m, manager.addr(), field)?;
         if object != 0 {
             gone += 1;
         }
@@ -262,9 +263,8 @@ fn let_session_interface_go(m: &Memory, manager: usize) -> eu4_harmony_core_base
         let_message_icons_go(m, icons)?;
     }
     for field in InGameIdler::SESSION_WINDOWS.iter().rev() {
-        let window = take(*field)?;
-        if window != 0 {
-            m.call(m.vslot(window, 0)?, &[window, 1])?;
+        if let Some(window) = GuiWindow::from_addr(take(*field)?) {
+            m.call(window.vslot(m, 0)?, &[window.addr(), 1])?;
         }
     }
     for (field, let_go) in InGameIdler::SESSION_OBJECTS.iter().rev() {
@@ -274,9 +274,8 @@ fn let_session_interface_go(m: &Memory, manager: usize) -> eu4_harmony_core_base
         }
     }
     // Its minimap, which its destructor leaves too.
-    let minimap = take(InGameIdler::MINIMAP)?;
-    if minimap != 0 {
-        m.call(m.vslot(minimap, 0)?, &[minimap, 1])?;
+    if let Some(minimap) = GuiWindow::from_addr(take(InGameIdler::MINIMAP)?) {
+        m.call(minimap.vslot(m, 0)?, &[minimap.addr(), 1])?;
     }
     Ok(gone)
 }

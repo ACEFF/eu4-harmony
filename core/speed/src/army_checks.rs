@@ -24,11 +24,8 @@
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::game_heap::DELETE;
 use eu4_harmony_core_native::objects::{
-    campaign::{
-        functions::{PROVINCE_FORT_ZOC, ROUTE_QUERY, UNIT_HAS_MODIFIER},
-        globals::WORLD,
-    },
-    Province, ProvinceGeometry, Unit, World,
+    campaign::functions::{PROVINCE_FORT_ZOC, ROUTE_QUERY, UNIT_HAS_MODIFIER},
+    list, Province, ProvinceGeometry, Unit, World,
 };
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
@@ -44,8 +41,6 @@ const MODIFIER_IGNORE_FORTS: u32 = 0xe0;
 const ROUTE_WALK_START: usize = 0xd4533a;
 const ROUTE_WALK_DONE: usize = 0xd45482;
 const COPY_ROUTE_LIST: usize = 0x1beba0;
-const PROVINCE_ID_OFFSET: usize = 0x20;
-const PROVINCE_GEOMETRY_OFFSET: usize = 0x28;
 
 const SPEED_MOD_CALL: usize = 0x1a6977;
 const SPEED_MOD_DONE: usize = 0x1a698d;
@@ -64,9 +59,9 @@ static ORIGINAL_ARMY_SEARCH: Function<ArmySearch> = Function::new();
 
 #[derive(Clone, Copy, Default)]
 struct Scope {
-    fort_army: usize,
+    fort_army: Option<Unit>,
     fort_pass: bool,
-    speed_army: usize,
+    speed_army: Option<Unit>,
     speed_val: i32,
 }
 
@@ -77,7 +72,7 @@ struct ScopeStack {
 
 impl ScopeStack {
     const fn new() -> Self {
-        Self { frames: [Scope { fort_army: 0, fort_pass: false, speed_army: 0, speed_val: 0 }; MAX_SCOPE_DEPTH], depth: 0 }
+        Self { frames: [Scope { fort_army: None, fort_pass: false, speed_army: None, speed_val: 0 }; MAX_SCOPE_DEPTH], depth: 0 }
     }
 
     fn push(&mut self) -> bool {
@@ -162,81 +157,77 @@ unsafe extern "C" fn army_search(
     unsafe { ORIGINAL_ARMY_SEARCH.get()(callback, depth, unit, argument, score, a, b, c, d, flag, other, out) }
 }
 
-unsafe fn native_fort_pass(army: usize) -> bool {
+unsafe fn native_fort_pass(army: Unit) -> bool {
     type HasMod = unsafe extern "C" fn(usize, u32, u8) -> u8;
     let f: HasMod = unsafe { std::mem::transmute(eu4_harmony_core_native::hooked_memory().at(UNIT_HAS_MODIFIER.rva())) };
-    unsafe { f(army, MODIFIER_IGNORE_FORTS, 0) != 0 }
+    unsafe { f(army.addr(), MODIFIER_IGNORE_FORTS, 0) != 0 }
 }
 
-unsafe fn native_speed_mod(army: usize, out: *mut i32) -> i32 {
+unsafe fn native_speed_mod(army: Unit, out: *mut i32) -> i32 {
     type ModVal = unsafe extern "C" fn(usize, *mut i32, u32, u8, usize) -> *mut i32;
     let f: ModVal = unsafe { std::mem::transmute(eu4_harmony_core_native::hooked_memory().at(UNIT_MODIFIER_VALUE)) };
-    let ptr = unsafe { f(army, out, MODIFIER_MOVEMENT_SPEED, 0, 0) };
+    let ptr = unsafe { f(army.addr(), out, MODIFIER_MOVEMENT_SPEED, 0, 0) };
     unsafe { *ptr }
 }
 
-fn fort_pass_with(army: usize, compute: impl FnOnce(usize) -> bool) -> (bool, bool) {
+fn fort_pass_with(army: Unit, compute: impl FnOnce(Unit) -> bool) -> (bool, bool) {
     let cached = SCOPES.with(|s| {
         let stack = s.borrow();
         stack.depth.checked_sub(1).and_then(|i| {
             let top = &stack.frames[i];
-            (top.fort_army == army && army != 0).then_some(top.fort_pass)
+            (top.fort_army == Some(army)).then_some(top.fort_pass)
         })
     });
     if let Some(hit) = cached {
         return (hit, true);
     }
     let val = compute(army);
-    if army != 0 {
-        SCOPES.with(|s| {
-            if let Some(top) = s.borrow_mut().top_mut() {
-                top.fort_army = army;
-                top.fort_pass = val;
-            }
-        });
-    }
+    SCOPES.with(|s| {
+        if let Some(top) = s.borrow_mut().top_mut() {
+            top.fort_army = Some(army);
+            top.fort_pass = val;
+        }
+    });
     (val, false)
 }
 
-fn speed_mod_with(army: usize, compute: impl FnOnce(usize) -> i32) -> (i32, bool) {
+fn speed_mod_with(army: Unit, compute: impl FnOnce(Unit) -> i32) -> (i32, bool) {
     let cached = SCOPES.with(|s| {
         let stack = s.borrow();
         stack.depth.checked_sub(1).and_then(|i| {
             let top = &stack.frames[i];
-            (top.speed_army == army && army != 0).then_some(top.speed_val)
+            (top.speed_army == Some(army)).then_some(top.speed_val)
         })
     });
     if let Some(hit) = cached {
         return (hit, true);
     }
     let val = compute(army);
-    if army != 0 {
-        SCOPES.with(|s| {
-            if let Some(top) = s.borrow_mut().top_mut() {
-                top.speed_army = army;
-                top.speed_val = val;
-            }
-        });
-    }
+    SCOPES.with(|s| {
+        if let Some(top) = s.borrow_mut().top_mut() {
+            top.speed_army = Some(army);
+            top.speed_val = val;
+        }
+    });
     (val, false)
 }
 
-fn fort_pass_for_stub(army: usize) -> u32 {
+fn fort_pass_for_stub(army: Unit) -> u32 {
     let (val, hit) = fort_pass_with(army, |a| unsafe { native_fort_pass(a) });
     if hit && speed::checked(&SPEED_UP) {
         let game = unsafe { native_fort_pass(army) };
-        speed::compared(&SPEED_UP, val == game, || format!("fort pass for army {army:#x}: cached {val}, game {game}"));
+        speed::compared(&SPEED_UP, val == game, || format!("fort pass for army {:#x}: cached {val}, game {game}", army.addr()));
     }
     u32::from(val)
 }
 
-fn speed_mod_for_stub(army: usize, out: *mut i32) -> usize {
+fn speed_mod_for_stub(army: Unit, out: *mut i32) -> usize {
     let (val, hit) = speed_mod_with(army, |a| unsafe { native_speed_mod(a, out) });
     unsafe { *out = val };
     if hit && speed::checked(&SPEED_UP) {
         let mut game_out = 0i32;
         let game = unsafe { native_speed_mod(army, &mut game_out) };
-        speed::compared(&SPEED_UP, val == game, || format!("speed modifier for army {army:#x}: cached {val}, game {game}"));
+        speed::compared(&SPEED_UP, val == game, || format!("speed modifier for army {:#x}: cached {val}, game {game}", army.addr()));
     }
     out as usize
 }
@@ -278,18 +269,17 @@ fn walk_route_history(
     (r12, r13)
 }
 
-unsafe fn route_walk_for_stub(army: usize, current: usize, country_handle: usize, init_r12: usize, init_r13: usize) -> (usize, usize) {
+unsafe fn route_walk_for_stub(unit: Unit, current: usize, country_handle: usize, init_r12: usize, init_r13: usize) -> (usize, usize) {
     let m = eu4_harmony_core_native::hooked_memory();
-    let head = unsafe { *((army + Unit::PATH) as *const usize) };
-    let tail = unsafe { *((army + Unit::PATH + 8) as *const usize) };
-    let count = unsafe { *((army + Unit::PATH + 0x10) as *const i32) };
+    let path_addr = unit.path().addr();
+    let head = unsafe { *((path_addr + list::HEAD) as *const usize) };
+    let tail = unsafe { *((path_addr + list::TAIL) as *const usize) };
+    let count = unsafe { *((path_addr + list::COUNT) as *const i32) };
 
-    let loc = unsafe { *((army + Unit::LOCATION) as *const usize) };
-    let prepend_id = if loc != 0 {
-        let vtable = unsafe { *(army as *const usize) };
-        let locked_fn: unsafe extern "C" fn(usize) -> u8 = unsafe { std::mem::transmute(*((vtable + Unit::LOCKED_IN_MOVE_SLOT) as *const usize)) };
-        if unsafe { locked_fn(army) } != 0 {
-            let loc_id = unsafe { *((loc + PROVINCE_ID_OFFSET) as *const i32) };
+    let loc = unsafe { unit.location_raw() };
+    let prepend_id = if let Some(loc) = loc {
+        if unsafe { unit.is_locked_in_move_raw() } == Some(true) {
+            let loc_id = unsafe { loc.id_raw() };
             if count == 0 || unsafe { *(head as *const i32) } != loc_id {
                 Some(loc_id)
             } else {
@@ -302,10 +292,7 @@ unsafe fn route_walk_for_stub(army: usize, current: usize, country_handle: usize
         None
     };
 
-    let provinces = unsafe {
-        let world = *(m.at(WORLD) as *const usize);
-        *((world + World::PROVINCES) as *const usize)
-    };
+    let provinces = unsafe { World::current_raw(&m).map_or(0, |w| w.provinces_raw()) };
     type FortZoc = unsafe extern "C" fn(usize, usize) -> usize;
     let fort_zoc: FortZoc = unsafe { std::mem::transmute(m.at(PROVINCE_FORT_ZOC.rva())) };
 
@@ -317,18 +304,18 @@ unsafe fn route_walk_for_stub(army: usize, current: usize, country_handle: usize
         init_r13,
         |node| unsafe { (*(node as *const i32), *((node + 8) as *const usize)) },
         |prov_id| {
-            let prov = (provinces as isize + (prov_id as isize) * (Province::SIZE as isize)) as usize;
-            let geom = unsafe { *((prov + PROVINCE_GEOMETRY_OFFSET) as *const usize) };
-            let land = unsafe { (*((geom + ProvinceGeometry::TERRAIN) as *const u8) & ProvinceGeometry::LAND) != 0 };
-            let clears_zoc = land && unsafe { fort_zoc(prov, country_handle) } == 0;
-            (prov, clears_zoc)
+            let prov = usize::try_from(prov_id).ok().and_then(|id| Province::at_index(provinces, id));
+            let prov_addr = prov.map_or(0, Province::addr);
+            let land = prov.and_then(|p| unsafe { p.geometry_raw() }).is_some_and(|g| (unsafe { g.terrain_raw() } & ProvinceGeometry::LAND) != 0);
+            let clears_zoc = land && unsafe { fort_zoc(prov_addr, country_handle) } == 0;
+            (prov_addr, clears_zoc)
         },
     );
 
     if speed::checked(&SPEED_UP) {
-        let (game_r12, game_r13) = unsafe { native_route_walk(army, current, country_handle, init_r12, init_r13, prepend_id) };
+        let (game_r12, game_r13) = unsafe { native_route_walk(unit, current, country_handle, init_r12, init_r13, prepend_id) };
         speed::compared(&SPEED_UP, (r12, r13) == (game_r12, game_r13), || {
-            format!("route walk for army {army:#x}: in-place ({r12:#x}, {r13:#x}), game ({game_r12:#x}, {game_r13:#x})")
+            format!("route walk for army {:#x}: in-place ({r12:#x}, {r13:#x}), game ({game_r12:#x}, {game_r13:#x})", unit.addr())
         });
     }
 
@@ -337,12 +324,9 @@ unsafe fn route_walk_for_stub(army: usize, current: usize, country_handle: usize
 
 /// Runs the game's original copy-prepend-walk-free route walk for checked-mode
 /// verification.
-unsafe fn native_route_walk(army: usize, current: usize, country_handle: usize, mut r12: usize, mut r13: usize, prepend_id: Option<i32>) -> (usize, usize) {
+unsafe fn native_route_walk(unit: Unit, current: usize, country_handle: usize, mut r12: usize, mut r13: usize, prepend_id: Option<i32>) -> (usize, usize) {
     let m = eu4_harmony_core_native::hooked_memory();
-    let provinces = unsafe {
-        let world = *(m.at(WORLD) as *const usize);
-        *((world + World::PROVINCES) as *const usize)
-    };
+    let provinces = unsafe { World::current_raw(&m).map_or(0, |w| w.provinces_raw()) };
     type FortZoc = unsafe extern "C" fn(usize, usize) -> usize;
     let fort_zoc: FortZoc = unsafe { std::mem::transmute(m.at(PROVINCE_FORT_ZOC.rva())) };
     #[repr(C)]
@@ -355,7 +339,7 @@ unsafe fn native_route_walk(army: usize, current: usize, country_handle: usize, 
     let mut copy = List { head: 0, tail: 0, count: 0, pad: 0 };
     type CopyList = unsafe extern "C" fn(*mut List, usize) -> *mut List;
     let copy_fn: CopyList = unsafe { std::mem::transmute(m.at(COPY_ROUTE_LIST)) };
-    unsafe { copy_fn(&mut copy, army + Unit::PATH) };
+    unsafe { copy_fn(&mut copy, unit.path().addr()) };
 
     let mut prepended = [0u64; 4];
     if let Some(loc_id) = prepend_id {
@@ -381,14 +365,15 @@ unsafe fn native_route_walk(army: usize, current: usize, country_handle: usize, 
     let mut found_prev = false;
     while cur != 0 {
         let prov_id = unsafe { *(cur as *const i32) };
-        let prov = (provinces as isize + (prov_id as isize) * (Province::SIZE as isize)) as usize;
-        if !found_prev && prov != current {
-            r13 = prov;
+        let prov = usize::try_from(prov_id).ok().and_then(|id| Province::at_index(provinces, id));
+        let prov_addr = prov.map_or(0, Province::addr);
+        if !found_prev && prov_addr != current {
+            r13 = prov_addr;
             found_prev = true;
         }
-        let geom = unsafe { *((prov + PROVINCE_GEOMETRY_OFFSET) as *const usize) };
-        if unsafe { (*((geom + ProvinceGeometry::TERRAIN) as *const u8) & ProvinceGeometry::LAND) != 0 } && unsafe { fort_zoc(prov, country_handle) } == 0 {
-            r12 = prov;
+        let land = prov.and_then(|p| unsafe { p.geometry_raw() }).is_some_and(|g| (unsafe { g.terrain_raw() } & ProvinceGeometry::LAND) != 0);
+        if land && unsafe { fort_zoc(prov_addr, country_handle) } == 0 {
+            r12 = prov_addr;
             break;
         }
         cur = unsafe { *((cur + 8) as *const usize) };
@@ -410,14 +395,15 @@ unsafe fn native_route_walk(army: usize, current: usize, country_handle: usize, 
 
 mid_hook! {
     FORT_PASS_HOOK(ctx) -> Done = FORT_PASS_DONE => {
-        ctx.set_eax(fort_pass_for_stub(ctx.rcx));
+        ctx.set_eax(Unit::from_addr(ctx.rcx).map_or(0, fort_pass_for_stub));
         Exit::Done
     }
 }
 
 mid_hook! {
     ROUTE_WALK_HOOK(ctx) -> Done = ROUTE_WALK_DONE => {
-        let (new_r12, new_r13) = unsafe { route_walk_for_stub(ctx.rbx, ctx.rbp, ctx.rdi, ctx.r12, ctx.r13) };
+        let (new_r12, new_r13) = Unit::from_addr(ctx.rbx)
+            .map_or((ctx.r12, ctx.r13), |unit| unsafe { route_walk_for_stub(unit, ctx.rbp, ctx.rdi, ctx.r12, ctx.r13) });
         ctx.r12 = new_r12;
         ctx.r13 = new_r13;
         Exit::Done
@@ -426,7 +412,14 @@ mid_hook! {
 
 mid_hook! {
     SPEED_MOD_HOOK(ctx) -> Done = SPEED_MOD_DONE => {
-        ctx.rax = speed_mod_for_stub(ctx.rbp, ctx.stack_addr(0x70) as *mut i32);
+        let out = ctx.stack_addr(0x70) as *mut i32;
+        ctx.rax = match Unit::from_addr(ctx.rbp) {
+            Some(unit) => speed_mod_for_stub(unit, out),
+            None => {
+                unsafe { *out = 0 };
+                out as usize
+            }
+        };
         Exit::Done
     }
 }
@@ -470,44 +463,46 @@ mod tests {
 
     #[test]
     fn scope_stack_caches_per_army_and_isolates_nested_searches() {
+        let u100 = Unit::from_addr(0x100).unwrap();
+        let u200 = Unit::from_addr(0x200).unwrap();
         let calls = Cell::new(0);
-        let compute_fort = |army: usize| {
+        let compute_fort = |army: Unit| {
             calls.set(calls.get() + 1);
-            army == 0x100
+            army == u100
         };
-        let compute_speed = |army: usize| {
+        let compute_speed = |army: Unit| {
             calls.set(calls.get() + 1);
-            army as i32
+            army.addr() as i32
         };
 
         // Outside any search scope, nothing is cached.
-        assert_eq!(fort_pass_with(0x100, compute_fort), (true, false));
-        assert_eq!(fort_pass_with(0x100, compute_fort), (true, false));
+        assert_eq!(fort_pass_with(u100, compute_fort), (true, false));
+        assert_eq!(fort_pass_with(u100, compute_fort), (true, false));
         assert_eq!(calls.get(), 2);
 
         {
             let _outer = search_scope();
-            assert_eq!(fort_pass_with(0x100, compute_fort), (true, false));
-            assert_eq!(fort_pass_with(0x100, compute_fort), (true, true));
-            assert_eq!(speed_mod_with(0x100, compute_speed), (0x100, false));
-            assert_eq!(speed_mod_with(0x100, compute_speed), (0x100, true));
+            assert_eq!(fort_pass_with(u100, compute_fort), (true, false));
+            assert_eq!(fort_pass_with(u100, compute_fort), (true, true));
+            assert_eq!(speed_mod_with(u100, compute_speed), (0x100, false));
+            assert_eq!(speed_mod_with(u100, compute_speed), (0x100, true));
             assert_eq!(calls.get(), 4);
 
             // Nested search gets an isolated scope and restores outer on drop.
             {
                 let _inner = search_scope();
-                assert_eq!(fort_pass_with(0x200, compute_fort), (false, false));
-                assert_eq!(fort_pass_with(0x200, compute_fort), (false, true));
+                assert_eq!(fort_pass_with(u200, compute_fort), (false, false));
+                assert_eq!(fort_pass_with(u200, compute_fort), (false, true));
                 assert_eq!(calls.get(), 5);
             }
 
-            assert_eq!(fort_pass_with(0x100, compute_fort), (true, true));
-            assert_eq!(speed_mod_with(0x100, compute_speed), (0x100, true));
+            assert_eq!(fort_pass_with(u100, compute_fort), (true, true));
+            assert_eq!(speed_mod_with(u100, compute_speed), (0x100, true));
             assert_eq!(calls.get(), 5);
         }
 
         // After outer scope drops, caching stops again.
-        assert_eq!(fort_pass_with(0x100, compute_fort), (true, false));
+        assert_eq!(fort_pass_with(u100, compute_fort), (true, false));
         assert_eq!(calls.get(), 6);
     }
 

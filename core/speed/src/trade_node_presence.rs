@@ -27,7 +27,7 @@
 //! computed list.
 use crate::campaign_cache::{tag_idx, verify_or_cache_identity_relations, WorldEpoch};
 use eu4_harmony_core_base::called_by_game;
-use eu4_harmony_core_native::objects::{campaign::globals::WORLD, Country};
+use eu4_harmony_core_native::objects::{campaign::globals::WORLD, Country, CountryDiplomacy, CountryRelation, TradeNode, World};
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
 
@@ -103,12 +103,13 @@ impl SmallPartners {
 /// first entry with `*entry == key` decides whether `key` is a valid partner,
 /// even if duplicate keys appear later).
 #[inline]
-unsafe fn collect_transfer_partners(diplo: usize, rel_count: usize, partners: &mut SmallPartners) -> bool {
-    let count = unsafe { *((diplo + DIPLO_TRADE_TRANSFERS_COUNT) as *const i32) };
+unsafe fn collect_transfer_partners(diplo: CountryDiplomacy, rel_count: usize, partners: &mut SmallPartners) -> bool {
+    let diplo_addr = diplo.addr();
+    let count = unsafe { *((diplo_addr + DIPLO_TRADE_TRANSFERS_COUNT) as *const i32) };
     if count <= 0 {
         return true;
     }
-    let data = unsafe { *((diplo + DIPLO_TRADE_TRANSFERS) as *const usize) };
+    let data = unsafe { *((diplo_addr + DIPLO_TRADE_TRANSFERS) as *const usize) };
     if data == 0 {
         return false;
     }
@@ -139,9 +140,10 @@ unsafe fn collect_transfer_partners(diplo: usize, rel_count: usize, partners: &m
 }
 
 #[inline]
-unsafe fn node_matches(node: usize, self_idx: i16, partners: &[i16]) -> bool {
-    let begin = unsafe { *((node + TRADE_NODE_MEMBERS_BEGIN) as *const usize) };
-    let end = unsafe { *((node + TRADE_NODE_MEMBERS_END) as *const usize) };
+unsafe fn node_matches(node: TradeNode, self_idx: i16, partners: &[i16]) -> bool {
+    let node_addr = node.addr();
+    let begin = unsafe { *((node_addr + TRADE_NODE_MEMBERS_BEGIN) as *const usize) };
+    let end = unsafe { *((node_addr + TRADE_NODE_MEMBERS_END) as *const usize) };
     if begin == 0 || end <= begin {
         return false;
     }
@@ -158,17 +160,16 @@ unsafe fn node_matches(node: usize, self_idx: i16, partners: &[i16]) -> bool {
 
 #[called_by_game]
 unsafe extern "C" fn update_trade_nodes_hook(country: usize) {
-    if country == 0 {
+    let Some(c) = Country::from_addr(country) else {
         return unsafe { ORIGINAL_UPDATE_TRADE_NODES.get()(country) };
-    }
+    };
     let m = eu4_harmony_core_native::hooked_memory();
-    let world = unsafe { *(m.at(WORLD) as *const usize) };
-    if world == 0 {
+    let Some(world) = (unsafe { World::current_raw(&m) }) else {
         return unsafe { ORIGINAL_UPDATE_TRADE_NODES.get()(country) };
-    }
+    };
 
-    let node_count = unsafe { *((world + WORLD_TRADE_NODES_COUNT) as *const i32) };
-    let node_base = unsafe { *((world + WORLD_TRADE_NODES) as *const usize) };
+    let node_count = unsafe { *((world.addr() + WORLD_TRADE_NODES_COUNT) as *const i32) };
+    let node_base = unsafe { *((world.addr() + WORLD_TRADE_NODES) as *const usize) };
     if node_count <= 0 {
         if speed::checked(&SPEED_UP) {
             unsafe { ORIGINAL_UPDATE_TRADE_NODES.get()(country) };
@@ -187,19 +188,16 @@ unsafe extern "C" fn update_trade_nodes_hook(country: usize) {
         return unsafe { ORIGINAL_UPDATE_TRADE_NODES.get()(country) };
     }
 
-    let diplo = country + Country::DIPLOMACY;
-    let rel_begin = unsafe { *((country + Country::RELATIONS) as *const usize) };
-    let rel_end = unsafe { *((country + Country::RELATIONS + 8) as *const usize) };
-    let rel_count = rel_end.saturating_sub(rel_begin) / Country::RELATION_SIZE;
-    if rel_begin == 0 || rel_count == 0 {
+    let diplo = c.diplomacy();
+    let Some((rel_begin, rel_count)) = (unsafe { c.relations().raw_bounds() }) else {
         return unsafe { ORIGINAL_UPDATE_TRADE_NODES.get()(country) };
-    }
+    };
 
     let world_gen = super::world_generation();
     let checked = speed::checked(&SPEED_UP);
     let is_identity = unsafe {
-        verify_or_cache_identity_relations(WorldEpoch::new(world_gen, world), diplo, rel_begin, rel_count, checked, |still_ok| {
-            speed::compared(&SPEED_UP, still_ok, || format!("trade-node-presence: identity map broken for diplo={diplo:#x}"));
+        verify_or_cache_identity_relations(WorldEpoch::new(world_gen, world.addr()), diplo, rel_begin, rel_count, checked, |still_ok| {
+            speed::compared(&SPEED_UP, still_ok, || format!("trade-node-presence: identity map broken for diplo={:#x}", diplo.addr()));
         })
     };
     if !is_identity {
@@ -214,7 +212,7 @@ unsafe extern "C" fn update_trade_nodes_hook(country: usize) {
     type DummyNodeFn = unsafe extern "C" fn() -> usize;
     let dummy_fn: DummyNodeFn = unsafe { std::mem::transmute(m.at(DUMMY_TRADE_NODE)) };
     let dummy = unsafe { dummy_fn() };
-    let self_idx = tag_idx(unsafe { *((country + Country::TAG) as *const u64) });
+    let self_idx = unsafe { c.tag_raw() }.index();
     let partner_slice = partners.as_slice();
 
     // Stack buffer covers all ~80 vanilla trade nodes without heap allocation.
@@ -223,20 +221,20 @@ unsafe extern "C" fn update_trade_nodes_hook(country: usize) {
     let mut found_heap: Option<Vec<usize>> = None;
 
     for i in 0..(node_count as usize) {
-        let node = if i == 0 { dummy } else { node_base + i * TRADE_NODE_STRIDE };
-        if node == 0 {
+        let Some(node) = TradeNode::from_addr(if i == 0 { dummy } else { node_base + i * TRADE_NODE_STRIDE }) else {
             continue;
-        }
+        };
         if unsafe { node_matches(node, self_idx, partner_slice) } {
+            let node_addr = node.addr();
             if let Some(vec) = &mut found_heap {
-                vec.push(node);
+                vec.push(node_addr);
             } else if found_len < found_stack.len() {
-                found_stack[found_len] = node;
+                found_stack[found_len] = node_addr;
                 found_len += 1;
             } else {
                 let mut vec = Vec::with_capacity(256);
                 vec.extend_from_slice(&found_stack);
-                vec.push(node);
+                vec.push(node_addr);
                 found_heap = Some(vec);
             }
         }
@@ -297,7 +295,7 @@ fn points() -> Vec<Point> {
             "48 8b 87 10 15 00 00 4c 8b 04 d0 4c 8b 5c d0 10 49 c1 eb 20 41 0f bf c3 49 8b 88 e0 00 00 00 49 63 90 ec 00 00 00",
             "trade node relation and transfer map lookup",
         )
-        .uses(&[Country::RELATIONS, Country::RELATION_OTHER, DIPLO_TRADE_TRANSFERS, DIPLO_TRADE_TRANSFERS_COUNT]),
+        .uses(&[Country::RELATIONS, CountryRelation::OTHER, DIPLO_TRADE_TRANSFERS, DIPLO_TRADE_TRANSFERS_COUNT]),
         Point::keep(
             0x38b160,
             "39 01 74 0b 48 83 c1 10 48 3b ca 75 f3 eb 17 48 8b 41 08 48 85 c0 74 0e",
@@ -330,13 +328,14 @@ mod tests {
         let base = node.as_mut_ptr() as usize;
         let begin = entries.as_ptr() as usize;
         let end = begin + entries.len();
+        let node_handle = TradeNode::from_addr(base).unwrap();
         unsafe {
             *((base + TRADE_NODE_MEMBERS_BEGIN) as *mut usize) = begin;
             *((base + TRADE_NODE_MEMBERS_END) as *mut usize) = end;
-            assert!(node_matches(base, 42, &[]));
-            assert!(!node_matches(base, 7, &[]));
-            assert!(node_matches(base, 7, &[99]));
-            assert!(!node_matches(base, 7, &[12, 13]));
+            assert!(node_matches(node_handle, 42, &[]));
+            assert!(!node_matches(node_handle, 7, &[]));
+            assert!(node_matches(node_handle, 7, &[99]));
+            assert!(!node_matches(node_handle, 7, &[12, 13]));
         }
     }
 
@@ -373,7 +372,7 @@ mod tests {
         }
 
         let mut partners = SmallPartners::new();
-        assert!(unsafe { collect_transfer_partners(diplo_base, 20, &mut partners) });
+        assert!(unsafe { collect_transfer_partners(CountryDiplomacy::from_addr(diplo_base).unwrap(), 20, &mut partners) });
         assert_eq!(partners.as_slice(), &[7]);
     }
 }

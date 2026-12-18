@@ -496,13 +496,12 @@ mid_hook! {
     }
 }
 
-fn world_state(m: &Memory) -> Result<(usize, u8)> {
-    use eu4_harmony_core_native::objects::{campaign::globals, World};
-    let at = m.ptr(m.at(globals::WORLD))?;
-    if at == 0 {
+fn world_state(m: &Memory) -> Result<(usize, bool)> {
+    use eu4_harmony_core_native::objects::World;
+    let Some(world) = World::current(m)? else {
         return Err("no world".into());
-    }
-    Ok((at, m.u8(at + World::DAILY_UPDATE)?))
+    };
+    Ok((world.addr(), world.daily_update(m)?))
 }
 
 /// `(setup, optional_save)`: opens a save file from the single-player setup or
@@ -535,7 +534,7 @@ fn load_after(call: &mut Call) {
             }
             let m = call.memory();
             let (world, daily) = world_state(&m)?;
-            let read = call.result() == Some(success_ptr) && m.u8(success_ptr)? == 1 && world == expected_world && daily == 0;
+            let read = call.result() == Some(success_ptr) && m.u8(success_ptr)? == 1 && world == expected_world && !daily;
             super::sessions::load_read(read);
             Ok(read)
         })

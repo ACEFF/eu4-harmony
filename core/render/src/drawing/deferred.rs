@@ -12,16 +12,17 @@
 //! nothing changed. Done anywhere else, each would be a crossing, which holds
 //! the frame prepared back to the next update: from the commands' step before
 //! a day, through the whole day.
-use super::{drawing_on, on_sim_work, APP, APP_IDLER};
+use super::{drawing_on, on_sim_work, APP_IDLER};
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::game_string;
+use eu4_harmony_core_native::layout::NativeObject;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{
     campaign::{
         functions::{SCOPE_COPY, SCOPE_DESTROY, SHOW_EVENT},
         globals::WORLD,
     },
-    Application, Camera, InGameIdler, World,
+    Application, Camera, GraphicalMap, InGameIdler, World,
 };
 use eu4_harmony_core_native::points::{Function, Point};
 use std::collections::HashMap;
@@ -396,7 +397,6 @@ const MESSAGE_ACTION_DESTROY: usize = 0x9b210;
 const MESSAGE_LIST_DESTROY: usize = 0x1af710;
 const MESSAGE_LOG_FILE_ENABLED: usize = 0x233fc30;
 const WORLD_OBSERVER_STATE: usize = 0x1e66;
-const WORLD_OBSERVER_MODE: u8 = 7;
 const WORLD_MESSAGES_ACTIVE: usize = 0x74e0;
 const MESSAGE_HANDLER_ENABLED: usize = 0x48;
 const MESSAGE_SETTINGS_MAP: usize = 0x10;
@@ -743,7 +743,7 @@ fn minimap(minimap: usize, flag: u32) -> bool {
         return false;
     }
     let m = eu4_harmony_core_native::hooked_memory();
-    let idler = m.ptr(m.at(APP)).and_then(|app| m.ptr(app + APP_IDLER)).unwrap_or(0);
+    let idler = Application::current(&m).ok().flatten().and_then(|app| m.ptr(app.addr() + APP_IDLER).ok()).unwrap_or(0);
     let flag = flag & 0xff;
     let due = Deferred::Minimap { idler, minimap, flag };
     DEFERRED.push_if_absent(due, |d| matches!(d, Deferred::Minimap { minimap: m, flag: f, .. } if *m == minimap && *f == flag));
@@ -891,7 +891,7 @@ unsafe extern "C" fn save_error_popup(code: u32) {
 /// or no display flags set).
 fn message_defer_interface(m: &Memory, handler: usize, msg_ptr: usize) -> Option<usize> {
     let world = World::current(m).ok()??;
-    if world.read_at::<u8>(m, WORLD_OBSERVER_STATE).ok()? == WORLD_OBSERVER_MODE {
+    if world.player(m).ok()?.kind() == World::OBSERVE {
         return None;
     }
     let interface = world.map_manager(m).ok()??.addr();
@@ -1022,7 +1022,10 @@ pub(super) fn done(m: &Memory) {
         return;
     };
     let last_flag_models = last_flag_model_indices(&deferred);
-    let idler = match m.ptr(m.at(APP)).and_then(|app| m.ptr(app + APP_IDLER)) {
+    let idler = match Application::current(m).and_then(|app| match app {
+        Some(a) => m.ptr(a.addr() + APP_IDLER),
+        None => Ok(0),
+    }) {
         Ok(v) => v,
         Err(e) => {
             log_once!("drawing deferred: cannot read current idler in done(): {e}");
@@ -1039,7 +1042,10 @@ pub(super) fn done(m: &Memory) {
             0
         }
     };
-    let map = match m.ptr(m.at(APP)).and_then(|app| m.ptr(app + Application::MAP)) {
+    let map = match Application::current(m).and_then(|app| match app {
+        Some(a) => a.map(m).map(|mp| mp.map_or(0, GraphicalMap::addr)),
+        None => Ok(0),
+    }) {
         Ok(v) => v,
         Err(e) => {
             log_once!("drawing deferred: cannot read current map in done(): {e}");
@@ -1090,16 +1096,18 @@ pub(super) fn done(m: &Memory) {
                 ORIGINAL_SAVE_ERROR_POPUP.get()(code);
             },
             Deferred::SavePostUi { interface: of } if of == interface => {
-                if let Ok(is_in_game_fn) = m.vslot(of, IDLER_IS_IN_GAME_SLOT) {
-                    if m.call(is_in_game_fn, &[of]).is_ok_and(|r| (r as u8) != 0) {
-                        if let Some(dialog) = m.ptr(of + InGameIdler::MENU).ok().filter(|&p| p != 0) {
-                            let elem = dialog + SAVE_DIALOG_GUI;
-                            if let Ok(hide_fn) = m.vslot(elem, SAVE_DIALOG_HIDE) {
-                                let _ = m.call(hide_fn, &[elem]);
+                if let Some(idler_obj) = InGameIdler::from_addr(of) {
+                    if let Ok(is_in_game_fn) = idler_obj.vslot(m, IDLER_IS_IN_GAME_SLOT) {
+                        if m.call(is_in_game_fn, &[idler_obj.addr()]).is_ok_and(|r| (r as u8) != 0) {
+                            if let Ok(Some(dialog)) = idler_obj.menu(m) {
+                                let elem = dialog.gui_addr();
+                                if let Ok(hide_fn) = m.vslot(elem, SAVE_DIALOG_HIDE) {
+                                    let _ = m.call(hide_fn, &[elem]);
+                                }
                             }
-                        }
-                        if let Some(camera) = m.ptr(of + InGameIdler::CAMERA).ok().filter(|&p| p != 0) {
-                            let _ = m.write(camera + Camera::LOCKED, &[0]);
+                            if let Ok(Some(camera)) = idler_obj.camera(m) {
+                                let _ = camera.set_locked(m, false);
+                            }
                         }
                     }
                 }

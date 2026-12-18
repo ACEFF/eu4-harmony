@@ -2,7 +2,7 @@
 //! outside a load, whose save sets it again: put back as a new start has it.
 use eu4_harmony_core_native::{
     memory::Memory,
-    objects::{campaign::globals, Achievements, ReligionDatabase, World},
+    objects::{Achievements, Religion, ReligionDatabase, World},
     points::{GameFunction, Point},
 };
 use std::sync::Mutex;
@@ -20,7 +20,7 @@ const CUSTOM_NATION_INDICES: usize = 0x2357ce8;
 /// The Empire's religion and heretic religion the game's definitions give,
 /// as the religions have them at the first main menu of the process, before
 /// any session.
-static DEFINED_RELIGIONS: Mutex<Option<(usize, usize)>> = Mutex::new(None);
+static DEFINED_RELIGIONS: Mutex<Option<(Religion, Religion)>> = Mutex::new(None);
 
 /// The repair as the sessions see it ([`super::REPAIRS`]).
 pub(super) const REPAIR: super::Repair =
@@ -30,7 +30,8 @@ pub(super) const REPAIR: super::Repair =
 /// session is put back as a new start has it ([`as_a_new_start`]). A load
 /// sets it again from its save.
 fn world_reset(m: &Memory, world: usize) {
-    match as_a_new_start(m, world, true) {
+    let fixed = World::from_addr(world).ok_or_else(|| "no world".to_string()).and_then(|w| as_a_new_start(m, w, true));
+    match fixed {
         Ok(found) if found.is_empty() => {}
         Ok(found) => log!("repair: the world reset left {found}; put back as a new start has them"),
         Err(e) => log!("repair: what the world reset leaves was not put back: {e}"),
@@ -44,16 +45,17 @@ fn main_menu_shown(m: &Memory) {
     if defined.is_some() {
         return;
     }
-    let read = (|| {
-        let manager = m.ptr(m.at(globals::RELIGIONS))?;
-        if manager == 0 {
-            return Err("no religions yet".to_string());
-        }
-        Ok((m.ptr(manager + ReligionDatabase::ORIGINAL_HRE)?, m.ptr(manager + ReligionDatabase::ORIGINAL_HRE_HERETIC)?))
+    let read = (|| -> eu4_harmony_core_base::Result<_> {
+        let manager = ReligionDatabase::current(m)?.ok_or_else(|| "no religions yet".to_string())?;
+        Ok((manager.original_hre(m)?, manager.original_hre_heretic(m)?))
     })();
     match read {
-        Ok((hre, heretic)) if hre != 0 && heretic != 0 => *defined = Some((hre, heretic)),
-        Ok((hre, heretic)) => log_once!("repair: main menu showed null HRE religions (hre={hre:#x}, heretic={heretic:#x}); HRE religion restore skipped"),
+        Ok((Some(hre), Some(heretic))) => *defined = Some((hre, heretic)),
+        Ok((hre, heretic)) => log_once!(
+            "repair: main menu showed null HRE religions (hre={:#x}, heretic={:#x}); HRE religion restore skipped",
+            hre.map_or(0, Religion::addr),
+            heretic.map_or(0, Religion::addr)
+        ),
         Err(e) => log_once!("repair: cannot capture HRE religions at main menu: {e}"),
     }
 }
@@ -61,42 +63,47 @@ fn main_menu_shown(m: &Memory) {
 /// Puts back what a world reset leaves of a session as a new start has it:
 /// the Empire's religious status and its religions; and, when `achievements`,
 /// the campaign's achievements. Answers what it found otherwise.
-pub(super) fn as_a_new_start(m: &Memory, world: usize, with_achievements: bool) -> eu4_harmony_core_base::Result<String> {
+pub(super) fn as_a_new_start(m: &Memory, world: World, with_achievements: bool) -> eu4_harmony_core_base::Result<String> {
     let mut found = Vec::new();
-    let status = m.u32(world + World::HRE_RELIGION_STATUS)?;
+    let status = world.hre_religion_status(m)?;
     if status != 0 {
-        m.write(world + World::HRE_RELIGION_STATUS, &0u32.to_le_bytes())?;
+        world.set_hre_religion_status(m, 0)?;
         found.push(format!("the Empire's religious status {status}"));
     }
-    if with_achievements && m.u8(world + World::CLOUD_IRONMAN)? != 0 {
-        m.write(world + World::CLOUD_IRONMAN, &[0])?;
+    if with_achievements && world.cloud_ironman(m)? {
+        world.set_cloud_ironman(m, false)?;
         found.push("the cloud ironman flag".to_string());
     }
     let defined = *DEFINED_RELIGIONS.lock().unwrap_or_else(|e| e.into_inner());
-    let manager = m.ptr(m.at(globals::RELIGIONS))?;
-    if let (Some((hre, heretic)), true) = (defined, manager != 0) {
-        for (field, religion) in [
-            (ReligionDatabase::HRE, hre),
-            (ReligionDatabase::ORIGINAL_HRE, hre),
-            (ReligionDatabase::HRE_HERETIC, heretic),
-            (ReligionDatabase::ORIGINAL_HRE_HERETIC, heretic),
-        ] {
-            if m.ptr(manager + field)? != religion {
-                m.write(manager + field, &religion.to_le_bytes())?;
-                found.push(format!("the Empire's religion at {field:#x}"));
-            }
+    if let (Some((hre, heretic)), Some(manager)) = (defined, ReligionDatabase::current(m)?) {
+        if manager.hre(m)? != Some(hre) {
+            manager.set_hre(m, Some(hre))?;
+            found.push(format!("the Empire's religion at {:#x}", ReligionDatabase::HRE));
+        }
+        if manager.original_hre(m)? != Some(hre) {
+            manager.set_original_hre(m, Some(hre))?;
+            found.push(format!("the Empire's religion at {:#x}", ReligionDatabase::ORIGINAL_HRE));
+        }
+        if manager.hre_heretic(m)? != Some(heretic) {
+            manager.set_hre_heretic(m, Some(heretic))?;
+            found.push(format!("the Empire's religion at {:#x}", ReligionDatabase::HRE_HERETIC));
+        }
+        if manager.original_hre_heretic(m)? != Some(heretic) {
+            manager.set_original_hre_heretic(m, Some(heretic))?;
+            found.push(format!("the Empire's religion at {:#x}", ReligionDatabase::ORIGINAL_HRE_HERETIC));
         }
     }
-    let manager = m.ptr(m.at(globals::ACHIEVEMENTS))?;
-    if with_achievements && manager != 0 {
-        let mut cleared = 0;
-        for list in Achievements::LISTS {
-            let (begin, end) = (m.ptr(manager + list)?, m.ptr(manager + list + 8)?);
-            cleared += end.saturating_sub(begin) / 2;
-            m.write(manager + list + 8, &begin.to_le_bytes())?;
-        }
-        if cleared != 0 {
-            found.push(format!("{cleared} achievement(s)"));
+    if with_achievements {
+        if let Some(manager) = Achievements::current(m)? {
+            let mut cleared = 0;
+            for list in [manager.when_possible(), manager.when_not(), manager.completed()] {
+                let (begin, end) = list.bounds(m)?;
+                cleared += end.saturating_sub(begin) / 2;
+                list.set_end(m, begin)?;
+            }
+            if cleared != 0 {
+                found.push(format!("{cleared} achievement(s)"));
+            }
         }
     }
     if with_achievements {
@@ -135,13 +142,11 @@ pub(super) fn points() -> Vec<Point> {
 /// (`0x10ef410` / `0x1130bb0`) writes the save's player tag into
 /// `achievements+0x80` before calling the save loader's world reset.
 fn clear_achievement_player_tag(m: &Memory) -> eu4_harmony_core_base::Result<bool> {
-    let manager = m.ptr(m.at(globals::ACHIEVEMENTS))?;
-    if manager == 0 {
+    let Some(manager) = Achievements::current(m)? else {
         return Ok(false);
-    }
-    let current = m.u64(manager + Achievements::PLAYER_TAG)?;
-    if current != Achievements::EMPTY_PLAYER_TAG {
-        m.write(manager + Achievements::PLAYER_TAG, &Achievements::EMPTY_PLAYER_TAG.to_le_bytes())?;
+    };
+    if manager.player_tag(m)?.0 != Achievements::EMPTY_PLAYER_TAG {
+        manager.set_player_tag(m, eu4_harmony_core_native::objects::campaign::Tag(Achievements::EMPTY_PLAYER_TAG))?;
         return Ok(true);
     }
     Ok(false)
@@ -155,7 +160,10 @@ fn clear_achievement_player_tag(m: &Memory) -> eu4_harmony_core_base::Result<boo
 /// cleared back to `---` so the main menu starts from the same state as a
 /// fresh process even when `continue_game.json` is absent or unreadable.
 fn after_history(m: &Memory) {
-    let fixed = m.ptr(m.at(globals::WORLD)).and_then(|world| as_a_new_start(m, world, false));
+    let fixed = World::current(m).and_then(|world| match world {
+        Some(w) => as_a_new_start(m, w, false),
+        None => Err("no world".to_string()),
+    });
     match fixed {
         Ok(found) if found.is_empty() => {}
         Ok(found) => log!("repair: the history left {found}; put back as a new start has them"),
@@ -171,6 +179,7 @@ fn after_history(m: &Memory) {
 #[cfg(all(test, not(miri)))]
 mod tests {
     use super::*;
+    use eu4_harmony_core_native::objects::campaign::globals;
     use eu4_harmony_core_native::test_image::{Image, Object};
 
     #[test]
@@ -187,7 +196,7 @@ mod tests {
         let m = image.memory();
 
         assert!(clear_achievement_player_tag(m).unwrap());
-        assert_eq!(m.u64(ach.at() + Achievements::PLAYER_TAG).unwrap(), Achievements::EMPTY_PLAYER_TAG);
+        assert_eq!(Achievements::from_addr(ach.at()).unwrap().player_tag(m).unwrap().0, Achievements::EMPTY_PLAYER_TAG);
         assert!(!clear_achievement_player_tag(m).unwrap());
 
         let no_ach = Image::new();

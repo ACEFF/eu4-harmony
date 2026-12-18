@@ -18,9 +18,9 @@ native_object! {
         /// Added modifier sets (`std::vector<CModifierSet*>`).
         sub added: PtrVec<ModifierSet> @ 0x38,
         /// Backing array of `(id: i32, value: i32)` pairs.
-        pairs: usize @ 0x58,
+        mut pairs: usize @ 0x58,
         /// Number of active entries in [`Self::PAIRS`] (`i32`).
-        count: i32 @ 0x64,
+        mut count: i32 @ 0x64,
         /// Named modifier set key (`std::string`).
         sub name: NativeString @ 0x158,
     }
@@ -80,6 +80,21 @@ impl Adjacency {
     pub const STRAIT: i32 = 1;
     pub const RIVER: i32 = 2;
     pub const CANAL: i32 = 4;
+
+    /// Returns the adjacency record at `index` inside a `ProvinceGeometry::ADJACENT` buffer.
+    #[inline(always)]
+    pub const fn at_index(base: usize, index: usize) -> Option<Self> {
+        if base == 0 {
+            return None;
+        }
+        match index.checked_mul(Self::SIZE) {
+            Some(off) => match base.checked_add(off) {
+                Some(addr) => Self::from_addr(addr),
+                None => None,
+            },
+            None => None,
+        }
+    }
 }
 
 native_object! {
@@ -204,6 +219,80 @@ native_object! {
 }
 
 native_object! {
+    /// A culture definition (`CCulture`, pointed to by `Province::CULTURE`, `Country::PRIMARY_CULTURE`, `Person::CULTURE`).
+    pub struct Culture {
+        /// Save/script token ID (`u32`).
+        token: u32 @ 0x10,
+    }
+}
+
+native_object! {
+    /// A trade good definition (`Province::TRADE_GOOD`).
+    pub struct TradeGood {
+        /// Save/script token ID (`u32`).
+        token: u32 @ 0x10,
+    }
+}
+
+native_object! {
+    /// Static data of a center of trade (`CenterOfTrade::DATA`).
+    pub struct CenterOfTradeData {
+        /// Center of trade level (`i32`, `1..=3`).
+        level: i32 @ 0x14,
+    }
+}
+
+native_object! {
+    /// A province's center of trade (`Province::CENTER_OF_TRADE`).
+    pub struct CenterOfTrade {
+        /// Static center-of-trade data pointer.
+        data: Option<CenterOfTradeData> @ 0x08,
+    }
+}
+
+native_object! {
+    /// Static definition of a trade node (`TradeNode::DEFINITION`).
+    pub struct TradeNodeDefinition {
+        /// Trade node key (`std::string`).
+        sub key: NativeString @ 0x10,
+    }
+}
+
+native_object! {
+    /// A trade node (`Province::TRADE_NODE`).
+    pub struct TradeNode {
+        /// Static definition pointer.
+        definition: Option<TradeNodeDefinition> @ 0xa8,
+    }
+}
+
+native_object! {
+    /// Static definition of a state edict (`ProvinceEdict::DEFINITION`).
+    pub struct EdictDefinition {
+        /// State edict key (`std::string`).
+        sub key: NativeString @ 0x10,
+    }
+}
+
+native_object! {
+    /// Active state edict instance (`ProvinceState::EDICT`).
+    pub struct ProvinceEdict {
+        /// Static definition pointer.
+        definition: Option<EdictDefinition> @ 0x10,
+    }
+}
+
+native_object! {
+    /// Owner's country state for an area (`Province::STATE`).
+    pub struct ProvinceState {
+        /// State prosperity (`i32` thousandths).
+        prosperity: i32 @ 0x18,
+        /// Active state edict pointer (`None` when no edict is active).
+        edict: Option<ProvinceEdict> @ 0x28,
+    }
+}
+
+native_object! {
     /// A province (`CProvince`, `Province::SIZE` bytes per element in `World::PROVINCES`).
     pub struct Province (size = 0x2e10) {
         /// Province ID (`i32`).
@@ -217,9 +306,9 @@ native_object! {
         /// Institution progress vector (`std::vector<i32>`, fixed-point thousandths).
         sub institutions: ValVec<i32> @ 0xd0,
         /// Trade node pointer.
-        trade_node: usize @ 0xe8,
-        /// Owner's country state in this area (`0` when not in a state).
-        state: usize @ 0x2e0,
+        trade_node: Option<TradeNode> @ 0xe8,
+        /// Owner's country state in this area (`None` when not in a state).
+        state: Option<ProvinceState> @ 0x2e0,
         /// Scripted named modifiers (`std::vector<CNamedModifier*>`).
         sub named_modifiers: PtrVec<NamedModifier> @ 0x2f0,
         /// Units currently located in this province (`list` of `CUnit*`).
@@ -236,12 +325,12 @@ native_object! {
         colony_size: i32 @ 0x3f8,
         /// Devastation in percent (`i32` thousandths).
         devastation: i32 @ 0x42c,
-        /// Culture pointer.
-        culture: usize @ 0x440,
+        /// Culture definition pointer.
+        culture: Option<Culture> @ 0x440,
         /// Religion (`CReligion*`).
         religion: Option<Religion> @ 0x448,
         /// Trade good pointer.
-        trade_good: usize @ 0x458,
+        trade_good: Option<TradeGood> @ 0x458,
         /// Owner country tag.
         owner: Tag @ 0x468,
         /// Controller country tag.
@@ -266,8 +355,8 @@ native_object! {
         hidden: u8 @ 0x958,
         /// Fog/discovery byte (`FOGGED_BIT`, `UNDISCOVERED_BIT`).
         fogged: u8 @ 0x959,
-        /// Center of trade pointer (`0` for none).
-        center_of_trade: usize @ 0x960,
+        /// Center of trade pointer (`None` for none).
+        center_of_trade: Option<CenterOfTrade> @ 0x960,
         /// Embedded modifier set (`CModifierSet`).
         sub modifiers: ModifierSet @ 0x998,
         /// Residual fort level while mothballed (`i32`).
@@ -283,22 +372,11 @@ impl Province {
     pub const UNDISCOVERED_BIT: u8 = 0x10;
     pub const BUILDING_SLOT: usize = BuildingSlot::SIZE;
     pub const MOTHBALLED: u8 = 2;
-    pub const CULTURE_TOKEN: usize = 0x10;
-    pub const RELIGION_TOKEN: usize = 0xd0;
-    pub const TRADE_GOOD_TOKEN: usize = 0x10;
     pub const VALID: usize = 0x40;
-    pub const TRADE_NODE_DEFINITION: usize = 0xa8;
-    pub const TRADE_NODE_KEY: usize = 0x10;
-    pub const CENTER_OF_TRADE_DATA: usize = 8;
-    pub const CENTER_OF_TRADE_LEVEL: usize = 0x14;
     pub const TRADE_COMPANY_BIT: u8 = 4;
     pub const CITY_BIT: u8 = 0x10;
-    pub const STATE_EDICT: usize = 0x28;
-    pub const EDICT_DEFINITION: usize = 0x10;
-    pub const EDICT_KEY: usize = 0x10;
     pub const HISTORY_ENTRY_DATE: usize = HistoryEntry::DATE;
     pub const HISTORY_ENTRY_TAG: usize = HistoryEntry::TAG;
-    pub const STATE_PROSPERITY: usize = 0x18;
 
     /// Returns the province at `index` inside a contiguous `World::PROVINCES` array,
     /// returning `None` on null base or address overflow.

@@ -134,20 +134,20 @@ fn privilege_index(m: &Memory, privilege: usize) -> GResult<usize> {
     }
 }
 
-fn influence(m: &Memory, country: Country, entry: usize) -> GResult<i32> {
+fn influence(m: &Memory, country: Country, entry: EstateEntry) -> GResult<i32> {
     let values = modifiers::values(m, country.addr())?;
     let mut out = 0i32;
-    INFLUENCE.call(m, [entry, &mut out as *mut i32 as usize, values])?;
+    INFLUENCE.call(m, [entry.addr(), &mut out as *mut i32 as usize, values])?;
     Ok(out)
 }
 
 /// Whether the player can grant `privilege`, or revoke it when `granted`,
 /// and why not, as the game's checks write it.
-fn choice(m: &Memory, player: Tag, entry: usize, privilege: usize, granted: bool) -> GResult<Choice> {
+fn choice(m: &Memory, player: Tag, entry: EstateEntry, privilege: usize, granted: bool) -> GResult<Choice> {
     let tag = player.0;
     let (can, reasons) = content::checked(m, |reasons| match granted {
-        false => Ok(CAN_GRANT.call(m, [entry, &tag as *const u64 as usize, privilege, reasons])?),
-        true => Ok(CAN_REVOKE.call(m, [entry, tag as usize, privilege, 0, reasons])?),
+        false => Ok(CAN_GRANT.call(m, [entry.addr(), &tag as *const u64 as usize, privilege, reasons])?),
+        true => Ok(CAN_REVOKE.call(m, [entry.addr(), tag as usize, privilege, 0, reasons])?),
     })?;
     Ok(if can { Choice::can(Vec::new()) } else { Choice::cannot(reasons, Vec::new()) })
 }
@@ -167,13 +167,13 @@ pub fn list(Session { m, ctx, .. }: Session) -> GResult<Vec<Estate>> {
             }
             let name = game_string::key(m, privilege + PRIVILEGE_KEY)?;
             let shown = content::name_given(m, &name, &[("ESTATE_NAME", &key)])?;
-            privileges.push(Privilege { name: shown, privilege: name, granted: has, choice: choice(m, ctx.player, entry.addr(), privilege, has)? });
+            privileges.push(Privilege { name: shown, privilege: name, granted: has, choice: choice(m, ctx.player, entry, privilege, has)? });
         }
         listed.push(Estate {
             name: content::name(m, &key)?,
             estate: key,
             loyalty: thousandths(entry.loyalty(m)?),
-            influence: thousandths(influence(m, ctx.country, entry.addr())?),
+            influence: thousandths(influence(m, ctx.country, entry)?),
             land_share: thousandths(entry.land(m)?),
             privileges,
         });
@@ -207,7 +207,7 @@ pub fn interactions_list(Session { m, ctx, .. }: Session) -> GResult<Vec<EstateI
 
 /// The player's estate `estate` and its privilege `privilege`: the entry, the
 /// privilege, and whether it is granted.
-fn find(m: &Memory, country: Country, estate: &str, privilege: &str) -> GResult<(usize, usize, usize, bool)> {
+fn find(m: &Memory, country: Country, estate: &str, privilege: &str) -> GResult<(EstateEntry, usize, usize, bool)> {
     for entry in entries(m, country)? {
         let at = entry.estate(m)?;
         if game_string::key(m, at + ESTATE_KEY)? != estate {
@@ -216,7 +216,7 @@ fn find(m: &Memory, country: Country, estate: &str, privilege: &str) -> GResult<
         for p in containers::array(m, at + ESTATE_PRIVILEGES, containers::MOST)? {
             if game_string::key(m, p + PRIVILEGE_KEY)? == privilege {
                 let has = entry.granted().ptr_values(m, MOST)?.contains(&p);
-                return Ok((entry.addr(), at, p, has));
+                return Ok((entry, at, p, has));
             }
         }
         return Err(checks::not_found("privilege", privilege));

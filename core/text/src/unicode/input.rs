@@ -26,9 +26,10 @@
 //! keep working with a Chinese input method switched on.
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::game_text;
+use eu4_harmony_core_native::layout::NativeObject;
 use eu4_harmony_core_native::objects::{
-    gui::{self, edit_box, editor, events, manager},
-    BitmapFont,
+    gui::{self, events},
+    GuiEditBox, GuiManager,
 };
 use eu4_harmony_core_native::points::{Function, Point};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -116,9 +117,17 @@ fn without_result(lparam: isize) -> isize {
 /// Whether an edit box has the keyboard.
 fn edit_box_focused(m: &eu4_harmony_core_native::memory::Memory) -> bool {
     let focused = || -> eu4_harmony_core_base::Result<bool> {
-        let listener = m.ptr(m.ptr(m.at(gui::globals::MANAGER))? + manager::FOCUSED_LISTENER)?;
-        let class = m.ptr(listener)? == m.at(gui::classes::EDIT_BOX_LISTENER);
-        Ok(listener != 0 && class && m.u8(listener - edit_box::LISTENER + edit_box::FOCUSED)? != 0)
+        let Some(manager) = GuiManager::current(m)? else {
+            return Ok(false);
+        };
+        let listener = manager.focused_listener(m)?;
+        if listener == 0 || m.ptr(listener)? != m.at(gui::classes::EDIT_BOX_LISTENER) {
+            return Ok(false);
+        }
+        let Some(edit_box) = listener.checked_sub(GuiEditBox::LISTENER).and_then(GuiEditBox::from_addr) else {
+            return Ok(false);
+        };
+        edit_box.focused(m)
     };
     focused().unwrap_or(false)
 }
@@ -160,16 +169,17 @@ unsafe extern "C" fn ime_message(window: HWND, message: u32, wparam: usize, lpar
 /// Where on screen, in GUI units, the caret of `edit_box` is, `offset` being
 /// its place in the text (x low, y high). UpdateCaret positions the caret
 /// sprite relative to the box's parent: the box's place there, plus the text
-/// insets, plus a shift (see [`edit_box`]), plus the offset. The box's place
-/// on screen is what its method [`edit_box::PLACE`] gives, as its click
+/// insets, plus a shift (see [`GuiEditBox`]), plus the offset. The box's place
+/// on screen is what its method [`GuiEditBox::PLACE`] gives, as its click
 /// handling (0x1534560) takes it from the mouse.
-fn caret_on_screen(m: &eu4_harmony_core_native::memory::Memory, edit_box: usize, offset: u32) -> eu4_harmony_core_base::Result<(i32, i32)> {
+fn caret_on_screen(m: &eu4_harmony_core_native::memory::Memory, edit_box: GuiEditBox, offset: u32) -> eu4_harmony_core_base::Result<(i32, i32)> {
     let mut place = [0i32; 2];
-    m.call(m.vslot(edit_box, edit_box::PLACE)?, &[edit_box, place.as_mut_ptr() as usize])?;
-    let shift = m.ptr(edit_box + edit_box::SHIFT_HOLDER)? + edit_box::SHIFT;
-    let inset = |[a, b]: [usize; 2]| Ok::<_, String>(m.i32(edit_box + a)? + m.i32(edit_box + b)?);
-    let x = place[0] + inset(edit_box::INSET_X)? + m.i32(shift)? + (offset & 0xffff) as i32;
-    let y = place[1] + inset(edit_box::INSET_Y)? + m.i32(shift + 4)? + (offset >> 16) as i32;
+    m.call(edit_box.vslot(m, GuiEditBox::PLACE)?, &[edit_box.addr(), place.as_mut_ptr() as usize])?;
+    let shift = edit_box.shift_holder(m)?.ok_or("null shift holder")?.shift().read_array(m)?;
+    let inset_x = edit_box.inset_x_outer(m)? + edit_box.inset_x_inner(m)?;
+    let inset_y = edit_box.inset_y_outer(m)? + edit_box.inset_y_inner(m)?;
+    let x = place[0] + inset_x + shift[0] + (offset & 0xffff) as i32;
+    let y = place[1] + inset_y + shift[1] + (offset >> 16) as i32;
     Ok((x, y))
 }
 
@@ -183,22 +193,22 @@ fn caret_pixels((x, y): (i32, i32), line: i32, (across, down): (f32, f32)) -> (i
 /// The caret of edit box `edit_box` is at `offset` in its text (x low, y
 /// high, GUI units); puts the input method's windows there when the box has
 /// the keyboard.
-fn caret_at(edit_box: usize, offset: u32) {
+fn caret_at(edit_box: GuiEditBox, offset: u32) {
     unsafe {
-        if *((edit_box + edit_box::FOCUSED) as *const u8) == 0 {
+        if !edit_box.focused_raw() {
             return;
         }
         let window = GetFocus();
         let m = eu4_harmony_core_native::hooked_memory();
-        let (Some((across, down)), Ok(font)) = (eu4_harmony_core_native::objects::gui_scale(&m), m.ptr(edit_box + edit_box::EDITOR + editor::FONT)) else {
+        let (Some((across, down)), Ok(Some(font))) = (eu4_harmony_core_native::objects::gui_scale(&m), edit_box.editor().font(&m)) else {
             return;
         };
-        if window.is_null() || font == 0 {
+        if window.is_null() {
             return;
         }
         let Ok((x, y)) = caret_on_screen(&m, edit_box, offset) else { return };
         // The font's line height, as its method at 0x159ba20 works it out.
-        let line = (*((font + BitmapFont::LINE_HEIGHT) as *const i32) as f32 * *((font + BitmapFont::SCALE) as *const f32)) as i32;
+        let line = (font.line_height_raw() as f32 * font.scale_raw()) as i32;
         let (px, py, ph) = caret_pixels((x, y), line, (across, down));
         let key = (px as u16 as u64) | (py as u16 as u64) << 16 | (ph as u16 as u64) << 32;
         if PLACED.swap(key, Ordering::Relaxed) == key {
@@ -251,8 +261,12 @@ mid_hook! {
     /// y high), the edit box in `rdi`. Then does the `mov rcx, [rdi+0x1f0]` it
     /// replaces.
     CARET_HOOK(ctx) -> Done = CARET_DONE => {
-        caret_at(ctx.rdi, ctx.ebx());
-        ctx.rcx = unsafe { *((ctx.rdi + edit_box::CARET_SPRITE) as *const usize) };
+        if let Some(edit_box) = GuiEditBox::from_addr(ctx.rdi) {
+            caret_at(edit_box, ctx.ebx());
+            ctx.rcx = unsafe { edit_box.caret_sprite_raw() };
+        } else {
+            ctx.rcx = 0;
+        }
         Exit::Done
     }
 }
@@ -278,11 +292,11 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x1764c7cusize, "4d 89 29", "SDL hides the input method windows"),
         // CoCreateInstance of TSF's thread manager fails: no UI-less mode.
         Point::write(TSF_CREATE, "ff 15 ac 26 40 00", "SDL TSF UI-less setup", "b8 05 40 00 80 90"),
-        Point::mid_hook(CARET, "48 8b 8f f0 01 00 00", "edit box caret position", &CARET_HOOK).uses(&[edit_box::CARET_SPRITE]),
+        Point::mid_hook(CARET, "48 8b 8f f0 01 00 00", "edit box caret position", &CARET_HOOK).uses(&[GuiEditBox::CARET_SPRITE]),
         Point::keep(CARET_DONE, "48 85 c9", "edit box caret sprite"),
         Point::keep(0x15343b0usize, "48 8d 55 30 ff 50 58 8b 18 89 5d 38", "edit box caret offset"),
         // The box's click handling takes its place on screen.
-        Point::keep(0x1534588usize, "48 8b 01 48 8d 55 30 ff 90 d8 00 00 00", "edit box place on screen").uses(&[edit_box::PLACE]),
+        Point::keep(0x1534588usize, "48 8b 01 48 8d 55 30 ff 90 d8 00 00 00", "edit box place on screen").uses(&[GuiEditBox::PLACE]),
     ]
 }
 

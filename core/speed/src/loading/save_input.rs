@@ -5,6 +5,7 @@
 //! See docs/game/program/saves.md, "File position queries while parsing text".
 use eu4_harmony_core_base::{called_by_game, Result};
 use eu4_harmony_core_native::{
+    layout::NativeObject,
     memory::Memory,
     objects::{
         saves_rva::{READER_TOKENIZER, READER_VALUE_TYPE, SKIP_BLOCK_FN, TOKEN_TYPE},
@@ -68,8 +69,8 @@ struct Input {
 }
 
 impl Input {
-    fn from_bytes(m: &Memory, original: usize, bytes: Vec<u8>, reached_eof: bool) -> Result<Self> {
-        let at = m.call(m.vslot(original, 0x80)?, &[original])?;
+    fn from_bytes(m: &Memory, original: MemoryStream, bytes: Vec<u8>, reached_eof: bool) -> Result<Self> {
+        let at = m.call(original.vslot(m, 0x80)?, &[original.addr()])?;
         if at > bytes.len() {
             return Err(format!("stream offset {at} exceeds snapshot length {}", bytes.len()));
         }
@@ -78,20 +79,22 @@ impl Input {
         // Borrow the common base, including its name, character, put-back
         // flag and line number. Neither name nor buffers are ours to free
         // through a native destructor; only Rust's byte allocation is owned.
-        m.read_into(original + MemoryStream::LINE, &mut stream.0[MemoryStream::LINE..MemoryStream::GROWING])?;
+        m.read_into(original.addr() + MemoryStream::LINE, &mut stream.0[MemoryStream::LINE..MemoryStream::GROWING])?;
         stream.0[MemoryStream::AT..MemoryStream::AT + 4].copy_from_slice(&(at as u32).to_le_bytes());
-        Ok(Self { _bytes: bytes, stream, original, reached_eof })
+        Ok(Self { _bytes: bytes, stream, original: original.addr(), reached_eof })
     }
 
     fn prepare(m: &Memory, save: usize) -> Result<Option<Self>> {
         if m.u8(save + ZIPPED)? != 0 {
             return Ok(None);
         }
-        let original = m.ptr(save)?;
-        if m.ptr(original)? != m.at(MemoryStream::FILE_VTABLE) {
+        let Some(original) = MemoryStream::from_addr(m.ptr(save)?) else {
+            return Ok(None);
+        };
+        if original.vtable(m)? != m.at(MemoryStream::FILE_VTABLE) {
             return Ok(None);
         }
-        let file = m.ptr(m.ptr(original + FILE_HOLDER)?)?;
+        let file = m.ptr(m.ptr(original.addr() + FILE_HOLDER)?)?;
         let Some(bytes) = eu4_harmony_core_native::physfs::text_snapshot(file)? else { return Ok(None) };
         Self::from_bytes(m, original, bytes, true).map(Some)
     }
@@ -100,11 +103,13 @@ impl Input {
         if m.u8(save + ZIPPED)? != 0 {
             return Ok(None);
         }
-        let original = m.ptr(save)?;
-        if m.ptr(original)? != m.at(MemoryStream::FILE_VTABLE) {
+        let Some(original) = MemoryStream::from_addr(m.ptr(save)?) else {
+            return Ok(None);
+        };
+        if original.vtable(m)? != m.at(MemoryStream::FILE_VTABLE) {
             return Ok(None);
         }
-        let file = m.ptr(m.ptr(original + FILE_HOLDER)?)?;
+        let file = m.ptr(m.ptr(original.addr() + FILE_HOLDER)?)?;
         if let Some((bytes, reached_eof)) = eu4_harmony_core_native::physfs::text_prefix_snapshot(file, META_PREFIX_LIMIT)? {
             return Self::from_bytes(m, original, bytes, reached_eof).map(Some);
         }

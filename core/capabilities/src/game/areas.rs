@@ -1,11 +1,11 @@
 //! A country's share of an area and its governing costs. State projections
 //! preserve territorial cores, use the loaded static modifiers, and cross-check
 //! the arithmetic against the game's getters (docs/game/provinces/area-governing-cost.md).
-use super::{geography, modifiers, with_state, GResult, Session, Status, Tag};
+use super::{geography, modifiers, with_state, Country, GResult, Session, Status, Tag};
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::Province;
+use eu4_harmony_core_native::objects::{Province, ValVec};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::{
     provinces::{args, AreaSnapshot, StateKind},
@@ -64,36 +64,31 @@ pub(super) fn points() -> Vec<Point> {
     ]
 }
 
-fn out(m: &Memory, function: GameFunction<4>, p: usize, owner: &u64, factor: Option<i32>) -> GResult<i32> {
+fn out(m: &Memory, function: GameFunction<4>, p: Province, owner: &u64, factor: Option<i32>) -> GResult<i32> {
     let mut result = 0i32;
     let ptr = &mut result as *mut i32 as usize;
     let mut factor = factor;
     let fourth = factor.as_mut().map_or(0, |v| v as *mut i32 as usize);
-    if function.call(m, [p, ptr, owner as *const u64 as usize, fourth])? != ptr {
+    if function.call(m, [p.addr(), ptr, owner as *const u64 as usize, fourth])? != ptr {
         return Err("governing cost getter returned an unexpected pointer".to_string().into());
     }
     Ok(result)
 }
 
-pub(super) fn total_used(m: &Memory, c: usize) -> GResult<i32> {
-    if m.u8(c + AREAS_CURRENT)? == 0 {
+pub(super) fn total_used(m: &Memory, c: Country) -> GResult<i32> {
+    if m.u8(c.addr() + AREAS_CURRENT)? == 0 {
         return super::fail(Status::NotReady, "country areas are not current");
     }
     let mut used = 0i32;
     let ptr = &mut used as *mut i32 as usize;
-    if USED.call(m, [c, ptr])? != ptr {
+    if USED.call(m, [c.addr(), ptr])? != ptr {
         return Err("governing capacity getter returned an unexpected pointer".to_string().into());
     }
     Ok(used)
 }
 
-fn has_tag(m: &Memory, p: usize, offset: usize, owner: Tag) -> GResult<bool> {
-    for entry in containers::entries(m, p + offset, 8, 0x8000)? {
-        if Tag(m.u64(entry)?).index() == owner.index() {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+fn has_tag(m: &Memory, tags: ValVec<Tag>, owner: Tag) -> GResult<bool> {
+    Ok(tags.read(m, 0x8000)?.into_iter().any(|t| t.index() == owner.index()))
 }
 
 fn value(m: &Memory, set: usize, which: i32) -> GResult<i32> {
@@ -183,12 +178,12 @@ pub fn area(Session { m, ctx, .. }: Session, args::Area { province: ProvinceId(i
     if id == 0 {
         return Err(eu4_harmony_remote::checks::provinces::not_found(0).into());
     }
-    let address = with_state(|s| s.geography.province_address(m, &ctx, id))?;
-    if Tag(m.u64(address + Province::OWNER)?).index() != ctx.player.index() {
+    let prov = Province::from_addr(with_state(|s| s.geography.province_address(m, &ctx, id))?).ok_or_else(|| "null province".to_string())?;
+    if prov.owner(m)?.index() != ctx.player.index() {
         return super::fail(Status::Rejected, "the province is not owned by the country acted as");
     }
-    let geometry = m.ptr(address + Province::GEOMETRY)?;
-    let definition = m.ptr(geometry + MAP_AREA)?;
+    let geometry = prov.geometry(m)?.ok_or_else(|| "province has no geometry".to_string())?;
+    let definition = m.ptr(geometry.addr() + MAP_AREA)?;
     if definition == 0 {
         return super::fail(Status::NotFound, "the province has no area");
     }
@@ -198,25 +193,25 @@ pub fn area(Session { m, ctx, .. }: Session, args::Area { province: ProvinceId(i
     let ids = m.bytes(start, count * 4)?;
     let country_values = modifiers::values(m, ctx.country.addr())?;
     let statics = STATICS.call(m, []);
-    let in_state = m.ptr(address + Province::STATE)? != 0;
+    let in_state = prov.state(m)?.is_some();
     let mut members = Vec::new();
     let mut provinces = Vec::new();
     let mut trade_company = false;
     let mut development = 0i32;
     for number in ids.chunks_exact(4) {
         let id = u32::from_le_bytes(number.try_into().unwrap());
-        let p = with_state(|s| s.geography.province_address(m, &ctx, id))?;
-        if Tag(m.u64(p + Province::OWNER)?).index() != ctx.player.index() {
+        let p = Province::from_addr(with_state(|s| s.geography.province_address(m, &ctx, id))?).ok_or_else(|| "null province".to_string())?;
+        if p.owner(m)?.index() != ctx.player.index() {
             continue;
         }
-        if (m.ptr(p + Province::STATE)? != 0) != in_state {
+        if p.state(m)?.is_some() != in_state {
             return Err("owned provinces of an area disagree on statehood".to_string().into());
         }
         provinces.push(ProvinceId(id));
-        let dev = geography::development(m, p)?;
+        let dev = geography::development(m, p.addr())?;
         development = sum([development, dev])?;
-        trade_company |= m.u8(p + Province::HIDDEN)? & Province::TRADE_COMPANY_BIT != 0;
-        let set = p + Province::MODIFIERS;
+        trade_company |= p.hidden(m)? & Province::TRADE_COMPANY_BIT != 0;
+        let set = p.modifiers().addr();
         let local = value(m, set, LOCAL)?;
         let flat = value(m, set, FLAT)?;
         let area_flat = value(m, set, AREA_FLAT)?;
@@ -229,14 +224,21 @@ pub fn area(Session { m, ctx, .. }: Session, args::Area { province: ProvinceId(i
                 return Ok(transition);
             }
             let statics = *statics.as_ref().map_err(Clone::clone)?;
-            let core = has_tag(m, p, Province::CORES, ctx.player)?;
+            let core = has_tag(m, p.cores(), ctx.player)?;
             let old = if core { TERRITORY_CORE } else { TERRITORY_NON_CORE };
             let new = if !core {
                 NON_CORE
-            } else if has_tag(m, p, TERRITORIAL_CORES, ctx.player)? {
-                COLONIAL_CORE
             } else {
-                CORE
+                let territorial = p
+                    .addr()
+                    .checked_add(TERRITORIAL_CORES)
+                    .and_then(ValVec::<Tag>::from_addr)
+                    .ok_or_else(|| "territorial cores address overflow".to_string())?;
+                if has_tag(m, territorial, ctx.player)? {
+                    COLONIAL_CORE
+                } else {
+                    CORE
+                }
             };
             for (i, which) in [LOCAL, FLAT, AREA_FLAT, STATEWIDE].into_iter().enumerate() {
                 transition[i] =

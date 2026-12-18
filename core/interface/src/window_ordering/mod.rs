@@ -7,7 +7,12 @@ mod placement;
 mod registry;
 
 use eu4_harmony_core_base::Result;
-use eu4_harmony_core_native::{hooks::Call, memory::Memory, points::Point};
+use eu4_harmony_core_native::{
+    hooks::Call,
+    memory::Memory,
+    objects::{GuiElement, GuiManager, GuiScene, GuiWindow, MouseInput},
+    points::Point,
+};
 use eu4_harmony_core_render::input::GameCursor;
 use input::Input;
 use registry::Registry;
@@ -40,7 +45,7 @@ trait SceneOps {
     fn owns_presentation(&self) -> bool;
     fn snapshot(&self, m: &Memory, parent: usize) -> Result<Vec<usize>>;
     fn apply(&mut self, m: &Memory, parent: usize, after: &[usize], movable: &BTreeSet<usize>) -> Result<()>;
-    fn refresh(&mut self, m: &Memory, manager: usize, scene: usize) -> Result<()>;
+    fn refresh(&mut self, m: &Memory, manager: GuiManager, scene: GuiScene) -> Result<()>;
 }
 
 struct LiveScene;
@@ -57,7 +62,7 @@ impl SceneOps for LiveScene {
         placement::apply(m, parent, after, movable)
     }
 
-    fn refresh(&mut self, m: &Memory, manager: usize, scene: usize) -> Result<()> {
+    fn refresh(&mut self, m: &Memory, manager: GuiManager, scene: GuiScene) -> Result<()> {
         native::refresh(m, manager, scene)
     }
 }
@@ -87,11 +92,11 @@ impl Orderer {
         self.with_registry(|state| state.owned(m, seen))
     }
 
-    fn retire(&self, root: usize) {
+    fn retire(&self, root: GuiWindow) {
         self.with_registry(|state| state.retire(root));
     }
 
-    fn detach_host(&self, root: usize) {
+    fn detach_host(&self, root: GuiWindow) {
         self.with_registry(|state| state.detach_host(root));
     }
 
@@ -103,8 +108,8 @@ impl Orderer {
         &self,
         m: &Memory,
         host: eu4_harmony_core_base::hosts::Host,
-        root: usize,
-        frame: Option<usize>,
+        root: GuiWindow,
+        frame: Option<GuiWindow>,
         controls: &[(usize, crate::bound_element::Look)],
     ) -> Result<()> {
         let (floor, nodes) = native::host_nodes(m, root, frame, controls)?;
@@ -163,27 +168,36 @@ impl Orderer {
         Ok(())
     }
 
-    fn handler_before(&self, m: &Memory, gui: usize, event: usize) -> Result<()> {
+    fn handler_before(&self, m: &Memory, gui: Option<GuiElement>, event: Option<MouseInput>) -> Result<()> {
+        let event_addr = event.map_or(0, MouseInput::addr);
         let resolved = (|| -> Result<(bool, Option<course::Token>)> {
-            let eligible = native::press_unhandled(m, event)? && self.with_input(|input| input.accepts(event));
-            let target = if eligible { self.with_registry(|state| state.target(m, gui))? } else { None };
+            let input = event.ok_or("null mouse input")?;
+            let eligible = native::press_unhandled(m, input)? && self.with_input(|state| state.accepts(event_addr));
+            let target = if eligible {
+                match gui {
+                    Some(gui) => self.with_registry(|state| state.target(m, gui))?,
+                    None => None,
+                }
+            } else {
+                None
+            };
             Ok((eligible, target))
         })();
         match resolved {
             Ok((eligible, target)) => {
-                self.with_input(|input| input.push_capture(event, eligible, target));
+                self.with_input(|input| input.push_capture(event_addr, eligible, target));
                 Ok(())
             }
             Err(error) => {
                 // Keep the capture stack paired with `handler_after` even on error.
-                self.with_input(|input| input.push_capture(event, false, None));
+                self.with_input(|input| input.push_capture(event_addr, false, None));
                 Err(error)
             }
         }
     }
 
-    fn handler_after(&self, m: &Memory, event: usize, faulted: bool) {
-        let handled = !faulted && self.with_input(|input| input.top_captured()) && native::event_handled(m, event);
+    fn handler_after(&self, m: &Memory, event: Option<MouseInput>, faulted: bool) {
+        let handled = !faulted && self.with_input(|input| input.top_captured()) && event.is_some_and(|e| native::event_handled(m, e));
         self.with_input(|input| input.pop_capture(handled));
     }
 
@@ -199,21 +213,21 @@ impl Orderer {
         self.map_markers.fetch_update(Ordering::AcqRel, Ordering::Acquire, |d| Some(d.saturating_sub(1))).ok();
     }
 
-    fn prepend_backdrop(&self, m: &Memory, root: usize) -> Result<()> {
+    fn prepend_backdrop(&self, m: &Memory, root: GuiWindow) -> Result<()> {
         if self.in_map_markers() {
             self.with_registry(|state| state.mark_backdrop(m, root))?;
         }
         Ok(())
     }
 
-    fn before_visibility(&self, m: &Memory, root: usize) -> Result<()> {
+    fn before_visibility(&self, m: &Memory, root: GuiWindow) -> Result<()> {
         if self.in_map_markers() {
             return self.with_registry(|state| state.mark_backdrop(m, root));
         }
         self.with_registry(|state| state.before_visibility(m, root))
     }
 
-    fn visibility_after(&self, m: &Memory, root: usize) -> Result<()> {
+    fn visibility_after(&self, m: &Memory, root: GuiWindow) -> Result<()> {
         if self.in_map_markers() {
             return Ok(());
         }
@@ -242,10 +256,10 @@ pub fn bind_owned(m: &Memory, seen: &[Owned]) -> Result<()> {
     live().bind_owned(m, seen)
 }
 
-pub fn retire(root: usize) {
+pub fn retire(root: GuiWindow) {
     live().retire(root);
 }
-pub fn detach_host(root: usize) {
+pub fn detach_host(root: GuiWindow) {
     live().detach_host(root);
 }
 pub fn clear() {
@@ -256,8 +270,8 @@ pub fn clear() {
 pub(crate) fn attach(
     m: &Memory,
     host: eu4_harmony_core_base::hosts::Host,
-    root: usize,
-    frame: Option<usize>,
+    root: GuiWindow,
+    frame: Option<GuiWindow>,
     controls: &[(usize, crate::bound_element::Look)],
 ) -> Result<()> {
     live().attach(m, host, root, frame, controls)
@@ -305,40 +319,46 @@ fn event_after(call: &mut Call) {
     checked(live().event_after(&call.memory(), call.faulted(), &mut LiveScene));
 }
 fn handler_before(call: &mut Call) {
-    if let Err(error) = live().handler_before(&call.memory(), call.arg(0), call.arg(1)) {
+    if let Err(error) = live().handler_before(&call.memory(), GuiElement::from_addr(call.arg(0)), MouseInput::from_addr(call.arg(1))) {
         eu4_harmony_core_base::broken_invariant(&ACTIVATION_BROKEN_LOGGED, format_args!("native window activation: {error}"));
     }
 }
 fn handler_after(call: &mut Call) {
-    live().handler_after(&call.memory(), call.arg(1), call.faulted());
+    live().handler_after(&call.memory(), MouseInput::from_addr(call.arg(1)), call.faulted());
 }
 
 fn gui_visibility_before(call: &mut Call) {
     if eu4_harmony_core_base::thread_id() == eu4_harmony_core_base::main_thread() {
-        if let Some(root) = call.arg(0).checked_sub(eu4_harmony_core_native::objects::gui::window::GUI) {
+        if let Some(root) = call.arg(0).checked_sub(GuiWindow::GUI).and_then(GuiWindow::from_addr) {
             checked(live().before_visibility(&call.memory(), root));
         }
     }
 }
 fn root_visibility_before(call: &mut Call) {
     if eu4_harmony_core_base::thread_id() == eu4_harmony_core_base::main_thread() {
-        checked(live().before_visibility(&call.memory(), call.arg(0)));
+        if let Some(root) = GuiWindow::from_addr(call.arg(0)) {
+            checked(live().before_visibility(&call.memory(), root));
+        }
     }
 }
 fn gui_visibility_after(call: &mut Call) {
     if !call.faulted() && eu4_harmony_core_base::thread_id() == eu4_harmony_core_base::main_thread() {
-        if let Some(root) = call.arg(0).checked_sub(eu4_harmony_core_native::objects::gui::window::GUI) {
+        if let Some(root) = call.arg(0).checked_sub(GuiWindow::GUI).and_then(GuiWindow::from_addr) {
             checked(live().visibility_after(&call.memory(), root));
         }
     }
 }
 fn root_visibility_after(call: &mut Call) {
     if !call.faulted() && eu4_harmony_core_base::thread_id() == eu4_harmony_core_base::main_thread() {
-        checked(live().visibility_after(&call.memory(), call.arg(0)));
+        if let Some(root) = GuiWindow::from_addr(call.arg(0)) {
+            checked(live().visibility_after(&call.memory(), root));
+        }
     }
 }
 fn destroyed(call: &mut Call) {
-    retire(call.arg(0));
+    if let Some(root) = GuiWindow::from_addr(call.arg(0)) {
+        retire(root);
+    }
 }
 fn map_markers_before(_: &mut Call) {
     if eu4_harmony_core_base::thread_id() == eu4_harmony_core_base::main_thread() {
@@ -352,7 +372,7 @@ fn map_markers_after(_: &mut Call) {
 }
 fn prepend_to_first_root_before(call: &mut Call) {
     if eu4_harmony_core_base::thread_id() == eu4_harmony_core_base::main_thread() {
-        if let Some(root) = call.arg(0).checked_sub(eu4_harmony_core_native::objects::gui::window::GUI) {
+        if let Some(root) = call.arg(0).checked_sub(GuiWindow::GUI).and_then(GuiWindow::from_addr) {
             checked(live().prepend_backdrop(&call.memory(), root));
         }
     }

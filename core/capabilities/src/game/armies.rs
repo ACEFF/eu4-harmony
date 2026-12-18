@@ -8,7 +8,7 @@
 //! (ADR remote-control-uses-capabilities).
 use super::{army, geography, orders, signals, thousandths, with_state, Caller, GResult, Session};
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::Unit;
+use eu4_harmony_core_native::objects::{Province, Unit};
 use eu4_harmony_remote::checks::armies as checks;
 use eu4_harmony_remote::armies::{self as remote, args, ArmyKind, Blocked, RouteBy};
 use eu4_harmony_remote::ArmyId;
@@ -33,8 +33,8 @@ struct Detail {
 }
 
 impl Detail {
-    /// Of the unit at `unit`; its maintenance only `with_maintenance`.
-    fn of(m: &Memory, unit: usize, with_maintenance: bool) -> GResult<Self> {
+    /// Of `unit`; its maintenance only `with_maintenance`.
+    fn of(m: &Memory, unit: Unit, with_maintenance: bool) -> GResult<Self> {
         let mut units = remote::Units::default();
         let (mut strength, mut max_strength) = (0i32, 0i32);
         for r in army::regiments_of(m, unit)? {
@@ -105,27 +105,27 @@ fn shown(a: &Army, detail: Detail, route: Vec<ProvinceId>, source: RouteSource) 
 }
 
 /// An own army with its route, as `caller` sees it.
-fn own(m: &Memory, caller: Caller, address: usize, id: u64) -> GResult<remote::Army> {
-    let army = army::record(m, &super::special_countries(m)?, address)?;
-    let route = orders::read_path(m, address + Unit::PATH)?.ids.into_iter().map(ProvinceId).collect();
-    let source = with_state(|s| s.orders.route_source(m, address, id, caller))?;
-    Ok(shown(&army, Detail::of(m, address, true)?, route, source))
+fn own(m: &Memory, caller: Caller, unit: Unit, id: u64) -> GResult<remote::Army> {
+    let army = army::record(m, &super::special_countries(m)?, unit)?;
+    let route = orders::read_path(m, unit.path())?.ids.into_iter().map(ProvinceId).collect();
+    let source = with_state(|s| s.orders.route_source(m, unit, id, caller))?;
+    Ok(shown(&army, Detail::of(m, unit, true)?, route, source))
 }
 
 /// One of the player's armies or fleets, with its route.
 pub fn get(Session { m, ctx, caller, .. }: Session, args::Get { army: ArmyId(id) }: args::Get) -> GResult<remote::Army> {
-    let Some((_, address, _)) = army::roster(m, &ctx)?.into_iter().find(|(i, _, _)| *i == id) else {
+    let Some((_, unit, _)) = army::roster(m, &ctx)?.into_iter().find(|(i, _, _)| *i == id) else {
         return Err(checks::not_own(id).into());
     };
-    own(m, caller, address, id)
+    own(m, caller, unit, id)
 }
 
 /// The regiments of one of the player's armies, or a fleet's ships.
 pub fn regiments(Session { m, ctx, .. }: Session, args::Regiments { army: ArmyId(id) }: args::Regiments) -> GResult<Vec<remote::Regiment>> {
-    let Some((_, address, _)) = army::roster(m, &ctx)?.into_iter().find(|(i, _, _)| *i == id) else {
+    let Some((_, unit, _)) = army::roster(m, &ctx)?.into_iter().find(|(i, _, _)| *i == id) else {
         return Err(checks::not_own(id).into());
     };
-    Ok(army::regiments_of(m, address)?
+    Ok(army::regiments_of(m, unit)?
         .into_iter()
         .map(|r| remote::Regiment {
             id: r.number,
@@ -140,7 +140,7 @@ pub fn regiments(Session { m, ctx, .. }: Session, args::Regiments { army: ArmyId
 
 /// All the player's armies and fleets, each with its route.
 pub fn list(Session { m, ctx, caller, .. }: Session) -> GResult<Vec<remote::Army>> {
-    army::roster(m, &ctx)?.into_iter().map(|(id, address, _)| own(m, caller, address, id)).collect()
+    army::roster(m, &ctx)?.into_iter().map(|(id, unit, _)| own(m, caller, unit, id)).collect()
 }
 
 /// Land armies in a province: in the player's view those the player can see,
@@ -150,12 +150,12 @@ pub fn list(Session { m, ctx, caller, .. }: Session) -> GResult<Vec<remote::Army
 pub fn in_province(session: Session, args::At { province: ProvinceId(province) }: args::At) -> GResult<Vec<remote::Army>> {
     session.require_current_visibility()?;
     let Session { m, ctx, view, .. } = session;
-    let address = with_state(|s| s.geography.province_address(m, &ctx, province))?;
+    let prov = Province::from_addr(with_state(|s| s.geography.province_address(m, &ctx, province))?).ok_or_else(|| "null province".to_string())?;
     let seen = |a: Army| match !session.sees_all_of(a.owner) {
         true => Army { exiled: false, movement_locked: false, attached: false, busy: false, ..a },
         false => a,
     };
-    army::in_province(m, &ctx, address, view)?
+    army::in_province(m, &ctx, prov, view)?
         .into_iter()
         .map(|(a, unit)| Ok(shown(&seen(a), Detail::of(m, unit, session.sees_inside(Some(a.owner)))?, Vec::new(), RouteSource::None)))
         .collect()
@@ -177,8 +177,8 @@ pub fn can_attack_seen(Session { m, ctx, .. }: Session, args::CanAttack { army: 
 /// not considered), and so is the strait between them, if any.
 pub fn can_step(Session { m, ctx, .. }: Session, args::CanStep { army: ArmyId(id), from: ProvinceId(from), to: ProvinceId(to) }: args::CanStep) -> GResult<bool> {
     let army = army::own_land(m, &ctx, id)?;
-    let to_address = with_state(|s| s.geography.province_address(m, &ctx, to))?;
-    if !army::can_enter(m, army, to_address)? {
+    let to_prov = Province::from_addr(with_state(|s| s.geography.province_address(m, &ctx, to))?).ok_or_else(|| "null province".to_string())?;
+    if !army::can_enter(m, army, to_prov)? {
         return Ok(false);
     }
     let Some(strait) = with_state(|s| s.geography.strait_edge(m, &ctx, from, to))? else {
@@ -234,10 +234,11 @@ pub fn selected(Session { m, ctx, .. }: Session) -> GResult<u64> {
         eu4_harmony_core_interface::ui::SelectedArmyPanel::Open(army) => army,
         eu4_harmony_core_interface::ui::SelectedArmyPanel::NotOpen => return Err(eu4_harmony_remote::checks::armies::panel_not_open().into()),
     };
-    if !super::army::is_own_army(m, ctx.player, army)? {
+    let unit = Unit::from_addr(army).ok_or_else(eu4_harmony_remote::checks::armies::none_selected)?;
+    if !super::army::is_own_army(m, ctx.player, unit)? {
         return Err(eu4_harmony_remote::checks::armies::none_selected().into());
     }
-    Ok(m.u64(army + Unit::ID)?)
+    Ok(unit.id(m)?)
 }
 
 /// The group's dependency points: none of its own.
@@ -436,7 +437,7 @@ mod tests {
 
     #[test]
     fn can_step_reuses_army_lookup_and_resolves_military_tag_only_for_straits() {
-        use eu4_harmony_core_native::objects::{Adjacency, Province, ProvinceGeometry};
+        use eu4_harmony_core_native::objects::{Adjacency, ProvinceGeometry};
         use std::cell::Cell;
 
         thread_local! {

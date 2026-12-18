@@ -35,10 +35,15 @@ fn toggle_text(country: [u8; 3], province: u32) -> String {
     write("mothball_fort", Block::new().word("province", province).tag("country", country))
 }
 
-fn read(m: &Memory, ctx: &Ctx, id: u32, address: usize) -> GResult<PlayerFort> {
+fn province(m: &Memory, ctx: &Ctx, id: u32) -> GResult<Province> {
+    let addr = with_state(|s| s.geography.province_address(m, ctx, id))?;
+    Province::from_addr(addr).ok_or_else(|| "null province".to_string().into())
+}
+
+fn read(m: &Memory, ctx: &Ctx, id: u32, province: Province) -> GResult<PlayerFort> {
     let (may, text) = game_string::written(m, |t| MAY_MOTHBALL.call(m, [ctx.player.0 as usize, id as usize, t]))?;
     let choice = if may as u8 != 0 { Choice::can(Vec::new()) } else { Choice::cannot(super::reasons(&text), Vec::new()) };
-    Ok(PlayerFort { province: ProvinceId(id), level: m.i32(address + Province::FORT_LEVEL)?, mothballed: m.u8(address + Province::MOTHBALL)? == Province::MOTHBALLED, choice })
+    Ok(PlayerFort { province: ProvinceId(id), level: province.fort_level(m)?, mothballed: province.is_mothballed(m)?, choice })
 }
 
 /// The player's provinces with a fort.
@@ -51,9 +56,9 @@ pub fn list(Session { m, ctx, .. }: Session) -> GResult<Vec<PlayerFort>> {
     let mut out = Vec::new();
     for i in 0..count as usize {
         let id = m.u32(ids + i * 4)?;
-        let address = with_state(|s| s.geography.province_address(m, &ctx, id))?;
-        if m.u8(address + HAS_FORT)? != 0 {
-            out.push(read(m, &ctx, id, address)?);
+        let province = province(m, &ctx, id)?;
+        if m.u8(province.addr() + HAS_FORT)? != 0 {
+            out.push(read(m, &ctx, id, province)?);
         }
     }
     Ok(out)
@@ -61,11 +66,11 @@ pub fn list(Session { m, ctx, .. }: Session) -> GResult<Vec<PlayerFort>> {
 
 /// Mothballs the fort (`mothball` true) or reopens it.
 fn set(Session { m, ctx, commands, .. }: Session, id: u32, mothball: bool) -> GResult<()> {
-    let address = with_state(|s| s.geography.province_address(m, &ctx, id))?;
-    if m.u8(address + HAS_FORT)? == 0 || m.u64(address + Province::OWNER)? != ctx.player.0 {
+    let province = province(m, &ctx, id)?;
+    if m.u8(province.addr() + HAS_FORT)? == 0 || province.owner(m)? != ctx.player {
         return Err(checks::no_fort(id));
     }
-    let fort = read(m, &ctx, id, address)?;
+    let fort = read(m, &ctx, id, province)?;
     if fort.mothballed == mothball {
         return Err(checks::fort_already(id, mothball));
     }

@@ -45,7 +45,7 @@ use eu4_harmony_core_native::objects::{
         globals::{COUNTRY_MANAGER, WORLD},
         tag,
     },
-    Country, CountryManager,
+    Country, CountryManager, CountryRelation, World,
 };
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
@@ -125,16 +125,10 @@ unsafe extern "C" fn update_diplo_listbox_hook(view: usize) {
         let raw_tag = unsafe { *((view + VIEW_TAG) as *const u64) };
         let idx = (raw_tag >> tag::INDEX) as i16;
         if idx >= 0 && (idx as usize) < MAX_TAG_IDX {
-            let mgr = unsafe { *(m.at(COUNTRY_MANAGER) as *const usize) };
-            if let Some((items, count)) = CountryManager::from_addr(mgr).and_then(|cm| unsafe { cm.list_and_count_raw() }) {
-                if (idx as usize) < count {
-                    let country = unsafe { *((items as *const usize).add(idx as usize)) };
-                    if country != 0 {
-                        let flag = unsafe { AtomicU8::from_ptr((country + COUNTRY_DIPLO_DIRTY) as *mut u8) };
-                        if flag.load(Ordering::Acquire) == 1 {
-                            set_bit(&UI_CLEARED_DIRTY, idx as usize);
-                        }
-                    }
+            if let Some(country) = unsafe { CountryManager::current_raw(&m) }.and_then(|cm| unsafe { cm.array().get_raw(idx as usize) }) {
+                let flag = unsafe { AtomicU8::from_ptr((country.addr() + COUNTRY_DIPLO_DIRTY) as *mut u8) };
+                if flag.load(Ordering::Acquire) == 1 {
+                    set_bit(&UI_CLEARED_DIRTY, idx as usize);
                 }
             }
         }
@@ -144,17 +138,18 @@ unsafe extern "C" fn update_diplo_listbox_hook(view: usize) {
 
 #[called_by_game]
 unsafe extern "C" fn update_trade_routes_hook(country: usize) {
-    if country == 0 {
+    let Some(c) = Country::from_addr(country) else {
         return unsafe { ORIGINAL_UPDATE_TRADE_ROUTES.get()(country) };
-    }
+    };
     let m = eu4_harmony_core_native::hooked_memory();
-    let world = unsafe { *(m.at(WORLD) as *const usize) };
-    if world == 0 || unsafe { *((world + WORLD_SAVE_LOADER_PTR) as *const usize) } != 0 {
+    let Some(world) = (unsafe { World::current_raw(&m) }) else {
+        return unsafe { ORIGINAL_UPDATE_TRADE_ROUTES.get()(country) };
+    };
+    if unsafe { *((world.addr() + WORLD_SAVE_LOADER_PTR) as *const usize) } != 0 {
         return unsafe { ORIGINAL_UPDATE_TRADE_ROUTES.get()(country) };
     }
 
-    let raw_tag = unsafe { *((country + Country::TAG) as *const u64) };
-    let idx = (raw_tag >> tag::INDEX) as i16;
+    let idx = unsafe { c.tag_raw() }.index();
     if idx < 0 || (idx as usize) >= MAX_TAG_IDX {
         return unsafe { ORIGINAL_UPDATE_TRADE_ROUTES.get()(country) };
     }
@@ -165,7 +160,7 @@ unsafe extern "C" fn update_trade_routes_hook(country: usize) {
     let was_init = test_bit(&INITIALIZED, idx);
     // Load `flag` before consuming `UI_CLEARED_DIRTY` so a Release store to
     // `UI_CLEARED_DIRTY` preceding a `1 -> 0` clear in `0xf01dc0` is always seen.
-    let flag_ptr = unsafe { AtomicU8::from_ptr((country + COUNTRY_DIPLO_DIRTY) as *mut u8) };
+    let flag_ptr = unsafe { AtomicU8::from_ptr((c.addr() + COUNTRY_DIPLO_DIRTY) as *mut u8) };
     let flag = flag_ptr.load(Ordering::Acquire);
     let ui_dirty = take_bit(&UI_CLEARED_DIRTY, idx);
 
@@ -183,13 +178,13 @@ unsafe extern "C" fn update_trade_routes_hook(country: usize) {
     }
 
     if speed::checked(&SPEED_UP) {
-        let rel_begin = unsafe { *((country + Country::RELATIONS) as *const usize) };
-        let rel_end = unsafe { *((country + Country::RELATIONS + 8) as *const usize) };
         let mut dirty_slot = None;
-        if rel_begin != 0 {
-            let rel_count = rel_end.saturating_sub(rel_begin) / Country::RELATION_SIZE;
+        if let Some((rel_begin, rel_count)) = unsafe { c.relations().raw_bounds() } {
             for i in 0..rel_count {
-                let flags46 = unsafe { *((rel_begin + i * Country::RELATION_SIZE + REL_FLAGS_46) as *const u8) };
+                let Some(rel) = CountryRelation::at_index(rel_begin, i) else {
+                    break;
+                };
+                let flags46 = unsafe { *((rel.addr() + REL_FLAGS_46) as *const u8) };
                 if (flags46 & 4) != 0 {
                     dirty_slot = Some(i);
                     break;

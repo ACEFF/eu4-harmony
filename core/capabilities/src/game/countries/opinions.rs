@@ -5,7 +5,7 @@ use super as countries;
 use super::super::{country, geography, thousandths, Country, GResult, Tag, WorldSession};
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{CountryDiplomacy, OpinionModifier};
+use eu4_harmony_core_native::objects::{CountryDiplomacy, CountryRelation, OpinionModifier, PtrCArray};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_core_native::game_text;
 use eu4_harmony_remote::{
@@ -93,41 +93,51 @@ struct Stance {
 fn stance(session: WorldSession, c: Country, from: Tag, to: Tag) -> GResult<Stance> {
     let shown = session.sees_all_of(from) || session.sees_all_of(to);
     let m = session.m;
-    let record = c.relations(m)? + to.index() as usize * Country::RELATION_SIZE;
+    if to.index() < 0 {
+        return Err(format!("{:#x} is no country's tag", to.0).into());
+    }
+    let record = c
+        .relations()
+        .get(m, to.index() as usize, 32768)?
+        .ok_or_else(|| format!("no relation record for {:#x}", to.0))?;
     Ok(Stance {
         opinion: OPINION.call(m, [c.addr(), to.0 as usize, 0])? as u16 as i16 as i32,
         aggressive_expansion: thousandths(held(m, record, AGGRESSIVE_EXPANSION)?.saturating_neg()),
-        trust: if shown { Some(m.u8(record + Country::RELATION_TRUST)? as i32) } else { None },
-        favors: if shown { Some(thousandths(m.i32(record + Country::RELATION_FAVORS)?)) } else { None },
+        trust: if shown { Some(record.trust(m)? as i32) } else { None },
+        favors: if shown { Some(thousandths(record.favors(m)?)) } else { None },
     })
 }
 
 /// What the opinion modifiers of the type `key` add up to, in thousandths,
-/// among those of the relation's record at `record`: the record's diplomacy
-/// keeps them by the country at the record's [`Country::RELATION_OTHER`], as
+/// among those of the relation's record `record`: the record's diplomacy
+/// keeps them by the country at the record's [`CountryRelation::OTHER`], as
 /// the record's writer in saves finds them.
-fn held(m: &Memory, record: usize, key: &str) -> GResult<i32> {
-    let diplomacy = m.ptr(record)?;
-    let other = Tag(m.u64(record + Country::RELATION_OTHER)?);
-    let items = m.i32(diplomacy + CountryDiplomacy::OPINIONS_ITEMS)?;
+fn held(m: &Memory, record: CountryRelation, key: &str) -> GResult<i32> {
+    let diplomacy = record.diplomacy(m)?.ok_or_else(|| "null country diplomacy".to_string())?;
+    let other = record.other(m)?;
+    let items = diplomacy.opinions_items(m)?;
     if !(0..=32767).contains(&items) {
         return Err(format!("{items} countries' opinion modifiers").into());
     }
     if other.index() < 0 || other.index() as i32 >= items {
         return Ok(0);
     }
-    let item = m.ptr(diplomacy + CountryDiplomacy::OPINIONS)? + other.index() as usize * CountryDiplomacy::OPINIONS_SIZE;
-    let count = m.i32(item + CountryDiplomacy::OPINIONS_COUNT)?;
+    let bucket_addr = diplomacy.opinions(m)? + other.index() as usize * CountryDiplomacy::OPINIONS_SIZE;
+    let bucket = PtrCArray::<OpinionModifier>::from_addr(bucket_addr).ok_or_else(|| "null opinion modifier bucket".to_string())?;
+    let count = bucket.count(m)?;
     if !(0..=MOST).contains(&count) {
         return Err(format!("{count} opinion modifiers toward one country").into());
     }
-    let list = if count > 0 { m.ptr(item + CountryDiplomacy::OPINIONS_LIST)? } else { 0 };
+    if count == 0 {
+        return Ok(0);
+    }
     let mut sum = 0i32;
-    for i in 0..count as usize {
-        let Some(modifier) = OpinionModifier::from_addr(m.ptr(list + i * 8)?) else {
+    for slot in bucket.slots(m, MOST as usize)? {
+        let Some(modifier) = slot else {
             return Err("null opinion modifier".to_string().into());
         };
-        if game_string::key(m, modifier.r#type(m)? + OpinionModifier::TYPE_KEY)? == key {
+        let kind = modifier.r#type(m)?.ok_or_else(|| "null opinion modifier type".to_string())?;
+        if kind.key().key(m)? == key {
             sum = sum.saturating_add(modifier.value(m)?);
         }
     }

@@ -34,9 +34,9 @@ use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::objects::{
     campaign::{
         functions::{IS_SEPARATED, SUBJECT_TYPE},
-        globals::{COUNTRY_MANAGER, MAP, WORLD},
+        globals::MAP,
     },
-    CountryManager, Province,
+    Country, CountryManager, Map, Province, World,
 };
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
@@ -169,11 +169,6 @@ thread_local! {
 #[inline]
 unsafe fn read_usize(addr: usize) -> usize {
     (addr as *const usize).read()
-}
-
-#[inline]
-unsafe fn read_u64(addr: usize) -> u64 {
-    (addr as *const u64).read()
 }
 
 #[inline]
@@ -330,12 +325,11 @@ unsafe fn check_target_adjacency(q_id: i32, runtime_q: usize, src_mark: &[u32], 
     if adj_near {
         return (true, true);
     }
-    let static_q = read_usize(runtime_q + 0x28);
-    if static_q == 0 {
+    let Some(static_q) = Province::from_addr(runtime_q).and_then(|p| p.geometry_raw()) else {
         return (adj_near, adj_any);
-    }
-    let adj_begin = read_usize(static_q + 0x180);
-    let adj_end = read_usize(static_q + 0x188);
+    };
+    let adj_begin = read_usize(static_q.addr() + 0x180);
+    let adj_end = read_usize(static_q.addr() + 0x188);
     if adj_begin != 0 && adj_end > adj_begin {
         let table = std::slice::from_raw_parts(adj_begin as *const i32, (adj_end - adj_begin) / 4);
         for &nbr in table {
@@ -368,36 +362,42 @@ unsafe fn static_prov_coord(static_provs: usize, id: i32) -> ProvCoord {
 /// When `record_only` is `true`, results are pushed into `scratch.checked_results`
 /// without mutating game tables; when `false`, results are written directly via
 /// native `0x2d2120`.
-unsafe fn compute_distances(country: usize, record_only: bool, scratch: &mut Scratch) -> bool {
+unsafe fn compute_distances(country_addr: usize, record_only: bool, scratch: &mut Scratch) -> bool {
     let m = eu4_harmony_core_native::hooked_memory();
     let is_separated: IsSeparated = unsafe { std::mem::transmute(m.at(IS_SEPARATED.rva())) };
-    let world = read_usize(m.at(WORLD));
-    let map = read_usize(m.at(MAP));
-    let country_db = read_usize(m.at(COUNTRY_MANAGER));
+    let Some(world) = World::current_raw(&m) else {
+        return false;
+    };
+    let Some(map) = Map::from_addr(read_usize(m.at(MAP))) else {
+        return false;
+    };
+    let Some(country_db) = CountryManager::current_raw(&m) else {
+        return false;
+    };
+    let Some(country) = Country::from_addr(country_addr) else {
+        return false;
+    };
     let subject_type_fn: SubjectType = std::mem::transmute(m.at(SUBJECT_TYPE.rva()));
-    if world == 0 || map == 0 || country_db == 0 {
-        return false;
-    }
-    if read_u8(map + 0x31) != 0 {
+    if read_u8(map.addr() + 0x31) != 0 {
         return false;
     }
 
-    let map_w = read_i32(map + 0x28);
+    let map_w = map.grid_width_raw();
     let half_w = map_w / 2;
-    let static_provs = read_usize(map + 0x6c0);
-    let runtime_begin = read_usize(map + 0x6f0);
-    let runtime_end = read_usize(map + 0x6f8);
-    let num_provs = (runtime_end.saturating_sub(runtime_begin)) / Province::SIZE;
-    if static_provs == 0 || runtime_begin == 0 || num_provs == 0 {
+    let static_provs = read_usize(map.addr() + 0x6c0);
+    let Some((runtime_begin, num_provs)) = map.provinces().raw_bounds() else {
+        return false;
+    };
+    if static_provs == 0 || num_provs == 0 {
         return false;
     }
 
-    let Some((countries_by_tag, countries_by_tag_len)) = CountryManager::from_addr(country_db).and_then(|cm| unsafe { cm.list_and_count_raw() }) else {
+    let Some((countries_by_tag, countries_by_tag_len)) = country_db.list_and_count_raw() else {
         static REPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         eu4_harmony_core_base::broken_invariant(&REPORTED, "country-distances: unexpected country table; falling back to game");
         return false;
     };
-    let country_by_idx = |idx: i16| -> Option<usize> {
+    let country_by_idx = |idx: i16| -> Option<Country> {
         if idx < 0 {
             return None;
         }
@@ -405,15 +405,14 @@ unsafe fn compute_distances(country: usize, record_only: bool, scratch: &mut Scr
         if u >= countries_by_tag_len {
             return None;
         }
-        let entry = read_usize(countries_by_tag + u * 8);
-        (entry != 0).then_some(entry)
+        Country::from_addr(read_usize(countries_by_tag + u * 8))
     };
-    let self_tag = read_u64(country + 0x20);
-    let self_idx = (self_tag >> 32) as i16;
+    let self_tag = country.tag_raw();
+    let self_idx = self_tag.index();
     let Some(self_entry) = country_by_idx(self_idx) else {
         return false;
     };
-    let self_capital = read_usize(self_entry + 0x14b0);
+    let self_capital = self_entry.capital_raw().map_or(0, |p| p.addr());
 
     scratch.ensure_provinces(num_provs);
     scratch.src_ids.clear();
@@ -425,17 +424,17 @@ unsafe fn compute_distances(country: usize, record_only: bool, scratch: &mut Scr
 
     // 1. Assemble and deduplicate source province IDs.
     let src_gen = scratch.next_src_gen();
-    if !collect_std_vec_i32(country + 0x2338, num_provs, &mut scratch.src_mark, src_gen, &mut scratch.src_ids) {
+    if !collect_std_vec_i32(country_addr + 0x2338, num_provs, &mut scratch.src_mark, src_gen, &mut scratch.src_ids) {
         return false;
     }
-    let self_extra = read_usize(country + 0x9a78);
+    let self_extra = read_usize(country_addr + 0x9a78);
     if self_extra != 0
         && !collect_pdx_array_i32(read_usize(self_extra + 0x30), read_i32(self_extra + 0x3c), num_provs, &mut scratch.src_mark, src_gen, &mut scratch.src_ids)
     {
         return false;
     }
-    let subj_begin = read_usize(country + 0x1a18);
-    let subj_end = read_usize(country + 0x1a20);
+    let subj_begin = read_usize(country_addr + 0x1a18);
+    let subj_end = read_usize(country_addr + 0x1a20);
     if subj_begin != 0 && subj_end > subj_begin {
         let subjects = std::slice::from_raw_parts(subj_begin as *const u64, (subj_end - subj_begin) / 8);
         for &tag in subjects {
@@ -443,12 +442,12 @@ unsafe fn compute_distances(country: usize, record_only: bool, scratch: &mut Scr
             let Some(sub) = country_by_idx(sub_idx) else {
                 return false;
             };
-            let st = subject_type_fn(sub);
+            let st = subject_type_fn(sub.addr());
             if st != 0 && read_u8(st + 0x151) != 0 {
-                if !collect_pdx_array_i32(read_usize(sub + 0x1338), read_i32(sub + 0x1344), num_provs, &mut scratch.src_mark, src_gen, &mut scratch.src_ids) {
+                if !collect_pdx_array_i32(sub.owned_raw(), sub.owned_count_raw(), num_provs, &mut scratch.src_mark, src_gen, &mut scratch.src_ids) {
                     return false;
                 }
-                let sub_extra = read_usize(sub + 0x9a78);
+                let sub_extra = read_usize(sub.addr() + 0x9a78);
                 if sub_extra != 0
                     && !collect_pdx_array_i32(
                         read_usize(sub_extra + 0x30),
@@ -482,18 +481,17 @@ unsafe fn compute_distances(country: usize, record_only: bool, scratch: &mut Scr
     scratch.src_far.sort_unstable_by_key(|p| p.x);
 
     // 3. Walk world countries from index 1.
-    let world_countries_begin = read_usize(world + 0x1ce8);
-    let world_countries_end = read_usize(world + 0x1cf0);
+    let world_countries_begin = world.all_countries_begin_raw();
+    let world_countries_end = world.all_countries_end_raw();
     let total_countries = (world_countries_end.saturating_sub(world_countries_begin)) / 8;
 
     let mut dst_ids_buf: Vec<i32> = Vec::new();
     for ci in 1..total_countries {
-        let target = read_usize(world_countries_begin + ci * 8);
-        if target == 0 {
+        let Some(target) = Country::from_addr(read_usize(world_countries_begin + ci * 8)) else {
             return false;
-        }
-        let target_tag = read_u64(target + 0x20);
-        let target_idx = (target_tag >> 32) as i16;
+        };
+        let target_tag = target.tag_raw();
+        let target_idx = target_tag.index();
         if target_idx == self_idx {
             continue;
         }
@@ -502,15 +500,15 @@ unsafe fn compute_distances(country: usize, record_only: bool, scratch: &mut Scr
         let Some(target_entry) = country_by_idx(target_idx) else {
             return false;
         };
-        let qualifies = !scratch.src_ids.is_empty() && (read_i32(target_entry + 0x1344) != 0 || read_u8(target_entry + 0x26) == 7);
+        let qualifies = !scratch.src_ids.is_empty() && (target_entry.owned_count_raw() != 0 || target_entry.tag_raw().kind() == 7);
 
         if qualifies {
             dst_ids_buf.clear();
             let dst_gen = scratch.next_dst_gen();
-            if !collect_std_vec_i32(target_entry + 0x2338, num_provs, &mut scratch.dst_mark, dst_gen, &mut dst_ids_buf) {
+            if !collect_std_vec_i32(target_entry.addr() + 0x2338, num_provs, &mut scratch.dst_mark, dst_gen, &mut dst_ids_buf) {
                 return false;
             }
-            let target_extra = read_usize(target_entry + 0x9a78);
+            let target_extra = read_usize(target_entry.addr() + 0x9a78);
             if target_extra != 0
                 && !collect_pdx_array_i32(
                     read_usize(target_extra + 0x30),
@@ -523,8 +521,8 @@ unsafe fn compute_distances(country: usize, record_only: bool, scratch: &mut Scr
             {
                 return false;
             }
-            let t_subj_begin = read_usize(target_entry + 0x1a18);
-            let t_subj_end = read_usize(target_entry + 0x1a20);
+            let t_subj_begin = read_usize(target_entry.addr() + 0x1a18);
+            let t_subj_end = read_usize(target_entry.addr() + 0x1a20);
             if t_subj_begin != 0 && t_subj_begin < t_subj_end {
                 let t_subjects = std::slice::from_raw_parts(t_subj_begin as *const u64, (t_subj_end - t_subj_begin) / 8);
                 for &tag in t_subjects {
@@ -532,10 +530,10 @@ unsafe fn compute_distances(country: usize, record_only: bool, scratch: &mut Scr
                     let Some(sub) = country_by_idx(sub_idx) else {
                         return false;
                     };
-                    let st = subject_type_fn(sub);
+                    let st = subject_type_fn(sub.addr());
                     if st != 0
                         && read_u8(st + 0x151) != 0
-                        && !collect_pdx_array_i32(read_usize(sub + 0x1338), read_i32(sub + 0x1344), num_provs, &mut scratch.dst_mark, dst_gen, &mut dst_ids_buf)
+                        && !collect_pdx_array_i32(sub.owned_raw(), sub.owned_count_raw(), num_provs, &mut scratch.dst_mark, dst_gen, &mut dst_ids_buf)
                     {
                         return false;
                     }
@@ -543,7 +541,7 @@ unsafe fn compute_distances(country: usize, record_only: bool, scratch: &mut Scr
             }
 
             if !dst_ids_buf.is_empty() {
-                let target_capital = read_usize(target_entry + 0x14b0);
+                let target_capital = target_entry.capital_raw().map_or(0, |p| p.addr());
                 scratch.dst_near.clear();
                 scratch.dst_far.clear();
 
@@ -629,8 +627,8 @@ unsafe fn compute_distances(country: usize, record_only: bool, scratch: &mut Scr
         if record_only {
             scratch.checked_results.push((target_idx as u16 as usize, min_near, min_any));
         } else {
-            STORE_BOTH_FN.get()(country, target_tag, min_near, min_any);
-            STORE_BOTH_FN.get()(target, self_tag, min_near, min_any);
+            STORE_BOTH_FN.get()(country_addr, target_tag.0, min_near, min_any);
+            STORE_BOTH_FN.get()(target.addr(), self_tag.0, min_near, min_any);
         }
     }
 
@@ -640,8 +638,10 @@ unsafe fn compute_distances(country: usize, record_only: bool, scratch: &mut Scr
 #[called_by_game]
 unsafe extern "C" fn rebuild_distances(country: usize, arg2: u8) {
     let m = eu4_harmony_core_native::hooked_memory();
-    let world = read_usize(m.at(WORLD));
-    if world == 0 || read_u8(world + 0x7485) != 0 {
+    let Some(world) = World::current_raw(&m) else {
+        return;
+    };
+    if world.clearing_raw() {
         return;
     }
 
@@ -676,24 +676,24 @@ unsafe extern "C" fn rebuild_distances(country: usize, arg2: u8) {
         return;
     }
 
-    if country == 0 || world == 0 {
+    if country == 0 {
         ORIGINAL_REBUILD.get()(country, arg2);
         return;
     }
     // Native pre-checks (`0x2d0b98..0x2d0c35`).
-    if read_usize(world + 0x74c8) == 0 && read_u8(world + 0x2521) == 0 {
+    if read_usize(world.addr() + 0x74c8) == 0 && read_u8(world.addr() + 0x2521) == 0 {
         PRE_REBUILD_FN.get()(country);
     }
     *(country as *mut u8).add(0x2888) = 0;
 
-    let world_vtable = read_usize(world);
+    let world_vtable = read_usize(world.addr());
     let get_country_count: WorldCountryCount = std::mem::transmute(read_usize(world_vtable + 0x40));
     if read_usize(country + 0x23a0).saturating_sub(read_usize(country + 0x2398)) < 2 {
-        let count = get_country_count(world) as usize;
+        let count = get_country_count(world.addr()) as usize;
         RESIZE_U16_VEC_FN.get()(country + 0x2398, count);
     }
     if read_usize(country + 0x23b8).saturating_sub(read_usize(country + 0x23b0)) < 2 {
-        let count = get_country_count(world) as usize;
+        let count = get_country_count(world.addr()) as usize;
         RESIZE_U16_VEC_FN.get()(country + 0x23b0, count);
     }
 
@@ -817,12 +817,11 @@ unsafe fn push_touch_with_neighbors(q_id: i32, runtime_q: usize, num_provs: usiz
         touch_mark[q_idx] = touch_gen;
         out.push(q_idx as u32);
     }
-    let static_q = read_usize(runtime_q + 0x28);
-    if static_q == 0 {
+    let Some(static_q) = Province::from_addr(runtime_q).and_then(|p| p.geometry_raw()) else {
         return;
-    }
-    let adj_begin = read_usize(static_q + 0x180);
-    let adj_end = read_usize(static_q + 0x188);
+    };
+    let adj_begin = read_usize(static_q.addr() + 0x180);
+    let adj_end = read_usize(static_q.addr() + 0x188);
     if adj_begin != 0 && adj_end > adj_begin {
         let table = std::slice::from_raw_parts(adj_begin as *const i32, (adj_end - adj_begin) / 4);
         for &nbr in table {
@@ -926,28 +925,27 @@ impl Work for BatchWork {
 /// distance rebuild for `active_order` across the loading worker pool.
 /// When `apply_writes` is `true`, resizes tables and writes both symmetric slots;
 /// when `false`, returns the computed pairs for `checked` verification.
-unsafe fn run_batch_rebuild(world: usize, active_order: &[usize], run_pre_rebuild: bool, apply_writes: bool) -> Option<Vec<(usize, usize, u16, u16)>> {
+unsafe fn run_batch_rebuild(world_addr: usize, active_order: &[usize], run_pre_rebuild: bool, apply_writes: bool) -> Option<Vec<(usize, usize, u16, u16)>> {
     let m = eu4_harmony_core_native::hooked_memory();
     let is_separated: IsSeparated = std::mem::transmute(m.at(IS_SEPARATED.rva()));
-    let map = read_usize(m.at(MAP));
-    let country_db = read_usize(m.at(COUNTRY_MANAGER));
+    let world = World::from_addr(world_addr)?;
+    let map = Map::from_addr(read_usize(m.at(MAP)))?;
+    let country_db = CountryManager::current_raw(&m)?;
     let subject_type_fn: SubjectType = std::mem::transmute(m.at(SUBJECT_TYPE.rva()));
-    if world == 0 || map == 0 || country_db == 0 || read_u8(world + 0x7485) != 0 || read_u8(map + 0x31) != 0 {
+    if world.clearing_raw() || read_u8(map.addr() + 0x31) != 0 {
         return None;
     }
 
-    let map_w = read_i32(map + 0x28);
+    let map_w = map.grid_width_raw();
     let half_w = map_w / 2;
-    let static_provs = read_usize(map + 0x6c0);
-    let runtime_begin = read_usize(map + 0x6f0);
-    let runtime_end = read_usize(map + 0x6f8);
-    let num_provs = runtime_end.saturating_sub(runtime_begin) / Province::SIZE;
-    if static_provs == 0 || runtime_begin == 0 || num_provs == 0 {
+    let static_provs = read_usize(map.addr() + 0x6c0);
+    let (runtime_begin, num_provs) = map.provinces().raw_bounds()?;
+    if static_provs == 0 || num_provs == 0 {
         return None;
     }
 
-    let (countries_by_tag, countries_by_tag_len) = CountryManager::from_addr(country_db)?.list_and_count_raw()?;
-    let country_by_idx = |idx: i16| -> Option<usize> {
+    let (countries_by_tag, countries_by_tag_len) = country_db.list_and_count_raw()?;
+    let country_by_idx = |idx: i16| -> Option<Country> {
         if idx < 0 {
             return None;
         }
@@ -955,12 +953,11 @@ unsafe fn run_batch_rebuild(world: usize, active_order: &[usize], run_pre_rebuil
         if u >= countries_by_tag_len {
             return None;
         }
-        let entry = read_usize(countries_by_tag + u * 8);
-        (entry != 0).then_some(entry)
+        Country::from_addr(read_usize(countries_by_tag + u * 8))
     };
 
-    let world_countries_begin = read_usize(world + 0x1ce8);
-    let world_countries_end = read_usize(world + 0x1cf0);
+    let world_countries_begin = world.all_countries_begin_raw();
+    let world_countries_end = world.all_countries_end_raw();
     let total_countries = world_countries_end.saturating_sub(world_countries_begin) / 8;
     if total_countries == 0 {
         return Some(Vec::new());
@@ -970,7 +967,7 @@ unsafe fn run_batch_rebuild(world: usize, active_order: &[usize], run_pre_rebuil
     // any `+0x2338` border-province vectors. Dirty flags (`+0x2888`) are cleared
     // only after extraction succeeds and distance tables are written so any
     // early bailout leaves them intact for native fallback.
-    if apply_writes && run_pre_rebuild && read_usize(world + 0x74c8) == 0 && read_u8(world + 0x2521) == 0 {
+    if apply_writes && run_pre_rebuild && read_usize(world.addr() + 0x74c8) == 0 && read_u8(world.addr() + 0x2521) == 0 {
         for &ci in active_order {
             let c = read_usize(world_countries_begin + ci * 8);
             if c == 0 {
@@ -990,15 +987,12 @@ unsafe fn run_batch_rebuild(world: usize, active_order: &[usize], run_pre_rebuil
     let mut tmp_dst_ids: Vec<i32> = Vec::new();
 
     for ci in 0..total_countries {
-        let ptr = read_usize(world_countries_begin + ci * 8);
-        if ptr == 0 {
-            return None;
-        }
-        let tag = read_u64(ptr + 0x20);
-        let tag_idx = (tag >> 32) as i16;
+        let c = Country::from_addr(read_usize(world_countries_begin + ci * 8))?;
+        let ptr = c.addr();
+        let tag_idx = c.tag_raw().index();
         let entry = country_by_idx(tag_idx)?;
-        let capital = read_usize(entry + 0x14b0);
-        let dst_qualifies = read_i32(entry + 0x1344) != 0 || read_u8(entry + 0x26) == 7;
+        let capital = entry.capital_raw().map_or(0, |p| p.addr());
+        let dst_qualifies = entry.owned_count_raw() != 0 || entry.tag_raw().kind() == 7;
 
         // Collect source IDs (`entry+0x2338`, `entry+0x9a78`, subjects' `+0x1338` and `+0x9a78`)
         // and simultaneously track whether any subject contributed `+0x9a78` (extra) provinces.
@@ -1008,27 +1002,27 @@ unsafe fn run_batch_rebuild(world: usize, active_order: &[usize], run_pre_rebuil
             mark.fill(0);
             gen = 1;
         }
-        if !collect_std_vec_i32(entry + 0x2338, num_provs, &mut mark, gen, &mut tmp_ids) {
+        if !collect_std_vec_i32(entry.addr() + 0x2338, num_provs, &mut mark, gen, &mut tmp_ids) {
             return None;
         }
-        let self_extra = read_usize(entry + 0x9a78);
+        let self_extra = read_usize(entry.addr() + 0x9a78);
         if self_extra != 0 && !collect_pdx_array_i32(read_usize(self_extra + 0x30), read_i32(self_extra + 0x3c), num_provs, &mut mark, gen, &mut tmp_ids) {
             return None;
         }
         let mut has_sub_extra = false;
-        let subj_begin = read_usize(entry + 0x1a18);
-        let subj_end = read_usize(entry + 0x1a20);
+        let subj_begin = read_usize(entry.addr() + 0x1a18);
+        let subj_end = read_usize(entry.addr() + 0x1a20);
         if subj_begin != 0 && subj_end > subj_begin {
             let subjects = std::slice::from_raw_parts(subj_begin as *const u64, (subj_end - subj_begin) / 8);
             for &stag in subjects {
                 let sub_idx = (stag >> 32) as i16;
                 let sub = country_by_idx(sub_idx)?;
-                let st = subject_type_fn(sub);
+                let st = subject_type_fn(sub.addr());
                 if st != 0 && read_u8(st + 0x151) != 0 {
-                    if !collect_pdx_array_i32(read_usize(sub + 0x1338), read_i32(sub + 0x1344), num_provs, &mut mark, gen, &mut tmp_ids) {
+                    if !collect_pdx_array_i32(sub.owned_raw(), sub.owned_count_raw(), num_provs, &mut mark, gen, &mut tmp_ids) {
                         return None;
                     }
-                    let sub_extra = read_usize(sub + 0x9a78);
+                    let sub_extra = read_usize(sub.addr() + 0x9a78);
                     if sub_extra != 0 && read_i32(sub_extra + 0x3c) > 0 {
                         let before = tmp_ids.len();
                         if !collect_pdx_array_i32(read_usize(sub_extra + 0x30), read_i32(sub_extra + 0x3c), num_provs, &mut mark, gen, &mut tmp_ids) {
@@ -1110,7 +1104,7 @@ unsafe fn run_batch_rebuild(world: usize, active_order: &[usize], run_pre_rebuil
                     mark.fill(0);
                     gen = 1;
                 }
-                if !collect_std_vec_i32(entry + 0x2338, num_provs, &mut mark, gen, &mut tmp_dst_ids) {
+                if !collect_std_vec_i32(entry.addr() + 0x2338, num_provs, &mut mark, gen, &mut tmp_dst_ids) {
                     return None;
                 }
                 if self_extra != 0
@@ -1123,10 +1117,10 @@ unsafe fn run_batch_rebuild(world: usize, active_order: &[usize], run_pre_rebuil
                     for &stag in subjects {
                         let sub_idx = (stag >> 32) as i16;
                         let sub = country_by_idx(sub_idx)?;
-                        let st = subject_type_fn(sub);
+                        let st = subject_type_fn(sub.addr());
                         if st != 0
                             && read_u8(st + 0x151) != 0
-                            && !collect_pdx_array_i32(read_usize(sub + 0x1338), read_i32(sub + 0x1344), num_provs, &mut mark, gen, &mut tmp_dst_ids)
+                            && !collect_pdx_array_i32(sub.owned_raw(), sub.owned_count_raw(), num_provs, &mut mark, gen, &mut tmp_dst_ids)
                         {
                             return None;
                         }
@@ -1214,17 +1208,17 @@ unsafe fn run_batch_rebuild(world: usize, active_order: &[usize], run_pre_rebuil
     }
 
     // Ensure every country's two distance vectors are allocated before writing.
-    let world_vtable = read_usize(world);
+    let world_vtable = read_usize(world.addr());
     let get_country_count: WorldCountryCount = std::mem::transmute(read_usize(world_vtable + 0x40));
     let mut cached_count: Option<usize> = None;
     for c in &work.countries {
         let ptr = c.ptr;
         if read_usize(ptr + 0x23a0).saturating_sub(read_usize(ptr + 0x2398)) < 2 {
-            let count = *cached_count.get_or_insert_with(|| get_country_count(world) as usize);
+            let count = *cached_count.get_or_insert_with(|| get_country_count(world.addr()) as usize);
             RESIZE_U16_VEC_FN.get()(ptr + 0x2398, count);
         }
         if read_usize(ptr + 0x23b8).saturating_sub(read_usize(ptr + 0x23b0)) < 2 {
-            let count = *cached_count.get_or_insert_with(|| get_country_count(world) as usize);
+            let count = *cached_count.get_or_insert_with(|| get_country_count(world.addr()) as usize);
             RESIZE_U16_VEC_FN.get()(ptr + 0x23b0, count);
         }
     }
@@ -1260,8 +1254,11 @@ unsafe fn run_batch_rebuild(world: usize, active_order: &[usize], run_pre_rebuil
 /// Replaces `0x776200..0x776228` in `0x7760b0`: runs `0x329230` for every
 /// country and then executes a single parallel batch distance rebuild instead
 /// of calling `0x2d0b30` serially per country.
-unsafe fn batch_recalc_distances_loop(world: usize, count: usize) {
-    let begin = read_usize(world + 0x1ce8);
+unsafe fn batch_recalc_distances_loop(world_addr: usize, count: usize) {
+    let Some(world) = World::from_addr(world_addr) else {
+        return;
+    };
+    let begin = world.all_countries_begin_raw();
     for i in 0..count {
         let c = read_usize(begin + i * 8);
         RECALC_PREP_FN.get()(c);
@@ -1272,12 +1269,14 @@ unsafe fn batch_recalc_distances_loop(world: usize, count: usize) {
             let c = read_usize(begin + i * 8);
             ORIGINAL_REBUILD.get()(c, 0);
         }
-        if let Some(expected) = run_batch_rebuild(world, &active, false, false) {
+        if let Some(expected) = run_batch_rebuild(world_addr, &active, false, false) {
             let mut mismatch: Option<(usize, usize, u16, u16, u16, u16)> = None;
             for (src_ci, dst_ci, exp_near, exp_any) in expected {
                 let src = read_usize(begin + src_ci * 8);
-                let dst = read_usize(begin + dst_ci * 8);
-                let dst_slot = ((read_u64(dst + 0x20) >> 32) as i16) as u16 as usize;
+                let Some(dst) = Country::from_addr(read_usize(begin + dst_ci * 8)) else {
+                    continue;
+                };
+                let dst_slot = dst.tag_raw().index() as u16 as usize;
                 let got_near = *(read_usize(src + 0x2398) as *const u16).add(dst_slot);
                 let got_any = *(read_usize(src + 0x23b0) as *const u16).add(dst_slot);
                 if got_near != exp_near || got_any != exp_any {
@@ -1292,7 +1291,7 @@ unsafe fn batch_recalc_distances_loop(world: usize, count: usize) {
         }
         return;
     }
-    if run_batch_rebuild(world, &active, true, true).is_none() {
+    if run_batch_rebuild(world_addr, &active, true, true).is_none() {
         for i in 0..count {
             let c = read_usize(begin + i * 8);
             ORIGINAL_REBUILD.get()(c, 0);
@@ -1304,20 +1303,23 @@ unsafe fn batch_recalc_distances_loop(world: usize, count: usize) {
 /// days at most a couple of countries have dirty distance flags (`+0x2888`), so
 /// this is a quick scan; during new-game initialization (`0x773b20 -> 0x75bbe0`),
 /// all ~679 active countries are dirty and get rebuilt in one parallel batch.
-unsafe fn batch_dirty_daily_countries(world: usize) {
-    if speed::checked(&SPEED_UP) || world == 0 {
+unsafe fn batch_dirty_daily_countries(world_addr: usize) {
+    if speed::checked(&SPEED_UP) {
         return;
     }
-    if read_u8(world + 0x7485) != 0 {
+    let Some(world) = World::from_addr(world_addr) else {
+        return;
+    };
+    if world.clearing_raw() {
         return;
     }
-    let active_ptr = read_usize(world + 0x1d08);
-    let active_count = read_i32(world + 0x1d14);
+    let active_ptr = world.countries_raw();
+    let active_count = world.countries_count_raw();
     if active_ptr == 0 || active_count < DAILY_BATCH_THRESHOLD as i32 {
         return;
     }
-    let world_begin = read_usize(world + 0x1ce8);
-    let world_end = read_usize(world + 0x1cf0);
+    let world_begin = world.all_countries_begin_raw();
+    let world_end = world.all_countries_end_raw();
     let total = world_end.saturating_sub(world_begin) / 8;
     if total == 0 {
         return;
@@ -1346,7 +1348,7 @@ unsafe fn batch_dirty_daily_countries(world: usize) {
             return;
         }
     }
-    let _ = run_batch_rebuild(world, &active_order, true, true);
+    let _ = run_batch_rebuild(world_addr, &active_order, true, true);
 }
 
 mid_hook! {

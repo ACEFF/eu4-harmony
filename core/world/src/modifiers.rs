@@ -57,26 +57,32 @@ pub fn points() -> Vec<Point> {
     ]
 }
 
+/// The country's modifiers handle, brought up to date, as the game's getter
+/// answers them.
+fn of_country_handle(m: &Memory, country: usize) -> GResult<CountryModifiers> {
+    let Some(country) = Country::from_addr(country) else {
+        return Err("no country".to_string().into());
+    };
+    CountryModifiers::from_addr(OF_COUNTRY.call(m, [country.modifiers().addr()])?).ok_or_else(|| "no modifier values".to_string().into())
+}
+
 /// The country's modifiers, brought up to date, as the game's getter
 /// answers them.
 pub fn of_country(m: &Memory, country: usize) -> GResult<usize> {
-    match OF_COUNTRY.call(m, [country + Country::MODIFIERS])? {
-        0 => Err("no modifier values".to_string().into()),
-        modifiers => Ok(modifiers),
-    }
+    Ok(of_country_handle(m, country)?.addr())
 }
 
 /// The values of the modifiers of the country at `country`, as the game's
 /// getters of one modifier take them.
 pub fn values(m: &Memory, country: usize) -> GResult<usize> {
-    Ok(of_country(m, country)? + VALUES)
+    Ok(of_country_handle(m, country)?.own().addr())
 }
 
 /// Whether the yes-or-no modifier `modifier`, by its index, is set for the
 /// country at `country`.
 pub fn has(m: &Memory, country: usize, modifier: usize) -> GResult<bool> {
-    let values = values(m, country)?;
-    Ok(HAS.call(m, [values, modifier])? & 0xff != 0)
+    let values = of_country_handle(m, country)?.own();
+    Ok(HAS.call(m, [values.addr(), modifier])? & 0xff != 0)
 }
 
 /// The kinds of modifier, by index.
@@ -165,14 +171,17 @@ pub mod checks {
 /// set's order; a place kept by modifier that holds none, and a value of
 /// nothing, are left out.
 pub fn pairs(m: &Memory, set: usize) -> GResult<Vec<(i32, i32)>> {
-    let count = m.i32(set + ModifierSet::COUNT)?;
+    let Some(set) = ModifierSet::from_addr(set) else {
+        return Err("no modifier set".to_string().into());
+    };
+    let count = set.count(m)?;
     if !(0..=MOST_TYPES as i32).contains(&count) {
         return Err(format!("a modifier set of {count} pairs").into());
     }
     if count == 0 {
         return Ok(Vec::new());
     }
-    let bytes = m.bytes(m.ptr(set + ModifierSet::PAIRS)?, count as usize * ModifierSet::PAIR)?;
+    let bytes = m.bytes(set.pairs(m)?, count as usize * ModifierSet::PAIR)?;
     Ok(bytes
         .chunks_exact(ModifierSet::PAIR)
         .map(|pair| (i32::from_le_bytes(pair[..4].try_into().unwrap()), i32::from_le_bytes(pair[4..].try_into().unwrap())))

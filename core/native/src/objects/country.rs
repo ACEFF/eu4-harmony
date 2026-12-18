@@ -2,11 +2,11 @@
 //! referenced sub-objects (`CReligion`, `CTechGroup`, `CTechnology`,
 //! `CCountryDiplomacy`).
 use crate::{
-    layout::{InlineArray, NativeMap, NativeString, PtrCArray, PtrList, PtrVec, StructVec, ValList, ValVec},
+    layout::{InlineArray, NativeMap, NativeObject, NativeString, PtrCArray, PtrList, PtrVec, StructVec, ValList, ValVec},
     memory::Memory,
     objects::{
         campaign::{globals, Tag},
-        province::{ModifierSet, Province},
+        province::{Culture, ModifierSet, Province},
         world::World,
     },
     points::Point,
@@ -27,6 +27,8 @@ native_object! {
     pub struct Religion {
         /// One-based index among religions (`i32`).
         index: i32 @ 0x70,
+        /// Save/script token ID (`u32`).
+        token: u32 @ 0xd0,
         /// Papacy object pointer (`0` for religions without one).
         papacy: usize @ 0x578,
     }
@@ -36,13 +38,13 @@ native_object! {
     /// The global religions database (`globals::RELIGIONS`).
     pub struct ReligionDatabase {
         /// Current Empire religion (`CReligion*`).
-        hre: Option<Religion> @ 0x60,
+        mut hre: Option<Religion> @ 0x60,
         /// Current Empire heretic religion (`CReligion*`).
-        hre_heretic: Option<Religion> @ 0x68,
+        mut hre_heretic: Option<Religion> @ 0x68,
         /// Initial Empire religion from game definitions (`CReligion*`).
-        original_hre: Option<Religion> @ 0x70,
+        mut original_hre: Option<Religion> @ 0x70,
         /// Initial Empire heretic religion from game definitions (`CReligion*`).
-        original_hre_heretic: Option<Religion> @ 0x78,
+        mut original_hre_heretic: Option<Religion> @ 0x78,
     }
 }
 
@@ -108,7 +110,7 @@ native_object! {
         /// Military skill (`i32`).
         mil: i32 @ 0x50,
         /// Culture definition pointer.
-        culture: usize @ 0x60,
+        culture: Option<Culture> @ 0x60,
         /// Dynasty pointer.
         dynasty: Option<Dynasty> @ 0x68,
         /// Birth date (`i32`).
@@ -161,13 +163,24 @@ impl Leader {
     pub const REAL: usize = 0x50;
     /// ID type value stored at [`Self::ID`] for every leader.
     pub const TYPE: u32 = 49;
+
+    /// Calls `CLeader::IsReal` directly through the vtable without SEH overhead.
+    ///
+    /// # Safety
+    /// `self` must point to a live, readable `CLeader` on the game's simulation thread.
+    #[inline(always)]
+    pub unsafe fn is_real_raw(self) -> Option<bool> {
+        let method = unsafe { self.vslot_raw(Self::REAL)? };
+        let is_real: unsafe extern "C" fn(usize) -> u8 = unsafe { std::mem::transmute(method) };
+        Some(unsafe { is_real(self.addr()) != 0 })
+    }
 }
 
 native_object! {
     /// A mercenary company.
     pub struct MercenaryCompany {
         /// Owned leader pointer (`CLeader*`, null leader, or null).
-        leader: Option<Leader> @ 0x48,
+        mut leader: Option<Leader> @ 0x48,
     }
 }
 
@@ -185,17 +198,21 @@ native_object! {
 }
 
 native_object! {
-    /// An opinion modifier toward another country.
-    pub struct OpinionModifier {
-        /// Opinion modifier type pointer (its key `std::string` is at `+0x10`).
-        r#type: usize @ 0x10,
-        /// Current opinion contribution (`i32` thousandths).
-        value: i32 @ 0x20,
+    /// Static definition of an opinion modifier (`OpinionModifier::TYPE`).
+    pub struct OpinionModifierType {
+        /// Opinion modifier key (`std::string`, e.g. `aggressive_expansion`).
+        sub key: NativeString @ 0x10,
     }
 }
 
-impl OpinionModifier {
-    pub const TYPE_KEY: usize = 0x10;
+native_object! {
+    /// An opinion modifier toward another country.
+    pub struct OpinionModifier {
+        /// Opinion modifier type definition pointer.
+        r#type: Option<OpinionModifierType> @ 0x10,
+        /// Current opinion contribution (`i32` thousandths).
+        value: i32 @ 0x20,
+    }
 }
 
 native_object! {
@@ -251,11 +268,11 @@ native_object! {
     pub struct RouteOptions (size = 0x48) {
         /// Single-hop flag byte (`u8`); multi-flag callers may also initialize
         /// `+0x09` alongside it via `0x0101u16`.
-        one_hop: u8 @ 0x08,
+        mut one_hop: u8 @ 0x08,
         /// Maximum step limit (`i32`, `-1` for unlimited).
-        limit: i32 @ 0x0c,
+        mut limit: i32 @ 0x0c,
         /// Country tag whose access rules apply (`Tag`).
-        tag: Tag @ 0x14,
+        mut tag: Tag @ 0x14,
     }
 }
 
@@ -280,12 +297,20 @@ impl ModifierType {
 }
 
 native_object! {
+    /// A historical age (`World::AGE`, `AgeAbility::AGE`).
+    pub struct Age {
+        /// Age key (`std::string`, e.g. `age_of_discovery`).
+        sub key: NativeString @ 0x10,
+    }
+}
+
+native_object! {
     /// An active age ability (`AgeAbility::DATABASE_LIST`).
     pub struct AgeAbility {
         /// Index among all ages' abilities (`i32`).
         index: i32 @ 0x10,
         /// Owning age pointer.
-        age: usize @ 0x18,
+        age: Option<Age> @ 0x18,
         /// Ability key (`std::string`, e.g. `ab_justified_wars`).
         sub key: NativeString @ 0x98,
     }
@@ -294,8 +319,6 @@ native_object! {
 impl AgeAbility {
     /// Offset of the database's vector of every age's abilities.
     pub const DATABASE_LIST: usize = 0x60;
-    /// Offset of an age's key (`std::string`, e.g. `age_of_discovery`).
-    pub const AGE_KEY: usize = 0x10;
 }
 
 native_object! {
@@ -420,6 +443,30 @@ impl Unit {
             None => panic!("unit aboard list address overflow"),
         }
     }
+
+    /// Calls `CUnit::IsLockedInMovement` directly through the vtable without SEH overhead.
+    ///
+    /// # Safety
+    /// `self` must point to a live, readable army `CUnit` on the simulation thread.
+    #[inline(always)]
+    pub unsafe fn is_locked_in_move_raw(self) -> Option<bool> {
+        let method = unsafe { self.vslot_raw(Self::LOCKED_IN_MOVE_SLOT)? };
+        let locked_fn: unsafe extern "C" fn(usize) -> u8 = unsafe { std::mem::transmute(method) };
+        Some(unsafe { locked_fn(self.addr()) != 0 })
+    }
+
+    /// Calls `CArmy::GetMilitaryTag` directly through the vtable without SEH overhead.
+    ///
+    /// # Safety
+    /// `self` must point to a live, readable army `CUnit` on the simulation thread.
+    #[inline(always)]
+    pub unsafe fn military_tag_raw(self) -> Option<Tag> {
+        let method = unsafe { self.vslot_raw(Self::MILITARY_TAG)? };
+        let get_tag: unsafe extern "C" fn(usize, *mut u64) -> *mut u64 = unsafe { std::mem::transmute(method) };
+        let mut raw = 0u64;
+        unsafe { get_tag(self.addr(), &mut raw as *mut u64) };
+        Some(Tag(raw))
+    }
 }
 
 native_object! {
@@ -437,22 +484,25 @@ native_object! {
 }
 
 native_object! {
+    /// Static definition of a rebel type (`RebelFaction::TYPE`).
+    pub struct RebelFactionType {
+        /// Rebel type key (`std::string`).
+        sub key: NativeString @ 0x18,
+    }
+}
+
+native_object! {
     /// A rebel faction (`Country::REBEL_FACTIONS`).
     pub struct RebelFaction {
         /// Persistent faction ID (`u64`: type in low 32 bits, number in high 32 bits).
         id: u64 @ 0x10,
-        /// Rebel type definition pointer (its key `std::string` is at [`Self::TYPE_KEY`]).
-        r#type: usize @ 0x20,
+        /// Rebel type definition pointer.
+        r#type: Option<RebelFactionType> @ 0x20,
         /// Localized faction name (`std::string`).
         sub name: NativeString @ 0x60,
         /// Uprising progress (`i32`, fixed-point percent).
         progress: i32 @ 0x148,
     }
-}
-
-impl RebelFaction {
-    /// Offset of the rebel type's key (`std::string`) inside `Self::TYPE`.
-    pub const TYPE_KEY: usize = 0x18;
 }
 
 native_object! {
@@ -521,9 +571,67 @@ impl GuruTeaching {
 }
 
 native_object! {
+    /// One inline entry in `CountryDiplomacy::SUBJECTS` (`0x10` bytes).
+    pub struct SubjectEntry (size = 0x10) {
+        /// Target country tag index (`i32`).
+        target: i32 @ 0x00,
+        /// Subject relation pointer.
+        relation: Option<SubjectRelation> @ 0x08,
+    }
+}
+
+impl SubjectEntry {
+    /// Returns the entry at `index` inside a `CountryDiplomacy::SUBJECTS` buffer.
+    #[inline(always)]
+    pub const fn at_index(base: usize, index: usize) -> Option<Self> {
+        if base == 0 {
+            return None;
+        }
+        match index.checked_mul(Self::SIZE) {
+            Some(off) => match base.checked_add(off) {
+                Some(addr) => Self::from_addr(addr),
+                None => None,
+            },
+            None => None,
+        }
+    }
+}
+
+native_object! {
+    /// One inline diplomatic relation record in `Country::RELATIONS` (`0x48` bytes).
+    pub struct CountryRelation (size = 0x48) {
+        /// Owning country's diplomacy sub-object pointer (`CCountryDiplomacy*`).
+        diplomacy: Option<CountryDiplomacy> @ 0x00,
+        /// Other country's tag (`Tag`).
+        other: Tag @ 0x10,
+        /// Trust toward the other country (`u8`).
+        trust: u8 @ 0x1e,
+        /// Favors owed (`i32` thousandths).
+        favors: i32 @ 0x20,
+    }
+}
+
+impl CountryRelation {
+    /// Returns the relation record at `index` inside a `Country::RELATIONS` buffer.
+    #[inline(always)]
+    pub const fn at_index(base: usize, index: usize) -> Option<Self> {
+        if base == 0 {
+            return None;
+        }
+        match index.checked_mul(Self::SIZE) {
+            Some(off) => match base.checked_add(off) {
+                Some(addr) => Self::from_addr(addr),
+                None => None,
+            },
+            None => None,
+        }
+    }
+}
+
+native_object! {
     /// A country's diplomacy sub-object (`CCountryDiplomacy`, embedded at [`Country::DIPLOMACY`]).
     pub struct CountryDiplomacy {
-        /// Subject relation records (`SUBJECT_SIZE`-byte items) pointer.
+        /// Subject relation records (`SubjectEntry` inline array) pointer.
         subjects: usize @ 0x128,
         /// Number of subject relation items (`i32`).
         subject_count: i32 @ 0x134,
@@ -535,8 +643,6 @@ native_object! {
 }
 
 impl CountryDiplomacy {
-    pub const SUBJECT_SIZE: usize = 16;
-    pub const SUBJECT_RELATION: usize = 8;
     pub const OPINIONS_SIZE: usize = 0x18;
     pub const OPINIONS_LIST: usize = 8;
     pub const OPINIONS_COUNT: usize = 0x14;
@@ -704,7 +810,7 @@ native_object! {
         /// Country history linked list head (`list::HEAD`).
         history_head: usize @ 0x11c8,
         /// Primary culture pointer.
-        primary_culture: usize @ 0x1228,
+        primary_culture: Option<Culture> @ 0x1228,
         /// Current ruler (`CMonarch*`).
         ruler: Option<Person> @ 0x1280,
         /// Current heir (`CMonarch*`).
@@ -729,8 +835,8 @@ native_object! {
         capital: Option<Province> @ 0x14b0,
         /// Embedded diplomacy sub-object (`CCountryDiplomacy`).
         sub diplomacy: CountryDiplomacy @ 0x14f8,
-        /// Relation records by other country index (`RELATION_SIZE`-byte entries).
-        relations: usize @ 0x1510,
+        /// Relation records by other country index (`std::vector<CountryRelation>`).
+        sub relations: StructVec<CountryRelation> @ 0x1510,
         /// Hostile countries array (`HOSTILE_SIZE`-byte entries).
         hostile: usize @ 0x1548,
         /// Number of hostile countries (`i32`).
@@ -771,10 +877,6 @@ native_object! {
 impl Country {
     pub const HOSTILE_SIZE: usize = 16;
     pub const UNIT_KINDS: usize = UNIT_KINDS;
-    pub const RELATION_SIZE: usize = 0x48;
-    pub const RELATION_OTHER: usize = 0x10;
-    pub const RELATION_TRUST: usize = 0x1e;
-    pub const RELATION_FAVORS: usize = 0x20;
     pub const RIVAL_TAG: usize = 0x10;
     pub const RIVAL_NEXT: usize = 0x28;
     pub const IDEA_GROUP_SIZE: usize = IdeaGroupEntry::SIZE;
@@ -782,6 +884,12 @@ impl Country {
     pub const ARMY_PROFESSIONALISM_ONE: i64 = 1 << 15;
     pub const INCOME_CATEGORIES: usize = INCOME_CATEGORIES;
     pub const EXPENSE_CATEGORIES: usize = EXPENSE_CATEGORIES;
+
+    /// Address of the embedded country history list header (`+0x11c8`).
+    #[inline(always)]
+    pub const fn history_head_addr(self) -> usize {
+        self.addr() + Self::HISTORY_HEAD
+    }
 }
 
 pub(super) fn points() -> Vec<Point> {

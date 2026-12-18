@@ -4,10 +4,11 @@ use crate::{
     layout::{self, NativeString, PtrCArray, PtrList, PtrVec, StructVec, ValVec},
     memory::Memory,
     objects::{
-        application,
+        application::{self, Application},
         camera::Camera,
         campaign::{globals, Tag},
-        country::Country,
+        country::{Age, Country},
+        gui::{GuiDialog, GuiWindow, MessageIconHolder},
         province::Province,
     },
     points::{GameFunction, Point},
@@ -71,7 +72,7 @@ native_object! {
     /// One of the menubar's message windows.
     pub struct MessageWindow {
         /// Owned popup window pointer.
-        popup: usize @ 0x130,
+        mut popup: Option<GuiWindow> @ 0x130,
         /// Nonzero once closed.
         mut closing: bool @ 0x1d0,
     }
@@ -91,7 +92,7 @@ native_object! {
     /// The map modes panel (at `InGameIdler + 0x2448`).
     pub struct MapModesPanel {
         /// Backing GUI window pointer.
-        window: usize @ 0x08,
+        window: Option<GuiWindow> @ 0x08,
     }
 }
 
@@ -101,14 +102,22 @@ native_object! {
         /// Owning in-game map manager (`CInGameIdler*`).
         map_manager: Option<InGameIdler> @ 0x08,
         /// `multi_unitpanel` selection bar window pointer.
-        selection_bar: usize @ 0x200,
+        selection_bar: Option<GuiWindow> @ 0x200,
+    }
+}
+
+native_object! {
+    /// One inline category entry in [`Outliner::CATEGORIES`] (`0x28` bytes).
+    pub struct OutlinerCategory (size = 0x28) {
+        /// Linked-list header of entries in this category.
+        addr entries @ 0x08,
     }
 }
 
 native_object! {
     /// The outliner (at `InGameIdler + 0x1418`).
     pub struct Outliner {
-        /// Inline category headers (`CATEGORY_COUNT` entries of `CATEGORY_SIZE` bytes).
+        /// Inline category headers (`CATEGORY_COUNT` entries of [`OutlinerCategory`]).
         addr categories @ 0x18,
         /// Outliner view object pointer.
         view: usize @ 0x4b0,
@@ -116,10 +125,23 @@ native_object! {
 }
 
 impl Outliner {
-    pub const CATEGORY_SIZE: usize = 0x28;
     pub const CATEGORY_COUNT: usize = 0x1a;
-    pub const ENTRIES: usize = 8;
     pub const VIEW_EMPTIED: usize = 0x48;
+
+    /// Returns the typed handle for category `index` (`0..CATEGORY_COUNT`).
+    #[inline(always)]
+    pub const fn category(self, index: usize) -> Option<OutlinerCategory> {
+        if index >= Self::CATEGORY_COUNT {
+            return None;
+        }
+        match index.checked_mul(OutlinerCategory::SIZE) {
+            Some(off) => match self.categories_addr().checked_add(off) {
+                Some(addr) => OutlinerCategory::from_addr(addr),
+                None => None,
+            },
+            None => None,
+        }
+    }
 }
 
 native_object! {
@@ -129,34 +151,34 @@ native_object! {
         mode: i32 @ 0x2c,
         /// Previous map mode (`i32`).
         previous_mode: i32 @ 0x30,
-        /// Open popup windows (`list` of window pointers).
-        addr popups @ 0x78,
-        /// Per-frame active GUI windows (`list` of `CWindow*`).
-        addr windows @ 0x90,
-        /// Open diplomatic dialogs (`list` of dialog pointers).
-        addr open_dialogs @ 0x370,
+        /// Open popup windows (`list` of `GuiWindow*`).
+        sub popups: PtrList<GuiWindow> @ 0x78,
+        /// Per-frame active GUI windows (`list` of `GuiWindow*`).
+        sub windows: PtrList<GuiWindow> @ 0x90,
+        /// The application pointer, as every idler keeps it.
+        application: Option<Application> @ application::idler::APPLICATION,
+        /// Open diplomatic dialogs (`list` of `GuiDialog*`).
+        sub open_dialogs: PtrList<GuiDialog> @ 0x370,
         /// Pause state pointer (`PauseState*`).
         pause: Option<PauseState> @ 0x418,
         /// Menubar message windows (`list` of `MessageWindow*`).
         sub message_windows: PtrList<MessageWindow> @ 0x4b8,
         /// Minimap window pointer.
-        minimap: usize @ 0x10e0,
+        minimap: Option<GuiWindow> @ 0x10e0,
         /// Panel button strip (`floating_buttons` window pointer).
-        panel_buttons: usize @ 0x1198,
+        panel_buttons: Option<GuiWindow> @ 0x1198,
         /// Active map camera (`CCamera*`).
         camera: Option<Camera> @ 0x1200,
         /// Nonzero when returning to the main menu on the next frame.
-        r#return: bool @ 0x12e9,
+        mut r#return: bool @ 0x12e9,
         /// Top-level in-game menu container window pointer.
-        menu: usize @ 0x12f0,
-        /// Diplomatic message icon holder (`gui::message_icon_holder`).
-        message_icon_holder: usize @ 0x1400,
+        menu: Option<GuiWindow> @ 0x12f0,
+        /// Diplomatic message icon holder ([`super::MessageIconHolder`]).
+        message_icon_holder: Option<MessageIconHolder> @ 0x1400,
     }
 }
 
 impl InGameIdler {
-    /// The application, as every idler keeps it.
-    pub const APPLICATION: usize = application::idler::APPLICATION;
     /// Vtable offset of the refresh method.
     pub const REFRESH: usize = 0xc8;
     /// Vtable offset of the method returning the session ([`super::GameSession`]).
@@ -185,13 +207,13 @@ native_object! {
     /// The campaign's achievements manager (`globals::ACHIEVEMENTS`).
     pub struct Achievements {
         /// Nonzero when the startup game checksum matches vanilla (`u8`).
-        vanilla_game_checksum: bool @ 0x02,
+        mut vanilla_game_checksum: bool @ 0x02,
         /// Achievements still earnable in this campaign (`std::vector<i16>`).
         sub when_possible: ValVec<i16> @ 0x38,
         /// Completed achievements (`std::vector<i16>`).
         sub completed: ValVec<i16> @ 0x50,
         /// Expected player tag for achievement eligibility (`Tag`).
-        player_tag: Tag @ 0x80,
+        mut player_tag: Tag @ 0x80,
         /// Achievements saved while ineligible (`std::vector<i16>`).
         sub when_not: ValVec<i16> @ 0x88,
     }
@@ -237,10 +259,31 @@ native_object! {
 }
 
 native_object! {
+    /// One inline per-religion world state record (`0x50` bytes, in [`ReligionStates::DATA`]).
+    pub struct ReligionState (size = 0x50) {
+        /// Defender of the faith country tag (`Tag`).
+        defender: Tag @ 0x34,
+    }
+}
+
+native_object! {
     /// Per-religion world state table (`World::RELIGION_STATES`).
     pub struct ReligionStates {
-        /// Contiguous array of `World::RELIGION_STATE_SIZE`-byte records by religion index minus one.
+        /// Contiguous array of [`ReligionState`] records by religion index minus one.
         data: usize @ 0x30,
+    }
+}
+
+impl ReligionStates {
+    /// Returns the state record for zero-based religion slot `index`.
+    #[inline]
+    pub fn get(self, m: &Memory, index: usize) -> Result<Option<ReligionState>> {
+        let base = self.data(m)?;
+        if base == 0 {
+            return Ok(None);
+        }
+        let addr = index.checked_mul(ReligionState::SIZE).and_then(|off| base.checked_add(off)).ok_or_else(|| "religion state address overflow".to_string())?;
+        Ok(ReligionState::from_addr(addr))
     }
 }
 
@@ -361,7 +404,7 @@ native_object! {
         /// Nonzero once the player chose to play past [`globals::END_DATE`].
         mut play_on: bool @ 0x1dd8,
         /// Frame-time accumulator (`f32` seconds since last posted `DailyTick`).
-        day_accumulator: f32 @ 0x1df8,
+        mut day_accumulator: f32 @ 0x1df8,
         /// The in-game map manager / idler (`CInGameIdler*`).
         map_manager: Option<InGameIdler> @ 0x1e00,
         /// Current game speed (`0` for speed 1 .. `4` for speed 5).
@@ -389,7 +432,7 @@ native_object! {
         /// HRE religious status (`hre_religion_status`, `0` at a new start).
         mut hre_religion_status: u32 @ 0x2418,
         /// Current age pointer.
-        age: usize @ 0x2420,
+        age: Option<Age> @ 0x2420,
         /// Nonzero when the session is ironman.
         ironman: bool @ 0x24d0,
         /// Per-religion world state table (defender of the faith, etc.).
@@ -397,7 +440,7 @@ native_object! {
         /// Great projects manager.
         great_projects: Option<GreatProjects> @ 0x25b0,
         /// `0` in single player (`i32`).
-        multiplayer: i32 @ 0x747c,
+        mut multiplayer: i32 @ 0x747c,
         /// Nonzero when ironman saves to Steam Cloud rather than local disk.
         mut cloud_ironman: bool @ 0x7481,
         /// Nonzero while `CWorld::Clear` (`0x74a260`) is clearing the world.
@@ -414,10 +457,12 @@ impl World {
     pub const OBSERVE: u8 = 7;
     /// Byte offset of the `in_view` tag's validity byte (`Self::IN_VIEW + 7`).
     pub const IN_VIEW_VALID: usize = Self::IN_VIEW + 7;
-    /// Size in bytes of each entry in [`ReligionStates::DATA`].
-    pub const RELIGION_STATE_SIZE: usize = 0x50;
-    /// Offset of the defender-of-the-faith tag inside a religion state record.
-    pub const RELIGION_DEFENDER: usize = 0x34;
+
+    /// Address of the embedded game date field (`+0x1dd0`).
+    #[inline(always)]
+    pub const fn date_addr(self) -> usize {
+        self.addr() + Self::DATE
+    }
 
     /// Reads the global `CWorld` singleton, returning `None` if null.
     #[inline]

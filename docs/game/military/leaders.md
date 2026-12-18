@@ -99,7 +99,7 @@ A company is 0x68 bytes, class `0x1cc9af8` (constructor `0x901a40`; the null com
 
 An army that is a company points at it from `army+0x48` (the assign check `0x86f0e9` `48 39 6b 48`; the leader check `0x862d4c`), _inferred_.
 
-**The companies a country may hire** are its own copies, one per template it qualifies for (`0x8fcc00`(template, tag, 0)), made by `UpdatePossibleMercenaryCompanies` (`0x411270`) into an array at `country+0x23f0` (pointers), its count at `+0x23fc` (`0x4112ef` `49 8b 0c 24 48 8b 81 f0 23 00 00 48 63 89 fc 23 00 00`). Hired ones stay in it (the list shows them as hired). The localised name: `0x8ffcb0`(company, std::string* out). The regiments: `0x900100`(company, int out[3], country) fills infantry, cavalry, artillery counts (_inferred_ from its callers' loop over three). The size the panel shows is their sum.
+**The companies a country may hire** are its own copies, one per template it qualifies for (`0x8fcc00`(template, tag, 0)), made by `UpdatePossibleMercenaryCompanies` (`0x411270`) into an array at `country+0x23f0` (pointers), its count at `+0x23fc` (`0x4112ef` `49 8b 0c 24 48 8b 81 f0 23 00 00 48 63 89 fc 23 00 00`). Hired ones stay in it (the list shows them as hired). The localised name: `0x8ffcb0`(company, std::string* out). The regiments: `0x900100`(company, int out[5], country) fills `[infantry, cavalry, artillery, total_regiments, manpower]` (verified from `0x900100`'s five stores to `param_2[0..5]`, with `param_2[4]` scaled by the `mercenary_manpower` modifier `0xa1`). The size the panel shows is the sum of the first three (`out[3]`).
 
 ### The command: `buildunit` with a mercenary company
 

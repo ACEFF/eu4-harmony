@@ -176,7 +176,14 @@ pub fn cost(m: &Memory, player: Tag, kind: i32, skill: PowerKind, data: i32) -> 
 
 /// The monarch points of `skill` the country at `country` has.
 pub fn points_of(m: &Memory, country: usize, skill: PowerKind) -> GResult<i32> {
-    Ok(m.i32(country + Country::POWER + 4 * skill as usize)?)
+    let Some(country) = Country::from_addr(country) else {
+        return Err("no country".to_string().into());
+    };
+    Ok(match skill {
+        PowerKind::Adm => country.power(m)?,
+        PowerKind::Dip => country.power_dip(m)?,
+        PowerKind::Mil => country.power_mil(m)?,
+    })
 }
 
 /// The spend_power command in its written form, as the game's buttons make

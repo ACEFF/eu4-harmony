@@ -10,13 +10,17 @@
 //! - [`tag_idx`] / [`tag_valid`], [`subject_relation_type`],
 //!   [`province_has_core`], [`read_hist_vec_sig`], [`read_hist_tree_sig`], and
 //!   [`modifier_transforms_absent`].
+use eu4_harmony_core_native::layout::NativeValue;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{campaign::tag, Country, CountryDiplomacy, ModifierType, Province};
+use eu4_harmony_core_native::objects::{
+    campaign::{tag, Tag},
+    Country, CountryDiplomacy, CountryRelation, HistoryEntry, ModifierType, Province, PtrVec, SubjectEntry, SubjectRelation, SubjectType,
+};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 
-pub(crate) const SUBJECT_TYPE_OBJ: usize = 0x40;
+pub(crate) const SUBJECT_TYPE_OBJ: usize = SubjectRelation::TYPE;
 pub(crate) const MODIFIER_TRANSFORM_OFFSET: usize = 0x40;
 pub(crate) const HIST_NODE_CHILD_HEAD: usize = 0x20;
 const HIST_NODE_CHILD_TAIL: usize = 0x28;
@@ -106,15 +110,10 @@ pub(crate) fn tag_idx(t: u64) -> i16 {
     (t >> tag::INDEX) as i16
 }
 
-#[inline]
-pub(crate) fn tag_valid(t: u64) -> bool {
-    ((t >> tag::VALID) as u8) != 0
-}
-
 #[derive(Default)]
 struct RelationIdentityCache {
     epoch: WorldEpoch,
-    verified: FastMap<usize, (usize, usize)>,
+    verified: FastMap<CountryDiplomacy, (usize, usize)>,
 }
 
 impl RelationIdentityCache {
@@ -122,7 +121,7 @@ impl RelationIdentityCache {
     unsafe fn verify_or_cache(
         &mut self,
         epoch: WorldEpoch,
-        diplo: usize,
+        diplo: CountryDiplomacy,
         rel_begin: usize,
         count: usize,
         checked: bool,
@@ -160,16 +159,18 @@ thread_local! {
 /// Checks whether every slot `i` in `rel_begin..rel_begin + count * 0x48`
 /// points back to `diplo` and carries target tag index `i`.
 #[inline]
-pub(crate) unsafe fn verify_identity_relations(diplo: usize, rel_begin: usize, count: usize) -> bool {
+pub(crate) unsafe fn verify_identity_relations(diplo: CountryDiplomacy, rel_begin: usize, count: usize) -> bool {
     if count > (i16::MAX as usize) + 1 {
         return false;
     }
     for i in 0..count {
-        let slot = rel_begin + i * Country::RELATION_SIZE;
-        if unsafe { *(slot as *const usize) } != diplo {
+        let Some(rel) = CountryRelation::at_index(rel_begin, i) else {
+            return false;
+        };
+        if unsafe { rel.diplomacy_raw() } != Some(diplo) {
             return false;
         }
-        if tag_idx(unsafe { *((slot + Country::RELATION_OTHER) as *const u64) }) != i as i16 {
+        if unsafe { rel.other_raw() }.index() != i as i16 {
             return false;
         }
     }
@@ -182,7 +183,7 @@ pub(crate) unsafe fn verify_identity_relations(diplo: usize, rel_begin: usize, c
 #[inline]
 pub(crate) unsafe fn verify_or_cache_identity_relations(
     epoch: WorldEpoch,
-    diplo: usize,
+    diplo: CountryDiplomacy,
     rel_begin: usize,
     count: usize,
     checked: bool,
@@ -191,37 +192,24 @@ pub(crate) unsafe fn verify_or_cache_identity_relations(
     RELATION_IDENTITY.with(|cell| unsafe { cell.borrow_mut().verify_or_cache(epoch, diplo, rel_begin, count, checked, on_checked) })
 }
 
-/// Resolves the `CSubjectType*` (`obj + 0x40`) for `country`'s diplomatic
+/// Resolves the [`SubjectType`] (`obj + 0x40`) for `country`'s diplomatic
 /// relation slot `rel_idx` (`country + 0x1510 -> diplo_obj -> CountryDiplomacy::SUBJECTS`),
 /// returning `None` if `country` has no subject relation with that slot.
 #[inline]
-pub(crate) unsafe fn subject_relation_type(country: usize, rel_idx: usize) -> Option<usize> {
-    let rel_begin = unsafe { *((country + Country::RELATIONS) as *const usize) };
-    let rel_end = unsafe { *((country + Country::RELATIONS + 8) as *const usize) };
-    let rel_count = rel_end.saturating_sub(rel_begin) / Country::RELATION_SIZE;
-    if rel_begin == 0 || rel_idx >= rel_count {
-        return None;
-    }
-    let rel = rel_begin + rel_idx * Country::RELATION_SIZE;
-    let diplo_obj = unsafe { *(rel as *const usize) };
-    if diplo_obj == 0 {
-        return None;
-    }
-    let target_kind = tag_idx(unsafe { *((rel + Country::RELATION_OTHER) as *const u64) }) as i32;
-    let pairs_ptr = unsafe { *((diplo_obj + CountryDiplomacy::SUBJECTS) as *const *const i32) };
-    let pairs_count = unsafe { *((diplo_obj + CountryDiplomacy::SUBJECT_COUNT) as *const i32) };
-    if pairs_ptr.is_null() || pairs_count <= 0 {
+pub(crate) unsafe fn subject_relation_type(country: Country, rel_idx: usize) -> Option<SubjectType> {
+    let rel = unsafe { country.relations().get_raw(rel_idx) }?;
+    let diplo = unsafe { rel.diplomacy_raw() }?;
+    let target_kind = unsafe { rel.other_raw() }.index() as i32;
+    let pairs_ptr = unsafe { diplo.subjects_raw() };
+    let pairs_count = unsafe { diplo.subject_count_raw() };
+    if pairs_ptr == 0 || pairs_count <= 0 {
         return None;
     }
     for i in 0..(pairs_count as usize) {
-        let entry = unsafe { pairs_ptr.add(i * 4) };
-        if unsafe { *entry } == target_kind {
-            let obj = unsafe { *((entry as usize + 8) as *const usize) };
-            if obj == 0 {
-                return None;
-            }
-            let stype = unsafe { *((obj + SUBJECT_TYPE_OBJ) as *const usize) };
-            return (stype != 0).then_some(stype);
+        let entry = SubjectEntry::at_index(pairs_ptr, i)?;
+        if unsafe { entry.target_raw() } == target_kind {
+            let rel_obj = unsafe { entry.relation_raw() }?;
+            return unsafe { rel_obj.type_raw() };
         }
     }
     None
@@ -230,17 +218,14 @@ pub(crate) unsafe fn subject_relation_type(country: usize, rel_idx: usize) -> Op
 /// Checks whether `prov`'s core vector (`prov + 0x490..+0x498`) contains
 /// `country_idx`, guarding against null or empty ranges.
 #[inline]
-pub(crate) unsafe fn province_has_core(prov: usize, country_idx: i16) -> bool {
-    let mut cur = unsafe { *((prov + Province::CORES) as *const *const u64) };
-    let end = unsafe { *((prov + Province::CORES + 8) as *const *const u64) };
-    if cur.is_null() {
+pub(crate) unsafe fn province_has_core(prov: Province, country_idx: i16) -> bool {
+    let Some((begin, count)) = (unsafe { prov.cores().raw_bounds() }) else {
         return false;
-    }
-    while cur < end {
-        if tag_idx(unsafe { *cur }) == country_idx {
+    };
+    for i in 0..count {
+        if unsafe { Tag::read_raw(begin + i * Tag::SIZE) }.index() == country_idx {
             return true;
         }
-        cur = unsafe { cur.add(1) };
     }
     false
 }
@@ -256,20 +241,18 @@ pub(crate) struct HistVecSig {
 }
 
 #[inline]
-pub(crate) unsafe fn read_hist_vec_sig(begin_addr: usize, end_addr: usize) -> HistVecSig {
-    let begin = unsafe { *(begin_addr as *const usize) };
-    let end = unsafe { *(end_addr as *const usize) };
-    if begin != 0 && end.saturating_sub(begin) >= 8 {
-        let last_ptr = unsafe { *((end - 8) as *const usize) };
-        let (last_date, last_tag) = if last_ptr != 0 {
-            (unsafe { *((last_ptr + Province::HISTORY_ENTRY_DATE) as *const i32) }, unsafe { *((last_ptr + Province::HISTORY_ENTRY_TAG) as *const u64) })
-        } else {
-            (0, 0)
-        };
-        HistVecSig { begin, end, last_ptr, last_date, last_tag }
-    } else {
-        HistVecSig { begin, end, last_ptr: 0, last_date: 0, last_tag: 0 }
+pub(crate) unsafe fn read_hist_vec_sig(vec: PtrVec<HistoryEntry>) -> HistVecSig {
+    let begin = unsafe { *(vec.addr() as *const usize) };
+    let end = unsafe { *((vec.addr() + 8) as *const usize) };
+    if begin == 0 || end <= begin || !(end - begin).is_multiple_of(8) {
+        return HistVecSig { begin, end, last_ptr: 0, last_date: 0, last_tag: 0 };
     }
+    let last_slot = end - 8;
+    let (last_ptr, last_date, last_tag) = match HistoryEntry::from_addr(unsafe { *(last_slot as *const usize) }) {
+        Some(entry) => (entry.addr(), unsafe { entry.date_raw() }, unsafe { entry.tag_raw() }.0),
+        None => (0, 0, 0),
+    };
+    HistVecSig { begin, end, last_ptr, last_date, last_tag }
 }
 
 /// Head/tail/count fingerprint of an embedded `CHistory` child list and its
@@ -339,12 +322,12 @@ mod tests {
 
     #[test]
     fn relation_identity_cache_verifies_caches_and_invalidates_on_epoch_change() {
-        let diplo = 0x5000usize;
-        let rels = Object::new(3 * Country::RELATION_SIZE);
+        let diplo = CountryDiplomacy::from_addr(0x5000).unwrap();
+        let rels = Object::new(3 * CountryRelation::SIZE);
         for i in 0..3usize {
-            let slot = i * Country::RELATION_SIZE;
-            rels.set(slot, &diplo.to_le_bytes());
-            rels.set(slot + Country::RELATION_OTHER, &make_tag(i as i16, true).to_le_bytes());
+            let slot = i * CountryRelation::SIZE;
+            rels.set(slot, &diplo.addr().to_le_bytes());
+            rels.set(slot + CountryRelation::OTHER, &make_tag(i as i16, true).to_le_bytes());
         }
 
         let mut cache = RelationIdentityCache::default();
@@ -352,7 +335,7 @@ mod tests {
 
         // Corrupting a slot while cached stays cached in non-checked mode, is
         // caught in checked mode, and is re-scanned after epoch change.
-        rels.set(Country::RELATION_SIZE + Country::RELATION_OTHER, &make_tag(9, true).to_le_bytes());
+        rels.set(CountryRelation::SIZE + CountryRelation::OTHER, &make_tag(9, true).to_le_bytes());
         assert!(unsafe { cache.verify_or_cache(WorldEpoch::new(1, 0x100), diplo, rels.at(), 3, false, |_| unreachable!()) });
 
         let mut checked_result = None;
@@ -367,36 +350,38 @@ mod tests {
         let stype = Object::new(0x140).u8(0x11f, 1);
         let subj_obj = Object::new(0x50).u64(SUBJECT_TYPE_OBJ, stype.at() as u64);
         // 16-byte pair entry: [i32 target_kind=2, pad, usize subj_obj]
-        let pairs = Object::new(16).i32(0, 2).u64(8, subj_obj.at() as u64);
+        let pairs = Object::new(SubjectEntry::SIZE).i32(SubjectEntry::TARGET, 2).u64(SubjectEntry::RELATION, subj_obj.at() as u64);
         let diplo = Object::new(CountryDiplomacy::SUBJECT_COUNT + 8).u64(CountryDiplomacy::SUBJECTS, pairs.at() as u64).i32(CountryDiplomacy::SUBJECT_COUNT, 1);
 
-        let rels = Object::new(3 * Country::RELATION_SIZE);
-        let slot2 = 2 * Country::RELATION_SIZE;
+        let rels = Object::new(3 * CountryRelation::SIZE);
+        let slot2 = 2 * CountryRelation::SIZE;
         rels.set(slot2, &(diplo.at() as u64).to_le_bytes());
-        rels.set(slot2 + Country::RELATION_OTHER, &make_tag(2, true).to_le_bytes());
+        rels.set(slot2 + CountryRelation::OTHER, &make_tag(2, true).to_le_bytes());
 
         let country = Object::new(Country::RELATIONS + 16)
             .u64(Country::RELATIONS, rels.at() as u64)
-            .u64(Country::RELATIONS + 8, (rels.at() + 3 * Country::RELATION_SIZE) as u64);
+            .u64(Country::RELATIONS + 8, (rels.at() + 3 * CountryRelation::SIZE) as u64);
+        let country_handle = Country::from_addr(country.at()).unwrap();
 
-        assert_eq!(unsafe { subject_relation_type(country.at(), 2) }, Some(stype.at()));
-        assert_eq!(unsafe { subject_relation_type(country.at(), 1) }, None);
-        assert_eq!(unsafe { subject_relation_type(country.at(), 99) }, None);
+        assert_eq!(unsafe { subject_relation_type(country_handle, 2) }, SubjectType::from_addr(stype.at()));
+        assert_eq!(unsafe { subject_relation_type(country_handle, 1) }, None);
+        assert_eq!(unsafe { subject_relation_type(country_handle, 99) }, None);
 
         // Null core pointer returns false safely; populated core vector matches exact index.
         let empty_prov = Object::new(Province::CORES + 16);
-        assert!(!unsafe { province_has_core(empty_prov.at(), 0) });
+        assert!(!unsafe { province_has_core(Province::from_addr(empty_prov.at()).unwrap(), 0) });
 
         let prov = Object::new(Province::CORES + 16).vector(Province::CORES, &[make_tag(4, true), make_tag(7, true)]);
-        assert!(unsafe { province_has_core(prov.at(), 7) });
-        assert!(!unsafe { province_has_core(prov.at(), 5) });
+        let prov_handle = Province::from_addr(prov.at()).unwrap();
+        assert!(unsafe { province_has_core(prov_handle, 7) });
+        assert!(!unsafe { province_has_core(prov_handle, 5) });
     }
 
     #[test]
     fn history_signatures_capture_vec_tail_and_tree_tail_children() {
         let entry = Object::new(Province::HISTORY_ENTRY_TAG + 8).i32(Province::HISTORY_ENTRY_DATE, 12345).u64(Province::HISTORY_ENTRY_TAG, make_tag(3, true));
         let holder = Object::new(0x20).vector(0, &[entry.at() as u64]);
-        let vec_sig = unsafe { read_hist_vec_sig(holder.at(), holder.at() + 8) };
+        let vec_sig = unsafe { read_hist_vec_sig(PtrVec::from_addr(holder.at()).unwrap()) };
         assert_eq!(vec_sig.last_ptr, entry.at());
         assert_eq!(vec_sig.last_date, 12345);
         assert_eq!(tag_idx(vec_sig.last_tag), 3);

@@ -79,7 +79,8 @@ mid_hook! {
         ctx.rdx = glyph as usize;
         ctx.set_r15d(ctx.r15d().wrapping_add((char_len as u32).wrapping_sub(1)));
         ctx.set_r8d(u32::from(unsafe { *(ctx.rcx.wrapping_add(ctx.r9) as *const u8) }));
-        ctx.set_xmm_f32(3, unsafe { *((ctx.r14 + BitmapFont::SCALE) as *const f32) });
+        let scale = BitmapFont::from_addr(ctx.r14).map_or(1.0, |font| unsafe { font.scale_raw() });
+        ctx.set_xmm_f32(3, scale);
         Exit::Done
     }
 }

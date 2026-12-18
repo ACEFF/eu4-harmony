@@ -252,7 +252,8 @@ pub fn seats(Session { m, ctx, .. }: Session) -> GResult<Seats> {
         let backs = m.u8(seat + SEAT_BACKS)? != 0;
         let bribe = seat_bribe(m, seat)?;
         let key = if bribe == 0 { None } else { Some(game_string::key(m, bribe + BRIBE_KEY)?) };
-        let id = m.i32(m.ptr(seat + SEAT_PROVINCE)? + Province::ID)? as u32;
+        let province = Province::from_addr(m.ptr(seat + SEAT_PROVINCE)?).ok_or_else(|| "null province in parliament seat".to_string())?;
+        let id = province.id(m)? as u32;
         seats.push(Seat {
             province: ProvinceId(id),
             backs,
@@ -282,12 +283,12 @@ pub fn bribe(Session { m, ctx, commands, .. }: Session, args::Bribe { province: 
     }
     let debate = m.ptr(parliament + DEBATE)?;
     for seat in containers::array(m, parliament + SEATS, containers::MOST)? {
-        let at = m.ptr(seat + SEAT_PROVINCE)?;
-        if m.i32(at + Province::ID)? as u32 != id {
+        let province = Province::from_addr(m.ptr(seat + SEAT_PROVINCE)?).ok_or_else(|| "null province in parliament seat".to_string())?;
+        if province.id(m)? as u32 != id {
             continue;
         }
         // The command's check asks the province's own seat.
-        if m.ptr(at + PROVINCE_SEAT)? != seat {
+        if province.read_at::<usize>(m, PROVINCE_SEAT)? != seat {
             return Err("a seat its province does not keep".to_string().into());
         }
         let choice = bribe_choice(m, ctx.player, id, debate != 0, m.u8(seat + SEAT_BACKS)? != 0, seat_bribe(m, seat)?)?;

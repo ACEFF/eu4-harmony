@@ -49,11 +49,7 @@ use eu4_harmony_core_native::{
     game_string, game_text,
     hooks::Call,
     memory::Memory,
-    objects::{
-        application,
-        campaign::{globals, Tag},
-        gui, Achievements, Application, InGameIdler, LoadRequest, World,
-    },
+    objects::{application, gui, Achievements, Application, InGameIdler, LoadRequest, MainMenu, World},
     points::{Function, GameFunction, Point},
 };
 use std::sync::{
@@ -134,8 +130,8 @@ const MAIN_MENU_INTRO_ELAPSED: usize = 0x720;
 
 /// Whether the session is ironman.
 pub(super) fn ironman(m: &Memory) -> bool {
-    match super::world_now(m).and_then(|w| m.u8(w + World::IRONMAN)) {
-        Ok(b) => b != 0,
+    match super::world_handle(m).and_then(|w| w.ironman(m)) {
+        Ok(b) => b,
         Err(e) => {
             static REPORTED: AtomicBool = AtomicBool::new(false);
             eu4_harmony_core_base::broken_invariant(&REPORTED, format_args!("leave: cannot read ironman flag: {e}"));
@@ -348,36 +344,36 @@ impl Drop for InGameLoadScope {
 /// expected tag to the loaded player matches main-menu save selection without
 /// relaxing the lobby's country-switch check.
 fn sync_achievement_player_tag(m: &Memory) {
-    let world_ptr = match m.ptr(m.at(globals::WORLD)) {
-        Ok(0) => {
+    let world = match World::current(m) {
+        Ok(None) => {
             log!("leave: world pointer null after successful load; achievement player tag not synced");
             return;
         }
-        Ok(p) => p,
+        Ok(Some(w)) => w,
         Err(e) => {
             log!("leave: cannot read world pointer after load to sync achievement player tag: {e}");
             return;
         }
     };
-    let achievements_ptr = match m.ptr(m.at(globals::ACHIEVEMENTS)) {
+    let achievements = match Achievements::current(m) {
         // The achievements singleton has not been constructed yet, so there is
         // no stale tag to overwrite.
-        Ok(0) => return,
-        Ok(p) => p,
+        Ok(None) => return,
+        Ok(Some(a)) => a,
         Err(e) => {
             log!("leave: cannot read achievements pointer after load to sync player tag: {e}");
             return;
         }
     };
-    let loaded_tag = match m.u64(world_ptr + World::PLAYER) {
-        Ok(raw) => Tag(raw),
+    let loaded_tag = match world.player(m) {
+        Ok(tag) => tag,
         Err(e) => {
             log!("leave: cannot read loaded player tag after load: {e}");
             return;
         }
     };
-    let expected = if loaded_tag.normal() { loaded_tag.0 } else { Achievements::EMPTY_PLAYER_TAG };
-    if let Err(e) = m.write(achievements_ptr + Achievements::PLAYER_TAG, &expected.to_le_bytes()) {
+    let expected = if loaded_tag.normal() { loaded_tag } else { eu4_harmony_core_native::objects::campaign::Tag(Achievements::EMPTY_PLAYER_TAG) };
+    if let Err(e) = achievements.set_player_tag(m, expected) {
         log!("leave: cannot update achievement player tag after load: {e}");
     }
 }
@@ -387,43 +383,44 @@ fn sync_achievement_player_tag(m: &Memory) {
 /// makes as it sets an ironman session up waits until the load let its file
 /// go, and a successful load restores the player's map mode that `0x5d05ce`
 /// reset to terrain. What it answered.
-pub(super) fn load(m: &Memory, request: usize) -> u32 {
-    let manager = match m.ptr(request + LoadRequest::MAP_MANAGER) {
-        Ok(0) => None,
-        Ok(p) => Some(p),
-        Err(e) => {
+pub(super) fn load(m: &Memory, req: Option<LoadRequest>) -> u32 {
+    let manager = match req.map(|r| r.map_manager(m)) {
+        Some(Ok(p)) => p,
+        Some(Err(e)) => {
             log!("leave: cannot read load request map manager: {e}");
             None
         }
+        None => None,
     };
-    let request_cloud = match m.u8(request + LoadRequest::CLOUD) {
-        Ok(c) => Some(c),
-        Err(e) => {
+    let request_cloud = match req.map(|r| r.cloud(m)) {
+        Some(Ok(c)) => Some(c),
+        Some(Err(e)) => {
             log!("leave: cannot read load request cloud flag: {e}");
             None
         }
+        None => None,
     };
-    let saved_mode = manager.and_then(|manager| super::hooks().and_then(|h| (h.mode_before_load)(m, manager)));
+    let saved_mode = manager.and_then(|manager| super::hooks().and_then(|h| (h.mode_before_load)(m, manager.addr())));
     let scope = InGameLoadScope::enter();
     // `0x5d0580` opens the target `.eu4` file (`0x1710440`) before resetting
     // the world or calling `0x5cdc60`. Wait for any in-flight background
     // compression first so its rename does not collide with that open handle.
     crate::saves::wait_background_save();
     let took = Took::begin();
-    let code = unsafe { ORIGINAL.get()(request) };
+    let code = unsafe { ORIGINAL.get()(req.map_or(0, LoadRequest::addr)) };
     let loaded = Loaded::of(code);
     let outcome = scope.finish(loaded, sessions::last_load_read());
     log!("leave: the in-game load answered {loaded:?}, {}; {}", took.end(), eu4_harmony_core_base::heap::split());
     let restore_mode = match outcome {
         LoadOutcome::Succeeded { setup_save_waited } => {
             if let Some(cloud) = request_cloud {
-                match m.ptr(m.at(globals::WORLD)) {
-                    Ok(world_ptr) if world_ptr != 0 => {
-                        if let Err(e) = m.write(world_ptr + World::CLOUD_IRONMAN, &[u8::from(cloud != 0)]) {
+                match World::current(m) {
+                    Ok(Some(world)) => {
+                        if let Err(e) = world.set_cloud_ironman(m, cloud) {
                             log!("leave: cannot update world cloud-ironman flag after load: {e}");
                         }
                     }
-                    Ok(_) => log!("leave: world pointer null after successful load; cloud-ironman flag not synced"),
+                    Ok(None) => log!("leave: world pointer null after successful load; cloud-ironman flag not synced"),
                     Err(e) => log!("leave: cannot read world pointer after load to sync cloud-ironman flag: {e}"),
                 }
             }
@@ -447,7 +444,7 @@ pub(super) fn load(m: &Memory, request: usize) -> u32 {
     if restore_mode {
         if let (Some(manager), Some(mode)) = (manager, saved_mode) {
             if let Some(h) = super::hooks() {
-                (h.restore_after_load)(m, manager, mode);
+                (h.restore_after_load)(m, manager.addr(), mode);
             }
         }
     }
@@ -456,8 +453,9 @@ pub(super) fn load(m: &Memory, request: usize) -> u32 {
 
 /// The in-process return (GLOSSARY), at the restart of the application
 /// `app`, or why it could not be made, which leaves the game to restart.
-pub(super) fn return_in_process(m: &Memory, app: usize) -> Result<(), String> {
-    match in_process_return(m, app) {
+pub(super) fn return_in_process(m: &Memory, app: Option<Application>) -> Result<(), String> {
+    let res = app.ok_or_else(|| "no application".to_string()).and_then(|app| in_process_return(m, app));
+    match res {
         Ok(()) => {
             log!("leave: the main menu takes over at the application's next switch; {}", eu4_harmony_core_base::heap::split());
             Ok(())
@@ -477,20 +475,19 @@ pub(super) fn restart_game(app: usize, argument: usize) -> usize {
 /// Asks the game's application to exit the main loop and relaunch `eu4.exe`
 /// with `-skiplauncher`, using the same native path as returning to the main
 /// menu. Must run on the main thread from a main-menu frame.
-pub(super) fn request_restart_from_main_menu(m: &Memory, frontend: usize) -> Result<(), String> {
-    if m.ptr(frontend)? != m.at(gui::classes::MAIN_MENU) {
+pub(super) fn request_restart_from_main_menu(m: &Memory, frontend: MainMenu) -> Result<(), String> {
+    if !frontend.is_class(m, gui::classes::MAIN_MENU)? {
         return Err("unexpected main menu object".into());
     }
-    let app = m.ptr(frontend + gui::main_menu::APPLICATION)?;
-    if app == 0 {
+    let Some(app) = frontend.application(m)? else {
         return Err("main menu has no application".into());
-    }
+    };
     let mut arg = game_string::empty();
     let arg_ptr = arg.as_mut_ptr() as usize;
     game_string::append_checked(m, arg_ptr, b"-skiplauncher")?;
     let args = [arg_ptr, arg_ptr + game_string::OBJECT, arg_ptr + game_string::OBJECT];
     sessions::restarting();
-    restart_game(app, args.as_ptr() as usize);
+    restart_game(app.addr(), args.as_ptr() as usize);
     if let Err(e) = game_string::destroy_checked(m, arg_ptr) {
         log!("leave: failed to destroy restart argument string: {e}");
     }
@@ -502,7 +499,7 @@ pub(super) fn request_restart_from_main_menu(m: &Memory, frontend: usize) -> Res
 pub(super) fn stay(m: &Memory) {
     match map_manager(m) {
         Ok(Some(manager)) => {
-            if let Err(e) = m.write(manager + InGameIdler::RETURN, &[0]) {
+            if let Err(e) = manager.set_return(m, false) {
                 log!("leave: cannot clear map manager return flag: {e}");
             }
         }
@@ -532,7 +529,7 @@ unsafe extern "C" fn in_game_load(request: usize) -> u32 {
         if let Some(h) = super::hooks() {
             (h.before_transition)();
         }
-        COURSE.in_game_load(&mut InGame { request, ..InGame::new(&m) })
+        COURSE.in_game_load(&mut InGame { request: LoadRequest::from_addr(request), ..InGame::new(&m) })
     })
 }
 
@@ -578,15 +575,16 @@ pub(super) fn load_in_game(m: &Memory, name: &str) -> Result<u32, String> {
     let mut request = [0usize; LoadRequest::SIZE / 8];
     request[(LoadRequest::NAME + game_string::CAPACITY) / 8] = game_string::INLINE;
     let at = request.as_mut_ptr() as usize;
-    game_string::append_checked(m, at + LoadRequest::NAME, name.as_bytes())?;
-    request[LoadRequest::MAP_MANAGER / 8] = manager;
+    let req = LoadRequest::from_addr(at).expect("stack LoadRequest is non-null");
+    game_string::append_checked(m, req.name().addr(), name.as_bytes())?;
+    request[LoadRequest::MAP_MANAGER / 8] = manager.addr();
     let context = LOAD_CONTEXT.call(m, []);
     let loaded = context.and_then(|context| {
         request[LoadRequest::CONTEXT / 8] = context;
         IN_GAME_LOAD.call(m, [at])
     });
-    let after = loaded.is_ok().then(|| AFTER_LOAD.call(m, [manager]));
-    let destroyed = game_string::destroy_checked(m, at + LoadRequest::NAME);
+    let after = loaded.is_ok().then(|| AFTER_LOAD.call(m, [manager.addr()]));
+    let destroyed = game_string::destroy_checked(m, req.name().addr());
     let code = loaded?;
     after.transpose()?;
     destroyed?;
@@ -619,16 +617,16 @@ static ORIGINAL_RESTART: Function<Restart> = Function::new();
 #[called_by_game]
 unsafe extern "C" fn restart(app: usize, argument: usize) -> usize {
     let Some(m) = eu4_harmony_core_native::memory().copied() else { return ORIGINAL_RESTART.get()(app, argument) };
-    eu4_harmony_core_base::guarded("return to the main menu", || COURSE.restart(&mut InGame { app, argument, ..InGame::new(&m) }))
+    eu4_harmony_core_base::guarded("return to the main menu", || COURSE.restart(&mut InGame { app: Application::from_addr(app), argument, ..InGame::new(&m) }))
 }
 
 /// Takes the session down as the in-game load does before it reads a save,
 /// with the game's history, then makes a main menu as startup does and
 /// switches the application to it.
-fn in_process_return(m: &Memory, app: usize) -> eu4_harmony_core_base::Result<()> {
+fn in_process_return(m: &Memory, app: Application) -> eu4_harmony_core_base::Result<()> {
     let manager = map_manager(m)?.ok_or("no game is going on")?;
     let hooks = super::hooks().ok_or("session transition hooks are not wired")?;
-    (hooks.around_in_process_reset)(m, manager, &mut || {
+    (hooks.around_in_process_reset)(m, manager.addr(), &mut || {
         take_the_interface_down(m, manager)?;
         // The in-game load's world reset, here with the history, so the main
         // menu is made on a world as a new start has it, as at startup. With its
@@ -636,7 +634,7 @@ fn in_process_return(m: &Memory, app: usize) -> eu4_harmony_core_base::Result<()
         // written already. It still uses the session's interface, which goes
         // with the map manager.
         let took = Took::begin();
-        RESET.call(m, [manager, 0])?;
+        RESET.call(m, [manager.addr(), 0])?;
         log!("leave: the world reset with the history, {}", took.end());
         sessions::reset_with_history();
         Ok(())
@@ -650,10 +648,10 @@ fn in_process_return(m: &Memory, app: usize) -> eu4_harmony_core_base::Result<()
 /// message icons let go (docs/game/interface/main-menu.md). The game's in-game load
 /// does that before it looks at its save's name, and given none stops there
 /// and answers 1 (`0x5d06c4`): so it is called with no name.
-fn take_the_interface_down(m: &Memory, manager: usize) -> eu4_harmony_core_base::Result<()> {
+fn take_the_interface_down(m: &Memory, manager: InGameIdler) -> eu4_harmony_core_base::Result<()> {
     let mut request = [0usize; LoadRequest::SIZE / 8];
     request[(LoadRequest::NAME + game_string::CAPACITY) / 8] = game_string::INLINE;
-    request[LoadRequest::MAP_MANAGER / 8] = manager;
+    request[LoadRequest::MAP_MANAGER / 8] = manager.addr();
     let code = m.call(ORIGINAL.get() as usize, &[request.as_mut_ptr() as usize])?;
     match Loaded::of(code as u32) {
         Loaded::Nothing => Ok(()),
@@ -664,25 +662,25 @@ fn take_the_interface_down(m: &Memory, manager: usize) -> eu4_harmony_core_base:
 /// Makes a main menu as startup does, switches the application to it at its
 /// next frame, which lets the idler it leaves go, and reads the continue
 /// information again.
-fn main_menu(m: &Memory, app: usize) -> eu4_harmony_core_base::Result<()> {
-    let (first, second) = (m.ptr(app + Application::MAIN_MENU_ARGS.0)?, m.ptr(app + Application::MAIN_MENU_ARGS.1)?);
+fn main_menu(m: &Memory, app: Application) -> eu4_harmony_core_base::Result<()> {
+    let (first, second) = (app.main_menu_arg_a(m)?, app.main_menu_arg_b(m)?);
     let memory = eu4_harmony_core_native::game_heap::new(m, MAIN_MENU_SIZE)?;
     if memory == 0 {
         return Err("no memory for the main menu".into());
     }
-    MAIN_MENU.call(m, [memory, first, second, app])?;
+    MAIN_MENU.call(m, [memory, first, second, app.addr()])?;
     let mut idler = memory;
-    SWITCH_IDLER.call(m, [app, &mut idler as *mut usize as usize, 0])?;
+    SWITCH_IDLER.call(m, [app.addr(), &mut idler as *mut usize as usize, 0])?;
     RETURNED.store(memory, Ordering::Relaxed);
     // The continue box offers the save the game wrote last, as after a restart.
-    let task = m.ptr(app + Application::CONTINUE_TASK)?;
+    let task = app.continue_task(m)?;
     if task != 0 {
         WAIT_TASK.call(m, [task])?;
     }
     // Wait for any background compression (e.g. an ironman exit save) before
     // `0x212810` opens the newest save to refresh the continue box.
     crate::saves::wait_background_save();
-    CONTINUE.call(m, [app])?;
+    CONTINUE.call(m, [app.addr()])?;
     Ok(())
 }
 
@@ -707,18 +705,18 @@ fn intro_elapsed(fade_in_done: f32, gui_start_move: f32) -> f32 {
 }
 
 /// Configures `frontend` to skip its intro fade and reach `ShowPage` on Frame 1.
-fn arm_skip_intro(m: &Memory, frontend: usize) -> eu4_harmony_core_base::Result<()> {
-    if m.ptr(frontend)? != m.at(gui::classes::MAIN_MENU) {
+fn arm_skip_intro(m: &Memory, frontend: MainMenu) -> eu4_harmony_core_base::Result<()> {
+    if !frontend.is_class(m, gui::classes::MAIN_MENU)? {
         return Err("unexpected main menu object".into());
     }
-    if m.u32(frontend + gui::main_menu::PAGE)? != gui::main_menu::FIRST_PAGE {
+    if frontend.page(m)? != MainMenu::FIRST_PAGE {
         return Ok(());
     }
     let fade = f32::from_bits(m.u32(m.at(FADE_IN_DONE_TIME))?);
     let gui_start = f32::from_bits(m.u32(m.at(GUI_START_MOVE_TIME))?);
     let elapsed = intro_elapsed(fade, gui_start);
-    m.write(frontend + MAIN_MENU_INTRO_ELAPSED, &elapsed.to_le_bytes())?;
-    SKIP_INTRO.store(frontend, Ordering::Relaxed);
+    m.write(frontend.addr() + MAIN_MENU_INTRO_ELAPSED, &elapsed.to_le_bytes())?;
+    SKIP_INTRO.store(frontend.addr(), Ordering::Relaxed);
     Ok(())
 }
 
@@ -735,8 +733,10 @@ fn taking_over(call: &mut Call) {
 }
 
 fn took_over(call: &mut Call) {
-    let frontend = call.arg(0);
-    if frontend != 0 && RETURNED.compare_exchange(frontend, 0, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+    let Some(frontend) = MainMenu::from_addr(call.arg(0)) else {
+        return;
+    };
+    if RETURNED.compare_exchange(frontend.addr(), 0, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
         let held = super::hooks().map_or(0, |h| (h.release_present)());
         log!("leave: the main menu took over, {held} of its presents held back");
         if !call.faulted() {
@@ -762,9 +762,11 @@ unsafe extern "C" fn slide_load_screen(dt: f32) -> u8 {
 /// Fallback at the end of a main menu frame so a skipped intro cannot leak
 /// into a later sub-page return if Frame 1 did not reach the loading screen
 /// slide check.
-pub(super) fn main_menu_frame(frontend: usize) {
-    if frontend != 0 && SKIP_INTRO.compare_exchange(frontend, 0, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
-        log!("leave: main menu intro skip was not taken on its first frame");
+pub(super) fn main_menu_frame(frontend: Option<MainMenu>) {
+    if let Some(frontend) = frontend {
+        if SKIP_INTRO.compare_exchange(frontend.addr(), 0, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+            log!("leave: main menu intro skip was not taken on its first frame");
+        }
     }
 }
 
@@ -780,8 +782,12 @@ fn setup_back(app: usize) -> bool {
         (h.before_transition)();
     }
     let m = eu4_harmony_core_native::hooked_memory();
+    let Some(app) = Application::from_addr(app) else {
+        log!("leave: no in-process return from the single player setup (no application); the game restarts");
+        return false;
+    };
     let took = Took::begin();
-    let back = RESET_GAME.call(&m, [app, 0]).and_then(|_| {
+    let back = RESET_GAME.call(&m, [app.addr(), 0]).and_then(|_| {
         log!("leave: the single player setup was left; the world reset with the history, {}", took.end());
         sessions::reset_with_history();
         main_menu(&m, app)
@@ -927,7 +933,7 @@ pub fn points() -> Vec<Point> {
             "e8 c5 86 0e 00 84 c0 74 1d 41 b0 01 41 8b 96 00 09 00 00 49 8b ce e8 4f 7a 00 00",
             "main menu opens page after load screen",
         )
-        .uses(&[gui::main_menu::PAGE]),
+        .uses(&[MainMenu::PAGE]),
         Point::replace(
             SLIDE_LOAD_SCREEN,
             "48 89 5c 24 08 48 89 74 24 18 55 57 41 54 41 56 41 57 48 8b ec 48 83 ec 60",
@@ -941,6 +947,7 @@ pub fn points() -> Vec<Point> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use eu4_harmony_core_native::objects::campaign::globals;
     use eu4_harmony_core_native::test_image::{Image, Object};
 
     #[test]
@@ -965,21 +972,20 @@ mod tests {
         image.i32(FADE_IN_DONE_TIME, 2.2f32.to_bits() as i32).i32(GUI_START_MOVE_TIME, 1.4f32.to_bits() as i32);
         let m = image.memory();
 
-        let setup_page = Object::new(MAIN_MENU_INTRO_ELAPSED.max(gui::main_menu::PAGE) + 8)
-            .u64(0, m.at(gui::classes::MAIN_MENU) as u64)
-            .u32(gui::main_menu::PAGE, gui::main_menu::SETUP_PAGE);
-        assert_eq!(arm_skip_intro(m, setup_page.at()), Ok(()));
+        let setup_page =
+            Object::new(MAIN_MENU_INTRO_ELAPSED.max(MainMenu::PAGE) + 8).u64(0, m.at(gui::classes::MAIN_MENU) as u64).u32(MainMenu::PAGE, MainMenu::SETUP_PAGE);
+        assert_eq!(arm_skip_intro(m, MainMenu::from_addr(setup_page.at()).unwrap()), Ok(()));
         assert_eq!(m.u32(setup_page.at() + MAIN_MENU_INTRO_ELAPSED).unwrap(), 0.0f32.to_bits());
         assert_eq!(SKIP_INTRO.load(Ordering::Relaxed), 0);
 
-        let first_page = Object::new(MAIN_MENU_INTRO_ELAPSED.max(gui::main_menu::PAGE) + 8)
-            .u64(0, m.at(gui::classes::MAIN_MENU) as u64)
-            .u32(gui::main_menu::PAGE, gui::main_menu::FIRST_PAGE);
-        assert_eq!(arm_skip_intro(m, first_page.at()), Ok(()));
+        let first_page =
+            Object::new(MAIN_MENU_INTRO_ELAPSED.max(MainMenu::PAGE) + 8).u64(0, m.at(gui::classes::MAIN_MENU) as u64).u32(MainMenu::PAGE, MainMenu::FIRST_PAGE);
+        let first_page_handle = MainMenu::from_addr(first_page.at()).unwrap();
+        assert_eq!(arm_skip_intro(m, first_page_handle), Ok(()));
         assert!(f32::from_bits(m.u32(first_page.at() + MAIN_MENU_INTRO_ELAPSED).unwrap()) > 2.2);
         assert_eq!(SKIP_INTRO.load(Ordering::Relaxed), first_page.at());
 
-        main_menu_frame(first_page.at());
+        main_menu_frame(Some(first_page_handle));
         assert_eq!(SKIP_INTRO.load(Ordering::Relaxed), 0);
     }
 
@@ -1075,20 +1081,23 @@ mod tests {
         image.u64(globals::WORLD, world_obj.at() as u64).u64(globals::ACHIEVEMENTS, ach_obj.at() as u64);
         let m = image.memory();
 
+        let ach = Achievements::from_addr(ach_obj.at()).unwrap();
+        let world = World::from_addr(world_obj.at()).unwrap();
+
         // Loading a Castile save after forming Spain replaces the stale SPA tag with CAS.
         sync_achievement_player_tag(m);
-        assert_eq!(m.u64(ach_obj.at() + Achievements::PLAYER_TAG).unwrap(), cas);
+        assert_eq!(ach.player_tag(m).unwrap().0, cas);
 
         // Loading an observer save clears the expected tag to `---` (index 0).
-        m.write(world_obj.at() + World::PLAYER, &obs.to_le_bytes()).unwrap();
+        m.write(world.addr() + World::PLAYER, &obs.to_le_bytes()).unwrap();
         sync_achievement_player_tag(m);
-        assert_eq!(m.u64(ach_obj.at() + Achievements::PLAYER_TAG).unwrap(), Achievements::EMPTY_PLAYER_TAG);
+        assert_eq!(ach.player_tag(m).unwrap().0, Achievements::EMPTY_PLAYER_TAG);
 
         // Loading an empty-tag save also leaves `---`.
-        m.write(ach_obj.at() + Achievements::PLAYER_TAG, &spa.to_le_bytes()).unwrap();
-        m.write(world_obj.at() + World::PLAYER, &Achievements::EMPTY_PLAYER_TAG.to_le_bytes()).unwrap();
+        ach.set_player_tag(m, eu4_harmony_core_native::objects::campaign::Tag(spa)).unwrap();
+        m.write(world.addr() + World::PLAYER, &Achievements::EMPTY_PLAYER_TAG.to_le_bytes()).unwrap();
         sync_achievement_player_tag(m);
-        assert_eq!(m.u64(ach_obj.at() + Achievements::PLAYER_TAG).unwrap(), Achievements::EMPTY_PLAYER_TAG);
+        assert_eq!(ach.player_tag(m).unwrap().0, Achievements::EMPTY_PLAYER_TAG);
 
         // Null achievements singleton is a no-op.
         let image_no_ach = Image::new();

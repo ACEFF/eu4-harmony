@@ -8,7 +8,7 @@ use super::{action, conditions, fail, with_state, Ctx, GResult, Session, Status,
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{list, Construction, Country, Province};
+use eu4_harmony_core_native::objects::{list, Construction, Country, Culture, EdictDefinition, Province, ProvinceEdict, ProvinceState};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::provinces::args;
 use eu4_harmony_remote::ProvinceId;
@@ -196,13 +196,13 @@ pub fn points() -> Vec<Point> {
         // culture; the culture command writes a culture's token.
         Point::keep(0x137b682usize, "48 8b 8f 28 12 00 00", "primary culture").uses(&[Country::PRIMARY_CULTURE]),
         // The province writer in saves writes its culture.
-        Point::keep(0x2706eausize, "48 8b 47 58 ba 3a 28 00 00 48 8b ce 8b 58 10", "culture token").uses(&[Province::CULTURE_TOKEN]),
+        Point::keep(0x2706eausize, "48 8b 47 58 ba 3a 28 00 00 48 8b ce 8b 58 10", "culture token").uses(&[Culture::TOKEN]),
         // The edict command's check asks the province's state, its execute
         // replaces the state's edict, its writer writes the edict's index,
         // its reader takes the edict by index from the database.
         Point::keep(0x2bd65dusize, "49 8b 84 10 e0 02 00 00", "province state").uses(&[Province::STATE]),
         Point::keep(0xabd57fusize, "48 8b 41 28 48 8b fa 48 8b d9 48 85 c0 74 06 48 8b 70 10 eb 02 33 f6", "state edict")
-            .uses(&[Province::STATE_EDICT, Province::EDICT_DEFINITION]),
+            .uses(&[ProvinceState::EDICT, ProvinceEdict::DEFINITION]),
         Point::keep(0xabd5a4usize, "48 8b 51 1c", "state country").uses(&[STATE_TAG]),
         Point::keep(0x2bd42cusize, "48 8b 46 60 48 85 c0 74 14 44 8b 80 d0 02 00 00", "edict index").uses(&[EDICT_INDEX]),
         Point::keep(0xabaa0ausize, "48 8b 05 b7 13 97 01", "edicts database").uses(&[EDICTS]),
@@ -266,9 +266,9 @@ fn culture(province: u32, key: &str) -> String {
 
 // ---------- reading ----------
 
-/// A province the player acts on: its address and its owner.
+/// A province the player acts on: its handle and its owner.
 struct Place {
-    address: usize,
+    province: Province,
     owner: Option<Tag>,
 }
 
@@ -276,9 +276,9 @@ fn place(m: &Memory, ctx: &Ctx, id: u32) -> GResult<Place> {
     if id == 0 {
         return Err(eu4_harmony_remote::checks::provinces::not_found(0).into());
     }
-    let address = with_state(|s| s.geography.province_address(m, ctx, id))?;
-    let owner = Some(Tag(m.u64(address + Province::OWNER)?)).filter(|t| t.valid());
-    Ok(Place { address, owner })
+    let province = Province::from_addr(with_state(|s| s.geography.province_address(m, ctx, id))?).ok_or_else(|| "null province".to_string())?;
+    let owner = Some(province.owner(m)?).filter(|t| t.valid());
+    Ok(Place { province, owner })
 }
 
 /// What a check of the game's answers and writes: whether it may, and the
@@ -328,12 +328,11 @@ fn token_name(m: &Memory, token: u32) -> GResult<String> {
 }
 
 /// The key of the player's primary culture.
-fn primary_culture(m: &Memory, ctx: &Ctx) -> GResult<(usize, String)> {
-    let culture = ctx.country.primary_culture(m)?;
-    if culture == 0 {
+fn primary_culture(m: &Memory, ctx: &Ctx) -> GResult<(Culture, String)> {
+    let Some(culture) = ctx.country.primary_culture(m)? else {
         return fail(Status::Rejected, "the player has no primary culture");
-    }
-    Ok((culture, token_name(m, m.u32(culture + Province::CULTURE_TOKEN)?)?))
+    };
+    Ok((culture, token_name(m, culture.token(m)?)?))
 }
 
 /// The price of a use of monarch power, in whole points.
@@ -352,28 +351,25 @@ pub fn edicts(m: &Memory) -> GResult<Vec<(usize, String, u32)>> {
     let count = containers::span(begin, m.ptr(database + EDICTS_LIST + 8)?, 8, MOST_EDICTS)?;
     let mut out = Vec::with_capacity(count);
     for i in 0..count {
-        let edict = m.ptr(begin + i * 8)?;
-        let index = m.u32(edict + EDICT_INDEX)?;
+        let edict = EdictDefinition::from_addr(m.ptr(begin + i * 8)?).ok_or_else(|| "null edict definition".to_string())?;
+        let index = m.u32(edict.addr() + EDICT_INDEX)?;
         if index as usize != i {
             return Err(format!("edict {i} has the index {index}").into());
         }
-        out.push((edict, game_string::key(m, edict + Province::EDICT_KEY)?, index));
+        out.push((edict.addr(), edict.key().key(m)?, index));
     }
     Ok(out)
 }
 
 /// The player's country state the province is in, when it is.
-fn player_state(m: &Memory, ctx: &Ctx, place: &Place) -> GResult<Option<usize>> {
-    let state = m.ptr(place.address + Province::STATE)?;
-    Ok(Some(state).filter(|&s| s != 0 && place.owner == Some(ctx.player)).filter(|&s| m.u64(s + STATE_TAG).ok() == Some(ctx.player.0)))
+fn player_state(m: &Memory, ctx: &Ctx, place: &Place) -> GResult<Option<ProvinceState>> {
+    let state = place.province.state(m)?;
+    Ok(state.filter(|_| place.owner == Some(ctx.player)).filter(|s| m.u64(s.addr() + STATE_TAG).ok() == Some(ctx.player.0)))
 }
 
 /// Whether the player is building a construction of `kind` in the province.
 fn doing(m: &Memory, ctx: &Ctx, place: &Place, kind: u32) -> GResult<bool> {
-    for node in containers::chain(m, m.ptr(place.address + Province::CONSTRUCTIONS)?, list::NEXT, MOST_CONSTRUCTIONS)? {
-        let Some(c) = Construction::from_addr(m.ptr(node)?) else {
-            continue;
-        };
+    for c in place.province.constructions().read(m, MOST_CONSTRUCTIONS)? {
         if c.kind(m)? == kind && c.country(m)? == ctx.player {
             return Ok(true);
         }
@@ -384,7 +380,7 @@ fn doing(m: &Memory, ctx: &Ctx, place: &Place, kind: u32) -> GResult<bool> {
 /// Whether the player can take `action` in the province now, with the
 /// game's reasons and the cost.
 fn option(m: &Memory, ctx: &Ctx, place: &Place, action: Action) -> GResult<Choice> {
-    let (country, province) = (ctx.country.addr(), place.address);
+    let (country, province) = (ctx.country.addr(), place.province.addr());
     Ok(match action {
         Action::Develop(kind) => {
             let cost = spending_price(m, ctx, DEVELOPING, province, kind.index())?;
@@ -396,7 +392,7 @@ fn option(m: &Memory, ctx: &Ctx, place: &Place, action: Action) -> GResult<Choic
         Action::MakeState => choice(checked(m, |out| CAN_MAKE_STATE.call(m, [country, province, out]))?, Vec::new()),
         Action::MakeTerritory => choice(checked(m, |out| CAN_MAKE_TERRITORY.call(m, [country, province, out]))?, Vec::new()),
         Action::CancelEdict => match player_state(m, ctx, place)? {
-            Some(state) => choice(checked(m, |out| CAN_SET_EDICT.call(m, [state, 0, out]))?, Vec::new()),
+            Some(state) => choice(checked(m, |out| CAN_SET_EDICT.call(m, [state.addr(), 0, out]))?, Vec::new()),
             None => Choice::cannot(Vec::new(), Vec::new()),
         },
         Action::Core => {
@@ -407,10 +403,10 @@ fn option(m: &Memory, ctx: &Ctx, place: &Place, action: Action) -> GResult<Choic
         // primary one already; the game's check does not ask it.
         Action::ChangeCulture => {
             let (culture, _) = primary_culture(m, ctx)?;
-            let cost = vec![Amount::new(Resource::Dip, CULTURE_PRICE.call(m, [province, ctx.player.0 as usize, culture, 0, 0])? as i32 as f64)];
+            let cost = vec![Amount::new(Resource::Dip, CULTURE_PRICE.call(m, [province, ctx.player.0 as usize, culture.addr(), 0, 0])? as i32 as f64)];
             let price = cost[0].amount;
             let points = ctx.country.power_dip(m)?;
-            if m.ptr(province + Province::CULTURE)? == culture {
+            if place.province.culture(m)? == Some(culture) {
                 Choice::cannot(Vec::new(), cost)
             } else {
                 match checked(m, |out| CAN_CHANGE_CULTURE.call(m, [country, province, out]))? {
@@ -437,7 +433,7 @@ pub fn options(Session { m, ctx, .. }: Session, args::Options { province: Provin
             let state = player_state(m, &ctx, &place)?;
             for (edict, key, _) in edicts(m)? {
                 let choice = match state {
-                    Some(state) => choice(checked(m, |out| CAN_SET_EDICT.call(m, [state, edict, out]))?, Vec::new()),
+                    Some(state) => choice(checked(m, |out| CAN_SET_EDICT.call(m, [state.addr(), edict, out]))?, Vec::new()),
                     None => Choice::cannot(Vec::new(), Vec::new()),
                 };
                 out.push(ProvinceOption { action: "set_edict".into(), edict: Some(key), choice });
@@ -445,7 +441,7 @@ pub fn options(Session { m, ctx, .. }: Session, args::Options { province: Provin
         }
     }
     for which in super::spendings::InProvince::ALL {
-        out.push(ProvinceOption { action: which.name().into(), edict: None, choice: super::spendings::in_province(m, &ctx, place.address, which)? });
+        out.push(ProvinceOption { action: which.name().into(), edict: None, choice: super::spendings::in_province(m, &ctx, place.province.addr(), which)? });
     }
     Ok(out)
 }
@@ -461,8 +457,8 @@ pub fn act(Session { m, ctx, commands, .. }: Session, id: u32, action: Action) -
             Action::CancelCore => checks::not_doing("coring", id),
             Action::CancelCulture => checks::not_doing("changing the culture of", id),
             Action::CancelEdict if player_state(m, &ctx, &place)?.is_none() => checks::not_in_a_state(id),
-            Action::CancelEdict if m.ptr(m.ptr(place.address + Province::STATE)? + Province::STATE_EDICT)? == 0 => checks::no_edict_set(id),
-            Action::ChangeCulture if choice.reasons.is_empty() && m.ptr(place.address + Province::CULTURE)? == primary_culture(m, &ctx)?.0 => {
+            Action::CancelEdict if place.province.state(m)?.and_then(|s| s.edict(m).transpose()).transpose()?.is_none() => checks::no_edict_set(id),
+            Action::ChangeCulture if choice.reasons.is_empty() && place.province.culture(m)? == Some(primary_culture(m, &ctx)?.0) => {
                 checks::primary_culture_already(id)
             }
             _ => action::not_allowed(&format!("{} there", action.doing()), &choice.reasons),
@@ -498,7 +494,7 @@ pub fn set_edict(Session { m, ctx, commands, .. }: Session, args::SetEdict { pro
     let Some(state) = player_state(m, &ctx, &place)? else {
         return Err(checks::not_in_a_state(id));
     };
-    let (may, reasons) = checked(m, |out| CAN_SET_EDICT.call(m, [state, edict, out]))?;
+    let (may, reasons) = checked(m, |out| CAN_SET_EDICT.call(m, [state.addr(), edict, out]))?;
     if !may {
         return Err(action::not_allowed("set the edict there", &reasons));
     }
@@ -685,13 +681,13 @@ mod tests {
             .function(spendings::MAY_SIBERIAN_FRONTIER.rva(), fourth as *const ())
             .function(spendings::MAY_RAZE.rva(), third as *const ());
         let tokens = image.tokens(&["none", "turkish", "greek"]);
-        let (turkish, greek) = (Object::new(0x18).u32(Province::CULTURE_TOKEN, 1), Object::new(0x18).u32(Province::CULTURE_TOKEN, 2));
-        let edict = |index: u32, key: &str| Object::new(EDICT_INDEX + 4).string(Province::EDICT_KEY, key).u32(EDICT_INDEX, index);
+        let (turkish, greek) = (Object::new(0x18).u32(Culture::TOKEN, 1), Object::new(0x18).u32(Culture::TOKEN, 2));
+        let edict = |index: u32, key: &str| Object::new(EDICT_INDEX + 4).string(EdictDefinition::KEY, key).u32(EDICT_INDEX, index);
         let (edict_a, edict_b) = (edict(0, "edict_a"), edict(1, "edict_b"));
         let database = Object::new(EDICTS_LIST + 16).vector(EDICTS_LIST, &[edict_a.at() as u64, edict_b.at() as u64]);
         image.u64(EDICTS, database.at() as u64);
-        let enacted = Object::new(Province::EDICT_DEFINITION + 8).u64(Province::EDICT_DEFINITION, edict_a.at() as u64);
-        let state = Object::new(Province::STATE_EDICT + 8).u64(STATE_TAG, tur().0).u64(Province::STATE_EDICT, if edict_set { enacted.at() as u64 } else { 0 });
+        let enacted = Object::new(ProvinceEdict::DEFINITION + 8).u64(ProvinceEdict::DEFINITION, edict_a.at() as u64);
+        let state = Object::new(ProvinceState::EDICT + 8).u64(STATE_TAG, tur().0).u64(ProvinceState::EDICT, if edict_set { enacted.at() as u64 } else { 0 });
         let coring = Object::new(Construction::COUNTRY + 8).u32(Construction::KIND, CORE_CONSTRUCTION).u64(Construction::COUNTRY, tur().0);
         let node = Object::new(list::NODE_SIZE).u64(list::ITEM, coring.at() as u64);
         let provinces = Provinces::new(&image, 4);

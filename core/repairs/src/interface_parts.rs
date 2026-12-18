@@ -7,7 +7,7 @@ use super::LettingGo;
 use eu4_harmony_core_native::{
     hooks::Call,
     memory::Memory,
-    objects::{campaign::classes, gui::window as gui_window, list, InGameIdler, MapModesPanel, Outliner, UnitView},
+    objects::{campaign::classes, list, GuiWindow, InGameIdler, MapModesPanel, Outliner, UnitView},
     points::Point,
 };
 
@@ -21,18 +21,17 @@ const SELECTION_BAR_MADE_AGAIN: usize = 0x1471540;
 
 /// The window of each map modes' panel currently being let go, keyed by the
 /// panel pointer so nested teardowns never overwrite one another.
-static MAP_MODES_WINDOW: InFlight<usize> = InFlight::new();
+static MAP_MODES_WINDOW: InFlight<GuiWindow> = InFlight::new();
 
-fn remember_map_modes_window(m: &Memory, panel: usize) -> eu4_harmony_core_base::Result<()> {
-    let window = m.ptr(panel + MapModesPanel::WINDOW)?;
-    if window != 0 {
-        MAP_MODES_WINDOW.push(panel, window);
+fn remember_map_modes_window(m: &Memory, panel: MapModesPanel) -> eu4_harmony_core_base::Result<()> {
+    if let Some(window) = panel.window(m)? {
+        MAP_MODES_WINDOW.push(panel.addr(), window);
     }
     Ok(())
 }
 
-fn kill_remembered_map_modes_window(m: &Memory, panel: usize) -> eu4_harmony_core_base::Result<bool> {
-    let Some(window) = MAP_MODES_WINDOW.take(panel) else {
+fn kill_remembered_map_modes_window(m: &Memory, panel: MapModesPanel) -> eu4_harmony_core_base::Result<bool> {
+    let Some(window) = MAP_MODES_WINDOW.take(panel.addr()) else {
         return Ok(false);
     };
     teardown::kill_window(m, "map modes' window", window)?;
@@ -43,14 +42,17 @@ fn detach_unit_view_selection_bar(m: &Memory, view: usize) -> eu4_harmony_core_b
     teardown::detach_and_kill_field(m, "unit view's selection bar", view, UnitView::SELECTION_BAR, UnitView::MAP_MANAGER, InGameIdler::TAKE_WINDOW_OFF)
 }
 
-fn delete_outliner_entries(m: &Memory, outliner: usize) -> eu4_harmony_core_base::Result<usize> {
-    let view = m.ptr(outliner + Outliner::VIEW)?;
+fn delete_outliner_entries(m: &Memory, outliner: Outliner) -> eu4_harmony_core_base::Result<usize> {
+    let view = outliner.view(m)?;
     if view != 0 {
         m.call(m.vslot(view, Outliner::VIEW_EMPTIED)?, &[view])?;
     }
     let mut deleted = 0;
     for category in 0..Outliner::CATEGORY_COUNT {
-        let entries = outliner + Outliner::CATEGORIES + category * Outliner::CATEGORY_SIZE + Outliner::ENTRIES;
+        let Some(cat) = outliner.category(category) else {
+            continue;
+        };
+        let entries = cat.entries_addr();
         let mut node = m.ptr(entries + list::HEAD)?;
         while node != 0 {
             let entry = teardown::take_ptr_field(m, node, list::ITEM)?;
@@ -70,7 +72,10 @@ fn delete_outliner_entries(m: &Memory, outliner: usize) -> eu4_harmony_core_base
 /// the GUI with the map modes' entries; it is kept to be killed once the
 /// panel is gone ([`map_modes_gone`]), as the game kills its other windows.
 fn map_modes_going(call: &mut Call) {
-    if let Err(e) = remember_map_modes_window(&call.memory(), call.arg(0)) {
+    let Some(panel) = MapModesPanel::from_addr(call.arg(0)) else {
+        return;
+    };
+    if let Err(e) = remember_map_modes_window(&call.memory(), panel) {
         log!("repair: the map modes' window was not read: {e}");
     }
 }
@@ -78,7 +83,10 @@ fn map_modes_going(call: &mut Call) {
 /// The map modes' panel is gone: its window is killed, and the GUI lets it
 /// go with what it holds at its next sweep.
 fn map_modes_gone(call: &mut Call) {
-    if let Err(e) = kill_remembered_map_modes_window(&call.memory(), call.arg(0)) {
+    let Some(panel) = MapModesPanel::from_addr(call.arg(0)) else {
+        return;
+    };
+    if let Err(e) = kill_remembered_map_modes_window(&call.memory(), panel) {
         log!("repair: the map modes' window was not killed: {e}");
     }
 }
@@ -98,7 +106,10 @@ fn unit_view_going(call: &mut Call) {
 /// them), are deleted first as its refresh deletes them: what shows them is
 /// told first, then each goes by its first slot.
 fn outliner_going(call: &mut Call) {
-    match delete_outliner_entries(&call.memory(), call.arg(0)) {
+    let Some(outliner) = Outliner::from_addr(call.arg(0)) else {
+        return;
+    };
+    match delete_outliner_entries(&call.memory(), outliner) {
         Ok(n) => log!("repair: {n} entries of the outliner were deleted as it went"),
         Err(e) => log!("repair: the outliner's entries were not deleted: {e}"),
     }
@@ -143,13 +154,14 @@ pub(super) fn points() -> Vec<Point> {
             "48 8b 91 a0 01 00 00 48 85 d2 74 18 48 8b cf e8 2c b7 27 ff 48 8b 8b a0 01 00 00 48 8b 01 ff 90 30 01 00 00",
             "selection bar let go",
         )
-        .uses(&[gui_window::KILL]),
+        .uses(&[GuiWindow::KILL]),
     ]
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use eu4_harmony_core_native::objects::OutlinerCategory;
     use eu4_harmony_core_native::test_image::{Image, Object};
     use std::sync::Mutex;
 
@@ -180,17 +192,19 @@ mod tests {
         let image = Image::new();
         let m = image.memory();
 
-        let vtable = Object::new(gui_window::KILL + 8).u64(gui_window::KILL, kill_win as *const () as usize as u64);
+        let vtable = Object::new(GuiWindow::KILL + 8).u64(GuiWindow::KILL, kill_win as *const () as usize as u64);
         let win_a = Object::new(0x10).u64(0, vtable.at() as u64);
         let win_b = Object::new(0x10).u64(0, vtable.at() as u64);
         let panel_a = Object::new(MapModesPanel::WINDOW + 8).u64(MapModesPanel::WINDOW, win_a.at() as u64);
         let panel_b = Object::new(MapModesPanel::WINDOW + 8).u64(MapModesPanel::WINDOW, win_b.at() as u64);
 
-        remember_map_modes_window(m, panel_a.at()).unwrap();
-        remember_map_modes_window(m, panel_b.at()).unwrap();
-        assert!(kill_remembered_map_modes_window(m, panel_b.at()).unwrap());
-        assert!(kill_remembered_map_modes_window(m, panel_a.at()).unwrap());
-        assert!(!kill_remembered_map_modes_window(m, panel_a.at()).unwrap());
+        let panel_a_handle = MapModesPanel::from_addr(panel_a.at()).unwrap();
+        let panel_b_handle = MapModesPanel::from_addr(panel_b.at()).unwrap();
+        remember_map_modes_window(m, panel_a_handle).unwrap();
+        remember_map_modes_window(m, panel_b_handle).unwrap();
+        assert!(kill_remembered_map_modes_window(m, panel_b_handle).unwrap());
+        assert!(kill_remembered_map_modes_window(m, panel_a_handle).unwrap());
+        assert!(!kill_remembered_map_modes_window(m, panel_a_handle).unwrap());
 
         let log = LOG.lock().unwrap_or_else(|e| e.into_inner()).clone();
         assert_eq!(log, vec![("kill", win_b.at()), ("kill", win_a.at())]);
@@ -204,7 +218,7 @@ mod tests {
         image.function(InGameIdler::TAKE_WINDOW_OFF.rva(), take_off as *const ());
         let m = image.memory();
 
-        let win_vt = Object::new(gui_window::KILL + 8).u64(gui_window::KILL, kill_win as *const () as usize as u64);
+        let win_vt = Object::new(GuiWindow::KILL + 8).u64(GuiWindow::KILL, kill_win as *const () as usize as u64);
         let bar = Object::new(0x10).u64(0, win_vt.at() as u64);
         let unit_view = Object::new(UnitView::SELECTION_BAR.max(UnitView::MAP_MANAGER) + 8)
             .u64(UnitView::SELECTION_BAR, bar.at() as u64)
@@ -221,12 +235,12 @@ mod tests {
         let entry1_addr = entry1.at();
         let entry2_addr = entry2.at();
 
-        let outliner_size = Outliner::VIEW.max(Outliner::CATEGORIES + Outliner::CATEGORY_COUNT * Outliner::CATEGORY_SIZE) + 8;
+        let outliner_size = Outliner::VIEW.max(Outliner::CATEGORIES + Outliner::CATEGORY_COUNT * OutlinerCategory::SIZE) + 8;
         let outliner_obj = Object::new(outliner_size)
             .u64(Outliner::VIEW, view.at() as u64)
-            .list(Outliner::CATEGORIES + Outliner::ENTRIES, vec![(entry1, false), (entry2, false)]);
+            .list(Outliner::CATEGORIES + OutlinerCategory::ENTRIES, vec![(entry1, false), (entry2, false)]);
 
-        let count = delete_outliner_entries(m, outliner_obj.at()).unwrap();
+        let count = delete_outliner_entries(m, Outliner::from_addr(outliner_obj.at()).unwrap()).unwrap();
         assert_eq!(count, 2);
 
         let log = LOG.lock().unwrap_or_else(|e| e.into_inner()).clone();

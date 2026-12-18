@@ -32,8 +32,10 @@ use eu4_harmony_core_native::objects::BitmapFont;
 
 /// The glyph `font` draws for `c`.
 pub fn glyph(font: usize, c: char) -> *const Glyph {
-    let table = font + BitmapFont::OWN_GLYPHS;
-    let own = |byte: u8| unsafe { *(table as *const *const Glyph).add(byte as usize) };
+    let Some(font_obj) = BitmapFont::from_addr(font) else {
+        return std::ptr::null();
+    };
+    let own = |byte: u8| unsafe { font_obj.own_glyphs().get_raw(byte as usize).unwrap_or(0) as *const Glyph };
     if let Some(byte) = game_text::single_byte(c as u32) {
         let glyph = own(byte);
         if !glyph.is_null() || byte < 0x80 {

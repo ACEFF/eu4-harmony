@@ -7,10 +7,7 @@ use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     hooks::Call,
     memory::Memory,
-    objects::{
-        gui::{element, functions::SETUP_RENDER_STATE as SETUP},
-        Renderer, TextTexture,
-    },
+    objects::{gui::functions::SETUP_RENDER_STATE as SETUP, GuiElement, Renderer, TextTexture},
     points::{GameFunction, Point},
 };
 use std::{
@@ -56,14 +53,16 @@ fn current() -> Current {
 }
 
 fn ready(m: &Memory, display: &Display) -> Result<bool> {
-    Ok(display.node != 0
-        && m.ptr(display.owner + OWNER_HOLDER)? == display.holder
-        && m.ptr(display.holder + HOLDER_NODE)? == display.node
-        && m.u8(display.holder + element::VISIBLE)? != 0
-        && m.u8(display.holder + element::DEAD)? == 0
-        && m.ptr(display.node)? == m.at(NODE_CLASS)
-        && m.u8(display.node + NODE_DIRTY)? == 0
-        && m.ptr(display.node + TextTexture::TEXTURE)? != 0)
+    let Some(node) = TextTexture::from_addr(display.node) else {
+        return Ok(false);
+    };
+    if m.ptr(display.owner + OWNER_HOLDER)? != display.holder || m.ptr(display.holder + HOLDER_NODE)? != display.node {
+        return Ok(false);
+    }
+    let Some(holder) = GuiElement::from_addr(display.holder) else {
+        return Ok(false);
+    };
+    Ok(holder.visible(m)? && !holder.dead(m)? && node.is_class(m, NODE_CLASS)? && m.u8(display.node + NODE_DIRTY)? == 0 && node.texture(m)? != 0)
 }
 
 fn without_node(m: &Memory, header: usize, node: usize) -> Result<Option<Filter>> {
@@ -192,7 +191,7 @@ pub(crate) fn points() -> Vec<Point> {
         Point::keep(0x1414f03usize, "48 8b 49 08", "native tooltip current holder").uses(&[OWNER_HOLDER]),
         Point::keep(0x15a10afusize, "48 89 86 d0 00 00 00", "native tooltip holder node").uses(&[HOLDER_NODE]),
         Point::keep(0x14dec9busize, "48 85 c0 74 16 80 b8 c5 00 00 00 00 74 0d 80 b8 c4 00 00 00 00", "native tooltip hit visibility and death")
-            .uses(&[element::VISIBLE, element::DEAD]),
+            .uses(&[GuiElement::VISIBLE, GuiElement::DEAD]),
         Point::keep(0x155096ausize, "80 b9 db 02 00 00 00", "native tooltip layout ready").uses(&[NODE_DIRTY]),
         Point::keep(0x15509b6usize, "48 83 bf 78 02 00 00 00", "native tooltip texture ready").uses(&[TextTexture::TEXTURE]),
         Point::keep(0x14dd36ausize, "48 8b 89 88 00 00 00", "native tooltip graphics renderer").uses(&[GRAPHICS_RENDERER]),
@@ -210,16 +209,16 @@ mod tests {
         let texture = Object::new(8);
         // The tooltip owner deliberately clears the node's hit-target pointer.
         let node = Object::new(0x2e0).u64(0, m.at(NODE_CLASS) as u64).u64(TextTexture::TEXTURE, texture.at() as u64);
-        let holder = Object::new(0x1f0).u64(HOLDER_NODE, node.at() as u64).u8(element::VISIBLE, 1);
+        let holder = Object::new(0x1f0).u64(HOLDER_NODE, node.at() as u64).u8(GuiElement::VISIBLE, 1);
         let owner = Object::new(0xd0).u64(OWNER_HOLDER, holder.at() as u64);
         let display = Display { owner: owner.at(), holder: holder.at(), node: node.at(), text: b"Save".to_vec(), generation: 1 };
         assert_eq!(ready(&m, &display), Ok(true));
         node.set(NODE_DIRTY, &[1]);
         assert_eq!(ready(&m, &display), Ok(false));
         node.set(NODE_DIRTY, &[0]);
-        holder.set(element::DEAD, &[1]);
+        holder.set(GuiElement::DEAD, &[1]);
         assert_eq!(ready(&m, &display), Ok(false));
-        holder.set(element::DEAD, &[0]);
+        holder.set(GuiElement::DEAD, &[0]);
         node.set(TextTexture::TEXTURE, &0u64.to_le_bytes());
         assert_eq!(ready(&m, &display), Ok(false));
         node.set(TextTexture::TEXTURE, &(texture.at() as u64).to_le_bytes());
