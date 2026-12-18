@@ -153,7 +153,7 @@ fn request_order_and_accepted_original_click_share_the_real_registry() {
     assert_eq!(scene.refresh_calls, 2);
     assert!(!orderer.with_registry(|r| r.needs_flush()));
 
-    orderer.visibility_after(tree.memory()).unwrap();
+    orderer.visibility_after(tree.memory(), tree.roots[2].at()).unwrap();
     assert!(!orderer.with_registry(|r| r.needs_flush()), "a repeated native show is inert");
     orderer.bind_owned(tree.memory(), &[tree.owned(1, 1)]).unwrap();
     assert!(!orderer.with_registry(|r| r.needs_flush()), "an unchanged open request is inert");
@@ -176,7 +176,7 @@ fn reconstruction_retains_order_and_retirement_prevents_reading_the_old_root() {
     orderer.retire(tree.roots[1].at());
     tree.roots[1].set(0x30, &0usize.to_le_bytes());
     tree.link(tree.parent(), &[tree.nodes[0].at(), tree.nodes[2].at(), tree.nodes[3].at()]);
-    orderer.visibility_after(tree.memory()).unwrap();
+    orderer.visibility_after(tree.memory(), tree.roots[2].at()).unwrap();
     orderer.bind_owned(tree.memory(), &[tree.owned(3, 1)]).unwrap();
     orderer.flush(tree.memory(), &mut scene).unwrap();
     assert_eq!(tree.scope_order(), [tree.nodes[0].at(), tree.nodes[3].at(), tree.nodes[2].at()]);
@@ -237,7 +237,7 @@ fn shared_visibility_methods_ignore_a_derived_window_outside_the_related_scope()
     // Classification must not read the ordinary node field at root+0xa30.
     let derived = Object::new(0x38).u64(0, (tree.memory().base + 0x1d57768) as u64).u64(0x30, (tree.memory().base + 0x1d57510) as u64);
     orderer.before_visibility(tree.memory(), derived.at()).unwrap();
-    orderer.visibility_after(tree.memory()).unwrap();
+    orderer.visibility_after(tree.memory(), derived.at()).unwrap();
     assert!(!orderer.with_registry(|r| r.needs_flush()));
     let applies = scene.apply_calls;
     orderer.flush(tree.memory(), &mut scene).unwrap();
@@ -258,7 +258,7 @@ fn shared_visibility_methods_still_adopt_a_hidden_ordinary_window() {
     // Adopting the hidden window makes it an activation target before its show completes.
     assert!(orderer.with_registry(|r| r.target(tree.memory(), tree.roots[1].at() + GuiWindow::GUI)).unwrap().is_some());
     tree.roots[1].set(0xf5, &[1]);
-    orderer.visibility_after(tree.memory()).unwrap();
+    orderer.visibility_after(tree.memory(), tree.roots[1].at()).unwrap();
     orderer.flush(tree.memory(), &mut scene).unwrap();
     assert_eq!(tree.scope_order(), [tree.nodes[0].at(), tree.nodes[1].at()]);
 }
@@ -438,7 +438,7 @@ fn map_icon_show_prepend_and_click_never_demote_owned_windows() {
     orderer.map_markers_before();
     orderer.before_visibility(tree.memory(), tree.roots[1].at()).unwrap();
     tree.roots[1].set(0xf5, &[1]);
-    orderer.visibility_after(tree.memory()).unwrap();
+    orderer.visibility_after(tree.memory(), tree.roots[1].at()).unwrap();
     orderer.prepend_backdrop(tree.memory(), tree.roots[0].at()).unwrap();
     orderer.prepend_backdrop(tree.memory(), tree.roots[1].at()).unwrap();
     tree.link(tree.parent(), &[tree.nodes[1].at(), tree.nodes[0].at(), tree.nodes[2].at(), tree.nodes[3].at()]);
@@ -476,7 +476,7 @@ fn hidden_map_icon_and_late_backdrop_classification_keep_ordering_consistent() {
     orderer.map_markers_before();
     orderer.prepend_backdrop(tree.memory(), tree.roots[0].at()).unwrap();
     orderer.before_visibility(tree.memory(), tree.roots[2].at()).unwrap();
-    orderer.visibility_after(tree.memory()).unwrap();
+    orderer.visibility_after(tree.memory(), tree.roots[2].at()).unwrap();
     orderer.map_markers_after();
     orderer.flush(tree.memory(), &mut scene).unwrap();
     assert_eq!(tree.scope_order(), [tree.nodes[0].at(), tree.nodes[1].at(), tree.nodes[2].at(), tree.nodes[3].at()]);
@@ -508,4 +508,109 @@ fn failed_attached_registration_does_not_poison_registry_for_next_flush() {
     assert!(!registry.tracks_node(tree.nodes[1].at()));
     let _changes = registry.changes(m).unwrap();
     assert!(registry.tracks_node(tree.nodes[0].at()));
+}
+
+#[test]
+fn unrelated_nested_window_visibility_skips_scanning_top_level_entries() {
+    let tree = Tree::new(3);
+    // 0: Harmony top-level window, 1: vanilla top-level window, 2: nested row inside 1 (e.g. outliner row).
+    tree.link(tree.parent(), &[tree.nodes[0].at(), tree.nodes[1].at()]);
+    tree.link(tree.nodes[1].at(), &[tree.nodes[2].at()]);
+    let orderer = Orderer::default();
+    let mut scene = RecordingScene::default();
+    orderer.bind_owned(tree.memory(), &[tree.owned(0, 1)]).unwrap();
+    orderer.flush(tree.memory(), &mut scene).unwrap();
+
+    // Corrupting unrelated top-level entry 1's node pointer proves visibility_after on
+    // nested row 2 does not iterate or inspect top-level entries at all.
+    tree.roots[1].set(0xa30, &0usize.to_le_bytes());
+    orderer.before_visibility(tree.memory(), tree.roots[2].at()).unwrap();
+    tree.roots[2].set(0xf5, &[0]);
+    orderer.visibility_after(tree.memory(), tree.roots[2].at()).unwrap();
+    assert!(!orderer.with_registry(|r| r.needs_flush()));
+}
+
+#[test]
+fn ancestor_visibility_change_still_reevaluates_nested_scope_entries() {
+    let tree = Tree::new(3);
+    // 0: host window with traversal gate, 1: nested picker inside host, 2: attached button inside host.
+    let gate = Object::new(0x278).u64(0x270, tree.memory().at(0x11483a0usize) as u64);
+    tree.nodes[0].set(0, &(gate.at() as u64).to_le_bytes());
+    tree.nodes[0].set(0x178, &[1]);
+    tree.link(tree.parent(), &[tree.nodes[0].at()]);
+    tree.link(tree.nodes[0].at(), &[tree.nodes[1].at(), tree.nodes[2].at()]);
+
+    let orderer = Orderer::default();
+    let mut scene = RecordingScene::default();
+    orderer.with_registry(|r| r.attached(tree.memory(), tree.roots[0].at(), None, &[tree.nodes[2].at()])).unwrap();
+    orderer.flush(tree.memory(), &mut scene).unwrap();
+    assert!(!orderer.with_registry(|r| r.needs_flush()));
+
+    // Root-hiding the host clears CHILDREN_SHOWN without changing picker 1's local open byte;
+    // visibility_after on host 0 must still detect picker 1's effective visibility transition.
+    tree.nodes[0].set(0x178, &[0]);
+    orderer.visibility_after(tree.memory(), tree.roots[0].at()).unwrap();
+    assert!(orderer.with_registry(|r| r.needs_flush()));
+    orderer.flush(tree.memory(), &mut scene).unwrap();
+
+    // Showing host 0 again makes picker 1 effectively visible again.
+    tree.nodes[0].set(0x178, &[1]);
+    orderer.visibility_after(tree.memory(), tree.roots[0].at()).unwrap();
+    assert!(orderer.with_registry(|r| r.needs_flush()));
+}
+
+#[test]
+fn unrelated_window_skips_scanning_when_nested_host_scope_is_active() {
+    let tree = Tree::new(5);
+    // 0: Harmony top-level window, 1: host window with nested scope (2: picker, 3: attached button),
+    // 4: unrelated top-level/subwindow (e.g. outliner row) outside host 1.
+    tree.link(tree.parent(), &[tree.nodes[0].at(), tree.nodes[1].at(), tree.nodes[4].at()]);
+    tree.link(tree.nodes[1].at(), &[tree.nodes[2].at(), tree.nodes[3].at()]);
+
+    let orderer = Orderer::default();
+    let mut scene = RecordingScene::default();
+    orderer.bind_owned(tree.memory(), &[tree.owned(0, 1)]).unwrap();
+    orderer.with_registry(|r| r.attached(tree.memory(), tree.roots[1].at(), None, &[tree.nodes[3].at()])).unwrap();
+    orderer.flush(tree.memory(), &mut scene).unwrap();
+    assert!(!orderer.with_registry(|r| r.needs_flush()));
+
+    // Corrupting picker 2's node pointer proves visibility_after on unrelated window 4
+    // checks `is_ancestor(host_1, node_4) == false` and skips reevaluating nested scope entries.
+    tree.roots[2].set(0xa30, &0usize.to_le_bytes());
+    tree.roots[4].set(0xf5, &[0]);
+    // 4 was adopted at top-level when flushing owned 0; use a child nested under 4 (not tracked anywhere).
+    let child_root = Object::new(0xa38).u64(0x30, tree.memory().at(classes::WINDOW_GUI) as u64).u8(0xf5, 1);
+    let child_node = Object::new(0x180).u64(0x118, (child_root.at() + 0x30) as u64);
+    child_root.set(0xa30, &(child_node.at() as u64).to_le_bytes());
+    tree.link(tree.nodes[4].at(), &[child_node.at()]);
+
+    orderer.before_visibility(tree.memory(), child_root.at()).unwrap();
+    child_root.set(0xf5, &[0]);
+    orderer.visibility_after(tree.memory(), child_root.at()).unwrap();
+    assert!(!orderer.with_registry(|r| r.needs_flush()));
+}
+
+#[test]
+fn derived_ancestor_visibility_reevaluates_nested_scope_entries() {
+    let tree = Tree::new(3);
+    // 0: host window with traversal gate, 1: ordinary picker inside host, 2: attached button.
+    let gate = Object::new(0x278).u64(0x270, tree.memory().at(0x11483a0usize) as u64);
+    tree.nodes[0].set(0, &(gate.at() as u64).to_le_bytes());
+    tree.nodes[0].set(0x178, &[1]);
+    tree.link(tree.parent(), &[tree.nodes[0].at()]);
+    tree.link(tree.nodes[0].at(), &[tree.nodes[1].at(), tree.nodes[2].at()]);
+
+    let orderer = Orderer::default();
+    let mut scene = RecordingScene::default();
+    orderer.with_registry(|r| r.attached(tree.memory(), tree.roots[0].at(), None, &[tree.nodes[2].at()])).unwrap();
+    orderer.flush(tree.memory(), &mut scene).unwrap();
+    assert!(!orderer.with_registry(|r| r.needs_flush()));
+
+    // A non-ordinary derived window shares root hide/show without exposing ordinary `root+0xa30`.
+    // When it hides an ancestor gate, the conservative nested-scope fallback must detect picker 1 hiding.
+    let derived = Object::new(0x38).u64(0, (tree.memory().base + 0x1d57768) as u64).u64(0x30, (tree.memory().base + 0x1d57510) as u64);
+    tree.nodes[0].set(0x178, &[0]);
+    orderer.before_visibility(tree.memory(), derived.at()).unwrap();
+    orderer.visibility_after(tree.memory(), derived.at()).unwrap();
+    assert!(orderer.with_registry(|r| r.needs_flush()));
 }

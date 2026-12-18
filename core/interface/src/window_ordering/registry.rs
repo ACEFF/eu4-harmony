@@ -52,6 +52,7 @@ pub(super) struct Registry {
     course: Course,
     next: u64,
     entries: BTreeMap<Key, Entry>,
+    roots: BTreeMap<usize, Key>,
     owned: BTreeMap<Identity, Key>,
     scopes: BTreeMap<usize, Scope>,
     nodes: BTreeMap<usize, Key>,
@@ -85,6 +86,11 @@ impl Registry {
 
     fn remove(&mut self, key: Key) {
         if let Some(entry) = self.entries.remove(&key) {
+            if let Some(root) = entry.root {
+                if self.roots.get(&root) == Some(&key) {
+                    self.roots.remove(&root);
+                }
+            }
             for node in entry.nodes {
                 self.nodes.remove(&node);
             }
@@ -101,12 +107,19 @@ impl Registry {
             for node in entry.nodes.drain(..) {
                 self.nodes.remove(&node);
             }
-            entry.root = None;
+            if let Some(root) = entry.root.take() {
+                if self.roots.get(&root) == Some(&key) {
+                    self.roots.remove(&root);
+                }
+            }
             self.dirty = true;
         }
     }
 
     pub(super) fn add(&mut self, scope: usize, role: Role, root: Option<usize>, nodes: Vec<usize>, shown: bool) -> Result<Key> {
+        if root.is_some_and(|root| self.roots.contains_key(&root)) {
+            return Err("a window root belongs to two ordering entries".into());
+        }
         let mut seen = BTreeSet::new();
         for &node in &nodes {
             if !seen.insert(node) || self.nodes.contains_key(&node) {
@@ -124,6 +137,9 @@ impl Registry {
         };
         for &node in &nodes {
             self.nodes.insert(node, key);
+        }
+        if let Some(root) = root {
+            self.roots.insert(root, key);
         }
         self.entries.insert(key, Entry { scope, role, root, nodes, token: Some(token), appearance: 0 });
         self.dirty = true;
@@ -198,6 +214,7 @@ impl Registry {
                 entry.nodes = vec![node];
                 entry.root = Some(item.root);
                 entry.token = Some(token);
+                self.roots.insert(item.root, key);
                 self.nodes.insert(node, key);
             }
             let shown = native::visible(m, root, scene.addr() + native::ROOT)?;
@@ -240,6 +257,7 @@ impl Registry {
                 entry.root = Some(root);
                 entry.nodes = vec![node];
                 entry.token = Some(token);
+                self.roots.insert(root, key);
                 self.nodes.insert(node, key);
             }
             // Rebinding is not an appearance. A later native display
@@ -344,7 +362,11 @@ impl Registry {
             match self.entries[&key].role {
                 Role::Owned | Role::Attached => return Ok(()),
                 Role::Original => {
-                    self.entries.get_mut(&key).expect("registered original").root = None;
+                    if let Some(old_root) = self.entries.get_mut(&key).expect("registered original").root.take() {
+                        if self.roots.get(&old_root) == Some(&key) {
+                            self.roots.remove(&old_root);
+                        }
+                    }
                     self.course.cancel_pending(key);
                 }
             }
@@ -404,7 +426,7 @@ impl Registry {
     /// Before a display operation, adopt its still-hidden ordinary window if
     /// it belongs to an already-related scope. No tree mutation happens here.
     pub fn before_visibility(&mut self, m: &Memory, root: usize) -> Result<()> {
-        if self.scopes.is_empty() || self.backdrop_roots.contains_key(&root) {
+        if self.scopes.is_empty() || self.backdrop_roots.contains_key(&root) || self.roots.contains_key(&root) {
             return Ok(());
         }
         let Some(window) = GuiWindow::from_addr(root) else {
@@ -426,21 +448,65 @@ impl Registry {
         Ok(())
     }
 
-    /// Reevaluating registered descendants also covers a parent's root hide,
-    /// which suppresses traversal without changing their local open flags.
-    pub fn visibility(&mut self, m: &Memory) -> Result<()> {
-        if self.scopes.is_empty() {
+    /// Reevaluates only registered windows whose effective visibility could have
+    /// changed when `root`'s display method returned: `root` itself if tracked,
+    /// plus entries inside any nested host scope that has `root` as an ancestor
+    /// (covering parent root-hide/show without scanning unrelated windows such
+    /// as outliner or list-box rows).
+    pub fn visibility(&mut self, m: &Memory, root: usize) -> Result<()> {
+        if self.scopes.is_empty() || self.backdrop_roots.contains_key(&root) {
+            return Ok(());
+        }
+        let direct_key = self.roots.get(&root).copied();
+        let has_nested = self.scopes.values().any(|scope| scope.host.is_some());
+        if direct_key.is_none() && !has_nested {
             return Ok(());
         }
         let Some((_, scene)) = native::scene(m)? else {
             return Ok(());
         };
+        let first_root = scene.addr() + native::ROOT;
+        if let Some(key) = direct_key {
+            if let Some(entry) = self.entries.get(&key) {
+                if !(entry.role == Role::Owned && self.held != 0) {
+                    if let Some(entry_root) = entry.root.and_then(GuiWindow::from_addr) {
+                        self.dirty |= self.course.visible(key, native::visible(m, entry_root, first_root)?)?;
+                    }
+                }
+            }
+        }
+        if !has_nested {
+            return Ok(());
+        }
+        let toggled_node = match GuiWindow::from_addr(root) {
+            Some(window) if m.ptr(window.gui_addr())? == m.at(classes::WINDOW_GUI) => Some(native::window_node(m, window)?),
+            _ => None,
+        };
+        let mut affected_scopes = Vec::new();
+        for (&scope_parent, scope) in &self.scopes {
+            if scope.host.is_none() {
+                continue;
+            }
+            let affected = match toggled_node {
+                Some(node) => native::is_ancestor(m, scope_parent, node, first_root)?,
+                None => true,
+            };
+            if affected {
+                affected_scopes.push(scope_parent);
+            }
+        }
+        if affected_scopes.is_empty() {
+            return Ok(());
+        }
         for (&key, entry) in &self.entries {
+            if Some(key) == direct_key || !affected_scopes.contains(&entry.scope) {
+                continue;
+            }
             if entry.role == Role::Owned && self.held != 0 {
                 continue;
             }
-            if let Some(root) = entry.root.and_then(GuiWindow::from_addr) {
-                self.dirty |= self.course.visible(key, native::visible(m, root, scene.addr() + native::ROOT)?)?;
+            if let Some(entry_root) = entry.root.and_then(GuiWindow::from_addr) {
+                self.dirty |= self.course.visible(key, native::visible(m, entry_root, first_root)?)?;
             }
         }
         Ok(())
@@ -530,6 +596,7 @@ impl Registry {
     pub fn clear(&mut self) {
         self.course.clear();
         self.entries.clear();
+        self.roots.clear();
         self.owned.clear();
         self.scopes.clear();
         self.nodes.clear();
