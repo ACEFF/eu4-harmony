@@ -80,7 +80,8 @@ pub unsafe trait NativeObject: Copy + Sized {
     }
 
     /// Reads the function pointer at byte offset `slot` in this object's vtable
-    /// without SEH overhead, returning `None` if the vtable pointer is null.
+    /// without SEH overhead, returning `None` if the vtable pointer or slot
+    /// entry is null (or overflows).
     ///
     /// # Safety
     /// `self` must point to a live, readable polymorphic game object whose
@@ -91,7 +92,9 @@ pub unsafe trait NativeObject: Copy + Sized {
         if vtable == 0 {
             return None;
         }
-        Some(unsafe { core::ptr::read_unaligned((vtable + slot) as *const usize) })
+        let slot_addr = vtable.checked_add(slot)?;
+        let method = unsafe { core::ptr::read_unaligned(slot_addr as *const usize) };
+        (method != 0).then_some(method)
     }
 }
 

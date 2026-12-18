@@ -38,7 +38,7 @@ use eu4_harmony_core_native::objects::{
         functions::{IS_SEPARATED as PROVINCE_OVERSEAS_FN, PAPACY_CURIA, SUBJECT_TYPE as SUBJECT_TYPE_FN},
         Tag,
     },
-    Country, CountryManager, CountryTable, Culture, Province, World,
+    Adjacency, Country, CountryManager, CountryTable, Culture, Province, World,
 };
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
@@ -435,12 +435,11 @@ unsafe fn prepare_context(m: &eu4_harmony_core_native::memory::Memory, st: &mut 
             let Some(geom) = (unsafe { q.geometry_raw() }) else {
                 continue;
             };
-            let adj_vec = geom.adjacent();
-            let Some((_, adj_count)) = (unsafe { adj_vec.raw_bounds() }) else {
+            let Some((adj_begin, adj_count)) = (unsafe { geom.adjacent().raw_bounds() }) else {
                 continue;
             };
             for j in 0..adj_count {
-                let Some(adj) = (unsafe { adj_vec.get_raw(j) }) else {
+                let Some(adj) = Adjacency::at_index(adj_begin, j) else {
                     continue;
                 };
                 if unsafe { adj.kind_raw() } != 3 {

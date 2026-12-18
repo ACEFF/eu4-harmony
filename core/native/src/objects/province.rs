@@ -80,6 +80,21 @@ impl Adjacency {
     pub const STRAIT: i32 = 1;
     pub const RIVER: i32 = 2;
     pub const CANAL: i32 = 4;
+
+    /// Returns the adjacency record at `index` inside a `ProvinceGeometry::ADJACENT` buffer.
+    #[inline(always)]
+    pub const fn at_index(base: usize, index: usize) -> Option<Self> {
+        if base == 0 {
+            return None;
+        }
+        match index.checked_mul(Self::SIZE) {
+            Some(off) => match base.checked_add(off) {
+                Some(addr) => Self::from_addr(addr),
+                None => None,
+            },
+            None => None,
+        }
+    }
 }
 
 native_object! {

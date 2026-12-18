@@ -244,15 +244,15 @@ pub(crate) struct HistVecSig {
 pub(crate) unsafe fn read_hist_vec_sig(vec: PtrVec<HistoryEntry>) -> HistVecSig {
     let begin = unsafe { *(vec.addr() as *const usize) };
     let end = unsafe { *((vec.addr() + 8) as *const usize) };
-    if let Some((_, count)) = unsafe { vec.raw_bounds() } {
-        let (last_ptr, last_date, last_tag) = match unsafe { vec.get_raw(count - 1) } {
-            Some(entry) => (entry.addr(), unsafe { entry.date_raw() }, unsafe { entry.tag_raw() }.0),
-            None => (0, 0, 0),
-        };
-        HistVecSig { begin, end, last_ptr, last_date, last_tag }
-    } else {
-        HistVecSig { begin, end, last_ptr: 0, last_date: 0, last_tag: 0 }
+    if begin == 0 || end <= begin || !(end - begin).is_multiple_of(8) {
+        return HistVecSig { begin, end, last_ptr: 0, last_date: 0, last_tag: 0 };
     }
+    let last_slot = end - 8;
+    let (last_ptr, last_date, last_tag) = match HistoryEntry::from_addr(unsafe { *(last_slot as *const usize) }) {
+        Some(entry) => (entry.addr(), unsafe { entry.date_raw() }, unsafe { entry.tag_raw() }.0),
+        None => (0, 0, 0),
+    };
+    HistVecSig { begin, end, last_ptr, last_date, last_tag }
 }
 
 /// Head/tail/count fingerprint of an embedded `CHistory` child list and its
