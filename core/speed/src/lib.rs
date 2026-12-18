@@ -30,6 +30,7 @@ pub mod modifier_set;
 pub mod modifier_sums;
 pub mod nationalism_timeout;
 pub mod opinion_cache;
+pub mod outliner_layout;
 pub mod parallel_wait;
 pub mod pool;
 pub mod pops;
@@ -48,7 +49,7 @@ pub mod war_declare_batch;
 use eu4_harmony_core_native::speed_up::SpeedUp;
 
 /// Every speed-up owned by `eu4-harmony-core-speed`, in registration order.
-pub static ALL: [&SpeedUp; 67] = [
+pub static ALL: [&SpeedUp; 68] = [
     &pops::SPEED_UP,
     &parallel_wait::SPEED_UP,
     &loading::music::SPEED_UP,
@@ -116,6 +117,7 @@ pub static ALL: [&SpeedUp; 67] = [
     &map_name_cache::SPEED_UP,
     &triggered_modifiers::SPEED_UP,
     &alert_refresh::SPEED_UP,
+    &outliner_layout::SPEED_UP,
 ];
 
 /// Monotonic campaign/world generation incremented whenever the game resets,

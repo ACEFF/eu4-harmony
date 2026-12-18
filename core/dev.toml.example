@@ -62,7 +62,7 @@ panic = false
 # mercenary-checks, country-modifier-reset, trade-node-presence,
 # nationalism-timeout, relation-monthly-fast, army-upkeep-cache,
 # core-loss-history, war-declare-batch, trade-dirty, map-name-cache,
-# triggered-modifiers and alert-refresh (group "frames"); music, lookups,
+# triggered-modifiers, alert-refresh and outliner-layout (group "frames"); music, lookups,
 # children, province-shapes,
 # country-distances, discovery-spread, province-modifiers, ui-texture-preload,
 # flag-atlas, token-lookup, opens, listed-folders, transfer-copy, save-input,
