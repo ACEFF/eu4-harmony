@@ -213,11 +213,11 @@ impl Orderer {
         self.with_registry(|state| state.before_visibility(m, root))
     }
 
-    fn visibility_after(&self, m: &Memory) -> Result<()> {
+    fn visibility_after(&self, m: &Memory, root: usize) -> Result<()> {
         if self.in_map_markers() {
             return Ok(());
         }
-        self.with_registry(|state| state.visibility(m))
+        self.with_registry(|state| state.visibility(m, root))
     }
 
     fn batch_after(&self, m: &Memory, faulted: bool, ops: &mut impl SceneOps) -> Result<()> {
@@ -325,9 +325,16 @@ fn root_visibility_before(call: &mut Call) {
         checked(live().before_visibility(&call.memory(), call.arg(0)));
     }
 }
-fn visibility_after(call: &mut Call) {
+fn gui_visibility_after(call: &mut Call) {
     if !call.faulted() && eu4_harmony_core_base::thread_id() == eu4_harmony_core_base::main_thread() {
-        checked(live().visibility_after(&call.memory()));
+        if let Some(root) = call.arg(0).checked_sub(eu4_harmony_core_native::objects::gui::window::GUI) {
+            checked(live().visibility_after(&call.memory(), root));
+        }
+    }
+}
+fn root_visibility_after(call: &mut Call) {
+    if !call.faulted() && eu4_harmony_core_base::thread_id() == eu4_harmony_core_base::main_thread() {
+        checked(live().visibility_after(&call.memory(), call.arg(0)));
     }
 }
 fn destroyed(call: &mut Call) {
@@ -397,7 +404,7 @@ pub fn points() -> Vec<Point> {
             "window GUI shown",
             1,
             Some(gui_visibility_before),
-            Some(visibility_after),
+            Some(gui_visibility_after),
         ),
         Point::observe(
             eu4_harmony_core_native::objects::gui::functions::WINDOW_HIDE,
@@ -405,7 +412,7 @@ pub fn points() -> Vec<Point> {
             "window GUI hidden",
             1,
             Some(gui_visibility_before),
-            Some(visibility_after),
+            Some(gui_visibility_after),
         ),
         Point::observe(
             0x1547cc0usize,
@@ -413,7 +420,7 @@ pub fn points() -> Vec<Point> {
             "window root shown",
             1,
             Some(root_visibility_before),
-            Some(visibility_after),
+            Some(root_visibility_after),
         ),
         Point::observe(
             0x1547a50usize,
@@ -421,7 +428,7 @@ pub fn points() -> Vec<Point> {
             "window root hidden",
             1,
             Some(root_visibility_before),
-            Some(visibility_after),
+            Some(root_visibility_after),
         ),
         Point::observe(0x1546730usize, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 57", "window base destruction retires order", 1, Some(destroyed), None),
         Point::observe(

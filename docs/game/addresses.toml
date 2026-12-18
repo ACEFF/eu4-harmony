@@ -1922,6 +1922,7 @@
 "0x6ecbd0" = { kind = "function", notes = ["game/interface/extension-windows.md", "game/interface/interface-bindings.md", "game/interface/main-menu.md", "game/interface/window-construction.md"] }
 "0x6ecc80" = { kind = "function", name = "take a window off the map manager's windows", notes = ["game/interface/extension-windows.md", "game/interface/gui-loading.md", "game/interface/interface-bindings.md", "game/interface/main-menu.md", "game/interface/window-construction.md"] }
 "0x6ecd10" = { kind = "function", notes = ["game/diplomacy/questions-and-offers.md"] }
+"0x6ed370" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
 "0x6edfb0" = { kind = "function", name = "event description key", notes = ["game/diplomacy/questions-and-offers.md"] }
 "0x6ee1d0" = { kind = "function", notes = ["game/countries/empires.md"] }
 "0x6f0180" = { kind = "function", notes = ["game/diplomacy/questions-and-offers.md"] }
@@ -5071,10 +5072,46 @@
 "0x128c690" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x128c770" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x128cce0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
-"0x128cd30" = { kind = "function", notes = ["game/day/frame-scheduling.md", "game/interface/frame-lifecycle.md"] }
+"0x128cd30" = { kind = "function", name = "outliner update", notes = ["game/day/frame-scheduling.md", "game/interface/frame-lifecycle.md"] }
+"0x128feb4" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
+"0x129009f" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
+"0x12900cf" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
+"0x12900d2" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
+"0x12900dc" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x12905f0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x1290640" = { kind = "code", name = "outliner entries deleted", notes = ["game/interface/main-menu.md"] }
 "0x1290aa0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
+"0x1290e20" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
+"0x12914b4" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
+"0x12915b0" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
+"0x1291c74" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
+"0x1291d70" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
+"0x1292464" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
+"0x1292570" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
+"0x1292b44" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
+"0x1292c50" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
+"0x1293224" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
+"0x1293330" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
+"0x1293c84" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
+"0x1293d90" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
+"0x12946e4" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
+"0x12947f0" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
+"0x1294ea4" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
+"0x1294fb0" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
+"0x1295674" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
+"0x1295780" = { kind = "function", name = "outliner building constructions update", notes = ["game/interface/frame-lifecycle.md"] }
+"0x1296004" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
+"0x1296110" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
+"0x12966e4" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
+"0x12967f0" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
+"0x1296ec4" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
+"0x1296fd0" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
+"0x12976a4" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
+"0x12977b0" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
+"0x1297e84" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
+"0x1297f90" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
+"0x1298824" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
+"0x1298b80" = { kind = "function", name = "outliner category re-insert", notes = ["game/interface/frame-lifecycle.md"] }
 "0x1298dc0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x129d390" = { kind = "function", notes = ["game/diplomacy/envoys.md"] }
 "0x12ad8f0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
@@ -5925,10 +5962,12 @@
 "0x15315e0" = { kind = "function", name = "show the list root and its rows", notes = ["game/interface/panel-entry-text.md"] }
 "0x1531710" = { kind = "function", name = "hide the list root", notes = ["game/interface/panel-entry-text.md"] }
 "0x1531750" = { kind = "function", notes = ["game/interface/main-menu.md"] }
-"0x1531850" = { kind = "function", name = "list box layout", notes = ["game/diplomacy/peace.md", "game/interface/window-ordering.md", "game/program/saves.md"] }
+"0x1531850" = { kind = "function", name = "list box layout", notes = ["game/diplomacy/peace.md", "game/interface/frame-lifecycle.md", "game/interface/window-ordering.md", "game/program/saves.md"] }
 "0x1531e00" = { kind = "function", name = "list mouse input", notes = ["game/interface/extension-windows.md", "game/interface/window-activation.md"] }
 "0x15320f0" = { kind = "function", name = "list clear", notes = ["game/interface/window-elements.md"] }
 "0x1532310" = { kind = "function", notes = ["game/interface/main-menu.md"] }
+"0x1532830" = { kind = "function", name = "list box remove item", notes = ["game/interface/frame-lifecycle.md"] }
+"0x15328f0" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x1532c60" = { kind = "function", name = "deactivate list graphics and rows", notes = ["game/interface/panel-entry-text.md"] }
 "0x153320c" = { kind = "leaf", name = "hide a list through its visual interface", notes = ["game/interface/panel-entry-text.md"] }
 "0x1533224" = { kind = "leaf", name = "show a list through its visual interface", notes = ["game/interface/panel-entry-text.md"] }

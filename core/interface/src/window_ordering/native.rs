@@ -78,14 +78,51 @@ pub(super) fn window_of(m: &Memory, node: usize) -> Result<Option<usize>> {
     Ok((window_node(m, root)? == node).then_some(root))
 }
 
+/// Bounded cycle detector for scene-tree parent walks: keeps up to 16 ancestors
+/// on the stack (covering all normal UI depths with zero heap allocation) and
+/// spills into a `BTreeSet` only beyond 16 hops while enforcing the 1024-node cap.
+struct AncestorGuard {
+    stack: [usize; 16],
+    depth: usize,
+    overflow: Option<std::collections::BTreeSet<usize>>,
+}
+
+impl AncestorGuard {
+    fn new() -> Self {
+        Self { stack: [0; 16], depth: 0, overflow: None }
+    }
+
+    fn visit(&mut self, node: usize) -> Result<()> {
+        if self.depth >= 1024 {
+            return Err("window ancestor chain loops or exceeds its bound".into());
+        }
+        if let Some(seen) = self.overflow.as_mut() {
+            if !seen.insert(node) {
+                return Err("window ancestor chain loops or exceeds its bound".into());
+            }
+        } else if self.stack[..self.depth].contains(&node) {
+            return Err("window ancestor chain loops or exceeds its bound".into());
+        } else if self.depth < self.stack.len() {
+            self.stack[self.depth] = node;
+        } else {
+            let mut seen: std::collections::BTreeSet<usize> = self.stack.into_iter().collect();
+            seen.insert(node);
+            self.overflow = Some(seen);
+        }
+        self.depth += 1;
+        Ok(())
+    }
+}
+
 pub(super) fn visible(m: &Memory, root: usize, first_root: usize) -> Result<bool> {
     if m.u8(root + RETIRED)? != 0 || m.u8(root + eu4_harmony_core_native::objects::gui::window::OPEN)? == 0 {
         return Ok(false);
     }
     let node = window_node(m, root)?;
     let mut parent = m.ptr(node + PARENT)?;
-    let mut visited = std::collections::BTreeSet::new();
-    while parent != 0 && visited.len() < 1024 && visited.insert(parent) {
+    let mut guard = AncestorGuard::new();
+    while parent != 0 {
+        guard.visit(parent)?;
         let method = m.vslot(parent, 0x270)?;
         if method == m.at(0x11483a0usize) {
             if m.u8(parent + CHILDREN_SHOWN)? == 0 {
@@ -99,11 +136,24 @@ pub(super) fn visible(m: &Memory, root: usize, first_root: usize) -> Result<bool
         }
         parent = m.ptr(parent + PARENT)?;
     }
-    if parent == 0 {
-        Ok(false)
-    } else {
-        Err("window ancestor chain loops or exceeds its bound".into())
+    Ok(false)
+}
+
+/// Whether `ancestor` is `node` itself or lies on `node`'s parent chain up to
+/// `first_root`, using a stack buffer to avoid heap allocation on shallow UI trees.
+pub(super) fn is_ancestor(m: &Memory, mut node: usize, ancestor: usize, first_root: usize) -> Result<bool> {
+    let mut guard = AncestorGuard::new();
+    while node != 0 {
+        if node == ancestor {
+            return Ok(true);
+        }
+        if node == first_root {
+            return Ok(false);
+        }
+        guard.visit(node)?;
+        node = m.ptr(node + PARENT)?;
     }
+    Ok(false)
 }
 
 pub(super) fn target_node(m: &Memory, scene: usize, gui: usize) -> Result<Option<usize>> {
@@ -571,5 +621,51 @@ mod tests {
         assert!(any_matching_owner(&m, &[n_panel.as_ptr() as usize, n_overlay.as_ptr() as usize], blocks_wheel).unwrap());
         // Hidden blocking panel behind a non-blocking overlay does not match.
         assert!(!any_matching_owner(&m, &[n_hidden.as_ptr() as usize, n_overlay.as_ptr() as usize], blocks_wheel).unwrap());
+    }
+
+    #[test]
+    fn ancestor_guard_handles_stack_spill_cycles_and_bound() {
+        // Cycle within the 16-slot stack buffer.
+        let mut guard = AncestorGuard::new();
+        for i in 1..=8 {
+            guard.visit(i).unwrap();
+        }
+        assert!(guard.visit(4).is_err());
+
+        // Exact 16-slot fill followed by 17th-slot spill into BTreeSet and cycle detection in both.
+        let mut guard = AncestorGuard::new();
+        for i in 1..=16 {
+            guard.visit(i).unwrap();
+        }
+        assert!(guard.overflow.is_none());
+        guard.visit(17).unwrap();
+        assert!(guard.overflow.is_some());
+        assert!(guard.visit(1).is_err());
+        assert!(guard.visit(17).is_err());
+
+        // Exact 1024-node bound: 1024 succeeds, 1025 errors.
+        let mut guard = AncestorGuard::new();
+        for i in 1..=1024 {
+            guard.visit(i).unwrap();
+        }
+        assert!(guard.visit(1025).is_err());
+    }
+
+    #[test]
+    fn is_ancestor_walks_parent_chain_and_stops_at_first_root() {
+        let m = Memory { base: 0 };
+        let mut nodes = vec![vec![0u8; 0x120]; 20];
+        let addrs: Vec<usize> = nodes.iter().map(|n| n.as_ptr() as usize).collect();
+        for i in 1..addrs.len() {
+            nodes[i][PARENT..PARENT + 8].copy_from_slice(&addrs[i - 1].to_le_bytes());
+        }
+        let first_root = addrs[0];
+        let deep = addrs[19];
+        assert!(is_ancestor(&m, deep, deep, first_root).unwrap());
+        assert!(is_ancestor(&m, deep, addrs[1], first_root).unwrap());
+        assert!(is_ancestor(&m, deep, first_root, first_root).unwrap());
+        assert!(!is_ancestor(&m, deep, 0xdeadbeef, first_root).unwrap());
+        // Stops cleanly at first_root without reading above it.
+        assert!(!is_ancestor(&m, first_root, 0xdeadbeef, first_root).unwrap());
     }
 }
