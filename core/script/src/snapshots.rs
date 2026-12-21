@@ -194,7 +194,6 @@ const PHASE: usize = 0x40;
 const BREACH: usize = 0x60;
 const ASSAULT: usize = 0x74;
 const ACTIVE_DISASTERS: usize = 0xc98;
-const PROGRESS: usize = 0xcb0;
 const PERSONALITIES: usize = 0x80;
 const BLOCKADE_SHIFT: usize = 6;
 const BLOCKADED: u8 = 1 << BLOCKADE_SHIFT;
@@ -216,8 +215,6 @@ pub(super) fn points() -> Vec<eu4_harmony_core_native::points::Point> {
         ),
         Point::keep(0x2ddf7cusize, "49 8d 8f f8 18 00 00 e8 38 a6 db ff", "country writer checks the coalition target").uses(&[COALITION_TARGET]),
         Point::keep(0x2dfc73usize, "49 8d 8f 98 0c 00 00 e8 91 a3 db ff", "country active disasters").uses(&[ACTIVE_DISASTERS]),
-        Point::keep(0x2dfcd0usize, "4d 8d b7 b0 0c 00 00", "country disaster progress vector").uses(&[PROGRESS]),
-        Point::keep(0x42152busize, "41 03 00 49 83 c0 04", "sum disaster progress entries"),
         Point::keep(0xa4a97cusize, "48 8b 86 88 00 00 00 48 2b 86 80 00 00 00 48 83 f8 08", "personality pointers").uses(&[PERSONALITIES]),
         Point::keep(0x9d8c34usize, "49 8d 8f cc 08 00 00 81 39 f8 77 9c 02", "province last looted date").uses(&[LAST_LOOTED]),
         Point::keep(0x132f335usize, "4c 8b be 40 08 00 00", "local reformation center").uses(&[CENTER]),

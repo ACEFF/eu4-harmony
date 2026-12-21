@@ -2,6 +2,8 @@
 //! Only the game needs the native dispatch code.
 
 #[cfg(feature = "runtime")]
+mod country_events;
+#[cfg(feature = "runtime")]
 mod observations;
 #[cfg(feature = "runtime")]
 mod on_actions;
@@ -10,6 +12,7 @@ mod on_actions;
 #[cfg(feature = "runtime")]
 pub fn points() -> Vec<eu4_harmony_core_native::points::Point> {
     let mut points = on_actions::points();
+    points.extend(country_events::points());
     points.extend(observations::points());
     points.extend(snapshots::points());
     points

@@ -342,6 +342,17 @@ mod tests {
     }
 
     #[test]
+    fn country_mutations_keep_same_day_restarts_and_short_lived_factions() {
+        let mut c = Campaign::default();
+        let actions = [DisasterProgressStarted, RebelFactionCreated, RebelFactionRemoved, DisasterProgressStarted];
+        c.enabled = Some(Enabled { actions: actions.into(), ..Default::default() });
+        for action in actions {
+            c.observe(Event::country(action, Tag(1 << 56)));
+        }
+        assert_eq!(c.observed.into_iter().map(|e| e.action).collect::<Vec<_>>(), actions);
+    }
+
+    #[test]
     fn a_call_only_fires_when_answered_and_reverses_the_countries() {
         use eu4_harmony_core_native::objects::DiplomaticAction as D;
         let caller = Tag(1 << 56);

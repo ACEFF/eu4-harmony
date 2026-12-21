@@ -10,12 +10,10 @@ pub(super) struct Nation {
     heir: Traits,
     agenda: Option<Agenda>,
     active: Vec<usize>,
-    progress: Vec<bool>,
     leaders: Vec<u32>,
     advisors: Vec<usize>,
     stability: i32,
     school: usize,
-    factions: Vec<u64>,
     loans: Vec<Debt>,
     ideas: BTreeMap<u32, Ideas>,
     rivals: Vec<Tag>,
@@ -63,11 +61,6 @@ impl Nation {
             if e.has(DisasterStarted) || e.has(DisasterEnded) {
                 s.active = containers::pointers(m, c.addr() + ACTIVE_DISASTERS, MOST)?;
             }
-            if e.has(DisasterProgressStarted) {
-                for item in containers::entries(m, c.addr() + PROGRESS, 4, MOST)? {
-                    s.progress.push(m.i32(item)? > 0);
-                }
-            }
             if e.has(EstateAgendaStarted) || e.has(EstateAgendaCompleted) || e.has(EstateAgendaFailed) {
                 let agenda = m.ptr(c.addr() + Country::ACTIVE_AGENDA)?;
                 if agenda != 0 {
@@ -89,11 +82,6 @@ impl Nation {
             }
             s.stability = c.stability(m)?;
             s.school = c.school(m)?;
-            if e.has(RebelFactionCreated) || e.has(RebelFactionRemoved) {
-                for f in c.rebel_factions().read(m, MOST)? {
-                    s.factions.push(f.id(m)?);
-                }
-            }
             if e.has(LoanTaken) || e.has(LoanExtended) {
                 for l in c.loans().read(m, MOST)? {
                     s.loans.push(Debt { lender: l.lender(m)?, amount: l.amount(m)?, due: l.due(m)? });
@@ -220,11 +208,6 @@ impl Nation {
                 }
             }
         }
-        for (i, &active) in n.progress.iter().enumerate() {
-            if active && !self.progress.get(i).copied().unwrap_or(false) {
-                emit(DisasterProgressStarted);
-            }
-        }
         for id in &self.leaders {
             if !n.leaders.contains(id) && !orders.dismissed.contains(id) {
                 emit(LeaderDied);
@@ -242,16 +225,6 @@ impl Nation {
         }
         if self.school != n.school {
             emit(ReligiousSchoolChanged);
-        }
-        for id in &n.factions {
-            if !self.factions.contains(id) {
-                emit(RebelFactionCreated);
-            }
-        }
-        for id in &self.factions {
-            if !n.factions.contains(id) {
-                emit(RebelFactionRemoved);
-            }
         }
         let mut gone: Vec<_> = self.loans.iter().collect();
         let mut added = Vec::new();

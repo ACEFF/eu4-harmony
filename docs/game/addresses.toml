@@ -1123,6 +1123,7 @@
 "0x2ee4e6" = { kind = "code", notes = ["game/day/country-daily-update.md"] }
 "0x2ee526" = { kind = "code", notes = ["game/day/country-daily-update.md"] }
 "0x2f0854" = { kind = "code", notes = ["game/countries/country-knowledge.md"] }
+"0x2f0950" = { kind = "code", name = "erase a rebel faction by index", notes = ["game/countries/countries.md"] }
 "0x2f1120" = { kind = "function", name = "country cached province totals", notes = ["game/provinces/area-governing-cost.md"] }
 "0x2f15a4" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x2f2f20" = { kind = "function", name = "country parallel monthly update", notes = ["game/day/monthly-update.md", "game/interface/frame-lifecycle.md"] }
@@ -1408,6 +1409,12 @@
 "0x3dca00" = { kind = "function", name = "lower autonomy check", notes = ["game/provinces/province-view.md", "game/provinces/provinces.md"] }
 "0x3dd160" = { kind = "function", notes = ["game/countries/countries.md"] }
 "0x3dd170" = { kind = "code", notes = ["game/countries/countries.md"] }
+"0x3dd1b2" = { kind = "code", name = "rebel faction added", notes = ["game/countries/countries.md"] }
+"0x3dd200" = { kind = "function", name = "remove a rebel faction by pointer", notes = ["game/countries/countries.md"] }
+"0x3dd222" = { kind = "code", name = "rebel faction removed", notes = ["game/countries/countries.md"] }
+"0x3e0c30" = { kind = "function", name = "update country disasters", notes = ["game/countries/countries.md"] }
+"0x3e10d4" = { kind = "code", name = "apply monthly disaster delta", notes = ["game/countries/countries.md"] }
+"0x3e127e" = { kind = "code", name = "disaster recovery delta", notes = ["game/countries/countries.md"] }
 "0x3e3940" = { kind = "function", name = "joining a coalition", notes = ["game/countries/countries.md"] }
 "0x3e5030" = { kind = "function", name = "may enforce faithful adherence", notes = ["game/provinces/religion.md"] }
 "0x3e5560" = { kind = "function", name = "may call on religious followers", notes = ["game/provinces/religion.md"] }
@@ -1872,6 +1879,8 @@
 "0x69ef60" = { kind = "function", notes = ["game/scripts/triggers.md"] }
 "0x69f020" = { kind = "function", notes = ["game/scripts/triggers.md"] }
 "0x69f069" = { kind = "code", notes = ["game/scripts/triggers.md"] }
+"0x6a2110" = { kind = "leaf", name = "scripted disaster progress effect", notes = ["game/countries/countries.md"] }
+"0x6a2196" = { kind = "leaf", name = "clamp scripted disaster progress", notes = ["game/countries/countries.md"] }
 "0x6a7af0" = { kind = "function", notes = ["game/countries/countries.md", "game/countries/country-knowledge.md", "game/countries/names.md"] }
 "0x6a87d0" = { kind = "function", notes = ["game/provinces/provinces.md"] }
 "0x6bed3e" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
@@ -3504,6 +3513,7 @@
 "0xa9ff20" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0xaa02d2" = { kind = "code", notes = ["game/interface/main-menu.md"] }
 "0xaa0654" = { kind = "code", notes = ["game/interface/main-menu.md"] }
+"0xaa07e0" = { kind = "function", name = "transfer a rebel faction", notes = ["game/countries/countries.md"] }
 "0xaa75c0" = { kind = "function", notes = ["game/diplomacy/diplomacy.md"] }
 "0xaa9da0" = { kind = "function", notes = ["game/provinces/provinces.md"] }
 "0xaaa190" = { kind = "function", name = "raise autonomy command check", notes = ["game/provinces/province-view.md", "game/provinces/provinces.md"] }
