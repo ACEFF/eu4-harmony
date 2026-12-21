@@ -24,6 +24,7 @@ mod cursor;
 mod estates;
 mod event_scope_log;
 mod font_color_log;
+mod great_project_triggers;
 mod histories;
 mod history_lists;
 mod interface_parts;
@@ -248,6 +249,7 @@ repair_table! {
     canal_text::REPAIR,
     event_scope_log::REPAIR,
     font_color_log::REPAIR,
+    great_project_triggers::REPAIR,
     cursor::REPAIR,
     masks::REPAIR,
     coalitions::REPAIR,
