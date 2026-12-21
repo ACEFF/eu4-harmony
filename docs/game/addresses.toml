@@ -679,9 +679,10 @@
 "0x208201" = { kind = "code", notes = ["game/program/load-preparation.md"] }
 "0x208434" = { kind = "code", notes = ["game/program/load-preparation.md"] }
 "0x208447" = { kind = "code", notes = ["game/program/load-preparation.md"] }
-"0x208620" = { kind = "function", name = "the databases", notes = ["game/countries/countries.md", "game/interface/main-menu.md", "game/program/loading.md", "game/program/localisation-loading.md", "game/program/startup.md"] }
+"0x208620" = { kind = "function", name = "the databases", notes = ["game/countries/countries.md", "game/interface/main-menu.md", "game/program/loading.md", "game/program/localisation-loading.md", "game/program/startup.md", "game/provinces/institutions-ages-monuments.md"] }
 "0x208699" = { kind = "code", notes = ["game/program/loading.md"] }
 "0x20878b" = { kind = "code", notes = ["game/program/loading.md"] }
+"0x20afd1" = { kind = "code", notes = ["game/provinces/institutions-ages-monuments.md"] }
 "0x20c3ab" = { kind = "code", notes = ["game/program/loading.md"] }
 "0x20c3c7" = { kind = "code", notes = ["game/program/loading.md"] }
 "0x20f092" = { kind = "code", notes = ["game/program/loading.md"] }
@@ -1789,6 +1790,7 @@
 "0x5de720" = { kind = "function", notes = ["game/program/loading.md"] }
 "0x5de8d0" = { kind = "function", notes = ["game/program/loading.md"] }
 "0x5dea80" = { kind = "function", notes = ["game/program/loading.md"] }
+"0x5debe0" = { kind = "function", notes = ["game/provinces/institutions-ages-monuments.md"] }
 "0x5dec50" = { kind = "function", notes = ["game/program/loading.md", "game/scripts/runtime.md", "game/scripts/scripts.md"] }
 "0x5e2a05" = { kind = "code", notes = ["game/program/loading.md"] }
 "0x5e4f34" = { kind = "code", notes = ["game/scripts/scripts.md"] }
@@ -2302,11 +2304,20 @@
 "0x7d26f0" = { kind = "function", notes = ["game/provinces/institutions-ages-monuments.md"] }
 "0x7d3060" = { kind = "leaf", notes = ["game/provinces/institutions-ages-monuments.md"] }
 "0x7d34a0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
+"0x7d3f50" = { kind = "function", notes = ["game/provinces/institutions-ages-monuments.md"] }
 "0x7d4800" = { kind = "function", notes = ["game/provinces/institutions-ages-monuments.md"] }
 "0x7d49d0" = { kind = "function", name = "great project build check", notes = ["game/provinces/institutions-ages-monuments.md"] }
 "0x7d5f30" = { kind = "function", notes = ["game/provinces/institutions-ages-monuments.md"] }
 "0x7d7430" = { kind = "function", notes = ["game/provinces/institutions-ages-monuments.md"] }
 "0x7d7b80" = { kind = "function", name = "great project build cost function", notes = ["game/provinces/institutions-ages-monuments.md"] }
+"0x7daa00" = { kind = "function", name = "great project database getter", notes = ["game/provinces/institutions-ages-monuments.md"] }
+"0x7daaa0" = { kind = "function", name = "great project database load", notes = ["game/provinces/institutions-ages-monuments.md"] }
+"0x7db120" = { kind = "function", name = "great project database load file", notes = ["game/provinces/institutions-ages-monuments.md"] }
+"0x7db3a0" = { kind = "function", name = "great project database lookup by key", notes = ["game/provinces/institutions-ages-monuments.md"] }
+"0x7db440" = { kind = "function", name = "great project array destructor", notes = ["game/provinces/institutions-ages-monuments.md"] }
+"0x7db530" = { kind = "function", name = "great project array reallocate", notes = ["game/provinces/institutions-ages-monuments.md"] }
+"0x7db5d0" = { kind = "function", name = "great project array move elements", notes = ["game/provinces/institutions-ages-monuments.md"] }
+"0x7dba10" = { kind = "function", notes = ["game/provinces/institutions-ages-monuments.md"] }
 "0x7dc7f0" = { kind = "function", name = "teaching's cost", notes = ["game/provinces/religion.md"] }
 "0x7e01b0" = { kind = "function", name = "pause query", notes = ["game/day/time.md"] }
 "0x7e0250" = { kind = "function", name = "pause toggle", notes = ["game/day/time.md"] }
@@ -3811,6 +3822,7 @@
 "0xb89560" = { kind = "function", notes = ["game/program/loading.md", "game/program/localisation-loading.md"] }
 "0xb89690" = { kind = "function", notes = ["game/program/localisation-loading.md"] }
 "0xb89710" = { kind = "function", notes = ["game/program/loading.md", "game/program/localisation-loading.md", "game/provinces/religion.md", "game/scripts/triggers.md"] }
+"0xb89820" = { kind = "function", notes = ["game/provinces/institutions-ages-monuments.md"] }
 "0xb89f60" = { kind = "function", notes = ["game/program/loading.md", "game/scripts/runtime.md", "game/scripts/triggers.md"] }
 "0xb8a976" = { kind = "code", notes = ["game/scripts/triggers.md"] }
 "0xb8b6e0" = { kind = "function", notes = ["game/program/localisation-loading.md"] }
@@ -3891,6 +3903,13 @@
 "0xcc6db0" = { kind = "leaf", name = "script ironman condition", notes = ["game/countries/achievements.md"] }
 "0xcc6dc3" = { kind = "leaf", name = "script ironman state", notes = ["game/countries/achievements.md"] }
 "0xcc6dca" = { kind = "leaf", name = "script ironman comparison", notes = ["game/countries/achievements.md"] }
+"0xcc6e00" = { kind = "function", name = "has_construction trigger destructor", notes = ["game/provinces/institutions-ages-monuments.md"] }
+"0xcc6e40" = { kind = "function", name = "has_construction trigger parse", notes = ["game/provinces/institutions-ages-monuments.md"] }
+"0xcc7550" = { kind = "function", name = "has_construction trigger evaluate", notes = ["game/provinces/institutions-ages-monuments.md"] }
+"0xcc7859" = { kind = "code", notes = ["game/provinces/institutions-ages-monuments.md"] }
+"0xcc7862" = { kind = "code", notes = ["game/provinces/institutions-ages-monuments.md"] }
+"0xcc794d" = { kind = "code", notes = ["game/provinces/institutions-ages-monuments.md"] }
+"0xcc79e0" = { kind = "function", name = "has_construction trigger tooltip", notes = ["game/provinces/institutions-ages-monuments.md"] }
 "0xcc98f0" = { kind = "function", notes = ["game/program/saves.md"] }
 "0xcc9ff0" = { kind = "function", notes = ["game/program/saves.md"] }
 "0xccf500" = { kind = "function", notes = ["game/provinces/provinces.md"] }
@@ -7228,6 +7247,7 @@
 "0x1cb3130" = { kind = "data", notes = ["game/countries/government.md"] }
 "0x1cb3188" = { kind = "data", notes = ["game/countries/government.md"] }
 "0x1cb4428" = { kind = "data", notes = ["game/provinces/institutions-ages-monuments.md"] }
+"0x1cb4620" = { kind = "data", notes = ["game/provinces/institutions-ages-monuments.md"] }
 "0x1cb5910" = { kind = "data", notes = ["game/countries/empires.md"] }
 "0x1cb5a60" = { kind = "data", notes = ["game/countries/empires.md"] }
 "0x1cb80c8" = { kind = "data", notes = ["game/diplomacy/questions-and-offers.md", "game/interface/interface-bindings.md", "game/interface/message-pop-up-actions.md"] }
@@ -7327,6 +7347,7 @@
 "0x1d07788" = { kind = "data", notes = ["game/scripts/parameterized-script.md"] }
 "0x1d15f40" = { kind = "data", notes = ["game/provinces/tolerance-in-a-province.md"] }
 "0x1d16130" = { kind = "data", notes = ["game/provinces/provinces.md"] }
+"0x1d17230" = { kind = "data", name = "has_construction trigger vtable", notes = ["game/provinces/institutions-ages-monuments.md"] }
 "0x1d1a6f0" = { kind = "data", notes = ["game/military/armies.md"] }
 "0x1d1a730" = { kind = "data", notes = ["game/military/armies.md"] }
 "0x1d1bc58" = { kind = "data", notes = ["game/military/leaders.md"] }
@@ -7939,6 +7960,7 @@
 "0x242bc70" = { kind = "data", notes = ["game/program/startup.md"] }
 "0x242bc78" = { kind = "data", notes = ["game/countries/countries.md"] }
 "0x242bc80" = { kind = "data", notes = ["game/countries/countries.md", "game/program/startup.md", "game/scripts/triggers.md"] }
+"0x242bc90" = { kind = "data", name = "great project database singleton", notes = ["game/provinces/institutions-ages-monuments.md"] }
 "0x242bca8" = { kind = "data", notes = ["game/provinces/religion.md"] }
 "0x242bcb0" = { kind = "data", notes = ["game/provinces/religion.md"] }
 "0x242bcb8" = { kind = "data", notes = ["game/provinces/religion.md"] }
