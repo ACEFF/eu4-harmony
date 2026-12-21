@@ -56,8 +56,5 @@ extern "C" fn add(manager: usize, name: usize, data: usize, compress: u8) -> u32
 /// Whether the world is a single player game's: its multiplayer kind 0.
 fn single_player() -> bool {
     let m = eu4_harmony_core_native::hooked_memory();
-    match m.ptr(m.at(WORLD)) {
-        Ok(world) if world != 0 => m.i32(world + World::MULTIPLAYER).is_ok_and(|kind| kind == 0),
-        _ => false,
-    }
+    matches!(World::current(&m), Ok(Some(world)) if world.multiplayer(&m).is_ok_and(|kind| kind == 0))
 }

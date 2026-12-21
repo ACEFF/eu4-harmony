@@ -29,9 +29,9 @@ use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::objects::{
     campaign::{
         functions::{COUNTRY_ARMY_STRENGTH as CALC_STRENGTH_93C790, STATIC_LOGGER_INIT},
-        globals::{COUNTRY_MANAGER, RANDOM_FORBIDDEN, SPECIAL_COUNTRIES},
+        globals::{RANDOM_FORBIDDEN, SPECIAL_COUNTRIES},
     },
-    Country, CountryManager, World,
+    CountryManager, World,
 };
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::SpeedUp;
@@ -71,7 +71,6 @@ const OPINION_MODIFIERS_GLOBAL: usize = 0x233ff08;
 const WORLD_SKIP_AI_STRATEGY: usize = 0x7483;
 
 const COUNTRY_STRATEGY: usize = 0x3d8;
-const COUNTRY_TAG_KIND: usize = Country::TAG + 6;
 const COUNTRY_STRATEGY_DIRTY: usize = 0x2889;
 const COUNTRY_CACHED_STRENGTH: usize = 0x96c0;
 const REBEL_KIND: u8 = 7;
@@ -438,24 +437,21 @@ impl Work for OuterObjectiveWork {
 }
 
 unsafe fn run_call2_batch(world_ptr: usize) {
-    if world_ptr == 0 {
+    let Some(world) = World::from_addr(world_ptr) else {
+        return;
+    };
+    let all_countries = unsafe { world.all_countries_raw() };
+    if all_countries.is_empty() {
         return;
     }
-    let begin = unsafe { *((world_ptr + World::ALL_COUNTRIES_BEGIN) as *const usize) };
-    let end = unsafe { *((world_ptr + World::ALL_COUNTRIES_END) as *const usize) };
-    if begin == 0 || end <= begin {
-        return;
-    }
-    let count = (end - begin) / std::mem::size_of::<usize>();
-    let all_countries = unsafe { std::slice::from_raw_parts(begin as *const usize, count) };
 
     let recalc = RECALC_FN.get();
     let m = eu4_harmony_core_native::hooked_memory();
-    let skip_flag = unsafe { *((world_ptr + WORLD_SKIP_AI_STRATEGY) as *const u8) };
+    let skip_flag = unsafe { *((world.addr() + WORLD_SKIP_AI_STRATEGY) as *const u8) };
     if skip_flag != 0 || unsafe { oos_logging_enabled() } || crate::loading::pool().is_broken() {
-        for &c in all_countries {
-            if c != 0 {
-                unsafe { recalc(c + COUNTRY_STRATEGY, std::ptr::null(), 0) };
+        for &c_opt in all_countries {
+            if let Some(c) = c_opt {
+                unsafe { recalc(c.addr() + COUNTRY_STRATEGY, std::ptr::null(), 0) };
             }
         }
         return;
@@ -464,31 +460,31 @@ unsafe fn run_call2_batch(world_ptr: usize) {
     let sp0 = unsafe { *(m.at(SPECIAL_COUNTRIES[0]) as *const i32) };
     let sp1 = unsafe { *(m.at(SPECIAL_COUNTRIES[1]) as *const i32) };
     let sp2 = unsafe { *(m.at(SPECIAL_COUNTRIES[2]) as *const i32) };
-    let country_mgr = unsafe { *(m.at(COUNTRY_MANAGER) as *const usize) };
-    let Some((table_data, table_count)) = CountryManager::from_addr(country_mgr).and_then(|cm| unsafe { cm.list_and_count_raw() }) else {
-        for &c in all_countries {
-            if c != 0 {
-                unsafe { recalc(c + COUNTRY_STRATEGY, std::ptr::null(), 0) };
+    let cm = unsafe { CountryManager::current_raw(&m) };
+    let table = cm.as_ref().map_or(&[][..], |cm| unsafe { cm.countries_raw() });
+    if table.is_empty() {
+        for &c_opt in all_countries {
+            if let Some(c) = c_opt {
+                unsafe { recalc(c.addr() + COUNTRY_STRATEGY, std::ptr::null(), 0) };
             }
         }
         return;
-    };
-    let table = table_data as *const usize;
+    }
 
     // Ensure cached country strength (`+0x96c0`) is populated for every
     // living country before worker threads enter `0x189e70` / `0x18b370`.
     let calc_strength = CALC_STRENGTH_FN.get();
-    for &c in all_countries {
-        if c == 0 {
+    for &c_opt in all_countries {
+        let Some(c) = c_opt else {
             continue;
-        }
-        let owned = unsafe { *((c + Country::OWNED_COUNT) as *const i32) };
-        let kind = unsafe { *((c + COUNTRY_TAG_KIND) as *const u8) };
-        if (owned != 0 || kind == REBEL_KIND) && unsafe { *((c + COUNTRY_CACHED_STRENGTH) as *const i64) } < 0 {
+        };
+        let owned = unsafe { c.owned_count_raw() };
+        let kind = unsafe { c.tag_raw() }.kind();
+        if (owned != 0 || kind == REBEL_KIND) && unsafe { *((c.addr() + COUNTRY_CACHED_STRENGTH) as *const i64) } < 0 {
             let mut out = 0i64;
             unsafe {
-                calc_strength(c + Country::MODIFIERS, &mut out);
-                *((c + COUNTRY_CACHED_STRENGTH) as *mut i64) = out;
+                calc_strength(c.modifiers().addr(), &mut out);
+                *((c.addr() + COUNTRY_CACHED_STRENGTH) as *mut i64) = out;
             }
         }
     }
@@ -496,28 +492,27 @@ unsafe fn run_call2_batch(world_ptr: usize) {
     // Filter eligible countries matching `0x182580`'s exact preamble.
     // If `DAT_0x233ff08` (opinion modifiers singleton) is still null, run
     // the first normal country serially via `recalc` to initialize it safely.
-    let mut normal: Vec<(usize, usize)> = Vec::with_capacity(count);
+    let mut normal: Vec<(usize, usize)> = Vec::with_capacity(all_countries.len());
     let mut special: Vec<usize> = Vec::new();
     let mut warmed_global = unsafe { *(m.at(OPINION_MODIFIERS_GLOBAL) as *const usize) } != 0;
 
-    for &c in all_countries {
-        if c == 0 {
+    for &c_opt in all_countries {
+        let Some(c) = c_opt else {
             continue;
-        }
-        let s = c + COUNTRY_STRATEGY;
+        };
+        let s = c.addr() + COUNTRY_STRATEGY;
         if unsafe { *((s + STRATEGY_TAG_VALID) as *const u8) } == 0 || unsafe { *((s + STRATEGY_TAG_KIND) as *const u8) } == REBEL_KIND {
             continue;
         }
         let idx = unsafe { *((s + STRATEGY_TAG_IDX) as *const i16) } as i32;
-        if idx == sp0 || idx == sp1 || idx == sp2 || idx < 0 || (idx as usize) >= table_count {
+        if idx == sp0 || idx == sp1 || idx == sp2 || idx < 0 || (idx as usize) >= table.len() {
             continue;
         }
-        let owner = unsafe { *table.add(idx as usize) };
-        if owner == 0 {
+        let Some(owner) = table[idx as usize] else {
             continue;
-        }
-        let owned = unsafe { *((owner + Country::OWNED_COUNT) as *const i32) };
-        let kind = unsafe { *((owner + COUNTRY_TAG_KIND) as *const u8) };
+        };
+        let owned = unsafe { owner.owned_count_raw() };
+        let kind = unsafe { owner.tag_raw() }.kind();
         if owned == 0 && kind != REBEL_KIND {
             continue;
         }
@@ -530,11 +525,11 @@ unsafe fn run_call2_batch(world_ptr: usize) {
             warmed_global = unsafe { *(m.at(OPINION_MODIFIERS_GLOBAL) as *const usize) } != 0;
             continue;
         }
-        normal.push((owner, s));
+        normal.push((owner.addr(), s));
     }
 
     if !normal.is_empty() {
-        let cur_date = unsafe { *((world_ptr + World::DATE) as *const i32) };
+        let cur_date = unsafe { world.date_raw() };
         let calc_objectives: StrategyVoidFn = unsafe { std::mem::transmute(m.at(CALC_OBJECTIVES)) };
         let prep_17b400 = PREP_17B400_FN.get();
         let prep_17dff0 = PREP_17DFF0_FN.get();

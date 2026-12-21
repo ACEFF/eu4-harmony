@@ -23,8 +23,9 @@ const MAY_ADD: GameFunction<3> = GameFunction::at(0x3ba790);
 /// `(country, province, text) -> bool`.
 const MAY_REMOVE: GameFunction<3> = GameFunction::at(0x3ba830);
 /// The province's flags, and the one of a province in a trade company.
-const FLAGS: usize = 0x958;
-const IN_TRADE_COMPANY: u8 = 0x04;
+const FLAGS: usize = Province::HIDDEN;
+#[cfg(test)]
+const IN_TRADE_COMPANY: u8 = Province::TRADE_COMPANY_BIT;
 /// The investments' database, a pointer, and its investments in index
 /// order: an array of pointers and their count, i32.
 const DATABASE: usize = 0x242be40;
@@ -70,11 +71,11 @@ pub fn points() -> Vec<Point> {
     ]
 }
 
-fn province(m: &Memory, ctx: &Ctx, id: u32) -> GResult<usize> {
+fn province(m: &Memory, ctx: &Ctx, id: u32) -> GResult<Province> {
     if id == 0 {
         return Err(eu4_harmony_remote::checks::provinces::not_found(0).into());
     }
-    with_state(|s| s.geography.province_address(m, ctx, id))
+    Province::from_addr(with_state(|s| s.geography.province_address(m, ctx, id))?).ok_or_else(|| "null province".to_string().into())
 }
 
 /// What the province view offers the player in province `id`.
@@ -82,20 +83,20 @@ pub fn options(Session { m, ctx, .. }: Session, args::Options { province: Provin
     read(m, &ctx, province(m, &ctx, id)?, id)
 }
 
-fn read(m: &Memory, ctx: &Ctx, province: usize, id: u32) -> GResult<TradeCompanyOptions> {
-    let in_trade_company = m.u8(province + FLAGS)? & IN_TRADE_COMPANY != 0;
+fn read(m: &Memory, ctx: &Ctx, province: Province, id: u32) -> GResult<TradeCompanyOptions> {
+    let in_trade_company = province.hidden(m)? & Province::TRADE_COMPANY_BIT != 0;
     let add = if in_trade_company {
         Choice::cannot(Vec::new(), Vec::new())
     } else {
         // Allowed, it writes what adding does instead of reasons.
-        let (may, text) = game_string::written(m, |out| MAY_ADD.call(m, [ctx.country.addr(), province, out]))?;
+        let (may, text) = game_string::written(m, |out| MAY_ADD.call(m, [ctx.country.addr(), province.addr(), out]))?;
         if may as u8 != 0 {
             Choice::can(Vec::new())
         } else {
             Choice::cannot(envoys::lines(&text), Vec::new())
         }
     };
-    let remove = if in_trade_company && MAY_REMOVE.call(m, [ctx.country.addr(), province, 0])? as u8 != 0 {
+    let remove = if in_trade_company && MAY_REMOVE.call(m, [ctx.country.addr(), province.addr(), 0])? as u8 != 0 {
         Choice::can(Vec::new())
     } else {
         Choice::cannot(Vec::new(), Vec::new())
@@ -124,13 +125,14 @@ fn database(m: &Memory) -> GResult<Vec<(usize, String)>> {
         .collect()
 }
 
-fn investments(m: &Memory, ctx: &Ctx, province: usize) -> GResult<Vec<Investment>> {
-    let area = m.ptr(m.ptr(province + Province::GEOMETRY)? + AREA)?;
+fn investments(m: &Memory, ctx: &Ctx, province: Province) -> GResult<Vec<Investment>> {
+    let geometry = province.geometry(m)?.ok_or_else(|| "province has no geometry".to_string())?;
+    let area = geometry.read_at::<usize>(m, AREA)?;
     database(m)?
         .into_iter()
         .map(|(at, key)| {
             let mut made = 0u8;
-            let (may, text) = game_string::written(m, |out| MAY_INVEST.call(m, [ctx.player.0 as usize, at, province, &mut made as *mut u8 as usize, out]))?;
+            let (may, text) = game_string::written(m, |out| MAY_INVEST.call(m, [ctx.player.0 as usize, at, province.addr(), &mut made as *mut u8 as usize, out]))?;
             let mut cost = 0i32;
             COST.call(m, [at, &mut cost as *mut i32 as usize, ctx.player.0 as usize, area, 0])?;
             let cost = vec![Amount::new(Resource::Ducats, super::thousandths(cost))];

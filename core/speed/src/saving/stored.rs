@@ -12,6 +12,7 @@ use super::background::COPY_LEVEL;
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_base::zip::{crc32, crc32_combine};
 use eu4_harmony_core_base::Result;
+use eu4_harmony_core_native::layout::ValVec;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::MemoryStream;
 use eu4_harmony_core_native::points::{Function, Point};
@@ -71,14 +72,15 @@ extern "C" fn deflate(zip: usize, data: usize, buffer: usize, size: usize, crc: 
 /// Returns `(part1_ptr, part1_len, part2_ptr, part2_len)` for a native
 /// `CMemoryStream` whose fixed + growing storage matches `expected_size`.
 fn memory_stream_parts(m: Memory, s: usize, expected_size: usize) -> Option<(usize, usize, usize, usize)> {
-    let vtable = m.ptr(s).ok()?;
+    let stream = MemoryStream::from_addr(s)?;
+    let vtable = stream.vtable(&m).ok()?;
     if !super::is_memory_stream_vtable(m, vtable) {
         return None;
     }
-    let kept = usize::try_from(m.i32(s + MemoryStream::KEPT).ok()?).ok()?;
-    let cap_fixed = usize::try_from(m.i32(s + MemoryStream::CAPACITY).ok()?).ok()?;
+    let kept = usize::try_from(stream.kept(&m).ok()?).ok()?;
+    let cap_fixed = usize::try_from(stream.capacity(&m).ok()?).ok()?;
     let buf = if kept > 0 {
-        let p = m.ptr(s + MemoryStream::BUFFER).ok()?;
+        let p = stream.buffer(&m).ok()?;
         if p == 0 {
             return None;
         }
@@ -86,10 +88,9 @@ fn memory_stream_parts(m: Memory, s: usize, expected_size: usize) -> Option<(usi
     } else {
         0
     };
-    let growing = m.ptr(s + MemoryStream::GROWING).ok()?;
-    let (grow_ptr, grow_len) = if growing != 0 {
-        let begin = m.ptr(growing).ok()?;
-        let end = m.ptr(growing + 8).ok()?;
+    let (grow_ptr, grow_len) = if let Some(growing) = ValVec::<u8>::from_addr(stream.growing(&m).ok()?) {
+        let begin = growing.begin(&m).ok()?;
+        let end = growing.end(&m).ok()?;
         let len = end.checked_sub(begin)?;
         if len > 0 && begin == 0 {
             return None;

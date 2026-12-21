@@ -22,11 +22,7 @@
 //! byte for byte against the game's original `0x9d56a0`.
 use eu4_harmony_core_native::game_heap;
 use eu4_harmony_core_native::objects::{
-    campaign::{
-        functions::IS_PRIMITIVE as COUNTRY_IS_PRIMITIVE,
-        globals::{COUNTRY_MANAGER, SPECIAL_COUNTRIES, WORLD},
-        tag,
-    },
+    campaign::{functions::IS_PRIMITIVE as COUNTRY_IS_PRIMITIVE, globals::SPECIAL_COUNTRIES, tag},
     Country, CountryManager, Province, Religion, TechGroup, World,
 };
 use eu4_harmony_core_native::points::{Function, Point};
@@ -125,9 +121,9 @@ fn points() -> Vec<Point> {
     ]
 }
 
-unsafe fn rebuild_cache(m: &eu4_harmony_core_native::memory::Memory, world_ptr: usize, cache: &mut DiscoveryCache) {
+unsafe fn rebuild_cache(m: &eu4_harmony_core_native::memory::Memory, world: World, cache: &mut DiscoveryCache) {
     cache.entries.clear();
-    cache.cur_date = unsafe { *((world_ptr + World::DATE) as *const i32) };
+    cache.cur_date = unsafe { world.date_raw() };
     cache.tech_delay = unsafe { *(m.at(TECH_SPREAD_YEARS) as *const i32) }.wrapping_mul(HOURS_PER_YEAR);
     cache.rel_delay = unsafe { *(m.at(REL_SPREAD_YEARS) as *const i32) }.wrapping_mul(HOURS_PER_YEAR);
 
@@ -135,10 +131,9 @@ unsafe fn rebuild_cache(m: &eu4_harmony_core_native::memory::Memory, world_ptr: 
     let sp1 = unsafe { *(m.at(SPECIAL_COUNTRIES[1]) as *const i32) };
     let sp2 = unsafe { *(m.at(SPECIAL_COUNTRIES[2]) as *const i32) };
 
-    let tags_ptr = unsafe { *((world_ptr + WORLD_ACTIVE_TAGS) as *const *const u64) };
-    let tags_count = unsafe { *((world_ptr + WORLD_ACTIVE_TAGS_COUNT) as *const i32) };
-    let country_mgr = unsafe { *(m.at(COUNTRY_MANAGER) as *const usize) };
-    let Some((countries_data, countries_count)) = CountryManager::from_addr(country_mgr).and_then(|cm| unsafe { cm.list_and_count_raw() }) else {
+    let tags_ptr = unsafe { *((world.addr() + WORLD_ACTIVE_TAGS) as *const *const u64) };
+    let tags_count = unsafe { *((world.addr() + WORLD_ACTIVE_TAGS_COUNT) as *const i32) };
+    let Some((countries_data, countries_count)) = (unsafe { CountryManager::current_raw(m).and_then(|cm| cm.list_and_count_raw()) }) else {
         cache.active = true;
         return;
     };
@@ -199,8 +194,16 @@ unsafe fn write_pending(pending: usize, records: &[[u8; PENDING_RECORD_SIZE]]) -
 
 unsafe fn run_province_spread(iter_ptr: usize, end_ptr: usize, prov: usize, pending: usize) {
     let m = eu4_harmony_core_native::hooked_memory();
-    let world_ptr = unsafe { *(m.at(WORLD) as *const usize) };
-    if world_ptr == 0 || prov == 0 || pending == 0 {
+    let (Some(world), Some(province)) = (unsafe { World::current_raw(&m) }, Province::from_addr(prov)) else {
+        for _ in 0..4 {
+            unsafe {
+                COLLECT_FN.get()(pending);
+                APPLY_FN.get()(prov, pending, 1);
+            }
+        }
+        return;
+    };
+    if pending == 0 {
         for _ in 0..4 {
             unsafe {
                 COLLECT_FN.get()(pending);
@@ -210,7 +213,7 @@ unsafe fn run_province_spread(iter_ptr: usize, end_ptr: usize, prov: usize, pend
         return;
     }
 
-    let first_ptr = unsafe { *((world_ptr + World::PROVINCE_PTRS) as *const usize) };
+    let first_ptr = unsafe { world.province_ptrs_raw() };
     let checked = speed::checked(&SPEED_UP);
 
     let fallback_native = || {
@@ -228,7 +231,7 @@ unsafe fn run_province_spread(iter_ptr: usize, end_ptr: usize, prov: usize, pend
                 return false;
             };
             if !cache.active || iter_ptr == first_ptr {
-                unsafe { rebuild_cache(&m, world_ptr, &mut cache) };
+                unsafe { rebuild_cache(&m, world, &mut cache) };
             }
 
             let DiscoveryCache { cur_date, tech_delay, rel_delay, entries, scratch, .. } = &mut *cache;
@@ -238,7 +241,7 @@ unsafe fn run_province_spread(iter_ptr: usize, end_ptr: usize, prov: usize, pend
 
             for round in 0..4 {
                 scratch.clear();
-                let discovered = unsafe { *((prov + Province::DISCOVERED_BY) as *const *const u32) };
+                let discovered = unsafe { province.discovered_by_raw() } as *const u32;
                 let tech_dates = unsafe { *((prov + PROV_TECH_DATES) as *const *const i32) };
                 let rel_dates = unsafe { *((prov + PROV_REL_DATES) as *const *const i32) };
                 if discovered.is_null() {
@@ -270,7 +273,7 @@ unsafe fn run_province_spread(iter_ptr: usize, end_ptr: usize, prov: usize, pend
                             || unsafe { std::slice::from_raw_parts(orig_data, orig_count * PENDING_RECORD_SIZE) }
                                 == unsafe { std::slice::from_raw_parts(scratch.as_ptr() as *const u8, scratch.len() * PENDING_RECORD_SIZE) });
                     speed::compared(&SPEED_UP, same, || {
-                        let prov_id = unsafe { *((prov + 0x20) as *const i32) };
+                        let prov_id = unsafe { province.id_raw() };
                         format!("discovery spread prov={prov_id} round={round}: fast={} game={orig_count}", scratch.len())
                     });
                     if orig_count == 0 {

@@ -94,6 +94,6 @@ pub fn points() -> Vec<Point> {
         Point::keep(functions::VECTOR_ALLOC, "48 83 ec 28 48 81 f9 00 10 00 00 72 2a 48 8d 41 27 48 3b c1 76 36", "MSVC std::vector buffer allocator"),
         Point::keep(functions::VECTOR_ADOPT, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 57 48 83 ec 20 48 8b", "byte vector adopt buffer"),
         Point::keep(functions::VECTOR_U32_DTOR, "40 53 48 83 ec 20 48 8b d9 48 8b 09 48 85 c9 74 3e 48 8b 53 10 48 2b d1", "vector of u32 destructor")
-            .uses(&[crate::objects::gui::transparency_mask::CAPACITY]),
+            .uses(&[crate::objects::TransparencyMask::CAPACITY]),
     ]
 }

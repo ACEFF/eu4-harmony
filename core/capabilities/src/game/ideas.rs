@@ -81,7 +81,7 @@ pub fn points() -> Vec<Point> {
 
 /// An idea group of the database.
 struct Group {
-    at: usize,
+    handle: IdeaGroup,
     key: String,
     category: u32,
     ideas: Vec<usize>,
@@ -102,8 +102,9 @@ fn groups(m: &Memory) -> GResult<Vec<Group>> {
     containers::pointers(m, database(m)? + GROUPS, containers::MOST)?
         .into_iter()
         .map(|at| {
+            let handle = IdeaGroup::from_addr(at).ok_or_else(|| "null idea group".to_string())?;
             Ok(Group {
-                at,
+                handle,
                 key: game_string::key(m, at + group::KEY)?,
                 category: m.u32(at + group::CATEGORY)?,
                 ideas: containers::pointers(m, at + group::IDEAS, containers::MOST)?,
@@ -115,12 +116,12 @@ fn groups(m: &Memory) -> GResult<Vec<Group>> {
 
 /// The player's idea groups taken, in the order taken, with the count of
 /// ideas bought in each.
-fn taken(m: &Memory, country: Country) -> GResult<Vec<(usize, u32)>> {
+fn taken(m: &Memory, country: Country) -> GResult<Vec<(Option<IdeaGroup>, u32)>> {
     country
         .idea_groups()
         .read(m, MOST)?
         .into_iter()
-        .map(|entry| Ok((entry.group(m)?.map_or(0, |g| g.addr()), entry.count(m)?.max(0) as u32)))
+        .map(|entry| Ok((entry.group(m)?, entry.count(m)?.max(0) as u32)))
         .collect()
 }
 
@@ -159,7 +160,7 @@ fn buy_choice(m: &Memory, country: Country, player: Tag, group: &Group, idea: us
     if spending.allowed(m, player)? {
         return Ok(Choice::can(cost));
     }
-    let mut reasons = conditions::failing(m, group.at + group::CAN_BUY, player, 0)?;
+    let mut reasons = conditions::failing(m, group.handle.addr() + group::CAN_BUY, player, 0)?;
     let (kind, points, needed) = (category(group.category).0, power::points_of(m, country.addr(), power_of(group.category))?, cost[0].amount);
     if (points as f64) < needed {
         reasons.push(format!("buying it takes {needed} {kind} points, and the player has {points}"));
@@ -169,8 +170,8 @@ fn buy_choice(m: &Memory, country: Country, player: Tag, group: &Group, idea: us
 
 /// Whether the player can take `group`, and why not.
 fn take_choice(m: &Memory, country: Country, player: Tag, group: &Group) -> GResult<Choice> {
-    let allowed = GROUP_ALLOWED.call(m, [group.at, player.0 as usize])? & 0xff != 0;
-    let mut reasons = if allowed { Vec::new() } else { conditions::failing(m, group.at + group::TRIGGER, player, 0)? };
+    let allowed = GROUP_ALLOWED.call(m, [group.handle.addr(), player.0 as usize])? & 0xff != 0;
+    let mut reasons = if allowed { Vec::new() } else { conditions::failing(m, group.handle.addr() + group::TRIGGER, player, 0)? };
     if SLOT_FREE.call(m, [country.addr()])? & 0xff == 0 {
         reasons.push("the player has no free idea group slot".to_string());
     }
@@ -183,12 +184,12 @@ fn take_choice(m: &Memory, country: Country, player: Tag, group: &Group) -> GRes
 /// The idea groups of the ideas view, those taken first.
 pub fn list(Session { m, ctx, .. }: Session) -> GResult<Vec<IdeaGroupOption>> {
     let taken = taken(m, ctx.country)?;
-    let mut groups: Vec<Group> = groups(m)?.into_iter().filter(|g| IdeaGroup::from_addr(g.at).and_then(|ig| ig.free(m).ok()) == Some(false)).collect();
-    groups.sort_by_key(|g| taken.iter().position(|&(t, _)| t == g.at).unwrap_or(usize::MAX));
+    let mut groups: Vec<Group> = groups(m)?.into_iter().filter(|g| g.handle.free(m).ok() == Some(false)).collect();
+    groups.sort_by_key(|g| taken.iter().position(|&(t, _)| t == Some(g.handle)).unwrap_or(usize::MAX));
     groups
         .iter()
         .map(|g| {
-            let bought = taken.iter().find(|&&(t, _)| t == g.at).map(|&(_, n)| n);
+            let bought = taken.iter().find(|&&(t, _)| t == Some(g.handle)).map(|&(_, n)| n);
             let next = bought.and_then(|n| g.ideas.get(n as usize).copied());
             let (button, choice) = match (bought, next) {
                 (None, _) => (Some("take_group"), take_choice(m, ctx.country, ctx.player, g)?),
@@ -211,7 +212,7 @@ pub fn list(Session { m, ctx, .. }: Session) -> GResult<Vec<IdeaGroupOption>> {
 }
 
 fn find(m: &Memory, key: &str) -> GResult<Group> {
-    match groups(m)?.into_iter().find(|g| g.key == key && IdeaGroup::from_addr(g.at).and_then(|ig| ig.free(m).ok()) == Some(false)) {
+    match groups(m)?.into_iter().find(|g| g.key == key && g.handle.free(m).ok() == Some(false)) {
         Some(group) => Ok(group),
         None => Err(checks::not_found("idea group", key)),
     }
@@ -233,7 +234,7 @@ fn written_buy(country: Tag, index: u32, skill: u32) -> String {
 /// Takes an idea group for the player, as its button does.
 pub fn take_group(Session { m, ctx, commands, .. }: Session, args::TakeGroup { group: key }: args::TakeGroup) -> GResult<()> {
     let group = find(m, &key)?;
-    if taken(m, ctx.country)?.iter().any(|&(t, _)| t == group.at) {
+    if taken(m, ctx.country)?.iter().any(|&(t, _)| t == Some(group.handle)) {
         return Err(checks::not_now(format!("the player has taken the idea group {key} already")));
     }
     let choice = take_choice(m, ctx.country, ctx.player, &group)?;
@@ -246,7 +247,7 @@ pub fn take_group(Session { m, ctx, commands, .. }: Session, args::TakeGroup { g
 /// Buys the next idea of an idea group the player has taken.
 pub fn buy(Session { m, ctx, commands, .. }: Session, args::Buy { group: key }: args::Buy) -> GResult<()> {
     let group = find(m, &key)?;
-    let Some(&(_, bought)) = taken(m, ctx.country)?.iter().find(|&&(t, _)| t == group.at) else {
+    let Some(&(_, bought)) = taken(m, ctx.country)?.iter().find(|&&(t, _)| t == Some(group.handle)) else {
         return Err(checks::not_now(format!("the player has not taken the idea group {key}")));
     };
     let Some(&idea) = group.ideas.get(bought as usize) else {
@@ -262,7 +263,7 @@ pub fn buy(Session { m, ctx, commands, .. }: Session, args::Buy { group: key }: 
 /// Abandons an idea group the player has taken.
 pub fn abandon_group(Session { m, ctx, commands, .. }: Session, args::AbandonGroup { group: key }: args::AbandonGroup) -> GResult<()> {
     let group = find(m, &key)?;
-    if !taken(m, ctx.country)?.iter().any(|&(t, _)| t == group.at) {
+    if !taken(m, ctx.country)?.iter().any(|&(t, _)| t == Some(group.handle)) {
         return Err(checks::not_now(format!("the player has not taken the idea group {key}")));
     }
     action::post(commands, &written("abandon_idea_group", ctx.player, &key), "abandon this idea group")

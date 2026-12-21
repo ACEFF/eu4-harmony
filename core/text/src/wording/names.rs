@@ -34,7 +34,7 @@ use eu4_harmony_loc::Language;
 // A ruler, heir or consort: their given name (a `std::string`, regnal number
 // included), their dynasty, whose name is a `std::string` at +8, and their
 // culture.
-use eu4_harmony_core_native::objects::{Dynasty, Person};
+use eu4_harmony_core_native::objects::{Culture, Dynasty, Person};
 /// A culture: its key as in common/cultures and its group; a group's key.
 const CULTURE_KEY: usize = 0x48;
 const CULTURE_GROUP: usize = 0x88;
@@ -73,23 +73,21 @@ fn name_order(culture: &[u8], group: &[u8]) -> Option<NameOrder> {
 
 /// Family-first ordering for `culture` (`CCulture*`), if its culture writes
 /// family name first.
-fn culture_order(m: &Memory, culture: usize) -> Option<NameOrder> {
-    if culture == 0 {
-        return None;
-    }
+fn culture_order(m: &Memory, culture: Option<Culture>) -> Option<NameOrder> {
+    let culture = culture?;
     let read = || -> eu4_harmony_core_base::Result<Option<NameOrder>> {
-        let group = m.ptr(culture + CULTURE_GROUP)?;
+        let group = m.ptr(culture.addr() + CULTURE_GROUP)?;
         if group == 0 {
             return Ok(None);
         }
-        Ok(name_order(&game_string::read(m, culture + CULTURE_KEY)?, &game_string::read(m, group + GROUP_KEY)?))
+        Ok(name_order(&game_string::read(m, culture.addr() + CULTURE_KEY)?, &game_string::read(m, group + GROUP_KEY)?))
     };
     read().unwrap_or(None)
 }
 
-/// Family-first ordering for the person at `person`.
-fn person_order(m: &Memory, person: usize) -> Option<NameOrder> {
-    let culture = m.ptr(person + Person::CULTURE).ok()?;
+/// Family-first ordering for `person`.
+fn person_order(m: &Memory, person: Person) -> Option<NameOrder> {
+    let culture = person.culture(m).ok()?;
     culture_order(m, culture)
 }
 
@@ -211,17 +209,15 @@ extern "C" fn full_name(person: usize, out: *mut u8) -> *mut u8 {
     eu4_harmony_core_base::guarded("full name", || {
         let reorder = || -> Option<()> {
             let m = eu4_harmony_core_native::memory()?;
-            let dynasty = m.ptr(person + Person::DYNASTY).ok()?;
-            if dynasty == 0 {
-                return None;
-            }
-            let family = game_string::read(m, dynasty + Dynasty::NAME).ok()?;
+            let person = Person::from_addr(person)?;
+            let dynasty = person.dynasty(m).ok()??;
+            let family = dynasty.name().read(m).ok()?;
             if family.is_empty() {
                 return None;
             }
             let marked = game_text::strip_family_first_marker(&family).is_some();
             let order = if marked { None } else { Some(person_order(m, person)?) };
-            let given = game_string::read(m, person + Person::GIVEN_NAME).ok()?;
+            let given = person.given_name().read(m).ok()?;
             let text = unsafe { game_string::text(out) };
             let name = if marked { reordered_marked(text, &given, &family)? } else { reordered(lang::player(), order?, text, &given, &family)? };
             unsafe { game_string::assign(out, &name) };
@@ -261,7 +257,7 @@ fn heir_name(name: *mut u8, suffix: *const u8, len: usize, heir: usize) {
                 return Some(marked);
             }
             let m = eu4_harmony_core_native::memory()?;
-            let order = person_order(m, heir)?;
+            let order = person_order(m, Person::from_addr(heir)?)?;
             reordered(lang::player(), order, &text, given, family)
         })();
         match reordered {
@@ -281,7 +277,7 @@ fn leader_name(name: *mut u8, family: *const u8, len: usize, culture: usize) {
     }
     unsafe {
         let family = raw_bytes(family, len);
-        let order = eu4_harmony_core_native::memory().and_then(|m| culture_order(m, culture));
+        let order = eu4_harmony_core_native::memory().and_then(|m| culture_order(m, Culture::from_addr(culture)));
         let reordered = leader_reordered_name(lang::player(), order, game_string::text(name), family);
         match reordered {
             Some(text) => game_string::assign(name, &text),
@@ -312,7 +308,7 @@ fn merc_leader_name(name: *mut u8, suffix: *const u8, len: usize, culture: usize
         let suffix = raw_bytes(suffix, len);
         let reordered = (|| {
             let family = suffix.strip_prefix(b" ")?;
-            let order = eu4_harmony_core_native::memory().and_then(|m| culture_order(m, culture));
+            let order = eu4_harmony_core_native::memory().and_then(|m| culture_order(m, Culture::from_addr(culture)));
             leader_reordered_name(lang::player(), order, game_string::text(name), family)
         })();
         match reordered {

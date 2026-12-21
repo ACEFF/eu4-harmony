@@ -25,9 +25,10 @@ const ID: usize = 0x10;
 const NUMBER: usize = 0x14;
 const TEMPLATE: usize = 0x28;
 const TEMPLATE_KEY: usize = 0x20;
-/// `(company, text)`: its name; `(company, int[3], country)`: its
-/// regiments by kind; `(company, int*, country, text or null)`: what hiring
-/// it costs and what it costs a month, in thousandths of a ducat.
+/// `(company, text)`: its name; `(company, int[5], country)`: fills
+/// `[infantry, cavalry, artillery, total_regiments, manpower]`;
+/// `(company, int*, country, text or null)`: what hiring it costs and what it
+/// costs a month, in thousandths of a ducat.
 const NAME: GameFunction<2> = GameFunction::at(0x8ffcb0);
 const REGIMENTS: GameFunction<3> = GameFunction::at(0x900100);
 const HIRING_COST: GameFunction<4> = GameFunction::at(0x900cb0);
@@ -87,14 +88,14 @@ fn thousandths(m: &Memory, f: GameFunction<4>, company: usize, ctx: &Ctx) -> GRe
 
 fn read(m: &Memory, ctx: &Ctx, company: usize) -> GResult<Company> {
     let (_, name) = game_string::written(m, |t| NAME.call(m, [company, t]))?;
-    let mut regiments = [0i32; 3];
+    let mut regiments = [0i32; 5];
     REGIMENTS.call(m, [company, regiments.as_mut_ptr() as usize, ctx.country.addr()])?;
     let cost = vec![Amount::new(Resource::Ducats, thousandths(m, HIRING_COST, company, ctx)?)];
     let (may, text) = game_string::written(m, |t| MAY_HIRE.call(m, [company, ctx.country.addr(), 1, t]))?;
     Ok(Company {
         company: key(m, company)?,
         name: game_text::plain(&name),
-        regiments: regiments.iter().map(|r| (*r).max(0) as u32).sum(),
+        regiments: regiments[..3].iter().map(|r| (*r).max(0) as u32).sum(),
         upkeep: thousandths(m, UPKEEP, company, ctx)?,
         choice: if may as u8 != 0 { Choice::can(cost) } else { Choice::cannot(super::reasons(&text), cost) },
     })
@@ -202,5 +203,48 @@ mod tests {
         assert_eq!(refused(hire(castile.session, hiring("black_army", 2))), (Status::NotFound, r#"the mercenary view lists no company "black_army""#.into()));
         assert_eq!(refused(hire(castile.session, hiring("swiss_guard", 3))).0, Status::NotFound);
         assert!(record::posted().is_empty());
+    }
+
+    #[test]
+    fn listing_companies_supplies_all_five_regiment_output_slots() {
+        extern "C" fn fake_name(_: usize, out: usize) -> usize {
+            write_inline(out, "Free Company");
+            out
+        }
+        extern "C" fn fake_regiments(_: usize, out: usize, _: usize) -> usize {
+            // Mirrors `0x900100`, which writes `[infantry, cavalry, artillery, total, manpower]`.
+            unsafe {
+                let dst = out as *mut i32;
+                *dst.add(0) = 4;
+                *dst.add(1) = 2;
+                *dst.add(2) = 0;
+                *dst.add(3) = 6;
+                *dst.add(4) = 12_000;
+            }
+            out
+        }
+        extern "C" fn fake_cost(_: usize, out: usize, _: usize, _: usize) -> usize {
+            unsafe { *(out as *mut i32) = 50_000 };
+            out
+        }
+        let image = Image::new();
+        image
+            .function(NAME.rva(), fake_name as *const ())
+            .function(REGIMENTS.rva(), fake_regiments as *const ())
+            .function(HIRING_COST.rva(), fake_cost as *const ())
+            .function(UPKEEP.rva(), fake_cost as *const ())
+            .function(MAY_HIRE.rva(), yes as *const ())
+            .function(game_string::DESTROY_AT.rva(), no as *const ());
+        let provinces = Provinces::new(&image, 2);
+        let free =
+            Object::new(TEMPLATE + 8).i32(ID, 59).i32(NUMBER, 7).points_to(TEMPLATE, Object::new(TEMPLATE_KEY + 0x20).string(TEMPLATE_KEY, "free_company"));
+        let cas = Tag(u64::from_le_bytes(*b"CAS\0\0\0\0\0"));
+        let castile = Object::country(cas, COMPANIES_COUNT + 4).vector(COMPANIES, &[free.at() as u64]).i32(COMPANIES_COUNT, 1);
+        let countries = Object::countries(&[&castile]);
+        let session = buffers::session(image.memory(), provinces.world(), cas, castile.at(), countries.at(), Caller::Remote(As::Player));
+        let listed = list(session).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].company, "free_company");
+        assert_eq!(listed[0].regiments, 6);
     }
 }

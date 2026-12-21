@@ -2,16 +2,14 @@
 //! for an answer, read from the diplomacy dialogs the game holds for the
 //! player, and answered as the player does, with the dialog's accept or
 //! decline button. The evidence is in docs/game/diplomacy/questions-and-offers.md.
-use super::{map_manager, Ctx, GResult, Session, Status, Tag};
+use super::{map_manager, Ctx, GResult, Session, Status};
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
+use eu4_harmony_core_native::layout::NativeObject;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{
-    gui::{
-        classes as gui_classes, dialog, diplomacy_dialog as diplomacy, element, functions as gui_functions, message_icon as icon, message_icon_holder,
-        text_box, window as gui_window,
-    },
-    DiplomaticAction, InGameIdler,
+    gui::{classes as gui_classes, functions as gui_functions},
+    DiplomacyDialog, DiplomaticAction, GuiDialog, GuiElement, GuiTextBox, GuiWindow, InGameIdler, MessageIcon,
 };
 use eu4_harmony_remote::{
     offers::{args, Offer},
@@ -38,7 +36,7 @@ pub fn decline(session: Session, args::Decline { offer }: args::Decline) -> GRes
 /// moment later; the dialog, or the icon holding it, goes, so the offer is no
 /// longer listed.
 ///
-/// First the dialog's own check ([`dialog::VALID`]) is asked, as the game
+/// First the dialog's own check ([`GuiDialog::VALID`]) is asked, as the game
 /// asks it every frame and as soon as the player opens the dialog: when the
 /// game no longer takes an answer (the offer was made more than two months
 /// ago, or what it offers is no longer possible), the check lets the offer
@@ -50,19 +48,18 @@ pub fn answer(Session { m, ctx, .. }: Session, id: u32, accept: bool) -> GResult
     let Some(w) = held(m, &ctx)?.into_iter().find(|w| w.id == id) else {
         return Err(checks::not_found(id));
     };
-    let open = m.call(m.vslot(w.dialog, dialog::VALID)?, &[w.dialog])? as u8 != 0;
+    let open = w.dialog.is_valid(m)?;
     if open {
-        let method = m.vslot(w.dialog, if accept { dialog::ACCEPT } else { dialog::DECLINE })?;
-        m.call(method, &[w.dialog])?;
+        w.dialog.answer(m, accept)?;
     } else {
         // The check let the offer go: the dialog must not be asked again, as
         // the game asks one not done every frame.
-        m.write(w.dialog + dialog::DONE, &[1])?;
+        w.dialog.set_done(m, true)?;
     }
     // An icon whose dialog was answered would stay, and its dialog could be
     // answered again: it goes as when it times out.
     if let Some(icon) = w.icon {
-        m.write(icon + icon::DONE, &[1])?;
+        icon.set_done(m, true)?;
     }
     if !open {
         return super::fail(Status::Rejected, format!("the game no longer takes an answer to offer {id}, and has let it go"));
@@ -71,18 +68,18 @@ pub fn answer(Session { m, ctx, .. }: Session, id: u32, accept: bool) -> GResult
 }
 
 /// Whether the game still takes an answer, on `today`, to an offer made on
-/// `made`: until [`diplomacy::ANSWER_MONTHS`] after it, as 0x1066b10 decides,
+/// `made`: until [`DiplomacyDialog::ANSWER_MONTHS`] after it, as 0x1066b10 decides,
 /// the check every diplomacy dialog about an action ends with.
 fn in_time(made: i32, today: i32) -> bool {
-    Date(made).months_later(diplomacy::ANSWER_MONTHS as u32).is_none_or(|until| until.0 >= today)
+    Date(made).months_later(DiplomacyDialog::ANSWER_MONTHS as u32).is_none_or(|until| until.0 >= today)
 }
 
 /// A diplomacy dialog waiting for the player's answer, and the icon holding
 /// it, if it is not open.
 struct Held {
-    dialog: usize,
-    icon: Option<usize>,
-    action: usize,
+    dialog: GuiDialog,
+    icon: Option<MessageIcon>,
+    action: DiplomaticAction,
     id: u32,
     /// When its action was made.
     made: i32,
@@ -97,49 +94,63 @@ fn listed(m: &Memory, ctx: &Ctx) -> GResult<Vec<Held>> {
 /// answer: those the message icons hold, then those open; also those the
 /// game no longer takes an answer to but has not let go yet.
 fn held(m: &Memory, ctx: &Ctx) -> GResult<Vec<Held>> {
-    let manager = map_manager(m, ctx)?;
-    let mut dialogs = Vec::new();
-    let holder = m.ptr(manager + InGameIdler::MESSAGE_ICON_HOLDER)?;
-    if holder != 0 {
-        for icon in containers::items(m, holder + message_icon_holder::ICONS, containers::MOST)? {
-            let dialog = m.ptr(icon + icon::DIALOG)?;
-            if m.u8(icon + icon::DONE)? == 0 && dialog != 0 {
-                dialogs.push((dialog, Some(icon)));
+    let Some(manager) = InGameIdler::from_addr(map_manager(m, ctx)?) else {
+        return Err("unexpected map manager".to_string().into());
+    };
+    let mut dialogs: Vec<(GuiDialog, Option<MessageIcon>)> = Vec::new();
+    if let Some(holder) = manager.message_icon_holder(m)? {
+        for icon in holder.icons().read(m, containers::MOST)? {
+            let dialog = icon.dialog(m)?;
+            if !icon.done(m)? {
+                if let Some(dialog) = dialog {
+                    dialogs.push((dialog, Some(icon)));
+                }
             }
         }
     }
-    dialogs.extend(containers::items(m, manager + InGameIdler::OPEN_DIALOGS, containers::MOST)?.into_iter().map(|dialog| (dialog, None)));
+    dialogs.extend(manager.open_dialogs().read(m, containers::MOST)?.into_iter().map(|dialog| (dialog, None)));
     let mut out: Vec<Held> = Vec::new();
     for (dialog, icon) in dialogs {
-        if m.u8(dialog + dialog::DONE)? != 0 || !is_about_action(m, dialog)? {
+        if dialog.done(m)? {
             continue;
         }
-        let action = m.ptr(dialog + diplomacy::ACTION)?;
-        if action == 0 || m.i32(action + DiplomaticAction::STATE)? != 0 || Tag(m.u64(action + DiplomaticAction::TO)?).index() != ctx.player.index() {
+        let Some(diplomacy) = as_action_dialog(m, dialog)? else {
+            continue;
+        };
+        let Some(action) = diplomacy.action(m)? else {
+            continue;
+        };
+        if action.state(m)? != DiplomaticAction::UNANSWERED || action.to(m)?.index() != ctx.player.index() {
             continue;
         }
-        let id = m.u32(action + DiplomaticAction::ID)?;
+        let id = action.id(m)?;
         if !out.iter().any(|w| w.id == id) {
-            out.push(Held { dialog, icon, action, id, made: m.i32(action + DiplomaticAction::MADE)? });
+            out.push(Held { dialog, icon, action, id, made: action.made(m)? });
         }
     }
     Ok(out)
 }
 
-/// Whether the dialog at `dialog` is a diplomacy dialog, by the mark its
-/// constructor leaves, about a diplomatic action, by its accept method.
-fn is_about_action(m: &Memory, dialog: usize) -> GResult<bool> {
-    Ok(m.ptr(dialog + diplomacy::MARK)? == m.at(gui_classes::CALLBACK)
-        && m.ptr(dialog + diplomacy::MARK_CONTEXT)? == dialog
-        && m.ptr(dialog + diplomacy::MARK_FUNCTION)? == m.at(gui_functions::DIPLOMACY_POPUP)
-        && m.vslot(dialog, dialog::ACCEPT)? == m.at(gui_functions::ACTION_DIALOG_ACCEPT))
+/// Whether the dialog is a diplomacy dialog, by the mark its constructor
+/// leaves, about a diplomatic action, by its accept method.
+fn as_action_dialog(m: &Memory, dialog: GuiDialog) -> GResult<Option<DiplomacyDialog>> {
+    let Some(dip) = DiplomacyDialog::from_addr(dialog.addr()) else {
+        return Ok(None);
+    };
+    let matches = dip.mark(m)? == m.at(gui_classes::CALLBACK)
+        && dip.mark_context(m)? == dialog.addr()
+        && dip.mark_function(m)? == m.at(gui_functions::DIPLOMACY_POPUP)
+        && dialog.vslot(m, GuiDialog::ACCEPT)? == m.at(gui_functions::ACTION_DIALOG_ACCEPT);
+    Ok(matches.then_some(dip))
 }
 
 fn read(m: &Memory, w: &Held) -> GResult<Offer> {
-    let window = m.ptr(w.dialog + dialog::WINDOW)?;
+    let Some(window) = w.dialog.window(m)? else {
+        return Err("a dialog window with an unexpected lookup method".to_string().into());
+    };
     Ok(Offer {
         id: w.id,
-        from: CountryTag(Tag(m.u64(w.action + DiplomaticAction::FROM)?).letters()),
+        from: CountryTag(w.action.from(m)?.letters()),
         date: Date(w.made),
 
         title: text(m, window, "Title")?,
@@ -149,21 +160,23 @@ fn read(m: &Memory, w: &Held) -> GResult<Offer> {
 
 /// The text of the dialog window's text box `name`, as the player sees it;
 /// empty when it has none.
-fn text(m: &Memory, window: usize, name: &str) -> GResult<String> {
-    if window == 0 || m.vslot(window, gui_window::FIND_TEXT)? != m.at(gui_functions::FIND_TEXT) {
+fn text(m: &Memory, window: GuiWindow, name: &str) -> GResult<String> {
+    if window.vslot(m, GuiWindow::FIND_TEXT)? != m.at(gui_functions::FIND_TEXT) {
         return Err("a dialog window with an unexpected lookup method".to_string().into());
     }
     let c = format!("{name}\0");
-    let found = gui_functions::FIND_TEXT.call(m, [window, c.as_ptr() as usize])?;
+    let Some(found) = GuiTextBox::from_addr(gui_functions::FIND_TEXT.call(m, [window.addr(), c.as_ptr() as usize])?) else {
+        return Ok(String::new());
+    };
     // A miss can come back as a shared fallback object: only a text box of
     // this name is it.
-    if found == 0 || m.ptr(found)? != m.at(gui_classes::TEXT_BOX) || m.vslot(found, element::NAME)? != m.at(gui_functions::ELEMENT_NAME) {
+    if !found.is_class(m, gui_classes::TEXT_BOX)? || found.vslot(m, GuiElement::NAME)? != m.at(gui_functions::ELEMENT_NAME) {
         return Ok(String::new());
     }
-    if game_string::read(m, gui_functions::ELEMENT_NAME.call(m, [found])?)? != name.as_bytes() {
+    if game_string::read(m, gui_functions::ELEMENT_NAME.call(m, [found.addr()])?)? != name.as_bytes() {
         return Ok(String::new());
     }
-    Ok(game_string::shown(m, found + text_box::TEXT)?)
+    Ok(found.text().shown(m)?)
 }
 
 /// The refusals the framework words itself of an offer.
@@ -190,8 +203,8 @@ crate::catalogue::bind! {
 
 #[cfg(test)]
 mod tests {
-    use crate::game::As;
     use super::*;
+    use crate::game::{As, Tag};
 
     /// A date as the game keeps it, at midnight.
     fn date(year: i32, month: u32, day: u32) -> i32 {
@@ -214,7 +227,7 @@ mod tests {
         buffers::{self, Image, Object},
         Caller, Fail,
     };
-    use eu4_harmony_core_native::objects::{campaign::classes, gui::message_icon_holder, World};
+    use eu4_harmony_core_native::objects::{campaign::classes, MessageIconHolder, World};
     use std::cell::RefCell;
 
     /// A dialog the game's own check no longer lets be answered, in a byte
@@ -256,27 +269,27 @@ mod tests {
         let image = Image::new();
         let m = image.memory();
         image.function(gui_functions::ACTION_DIALOG_ACCEPT, accepted as *const ());
-        let vtable = Object::new(dialog::VALID + 8)
-            .u64(dialog::ACCEPT, m.at(gui_functions::ACTION_DIALOG_ACCEPT) as u64)
-            .u64(dialog::DECLINE, declined as *const () as u64)
-            .u64(dialog::VALID, valid as *const () as u64);
+        let vtable = Object::new(GuiDialog::VALID + 8)
+            .u64(GuiDialog::ACCEPT, m.at(gui_functions::ACTION_DIALOG_ACCEPT) as u64)
+            .u64(GuiDialog::DECLINE, declined as *const () as u64)
+            .u64(GuiDialog::VALID, valid as *const () as u64);
         let ven = Tag(u64::from_le_bytes(*b"VEN\0\0\0\0\0"));
         let dialog = |id: u32, to: Tag, stale: bool| {
             let action =
                 Object::new(DiplomaticAction::ID + 4).u64(DiplomaticAction::FROM, tur().0).u64(DiplomaticAction::TO, to.0).u32(DiplomaticAction::ID, id);
-            let dialog = Object::new(diplomacy::ACTION + 8).u64(0, vtable.at() as u64).u8(STALE, stale.into());
+            let dialog = Object::new(DiplomacyDialog::ACTION + 8).u64(0, vtable.at() as u64).u8(STALE, stale.into());
             let at = dialog.at() as u64;
             dialog
-                .u64(diplomacy::MARK, m.at(gui_classes::CALLBACK) as u64)
-                .u64(diplomacy::MARK_CONTEXT, at)
-                .u64(diplomacy::MARK_FUNCTION, m.at(gui_functions::DIPLOMACY_POPUP) as u64)
-                .points_to(diplomacy::ACTION, action)
+                .u64(DiplomacyDialog::MARK, m.at(gui_classes::CALLBACK) as u64)
+                .u64(DiplomacyDialog::MARK_CONTEXT, at)
+                .u64(DiplomacyDialog::MARK_FUNCTION, m.at(gui_functions::DIPLOMACY_POPUP) as u64)
+                .points_to(DiplomacyDialog::ACTION, action)
         };
         let (open, held, stale, elsewhere) = (dialog(7, byz(), false), dialog(8, byz(), false), dialog(9, byz(), true), dialog(10, ven, false));
         let dialogs = vec![open.at(), held.at(), stale.at()];
-        let icon = Object::new(icon::DONE + 8).points_to(icon::DIALOG, held);
+        let icon = Object::new(MessageIcon::DONE + 8).points_to(MessageIcon::DIALOG, held);
         let icon_at = icon.at();
-        let holder = Object::new(message_icon_holder::ICONS + 0x18).list(message_icon_holder::ICONS, vec![(icon, false)]);
+        let holder = Object::new(MessageIconHolder::ICONS + 0x18).list(MessageIconHolder::ICONS, vec![(icon, false)]);
         let manager = Object::new(InGameIdler::MESSAGE_ICON_HOLDER + 8)
             .u64(0, m.at(classes::MAP_MANAGER) as u64)
             .points_to(InGameIdler::MESSAGE_ICON_HOLDER, holder)
@@ -299,7 +312,7 @@ mod tests {
         answer(byzantium.session, 7, true).unwrap();
         answer(byzantium.session, 8, false).unwrap();
         assert_eq!(ANSWERED.with(|a| a.take()), [(byzantium.dialogs[0], true), (byzantium.dialogs[1], false)]);
-        assert_eq!(unsafe { *((byzantium.icon + icon::DONE) as *const u8) }, 1);
+        assert_eq!(unsafe { *((byzantium.icon + MessageIcon::DONE) as *const u8) }, 1);
     }
 
     #[test]
@@ -307,7 +320,7 @@ mod tests {
         let byzantium = byzantium();
         assert_eq!(refused(answer(byzantium.session, 9, true)), (Status::Rejected, "the game no longer takes an answer to offer 9, and has let it go".into()));
         // The game's check let it go: its dialog is not asked again.
-        assert_eq!(unsafe { *((byzantium.dialogs[2] + dialog::DONE) as *const u8) }, 1);
+        assert_eq!(unsafe { *((byzantium.dialogs[2] + GuiDialog::DONE) as *const u8) }, 1);
         assert_eq!(refused(answer(byzantium.session, 9, true)), (Status::NotFound, "no offer 9".into()));
         assert_eq!(refused(answer(byzantium.session, 10, true)), (Status::NotFound, "no offer 10".into()));
         assert!(ANSWERED.with(|a| a.take()).is_empty());

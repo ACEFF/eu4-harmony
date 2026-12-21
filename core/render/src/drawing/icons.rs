@@ -7,7 +7,7 @@
 //! active views, parking behind-camera icons off-screen.
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::gui::globals::SCALE as GRAPHICS;
-use eu4_harmony_core_native::objects::{CameraViews, InGameIdler};
+use eu4_harmony_core_native::objects::{GuiScale, GuiScene, GuiWindow, InGameIdler};
 use eu4_harmony_core_native::points::Point;
 use std::sync::Mutex;
 
@@ -51,7 +51,7 @@ const ICON_DEAD: usize = 0xf4;
 /// point on the map, and what the matrix is in.
 #[derive(Clone, Copy, Debug)]
 struct Icon {
-    window: usize,
+    window: GuiWindow,
     put: [i32; 2],
     last_put: [i32; 2],
     screen: [f32; 2],
@@ -101,6 +101,9 @@ fn placed(window: usize, frame: usize) {
     if !should_record(super::on_main(), super::drawing_on(), super::recording_icons(), window) {
         return;
     }
+    let Some(window) = GuiWindow::from_addr(window) else {
+        return;
+    };
     let m = eu4_harmony_core_native::hooked_memory();
     let read = || -> eu4_harmony_core_base::Result<Icon> {
         let put = m.u64(frame + 0xb8)?;
@@ -194,21 +197,22 @@ fn project_across_views(views: &[[[f32; 4]; 4]], point: [f32; 3], half: f32, min
 /// the prepared frame to where its map point projects under the live camera
 /// (across all active world-wrap views), parking behind-camera icons off-screen.
 /// Returns whether any icon changed position.
-pub(super) fn follow_camera(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<bool> {
+pub(super) fn follow_camera(m: &Memory, idler: InGameIdler) -> eu4_harmony_core_base::Result<bool> {
     let mut icons = PREPARED.lock().unwrap_or_else(|e| e.into_inner());
     if icons.is_empty() {
         return Ok(false);
     }
     let f32_at = |at: usize| m.u32(at).map(f32::from_bits);
     let (half, minus_half) = (f32_at(m.at(HALF))?, f32_at(m.at(MINUS_HALF))?);
-    let size = m.u64(m.ptr(m.at(GRAPHICS))? + SCREEN_SIZE)?;
-    let (width, height) = (size as u32 as i32 as f32, (size >> 32) as u32 as i32 as f32);
+    let graphics = GuiScale::current(m)?.ok_or_else(|| "null graphics object".to_string())?;
+    let scene = GuiScene::from_addr(graphics.addr()).ok_or_else(|| "null graphics object".to_string())?;
+    let [w, h] = scene.size().read_array(m)?;
+    let (width, height) = (w as f32, h as f32);
 
-    let camera = m.ptr(idler + InGameIdler::CAMERA)?;
     let mut camera_view_addrs = [0usize; 3];
     let mut active_views = Vec::with_capacity(3);
-    if camera != 0 {
-        let views = CameraViews::read(m, camera)?;
+    if let Some(camera) = idler.camera(m)? {
+        let views = camera.views(m)?;
         camera_view_addrs = views.all_addrs();
         let (addrs, count) = views.active_addrs();
         for &view_addr in &addrs[..count] {
@@ -239,10 +243,11 @@ pub(super) fn follow_camera(m: &Memory, idler: usize) -> eu4_harmony_core_base::
         if put == icon.last_put {
             continue;
         }
-        if icon.window == 0 || m.u8(icon.window + ICON_DEAD)? != 0 {
+        let window = icon.window;
+        if window.dead(m)? {
             continue;
         }
-        let vtable = m.ptr(icon.window)?;
+        let vtable = window.vtable(m)?;
         if vtable == 0 {
             continue;
         }
@@ -251,7 +256,7 @@ pub(super) fn follow_camera(m: &Memory, idler: usize) -> eu4_harmony_core_base::
             continue;
         }
         let set: unsafe extern "C" fn(usize, u64) = unsafe { std::mem::transmute(set_addr) };
-        unsafe { set(icon.window, put[0] as u32 as u64 | (put[1] as u32 as u64) << 32) };
+        unsafe { set(window.addr(), put[0] as u32 as u64 | (put[1] as u32 as u64) << 32) };
         icon.last_put = put;
         any_moved = true;
     }

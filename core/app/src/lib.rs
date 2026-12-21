@@ -108,6 +108,7 @@ fn wire_all() {
         verify_high_glyphs: text::unicode::verify_preparsed_font_glyphs,
         before_main_menu: || base::guarded("font pages", text::unicode::drain_pending_own_pages),
     });
+    text::unicode::set_can_grow_inline(render::drawing::can_grow_font_page_inline);
     interface::set_hooks(interface::InterfaceHooks {
         mod_id: lua::mod_id,
         on_main_menu_frame: |frontend, show_corner| {
@@ -152,6 +153,7 @@ fn wire_all() {
                 log!("session {session} ending ({end:?})");
                 capabilities::game::signal_costs::log_session();
                 safe_point::session_ended(end);
+                capabilities::game::clear_lookup_caches();
                 session::saves::clear_session();
                 base::report::write();
                 base::log::checkpoint();
@@ -164,6 +166,7 @@ fn wire_all() {
                 remote::campaign_changes();
             }
             Happening::WorldReset(world_ptr) => {
+                capabilities::game::clear_lookup_caches();
                 session::saves::clear_session();
                 render::drawing::quiesce_for_transition();
                 speed::on_world_reset();

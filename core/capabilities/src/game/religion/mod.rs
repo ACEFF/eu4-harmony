@@ -8,7 +8,7 @@ mod piety;
 
 use super::commands::{write, Block};
 use super::{action, conditions, content, power, Country, GResult, Session, Tag};
-use eu4_harmony_core_native::objects::{ChurchAspect, GuruTeaching, Province, Religion};
+use eu4_harmony_core_native::objects::{ChurchAspect, CountryManager, GuruTeaching, Province, ProvinceState, Religion};
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
@@ -134,10 +134,8 @@ const CANDIDATE: usize = 0x18;
 /// The most candidates the framework's list holds without the game growing
 /// it: more religions than any game has.
 const MOST_CANDIDATES: usize = 512;
-/// A religion: its number in the religions' list, which the harmonize
-/// command names it by, and its group; a group starts with a `std::vector`
-/// of pointers to its religions.
-const RELIGION_INDEX: usize = 0x70;
+/// A religion's group; a group starts with a `std::vector` of pointers to
+/// its religions.
 const RELIGION_GROUP: usize = 0xd8;
 
 /// `(religion) -> bool`: whether the religion has icons (Orthodoxy).
@@ -297,7 +295,7 @@ pub fn points() -> Vec<Point> {
         Point::keep(HARMONY_CANDIDATES, "48 89 5c 24 08 44 88 4c 24 20 4c 89 44 24 18 55 56 57 41 54 41 55 41 56 41 57", "harmonization candidates"),
         Point::keep(0xab0bedusize, "48 c7 44 24 30 0a 00 00 00 48 8d 2d 43 fc 18 01", "harmonization candidates' list").uses(&[CANDIDATE_LIST]),
         Point::keep(0xab0c74usize, "49 8b 90 d8 00 00 00 48 39 90 d8 00 00 00", "religion's group").uses(&[RELIGION_GROUP]),
-        Point::keep(0xe40641usize, "8b 46 70", "religion's number").uses(&[RELIGION_INDEX]),
+        Point::keep(0xe40641usize, "8b 46 70", "religion's number").uses(&[Religion::INDEX]),
         Point::keep(0xab0d04usize, "48 83 b8 40 10 00 00 00 75 0a 48 83 b8 48 10 00 00 00", "harmonizing now")
             .uses(&[Country::HARMONIZING, Country::HARMONIZING_GROUP]),
         // Icons: the religion's list, as the icon command's check reads it;
@@ -478,8 +476,8 @@ pub fn options(Session { m, ctx, .. }: Session) -> GResult<Vec<ReligionOption>> 
     }
     if let Some(church) = church(m, ctx.country)? {
         let chosen = slots(m, church)?;
-        for aspect in religion_list(m, ctx.country, RELIGION_ASPECTS)? {
-            let key = game_string::key(m, aspect + ChurchAspect::KEY)?;
+        for aspect in religion_aspects(m, ctx.country, RELIGION_ASPECTS)? {
+            let key = aspect.key().key(m)?;
             out.push(if chosen.contains(&aspect) {
                 option(m, "remove_aspect", key, true, remove_choice(m, church)?)?
             } else {
@@ -487,9 +485,9 @@ pub fn options(Session { m, ctx, .. }: Session) -> GResult<Vec<ReligionOption>> 
             });
         }
     }
-    let taken: Vec<usize> = ctx.country.blessings().read(m, containers::MOST)?.into_iter().map(|a| a.addr()).collect();
-    for blessing in religion_list(m, ctx.country, RELIGION_BLESSINGS)? {
-        let key = game_string::key(m, blessing + ChurchAspect::KEY)?;
+    let taken = ctx.country.blessings().read(m, containers::MOST)?;
+    for blessing in religion_aspects(m, ctx.country, RELIGION_BLESSINGS)? {
+        let key = blessing.key().key(m)?;
         out.push(option(m, "choose_blessing", key, taken.contains(&blessing), blessing_choice(m, ctx.country, blessing)?)?);
     }
     if let Some(fervor) = fervor(m, ctx.country)? {
@@ -547,21 +545,21 @@ pub fn options(Session { m, ctx, .. }: Session) -> GResult<Vec<ReligionOption>> 
     }
     let taken = teachings_taken(m, ctx.country)?;
     for teaching in teachings(m, ctx.country)? {
-        let key = game_string::key(m, teaching + GuruTeaching::KEY)?;
+        let key = teaching.key().key(m)?;
         let current = taken.contains(&teaching);
         let choice = if current { Choice::can(Vec::new()) } else { teaching_choice(m, ctx.country, teaching)? };
         out.push(option(m, "select_teaching", key, current, choice)?);
     }
     let secondary = ctx.country.secondary_religion(m)?;
     for religion in secondary_candidates(m, ctx.country)? {
-        out.push(option(m, "choose_secondary_religion", religion_key(m, religion)?, secondary.is_some_and(|s| s.addr() == religion), Choice::can(Vec::new()))?);
+        out.push(option(m, "choose_secondary_religion", religion_key(m, religion)?, secondary == Some(religion), Choice::can(Vec::new()))?);
     }
     Ok(out)
 }
 
 /// The religions the country may take as its secondary one, as the view
 /// lists them; none when its religion has no secondary one.
-fn secondary_candidates(m: &Memory, country: Country) -> GResult<Vec<usize>> {
+fn secondary_candidates(m: &Memory, country: Country) -> GResult<Vec<Religion>> {
     if religion(m, country)?.is_none() {
         return Ok(Vec::new());
     }
@@ -569,7 +567,10 @@ fn secondary_candidates(m: &Memory, country: Country) -> GResult<Vec<usize>> {
     SECONDARY_CANDIDATES.call(m, [country.addr(), vector.as_mut_ptr() as usize, 1])?;
     let read = (|| {
         let count = containers::span(vector[0], vector[1], 8, containers::MOST)?;
-        (0..count).map(|i| m.ptr(vector[0] + i * 8)).collect::<Result<Vec<_>, _>>()
+        (0..count)
+            .map(|i| m.ptr(vector[0] + i * 8))
+            .collect::<Result<Vec<_>, _>>()
+            .map(|ptrs| ptrs.into_iter().filter_map(Religion::from_addr).collect())
     })();
     if vector[0] != 0 {
         eu4_harmony_core_native::game_heap::free_vector(m, vector)?;
@@ -579,7 +580,7 @@ fn secondary_candidates(m: &Memory, country: Country) -> GResult<Vec<usize>> {
 
 /// The convert command for a secondary religion: the country, the
 /// religion by its key and the flag, its keys the game's tokens' names.
-fn secondary_text(m: &Memory, country: Tag, religion: usize) -> GResult<String> {
+fn secondary_text(m: &Memory, country: Tag, religion: Religion) -> GResult<String> {
     let name = |token: u32| super::commands::type_name(m, token).ok_or_else(|| format!("no token {token:#x}"));
     Ok(write(
         "convert_to_religion",
@@ -589,30 +590,34 @@ fn secondary_text(m: &Memory, country: Tag, religion: usize) -> GResult<String> 
 
 /// The teachings of the country's religion's gurus, guru by guru, none for
 /// a religion without gurus.
-fn teachings(m: &Memory, country: Country) -> GResult<Vec<usize>> {
+fn teachings(m: &Memory, country: Country) -> GResult<Vec<GuruTeaching>> {
     let Some(religion) = religion(m, country)? else {
         return Ok(Vec::new());
     };
     let mut out = Vec::new();
     for guru in containers::array(m, religion.addr() + RELIGION_GURUS, containers::MOST)? {
-        out.extend(containers::array(m, guru + GURU_TEACHINGS, containers::MOST)?);
+        for teaching in containers::array(m, guru + GURU_TEACHINGS, containers::MOST)? {
+            if let Some(teaching) = GuruTeaching::from_addr(teaching) {
+                out.push(teaching);
+            }
+        }
     }
     Ok(out)
 }
 
-fn teachings_taken(m: &Memory, country: Country) -> GResult<Vec<usize>> {
-    Ok(country.teachings().read(m, containers::MOST)?.into_iter().map(|t| t.addr()).collect())
+fn teachings_taken(m: &Memory, country: Country) -> GResult<Vec<GuruTeaching>> {
+    Ok(country.teachings().read(m, containers::MOST)?)
 }
 
 /// Whether the country may take `teaching` now, as the select command's
 /// check asks: enough points of its kind; with its cost.
-fn teaching_choice(m: &Memory, country: Country, teaching: usize) -> GResult<Choice> {
-    let power = match m.i32(teaching + GuruTeaching::POWER)? {
+fn teaching_choice(m: &Memory, country: Country, teaching: GuruTeaching) -> GResult<Choice> {
+    let power = match teaching.power(m)? {
         1 => PowerKind::Dip,
         2 => PowerKind::Mil,
         _ => PowerKind::Adm,
     };
-    let points = TEACHING_COST.call(m, [teaching, country.addr()])? as i32;
+    let points = TEACHING_COST.call(m, [teaching.addr(), country.addr()])? as i32;
     let cost = vec![Amount::new(power.resource(), f64::from(points))];
     let have = power::points_of(m, country.addr(), power)?;
     Ok(if have >= points { Choice::can(cost) } else { Choice::cannot(vec![format!("taking it takes {points} points, and the player has {have}")], cost) })
@@ -624,7 +629,16 @@ pub fn select_teaching(Session { m, ctx, commands, .. }: Session, args::SelectTe
     if teachings.is_empty() {
         return Err(checks::not_of_religion("gurus' teachings"));
     }
-    let teaching = find(m, teachings, GuruTeaching::KEY, "teaching", &key)?;
+    let mut found = None;
+    for teaching in teachings {
+        if teaching.key().key(m)? == key {
+            found = Some(teaching);
+            break;
+        }
+    }
+    let Some(teaching) = found else {
+        return Err(content::checks::not_found("teaching", &key));
+    };
     if teachings_taken(m, ctx.country)?.contains(&teaching) {
         return Err(content::checks::not_now("the player has taken this teaching already"));
     }
@@ -673,9 +687,11 @@ fn school_choice(m: &Memory, player: Tag, country: Country, school: usize) -> GR
         return Ok(Choice::cannot(vec![checks::OWN_SCHOOL.to_string()], Vec::new()));
     }
     let mut followers = Vec::new();
-    for other in containers::countries(m)? {
-        if other != country.addr() && m.ptr(other + Country::SCHOOL)? == school && m.i32(other + Country::OWNED_COUNT)? > 0 {
-            followers.push(Tag(m.u64(other + Country::TAG)?));
+    if let Some(manager) = CountryManager::current(m)? {
+        for other in manager.array().read(m, 32768)? {
+            if other != country && other.school(m)? == school && other.owned_count(m)? > 0 {
+                followers.push(other.tag(m)?);
+            }
         }
     }
     let Some(&first) = followers.first() else {
@@ -759,22 +775,26 @@ fn holy_order_text(country: Tag, province: u32, key: &str) -> String {
     write("establish_holy_order", Block::new().block("members", Block::new().word("dummy", province).quoted("dummy", key).tag("dummy", country.letters())))
 }
 
+/// The state of the player's province `id`, or a refusal if the player does not own it or it is in no state.
+fn own_state(m: &Memory, ctx: &super::Ctx, id: u32) -> GResult<ProvinceState> {
+    let Some(province) = Province::from_addr(super::with_state(|s| s.geography.province_address(m, ctx, id))?) else {
+        return Err(content::checks::not_now(format!("province {id} is not the player's")));
+    };
+    if province.owner(m)? != ctx.player {
+        return Err(content::checks::not_now(format!("province {id} is not the player's")));
+    }
+    province.state(m)?.ok_or_else(|| content::checks::not_now(format!("province {id} is in no state")))
+}
+
 /// Establishes a holy order in a state of the player's.
 pub fn establish_holy_order(Session { m, ctx, commands, .. }: Session, args::EstablishHolyOrder { order: key, province: ProvinceId(id) }: args::EstablishHolyOrder) -> GResult<()> {
     let Some(&(_, order)) = holy_orders(m)?.iter().find(|(k, _)| *k == key) else {
         return Err(content::checks::not_found("holy order", &key));
     };
-    let province = super::with_state(|s| s.geography.province_address(m, &ctx, id))?;
-    if m.u64(province + Province::OWNER)? != ctx.player.0 {
-        return Err(content::checks::not_now(format!("province {id} is not the player's")));
-    }
-    let state = m.ptr(province + Province::STATE)?;
-    if state == 0 {
-        return Err(content::checks::not_now(format!("province {id} is in no state")));
-    }
+    let state = own_state(m, &ctx, id)?;
     let order_choice = order_choice(m, ctx.player, ctx.country, order)?;
-    let (may, lines) = content::checked(m, |t| Ok(MAY_ORDER_STATE.call(m, [state, ctx.player.0 as usize, t])?))?;
-    let there = m.ptr(state + STATE_ORDER)? != 0;
+    let (may, lines) = content::checked(m, |t| Ok(MAY_ORDER_STATE.call(m, [state.addr(), ctx.player.0 as usize, t])?))?;
+    let there = state.read_at::<usize>(m, STATE_ORDER)? != 0;
     let choice = if order_choice.can && may && !there {
         order_choice
     } else {
@@ -798,15 +818,18 @@ fn icon_choice(m: &Memory, country: Country, icon: usize) -> GResult<Choice> {
 
 /// The player's states, each once: the number of its first province of the
 /// player's and the state.
-fn states(m: &Memory, ctx: &super::Ctx) -> GResult<Vec<(u32, usize)>> {
+fn states(m: &Memory, ctx: &super::Ctx) -> GResult<Vec<(u32, ProvinceState)>> {
     let (ids, count) = (ctx.country.owned(m)?, ctx.country.owned_count(m)?);
-    let mut out: Vec<(u32, usize)> = Vec::new();
+    let mut out: Vec<(u32, ProvinceState)> = Vec::new();
     for i in 0..count.clamp(0, containers::MOST as i32) as usize {
         let id = m.u32(ids + i * 4)?;
-        let province = super::with_state(|s| s.geography.province_address(m, ctx, id))?;
-        let state = m.ptr(province + Province::STATE)?;
-        if state != 0 && out.iter().all(|&(_, s)| s != state) {
-            out.push((id, state));
+        let Some(province) = Province::from_addr(super::with_state(|s| s.geography.province_address(m, ctx, id))?) else {
+            continue;
+        };
+        if let Some(state) = province.state(m)? {
+            if out.iter().all(|&(_, s)| s != state) {
+                out.push((id, state));
+            }
         }
     }
     Ok(out)
@@ -814,14 +837,14 @@ fn states(m: &Memory, ctx: &super::Ctx) -> GResult<Vec<(u32, usize)>> {
 
 /// Whether a metropolitan may be consecrated in `state` now, with the
 /// province view's lines.
-fn consecrate_choice(m: &Memory, state: usize) -> GResult<Choice> {
-    let (may, reasons) = content::checked(m, |t| Ok(MAY_CONSECRATE.call(m, [state, t])?))?;
+fn consecrate_choice(m: &Memory, state: ProvinceState) -> GResult<Choice> {
+    let (may, reasons) = content::checked(m, |t| Ok(MAY_CONSECRATE.call(m, [state.addr(), t])?))?;
     Ok(if may { Choice::can(Vec::new()) } else { Choice::cannot(reasons, Vec::new()) })
 }
 
 /// A religion's key, the name of its token.
-fn religion_key(m: &Memory, religion: usize) -> GResult<String> {
-    let token = m.u32(religion + Province::RELIGION_TOKEN)?;
+fn religion_key(m: &Memory, religion: Religion) -> GResult<String> {
+    let token = religion.token(m)?;
     Ok(super::commands::type_name(m, token).ok_or_else(|| format!("no token {token:#x}"))?)
 }
 
@@ -829,7 +852,7 @@ fn religion_key(m: &Memory, religion: usize) -> GResult<String> {
 /// candidates: a religion of its own group as itself, another group as its
 /// first religion, as the view's button names it, since harmonizing with
 /// one of them harmonizes with the group.
-fn harmony_candidates(m: &Memory, country: Country) -> GResult<Vec<usize>> {
+fn harmony_candidates(m: &Memory, country: Country) -> GResult<Vec<Religion>> {
     // The game's small vector: its class, its data, its capacity and count,
     // then its storage, all in the framework's memory.
     let mut list = vec![0u64; 3 + MOST_CANDIDATES * CANDIDATE / 8];
@@ -845,16 +868,17 @@ fn harmony_candidates(m: &Memory, country: Country) -> GResult<Vec<usize>> {
     let mut out = Vec::new();
     for i in 0..count.min(MOST_CANDIDATES) {
         let (religion, group) = (list[3 + i * 3] as usize, list[4 + i * 3] as usize);
-        if religion != 0 {
+        if let Some(religion) = Religion::from_addr(religion) {
             out.push(religion);
         } else if group != 0 {
             // As the view's button names a group: by its first religion.
             match m.ptr(group)? {
                 0 => {}
-                first => match m.ptr(first)? {
-                    0 => {}
-                    religion => out.push(religion),
-                },
+                first => {
+                    if let Some(religion) = Religion::from_addr(m.ptr(first)?) {
+                        out.push(religion);
+                    }
+                }
             }
         }
     }
@@ -863,15 +887,15 @@ fn harmony_candidates(m: &Memory, country: Country) -> GResult<Vec<usize>> {
 
 /// The religion the country is harmonizing with now, or the first of the
 /// group: none while it harmonizes with none.
-fn harmonizing(m: &Memory, country: Country) -> GResult<Option<usize>> {
+fn harmonizing(m: &Memory, country: Country) -> GResult<Option<Religion>> {
     if let Some(religion) = country.harmonizing(m)? {
-        return Ok(Some(religion.addr()));
+        return Ok(Some(religion));
     }
     Ok(match country.harmonizing_group(m)? {
         0 => None,
         group => match m.ptr(group)? {
             0 => None,
-            first => Some(m.ptr(first)?).filter(|&r| r != 0),
+            first => Religion::from_addr(m.ptr(first)?),
         },
     })
 }
@@ -979,6 +1003,11 @@ fn religion_list(m: &Memory, country: Country, list: usize) -> GResult<Vec<usize
     }
 }
 
+/// One of the religion's lists of aspects, none without a religion.
+fn religion_aspects(m: &Memory, country: Country, list: usize) -> GResult<Vec<ChurchAspect>> {
+    Ok(religion_list(m, country, list)?.into_iter().filter_map(ChurchAspect::from_addr).collect())
+}
+
 /// The country's church, while its religion has church aspects to choose
 /// among.
 fn church(m: &Memory, country: Country) -> GResult<Option<usize>> {
@@ -987,20 +1016,24 @@ fn church(m: &Memory, country: Country) -> GResult<Option<usize>> {
 }
 
 /// The aspects the church has chosen, its free slots left out.
-fn slots(m: &Memory, church: usize) -> GResult<Vec<usize>> {
+fn slots(m: &Memory, church: usize) -> GResult<Vec<ChurchAspect>> {
     let none = m.ptr(m.at(NO_ASPECT))?;
-    Ok(containers::pointers(m, church + CHURCH_SLOTS, containers::MOST)?.into_iter().filter(|&a| a != 0 && a != none).collect())
+    Ok(containers::pointers(m, church + CHURCH_SLOTS, containers::MOST)?
+        .into_iter()
+        .filter(|&a| a != none)
+        .filter_map(ChurchAspect::from_addr)
+        .collect())
 }
 
 /// An aspect's cost, in church power.
-fn aspect_cost(m: &Memory, aspect: usize) -> GResult<Vec<Amount>> {
-    Ok(vec![Amount::new(Resource::ChurchPower, f64::from(m.i32(aspect + ChurchAspect::COST)?) / 1000.0)])
+fn aspect_cost(m: &Memory, aspect: ChurchAspect) -> GResult<Vec<Amount>> {
+    Ok(vec![Amount::new(Resource::ChurchPower, f64::from(aspect.cost(m)?) / 1000.0)])
 }
 
 /// Whether the church may take `aspect` into a free slot now, with the
 /// church's lines, and its cost.
-fn add_choice(m: &Memory, church: usize, aspect: usize) -> GResult<Choice> {
-    let (may, reasons) = content::checked(m, |t| Ok(MAY_ADD_ASPECT.call(m, [church, aspect, t])?))?;
+fn add_choice(m: &Memory, church: usize, aspect: ChurchAspect) -> GResult<Choice> {
+    let (may, reasons) = content::checked(m, |t| Ok(MAY_ADD_ASPECT.call(m, [church, aspect.addr(), t])?))?;
     let cost = aspect_cost(m, aspect)?;
     Ok(if may { Choice::can(cost) } else { Choice::cannot(reasons, cost) })
 }
@@ -1012,9 +1045,18 @@ fn remove_choice(m: &Memory, church: usize) -> GResult<Choice> {
 }
 
 /// Whether the country may take `blessing` now, with the game's lines.
-fn blessing_choice(m: &Memory, country: Country, blessing: usize) -> GResult<Choice> {
-    let (may, reasons) = content::checked(m, |t| Ok(MAY_BLESS.call(m, [country.addr(), blessing, t])?))?;
+fn blessing_choice(m: &Memory, country: Country, blessing: ChurchAspect) -> GResult<Choice> {
+    let (may, reasons) = content::checked(m, |t| Ok(MAY_BLESS.call(m, [country.addr(), blessing.addr(), t])?))?;
     Ok(if may { Choice::can(Vec::new()) } else { Choice::cannot(reasons, Vec::new()) })
+}
+
+fn find_aspect(m: &Memory, list: Vec<ChurchAspect>, kind: &str, key: &str) -> GResult<ChurchAspect> {
+    for item in list {
+        if item.key().key(m)? == key {
+            return Ok(item);
+        }
+    }
+    Err(content::checks::not_found(kind, key))
 }
 
 fn find(m: &Memory, list: Vec<usize>, key_at: usize, kind: &str, key: &str) -> GResult<usize> {
@@ -1076,7 +1118,7 @@ fn own_church(m: &Memory, country: Country) -> GResult<usize> {
 /// Adds an aspect to the player's church.
 pub fn add_aspect(Session { m, ctx, commands, .. }: Session, args::AddAspect { aspect: key }: args::AddAspect) -> GResult<()> {
     let church = own_church(m, ctx.country)?;
-    let aspect = find(m, religion_list(m, ctx.country, RELIGION_ASPECTS)?, ChurchAspect::KEY, "church aspect", &key)?;
+    let aspect = find_aspect(m, religion_aspects(m, ctx.country, RELIGION_ASPECTS)?, "church aspect", &key)?;
     if slots(m, church)?.contains(&aspect) {
         return Err(content::checks::not_now(format!("the church has {key} already")));
     }
@@ -1086,17 +1128,17 @@ pub fn add_aspect(Session { m, ctx, commands, .. }: Session, args::AddAspect { a
 /// Removes an aspect from the player's church.
 pub fn remove_aspect(Session { m, ctx, commands, .. }: Session, args::RemoveAspect { aspect: key }: args::RemoveAspect) -> GResult<()> {
     let church = own_church(m, ctx.country)?;
-    find(m, slots(m, church)?, ChurchAspect::KEY, "aspect of the church", &key)?;
+    find_aspect(m, slots(m, church)?, "aspect of the church", &key)?;
     action::carry_out(commands, &remove_choice(m, church)?, "remove this aspect", || Ok(aspect_text(ctx.player, &key, REMOVE)))
 }
 
 /// Takes a blessing.
 pub fn choose_blessing(Session { m, ctx, commands, .. }: Session, args::ChooseBlessing { blessing: key }: args::ChooseBlessing) -> GResult<()> {
-    let blessings = religion_list(m, ctx.country, RELIGION_BLESSINGS)?;
+    let blessings = religion_aspects(m, ctx.country, RELIGION_BLESSINGS)?;
     if blessings.is_empty() {
         return Err(checks::not_of_religion("blessings"));
     }
-    let blessing = find(m, blessings, ChurchAspect::KEY, "blessing", &key)?;
+    let blessing = find_aspect(m, blessings, "blessing", &key)?;
     action::carry_out(commands, &blessing_choice(m, ctx.country, blessing)?, "take this blessing", || Ok(blessing_text(ctx.player, &key)))
 }
 
@@ -1201,14 +1243,7 @@ pub fn consecrate_metropolitan(Session { m, ctx, commands, .. }: Session, args::
     if !has(m, HAS_ICONS, ctx.country)? {
         return Err(checks::not_of_religion("metropolitans"));
     }
-    let province = super::with_state(|s| s.geography.province_address(m, &ctx, id))?;
-    if m.u64(province + Province::OWNER)? != ctx.player.0 {
-        return Err(content::checks::not_now(format!("province {id} is not the player's")));
-    }
-    let state = m.ptr(province + Province::STATE)?;
-    if state == 0 {
-        return Err(content::checks::not_now(format!("province {id} is in no state")));
-    }
+    let state = own_state(m, &ctx, id)?;
     action::carry_out(commands, &consecrate_choice(m, state)?, "consecrate a metropolitan there", || Ok(consecrate_text(ctx.player, id)))
 }
 
@@ -1224,7 +1259,7 @@ pub fn harmonize(Session { m, ctx, commands, .. }: Session, args::Harmonize { re
     }
     for religion in harmony_candidates(m, ctx.country)? {
         if religion_key(m, religion)? == key {
-            let number = m.i32(religion + RELIGION_INDEX)?;
+            let number = religion.index(m)?;
             return action::carry_out(commands, &Choice::can(Vec::new()), "harmonize with this religion", || Ok(harmonize_text(ctx.player, number)));
         }
     }

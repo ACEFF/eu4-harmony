@@ -322,13 +322,13 @@ fn post_with(text: &str, around: impl FnOnce(&dyn Fn() -> GResult<()>) -> GResul
         return Err(Refused::NotTaken);
     }
     if !executes(m, session)? {
-        let flag = |field| m.u8(session + field).unwrap_or(0xff);
+        let flag = |r: eu4_harmony_core_base::Result<bool>| r.map(u8::from).unwrap_or(0xff);
         log!(
             "commands: the session executes no commands now (state {}, executing {}, held {}, starting {})",
-            m.u32(session + GameSession::STATE).unwrap_or(u32::MAX),
-            flag(GameSession::EXECUTING),
-            flag(GameSession::HELD),
-            flag(GameSession::STARTING)
+            session.state(m).unwrap_or(u32::MAX),
+            flag(session.executing(m)),
+            flag(session.held(m)),
+            flag(session.starting(m))
         );
         return Err(Refused::NotTaken);
     }
@@ -392,17 +392,17 @@ pub fn passes(text: &str) -> Result<bool, Refused> {
 
 /// Whether the session's update would execute commands now: in a state in
 /// which it runs its queue, with no command executing and none held back.
-fn executes(m: &Memory, session: usize) -> GResult<bool> {
-    let state = m.u32(session + GameSession::STATE)?;
-    let runs = (state < 32 && GameSession::RUNS_QUEUE >> state & 1 == 1) || (state == GameSession::RUNNING && m.u8(session + GameSession::STARTING)? == 0);
-    Ok(runs && m.u8(session + GameSession::EXECUTING)? == 0 && m.u8(session + GameSession::HELD)? == 0)
+fn executes(m: &Memory, session: GameSession) -> GResult<bool> {
+    let state = session.state(m)?;
+    let runs = (state < 32 && GameSession::RUNS_QUEUE >> state & 1 == 1) || (state == GameSession::RUNNING && !session.starting(m)?);
+    Ok(runs && !session.executing(m)? && !session.held(m)?)
 }
 
 /// Stamps the command with the session's sender and tick, as the session's
 /// post does.
-fn stamp(m: &Memory, session: usize, command: usize) -> GResult<()> {
-    let sender = m.i32(session + GameSession::SENDER)?;
-    let tick = m.i32(session + GameSession::TICK)?;
+fn stamp(m: &Memory, session: GameSession, command: usize) -> GResult<()> {
+    let sender = session.sender(m)?;
+    let tick = session.tick(m)?;
     let tick = if tick < TICK_LIMIT as i32 { tick as u16 } else { TICK_LIMIT as u16 };
     m.write(command + SENDER, &sender.to_le_bytes())?;
     m.write(command + TICK, &tick.to_le_bytes())?;
@@ -416,15 +416,15 @@ fn stamp(m: &Memory, session: usize, command: usize) -> GResult<()> {
 /// layer hears it at. Not through the session's queue, so that what the
 /// game posted before it, such as the next day, runs at the next frame as it
 /// would have.
-fn execute(m: &Memory, session: usize, command: usize) -> GResult<()> {
-    let mode = m.u32(session + GameSession::MODE)?;
+fn execute(m: &Memory, session: GameSession, command: usize) -> GResult<()> {
+    let mode = session.mode(m)?;
     let around = (4..=7).contains(&mode) && mode != 5;
     if around {
         m.call(m.vslot(command, BEFORE)?, &[command])?;
     }
-    let executing = m.u8(session + GameSession::EXECUTING)?;
+    let executing = session.executing(m)?;
     let random = m.u8(m.at(RANDOM_FORBIDDEN))?;
-    m.write(session + GameSession::EXECUTING, &[1])?;
+    session.set_executing(m, true)?;
     m.write(m.at(RANDOM_FORBIDDEN), &[m.u8(command + ONE_MACHINE)?])?;
     let mut lambda = Object::<LAMBDA_SIZE>::new();
     let at = lambda.at();
@@ -433,7 +433,7 @@ fn execute(m: &Memory, session: usize, command: usize) -> GResult<()> {
     lambda.set(LAMBDA_SELF, &at.to_le_bytes());
     let ran = RUN_LAMBDA.call(m, [at]).and_then(|_| m.call(m.vslot(at, LAMBDA_DESTROY)?, &[at, 0]));
     m.write(m.at(RANDOM_FORBIDDEN), &[random])?;
-    m.write(session + GameSession::EXECUTING, &[executing])?;
+    session.set_executing(m, executing)?;
     ran?;
     if around {
         m.call(m.vslot(command, AFTER)?, &[command])?;

@@ -304,11 +304,11 @@ http = {
 }
 
 local game = {}
-for _, name in ipairs(names) do
+for index, name in ipairs(names) do
   local group, action = name:match("^([^.]+)%.(.+)$")
   game[group] = game[group] or {}
   game[group][action] = function(...)
-    return finish(name, call(name, ...))
+    return finish(name, call(index, ...))
   end
 end
 

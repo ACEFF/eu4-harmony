@@ -201,9 +201,11 @@ fn effects(m: &Memory, player: Tag, definition: usize, value: i32) -> GResult<Ve
             }
             let share =
                 factor(value, m.i32(at + entry::START)?, m.i32(at + entry::END)?, m.u8(at + entry::EXTEND)? != 0, m.u8(at + entry::RANGE)? != 0, reverse);
-            let set = at + entry::MODIFIERS;
-            let pairs = m.ptr(set + entry::PAIRS)?;
-            for i in 0..containers::bounded(m.i32(set + entry::PAIR_COUNT)?, MOST)? {
+            let Some(set) = ModifierSet::from_addr(at + entry::MODIFIERS) else {
+                continue;
+            };
+            let pairs = set.pairs(m)?;
+            for i in 0..containers::bounded(set.count(m)?, MOST)? {
                 let (modifier, amount) = (m.i32(pairs + i * 8)?, m.i32(pairs + i * 8 + 4)?);
                 if modifier == ModifierSet::NONE {
                     continue;

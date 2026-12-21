@@ -2,6 +2,7 @@
 //! per-worker scratch cache, and checked-comparison reentrancy guard for
 //! [`super`].
 use crate::campaign_cache::FastMap;
+use eu4_harmony_core_native::objects::Unit;
 use std::cell::{Cell, RefCell};
 use std::marker::PhantomData;
 use std::sync::{
@@ -440,7 +441,7 @@ pub(super) fn pack_supply_limit_key(tag_idx: i16, prov_idx: usize, flag: bool) -
 pub(super) struct CachedBucketRatio {
     pub(super) enemy_sum: f32,
     pub(super) friendly_sum: f32,
-    pub(super) own_units: [usize; 4],
+    pub(super) own_units: [Option<Unit>; 4],
     pub(super) own_count: u8,
 }
 

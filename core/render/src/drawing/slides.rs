@@ -15,8 +15,10 @@
 //! matching wall-clock delta since the last L1/L2/full step so slides progress
 //! at uniform wall-clock speed and complete cleanly under `WorldGate`.
 use super::staged::{DtOverrideGuard, WallClockDt};
+use eu4_harmony_core_native::layout::NativeObject;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::gui::functions::SET_POSITION as WINDOW_SET_POSITION;
+use eu4_harmony_core_native::objects::{GuiWindow, InGameIdler};
 use eu4_harmony_core_native::points::Point;
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -131,7 +133,7 @@ fn safe_l1_slide_step(elapsed: f32, duration: f32, dt: f32) -> Option<f32> {
 /// Advances in-flight `CWindow` slide animations on `idler + 0x90` during an
 /// L1 frame (under `PresentationLock`). Returns `true` if any window changed
 /// its packed `(x, y)` position so the caller marks the GUI scene dirty.
-pub(super) fn advance_l1(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<bool> {
+pub(super) fn advance_l1(m: &Memory, idler: InGameIdler) -> eu4_harmony_core_base::Result<bool> {
     let Some(dt) = SLIDE_CLOCK.with(|c| c.borrow_mut().take_l1(Instant::now())) else {
         return Ok(false);
     };
@@ -142,31 +144,33 @@ pub(super) fn advance_l1(m: &Memory, idler: usize) -> eu4_harmony_core_base::Res
     let set_pos_addr = m.at(WINDOW_SET_POSITION.rva());
     let update_fn: unsafe extern "C" fn(usize, f32) = unsafe { std::mem::transmute(update_addr) };
 
-    let mut node = m.ptr(idler + IDLER_SLIDE_WINDOWS)?;
+    let mut node = idler.windows().head(m)?;
     let mut visited = 0usize;
     let mut any_moved = false;
     while node != 0 && visited < MAX_SLIDE_NODES {
         visited += 1;
-        let root = m.ptr(node)?;
+        let raw_root = m.ptr(node)?;
         node = m.ptr(node + SLIDE_NODE_NEXT)?;
-        if root == 0 || m.u8(root + WINDOW_DEAD)? != 0 {
+        let Some(root) = GuiWindow::from_addr(raw_root) else {
+            continue;
+        };
+        if root.dead(m)? {
             continue;
         }
-        let vtbl = m.ptr(root)?;
-        if vtbl == 0 || m.ptr(vtbl + WINDOW_UPDATE_SLOT)? != update_addr || m.ptr(vtbl + WINDOW_SET_POSITION_SLOT)? != set_pos_addr {
+        if root.vtable(m)? == 0 || root.vslot(m, WINDOW_UPDATE_SLOT)? != update_addr || root.vslot(m, GuiWindow::SET_POSITION)? != set_pos_addr {
             continue;
         }
-        if m.u8(root + WINDOW_SLIDE_DONE)? != 0 {
+        if m.u8(root.addr() + WINDOW_SLIDE_DONE)? != 0 {
             continue;
         }
-        let duration = f32::from_bits(m.u32(root + WINDOW_SLIDE_DURATION)?);
-        let elapsed = f32::from_bits(m.u32(root + WINDOW_SLIDE_ELAPSED)?);
+        let duration = f32::from_bits(m.u32(root.addr() + WINDOW_SLIDE_DURATION)?);
+        let elapsed = f32::from_bits(m.u32(root.addr() + WINDOW_SLIDE_ELAPSED)?);
         let Some(step) = safe_l1_slide_step(elapsed, duration, dt) else {
             continue;
         };
-        let before = m.u64(root + WINDOW_PLACE)?;
-        unsafe { update_fn(root, step) };
-        let after = m.u64(root + WINDOW_PLACE)?;
+        let before = root.position().read_array(m)?;
+        unsafe { update_fn(root.addr(), step) };
+        let after = root.position().read_array(m)?;
         if after != before {
             any_moved = true;
         }

@@ -5,7 +5,7 @@
 //! docs/game/diplomacy/questions-and-offers.md).
 use super::{campaign::Tag, Province};
 use crate::{
-    layout::{NativeString, PtrVec, StructVec, ValVec},
+    layout::{NativeObject, NativeString, PtrVec, StructVec, ValVec},
     memory::Memory,
     points::Point,
 };
@@ -49,7 +49,7 @@ native_object! {
     /// A diplomatic action (`CDiplomaticAction`), the base of every kind, whoever
     /// makes it: the player's own, which diplomacy sends, and one made to the
     /// player, an offer, which the country it is made to keeps
-    /// (`super::gui::diplomacy_dialog`).
+    /// ([`super::DiplomacyDialog`]).
     pub struct DiplomaticAction {
         /// Persistent object type ID (`u32`, [`Self::TYPE_ACTION`] for an action).
         object_type: u32 @ 0x08,
@@ -106,6 +106,45 @@ impl DiplomaticAction {
 
     /// Allocation size of an alliance action (`classes::ALLIANCE`).
     pub const ALLIANCE_SIZE: usize = 0x40;
+
+    /// Calls [`Self::KIND`] to read the save token of this action's kind.
+    #[inline]
+    pub fn kind_token(self, m: &Memory) -> Result<u32> {
+        Ok(m.call(self.vslot(m, Self::KIND)?, &[self.addr()])? as u32)
+    }
+
+    /// Calls [`Self::KIND`] directly through the vtable without SEH overhead.
+    ///
+    /// # Safety
+    /// `self` must point to a live, readable `CDiplomaticAction` on the simulation thread.
+    #[inline(always)]
+    pub unsafe fn kind_token_raw(self) -> Option<u32> {
+        let method = unsafe { self.vslot_raw(Self::KIND)? };
+        let kind_fn: unsafe extern "C" fn(usize) -> u32 = unsafe { std::mem::transmute(method) };
+        Some(unsafe { kind_fn(self.addr()) })
+    }
+
+    /// Calls [`Self::NEEDS_ANSWER`] to ask whether this action expects a recipient reply.
+    #[inline]
+    pub fn needs_answer(self, m: &Memory) -> Result<bool> {
+        Ok(m.call(self.vslot(m, Self::NEEDS_ANSWER)?, &[self.addr()])? as u8 != 0)
+    }
+
+    /// Calls [`Self::DESTROY`] with `flags` (`1` frees the action).
+    #[inline]
+    pub fn destroy(self, m: &Memory, flags: usize) -> Result<()> {
+        let d = self.vslot(m, Self::DESTROY)?;
+        m.call(d, &[self.addr(), flags])?;
+        Ok(())
+    }
+
+    /// Calls [`Self::MAKE_COMMAND`] and returns the constructed command handle.
+    #[inline]
+    pub fn make_command(self, m: &Memory) -> Result<Option<DiplomaticCommand>> {
+        let mut command = 0usize;
+        m.call(self.vslot(m, Self::MAKE_COMMAND)?, &[self.addr(), &mut command as *mut usize as usize])?;
+        Ok(DiplomaticCommand::from_addr(command))
+    }
 }
 
 native_object! {
@@ -321,6 +360,18 @@ impl PeaceTerm {
     pub fn scripted(self, m: &Memory) -> Result<Option<ScriptedTreaty>> {
         Ok(ScriptedTreaty::from_addr(m.ptr(self.checked_payload_addr()?)?))
     }
+
+    /// Calls [`Self::TOKEN`] to read this term's save token.
+    #[inline]
+    pub fn token(self, m: &Memory) -> Result<u32> {
+        Ok(m.call(self.vslot(m, Self::TOKEN)?, &[self.addr()])? as u32)
+    }
+
+    /// Calls [`Self::COST`] to compute whole war-score points for `treaty`.
+    #[inline]
+    pub fn war_score_cost(self, m: &Memory, treaty: PeaceTreaty) -> Result<i32> {
+        Ok(m.call(self.vslot(m, Self::COST)?, &[self.addr(), treaty.addr(), 1])? as i32)
+    }
 }
 
 native_object! {
@@ -338,7 +389,7 @@ native_object! {
 native_object! {
     /// Outgoing diplomacy send window (default diplomacy window / declare war window).
     ///
-    /// Distinct from incoming offer dialogs (`gui::diplomacy_dialog`, action at `+0x238`).
+    /// Distinct from incoming offer dialogs ([`super::DiplomacyDialog`], action at `+0x238`).
     /// `SIZE` covers the prefix read by the declare-war ally-call check.
     pub struct SendDiplomacyWindow (size = 0x1c8) {
         /// Action being sent (`DiplomaticAction*`).
@@ -385,8 +436,7 @@ native_object! {
 }
 
 pub fn points() -> Vec<Point> {
-    use super::gui::diplomacy_dialog as offer_window;
-    use super::{campaign::globals::WORLD, InGameIdler, World};
+    use super::{campaign::globals::WORLD, DiplomacyDialog, GuiDialog, GuiListBox, GuiWindow, InGameIdler, World};
     vec![
         // The declaration of war's constructor: the fields of every action,
         // and its class.
@@ -538,10 +588,10 @@ pub fn points() -> Vec<Point> {
         Point::keep(0xee0e85usize, "44 8b 4a 68", "ally check reason").uses(&[WarEntry::SIDE + WarSide::REASON]),
         Point::keep(0xee062fusize, "48 8b 46 50 48 8b 48 08 48 8b 01 4c 8b 80 a8 01 00 00", "ally check window").uses(&[
             WarEntry::WINDOW,
-            super::gui::dialog::WINDOW,
-            super::gui::window::FIND_LIST_BOX,
+            GuiDialog::WINDOW,
+            GuiWindow::FIND_LIST_BOX,
         ]),
-        Point::keep(0xee0686usize, "48 8b 10 48 8b c8 ff 52 58 48 8b 18", "ally check enemies").uses(&[super::gui::list_box::ENTRIES]),
+        Point::keep(0xee0686usize, "48 8b 10 48 8b c8 ff 52 58 48 8b 18", "ally check enemies").uses(&[GuiListBox::ENTRIES]),
         Point::keep(0xee0398usize, "80 7b 74 00 75 42 48 8b 43 50 48 8b 98 c0 01 00 00", "ally check action").uses(&[
             WarEntry::SIDE + WarSide::JOINS,
             WarEntry::WINDOW,
@@ -575,9 +625,9 @@ pub fn points() -> Vec<Point> {
         // months on by the game's adding of months, not before today).
         Point::keep(0x4e82a9usize, "89 43 3c", "diplomatic action id").uses(&[DiplomaticAction::ID]),
         Point::keep(0x1067b19usize, "49 8b 46 10 48 c1 e8 20", "diplomatic action maker").uses(&[DiplomaticAction::FROM]),
-        Point::keep(0x1067aacusize, "48 8b 96 38 02 00 00 48 8b 52 20", "diplomatic action recipient").uses(&[offer_window::ACTION, DiplomaticAction::TO]),
+        Point::keep(0x1067aacusize, "48 8b 96 38 02 00 00 48 8b 52 20", "diplomatic action recipient").uses(&[DiplomacyDialog::ACTION, DiplomaticAction::TO]),
         Point::keep(0x1066b5dusize, "48 8b 83 38 02 00 00 83 78 34 00 0f 94 c0", "offer's action unanswered").uses(&[
-            offer_window::ACTION,
+            DiplomacyDialog::ACTION,
             DiplomaticAction::STATE,
             DiplomaticAction::UNANSWERED as usize,
         ]),
@@ -610,6 +660,6 @@ pub fn points() -> Vec<Point> {
         // The call to arms' constructor sets its class.
         Point::keep(0x53e06fusize, "48 8d 05 3a 20 74 01 48 89 01", "call to arms").uses(&[classes::CALL]),
         Point::keep(0x1066b16usize, "48 8b 81 38 02 00 00 48 8b d9 48 8d 4c 24 30 8b 50 28 89 54 24 30 ba 02 00 00 00 e8 fa 14 46 00", "offer's action made")
-            .uses(&[offer_window::ACTION, DiplomaticAction::MADE, offer_window::ANSWER_MONTHS]),
+            .uses(&[DiplomacyDialog::ACTION, DiplomaticAction::MADE, DiplomacyDialog::ANSWER_MONTHS]),
     ]
 }

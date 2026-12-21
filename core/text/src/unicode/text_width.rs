@@ -26,7 +26,7 @@ mid_hook! {
         ctx.set_edx(lead as u32);
         ctx.rbx = ctx.rbx.wrapping_add(len).wrapping_sub(1);
         ctx.set_edi(ctx.edi().wrapping_add(len as u32).wrapping_sub(1));
-        ctx.rcx = ctx.r15 + BitmapFont::OWN_GLYPHS;
+        ctx.rcx = BitmapFont::from_addr(ctx.r15).map_or(0, |font| font.own_glyphs().addr());
         ctx.set_zf(glyph == 0);
         Exit::Done
     }

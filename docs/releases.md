@@ -1,6 +1,6 @@
 # Releases
 
-Merging a version PR into master requests a GitHub Release. GitHub checks the merged source, builds the packages, creates its `vX.Y.Z` tag and publishes the completed release. No manual tag command or second approval is needed. Ordinary code PRs do not publish.
+`master` is the continuous integration trunk and never triggers public publication. Merging a version PR into the active `release/<major>.<minor>.x` branch requests a GitHub Release ([ADR release-branches-publish-stable-versions](adr/2026-12-21-release-branches-publish-stable-versions.md)). GitHub checks the merged source, builds the packages, creates its `vX.Y.Z` tag and publishes the completed release. No manual tag command or second approval is needed. Ordinary code PRs and branch creation pushes do not publish.
 
 ## Downloads
 
@@ -15,11 +15,17 @@ A framework installed from the ZIP is updated by downloading and extracting a ne
 
 ## Publishing a version
 
-Raise `workspace.package.version` in `Cargo.toml` (and optionally set `[workspace.metadata.harmony].codename` to a major-version city codename such as `"Constantinople"`), update every internal package version in `Cargo.lock`, add a nonempty `## X.Y.Z` section to `CHANGELOG.md`, and — for every release after `1.0.1` — prepend the new release entry to `core/release_notes.json`'s newest-first `releases` list (keeping recent releases) with player-facing highlights in all 8 framework UI languages (`english`, `french`, `german`, `spanish`, `simp_chinese`, `trad_chinese`, `japanese`, `korean`). Always keep a canonical three-part stable version (`X.Y.Z`, for example `1.0.0`) on `master` — never commit prerelease suffixes into `master` or publish GitHub Pre-releases.
+Raise `workspace.package.version` in `Cargo.toml` (and optionally set `[workspace.metadata.harmony].codename` to a major-version city codename such as `"Constantinople"`), update every internal package version in `Cargo.lock`, add a nonempty `## X.Y.Z` section to `CHANGELOG.md`, and — for every release after `1.0.1` — prepend the new release entry to `core/release_notes.json`'s newest-first `releases` list (keeping recent releases) with player-facing highlights in all 8 framework UI languages (`english`, `french`, `german`, `spanish`, `simp_chinese`, `trad_chinese`, `japanese`, `korean`). Always keep a canonical three-part stable version (`X.Y.Z`, for example `1.4.0`) — never commit prerelease suffixes or publish GitHub Pre-releases.
 
-Patch fixes for the current minor release (`X.Y.Z+1`) land on `master` so urgent fixes can ship without waiting on next-minor work. Next-minor work may be staged on a `release/X.Y.0` branch so rolling changes can soak on the Steam Workshop Beta channel (`--channel beta --allow-branch`) without blocking patch releases on `master`; smaller changes can also be tested directly from `master` commits (`--channel beta`). `release/*` branches are protected by the repository ruleset (pull requests only, required `ci` check, and no force-pushing so concurrent branches stay valid, while allowing branch deletion after merge). `cargo xtask release` embeds the 8-character Git commit hash into `core.log`, `report.txt`, and the About page so every beta build stays uniquely traceable without altering `Cargo.toml` or slowing down incremental development builds. Once a beta build is verified, merge any intervening `master` hotfixes into the release branch (if used), bump the version, and merge the `X.Y.Z` version PR into `master` to publish the GitHub Release and upload the public Workshop channel. The same changelog section supplies the GitHub notes and public Workshop change note (converted to BBCode with real newlines), `core/release_notes.json` drives the one-time main-menu update modal and About-page button, and the optional codename appears in the GitHub Release title, in-game corner bar and About page, and framework logs.
+All development (features, optimizations, large refactorings, and bug fixes) lands on `master` first, and the Steam Workshop Beta channel rolls directly from clean `origin/master` commits (`--channel beta`) so upcoming changes can soak with testers. Stable releases ship exclusively from a single active `release/<major>.<minor>.x` branch representing the highest published minor line (protected by the `release/*` ruleset: pull requests only, required `ci` check, no force-pushing, and deletable once retired):
 
-Complete the local game-dependent checks appropriate to the runtime changes and merge the version PR. That merge is the release approval. The Release workflow compares the workspace version before and after the merge. It publishes an increase, skips an unchanged version and refuses a lowered or malformed version.
+- **Minor release (`X.Y.0`)**: when `master` reaches a freeze point, cut `release/X.Y.x` from that `master` commit (creating the branch does not publish). Open a version PR targeting `release/X.Y.x` that raises the workspace version to `X.Y.0` and adds `CHANGELOG.md` and `core/release_notes.json` notes, run the local release gate (`cargo xtask offline-check`, `cargo xtask miri`, `cargo xtask scenario release`), and merge into `release/X.Y.x` to publish the GitHub Release and `vX.Y.0` tag. Once `X.Y.0` is published and stable, delete the previous `release/X.(Y-1).x` branch (immutable `vX.Y.Z` tags preserve full history).
+- **Patch release (`X.Y.Z+1`)**: land every fix on `master` first, then cherry-pick only the fix commits onto the single active `release/X.Y.x` branch via a PR (plus the `X.Y.Z+1` version bump and release notes). Merging into `release/X.Y.x` publishes the patch without pulling unrelated features or large refactorings from `master`.
+- **Sync back to `master`**: after publishing from `release/X.Y.x`, cherry-pick the version commit (`Cargo.toml`, `Cargo.lock`, `CHANGELOG.md`, and `core/release_notes.json`) back to `master` so `master` keeps consistent metadata, Beta builds report the latest baseline version, and the next minor branch inherits an unbroken changelog (pushing to `master` never triggers public publication).
+
+`cargo xtask release` embeds the 8-character Git commit hash into `core.log`, `report.txt`, and the About page so every beta build stays uniquely traceable without altering `Cargo.toml` or slowing down incremental development builds. The same changelog section supplies the GitHub notes and public Workshop change note (converted to BBCode with real newlines), `core/release_notes.json` drives the one-time main-menu update modal and About-page button, and the optional codename appears in the GitHub Release title, in-game corner bar and About page, and framework logs.
+
+Complete the local game-dependent checks appropriate to the runtime changes and merge the version PR into `release/X.Y.x`. That merge is the release approval. The Release workflow compares the workspace version before and after the merge on `release/X.Y.x`. It publishes an increase whose `(major, minor)` matches the branch, skips an unchanged version or new branch creation, and refuses a lowered, malformed, or cross-minor version.
 
 ### Writing release notes
 
@@ -45,12 +51,12 @@ Automated `cargo xtask scenario release` runs hidden, muted, and unattended. Bef
 
 The workflow then requires:
 
-- matching workspace and internal lockfile versions, and a nonempty change note;
-- the selected source already merged into master;
+- matching workspace and internal lockfile versions, matching `release/X.Y.x` minor line, and a nonempty change note;
+- the selected source already merged into `origin/release/X.Y.x`;
 - the existing CI checks for that exact source;
 - a successful optimized player build and exact package validation.
 
-After those checks it creates the annotated version tag at the selected commit, uploads and checks both ZIPs in a draft, and makes the release public. An existing tag must select exactly the same commit; the workflow never moves it. Master advancing while the job runs does not change the selected source.
+After those checks it creates the annotated version tag at the selected commit, uploads and checks both ZIPs in a draft, and makes the release public. An existing tag must select exactly the same commit; the workflow never moves it. The release branch advancing while the job runs does not change the selected source.
 
 The tag and Release are created in the same workflow. A tag created with GitHub's normal workflow token does not trigger another push workflow. Only the publication job has contents-write permission; no personal token, Steam credentials or self-hosted runner is required.
 
@@ -58,13 +64,13 @@ CI runs formatting, builds, tests and all clippy configurations. It does not hav
 
 ## Optional preparation
 
-A manual preparation run on master checks the configuration, source and packages without creating a tag or publishing:
+A manual preparation run on `master` or `release/X.Y.x` checks the configuration, source and packages without creating a tag or publishing:
 
 ```bash
-gh workflow run release.yml --ref master
+gh workflow run release.yml --ref release/1.4.x
 ```
 
-This is optional and is not a step maintainers must perform for every version. Its Actions artifacts are preparation results, not a GitHub Release. Normal publication starts by merging the version PR.
+This is optional and is not a step maintainers must perform for every version. Its Actions artifacts are preparation results, not a GitHub Release. Normal publication starts by merging the version PR into `release/X.Y.x`.
 
 ## Failures and retries
 
@@ -76,11 +82,11 @@ Do not move a version tag. A fix to source used for publication, including workf
 
 ## Local commands and Workshop upload
 
-`cargo xtask release-check --out target/dist` checks clean source merged into master and writes internal `release.json` metadata. It does not need the tag yet. Add `--tag vX.Y.Z` when checking an existing local and remote tag at HEAD. This metadata is passed between workflow jobs and is not a Release attachment.
+`cargo xtask release-check --out target/dist` checks clean source merged into `origin/release/X.Y.x` (or `origin/master` when no remote `release/X.Y.x` branch exists, such as retired lines or local preparation; pass `--branch <name>` to pin `master` or `release/X.Y.x` explicitly) and writes internal `release.json` metadata. It does not need the tag yet. Add `--tag vX.Y.Z` when checking an existing local and remote tag at HEAD. This metadata is passed between workflow jobs and is not a Release attachment.
 
 `cargo xtask release` creates the two ZIPs in `target/dist`, preserving that metadata, and also packs `target/workshop/harmony` (or `target/workshop/harmony-beta` with `--channel beta`). Use `--out <folder>` for another package folder or `--no-workshop` to skip the Workshop item. Every archive is checked for its exact file set and bytes against the player build.
 
-Workshop upload is independent of GitHub publication. For the public channel, from a clean checkout of the automatically created version tag, build the media covers, pack the item and upload locally through the signed-in desktop Steam client:
+Workshop upload is independent of GitHub publication. For the public channel, from a clean checkout of the automatically created version tag (in a worktree or detached checkout so the main checkout can stay on `master`), build the media covers, pack the item and upload locally through the signed-in desktop Steam client:
 
 ```bash
 python workshop/media/build.py
@@ -88,16 +94,16 @@ cargo xtask release
 cargo xtask workshop-upload
 ```
 
-For the beta channel (`beta_published_file_id` in `workshop/item.toml`), no version tag is required: pack and upload any clean commit merged into `origin/master`, or any clean commit on a `release/X.Y.0` staging branch with `--allow-branch`, optionally passing `--note "..."`:
+For the beta channel (`beta_published_file_id` in `workshop/item.toml`), no version tag is required: pack and upload any clean commit merged into `origin/master`, or any clean commit on a `release/X.Y.x` branch before tagging with `--allow-branch`, optionally passing `--note "..."`:
 
 ```bash
 python workshop/media/build.py
 cargo xtask release --channel beta
-cargo xtask workshop-upload --channel beta            # from origin/master
-cargo xtask workshop-upload --channel beta --allow-branch  # from release/X.Y.0
+cargo xtask workshop-upload --channel beta                 # from origin/master
+cargo xtask workshop-upload --channel beta --allow-branch  # from release/X.Y.x
 ```
 
-Authentication reuses the running desktop Steam client via EU4's `steam_api64.dll` (`ISteamUGC` v016) without displacing the desktop session. Pass `--sync-page` alongside `workshop-upload`, or run `cargo xtask workshop-sync-page [--channel beta]` independently, to sync all 5 localized titles (`workshop/item.toml` `[titles]`), BBCode descriptions, tags, cover image and 5 showcase slides without touching visibility. Use `cargo xtask workshop-status [--channel beta]` for a read-only check of the signed-in account and live item metadata. Public uploads require the existing local and remote tag to select HEAD, that commit merged into master, and the packed stamp, version, channel and item id to match. A detached checkout is supported. Upload never creates or moves a tag. Initial creation of a channel's Workshop item uses `--create` (with `--channel public` or `--channel beta`) and records its id in `workshop/item.toml`; see [development tools](dev-tools.md#the-first-upload).
+Authentication reuses the running desktop Steam client via EU4's `steam_api64.dll` (`ISteamUGC` v016) without displacing the desktop session. Pass `--sync-page` alongside `workshop-upload`, or run `cargo xtask workshop-sync-page [--channel beta]` independently, to sync all 5 localized titles (`workshop/item.toml` `[titles]`), BBCode descriptions, tags, cover image and 5 showcase slides without touching visibility. Use `cargo xtask workshop-status [--channel beta]` for a read-only check of the signed-in account and live item metadata. Public uploads require the existing local and remote tag to select HEAD, that commit merged into `origin/release/X.Y.x` (or `origin/master` for retired lines), and the packed stamp, version, channel and item id to match. A detached checkout is supported. Upload never creates or moves a tag. Initial creation of a channel's Workshop item uses `--create` (with `--channel public` or `--channel beta`) and records its id in `workshop/item.toml`; see [development tools](dev-tools.md#the-first-upload).
 
 ## Synchronized major-release trio launch
 

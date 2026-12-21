@@ -8,7 +8,13 @@
 //! string while keeping any native delayed text and flags intact.
 use super::truncated_text::{self, ClientCursor};
 use eu4_harmony_core_base::Result;
-use eu4_harmony_core_native::{game_string, hooks::Call, memory::Memory, points::Point};
+use eu4_harmony_core_native::{
+    game_string,
+    hooks::Call,
+    memory::Memory,
+    objects::{GuiElement, GuiScene, GuiTextBox, NativeString},
+    points::Point,
+};
 use std::sync::Mutex;
 
 const PRESENT: usize = 0x1415390;
@@ -22,13 +28,13 @@ const HIT_ELEMENT: usize = 8;
 #[derive(Default)]
 struct Presentation {
     target: Option<usize>,
-    truncated_text_box: Option<usize>,
+    truncated_text_box: Option<GuiTextBox>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 enum Content {
     Suppress,
-    Managed { target: usize, truncated_text_box: Option<usize> },
+    Managed { target: usize, truncated_text_box: Option<GuiTextBox> },
 }
 
 /// Per-presentation hit tracker scoped to one `0x1415390` call on the main
@@ -61,7 +67,7 @@ impl PresentationTracker {
         }
     }
 
-    fn hit_truncated(&mut self, text_box: usize) {
+    fn hit_truncated(&mut self, text_box: GuiTextBox) {
         if let Some(presentation) = &mut self.active {
             presentation.truncated_text_box = Some(text_box);
         }
@@ -103,7 +109,7 @@ fn idler_tooltip_after(call: &mut Call) {
     }
 }
 
-fn hit_truncated(text_box: usize) {
+fn hit_truncated(text_box: GuiTextBox) {
     if eu4_harmony_core_base::thread_id() == eu4_harmony_core_base::main_thread() {
         with_tracker(|tracker| tracker.hit_truncated(text_box));
     }
@@ -137,7 +143,7 @@ fn hit_after(call: &mut Call) {
                         .i32(cursor_ptr)
                         .and_then(|x| m.i32(cursor_ptr + 4).map(|y| ClientCursor { x, y }))
                         .ok()
-                        .and_then(|cursor| truncated_text::find_at(&m, call.arg(0), cursor, element))
+                        .and_then(|cursor| truncated_text::find_at(&m, GuiScene::from_addr(call.arg(0)), cursor, GuiElement::from_addr(element)))
                     {
                         hit_truncated(truncated);
                     }
@@ -161,13 +167,14 @@ fn content_before(call: &mut Call) {
         Some(Content::Managed { target, truncated_text_box }) => {
             let managed = crate::windows::managed_tooltip(target).or_else(|| crate::ui::managed_tooltip(target)).or_else(|| super::multiplayer_tooltip(target));
             if managed.is_none() {
-                let mut read_main = || match game_string::read(&m, aggregate) {
-                    Ok(text) => Some(text),
-                    Err(e) => {
-                        log_once!("tooltip merge: failed to read native main string: {e}");
-                        None
-                    }
-                };
+                let mut read_main =
+                    || match NativeString::from_addr(aggregate).ok_or_else(|| format!("invalid game string at {aggregate:#x}")).and_then(|s| s.read(&m)) {
+                        Ok(text) => Some(text),
+                        Err(e) => {
+                            log_once!("tooltip merge: failed to read native main string: {e}");
+                            None
+                        }
+                    };
                 if let Some(merged) = super::edit_box_tooltip(&m, target, &mut read_main)
                     .or_else(|| truncated_text_box.and_then(|tb| truncated_text::resolve_tooltip(&m, tb, &mut read_main)))
                 {
@@ -231,19 +238,20 @@ mod tests {
 
     #[test]
     fn hit_targets_belong_only_to_the_current_presentation_call() {
+        let tb = GuiTextBox::from_addr(34).unwrap();
         let mut tracker = PresentationTracker::new();
         tracker.hit(9);
-        tracker.hit_truncated(34);
+        tracker.hit_truncated(tb);
         assert_eq!(tracker.resolve(false), None);
         assert_eq!(tracker.resolve(true), None);
 
         tracker.begin();
         assert_eq!(tracker.resolve(false), None);
         tracker.hit(12);
-        tracker.hit_truncated(34);
+        tracker.hit_truncated(tb);
         // Subsequent provider hit notifications keep the detected truncated text box.
         tracker.hit(12);
-        assert_eq!(tracker.resolve(false), Some(Content::Managed { target: 12, truncated_text_box: Some(34) }));
+        assert_eq!(tracker.resolve(false), Some(Content::Managed { target: 12, truncated_text_box: Some(tb) }));
         // Hovering framework UI always suppresses the native tooltip.
         assert_eq!(tracker.resolve(true), Some(Content::Suppress));
 

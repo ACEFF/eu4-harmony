@@ -1,6 +1,115 @@
 {
   "releases": [
     {
+      "version": "1.4.1",
+      "languages": {
+        "english": {
+          "summary": "Smoother outliner updates during bulk actions and a fix for severe frame drops when bulk-building with an extension window open.",
+          "highlights": [
+            {
+              "title": "Smoother outliner updates during bulk actions",
+              "detail": "Reduced refresh overhead when the outliner rapidly adds or removes many entries, keeping the interface smoother during large bursts of building construction or recruitment."
+            },
+            {
+              "title": "Harmony fix: severe frame drops during bulk actions with an extension window open",
+              "detail": "Fixed an issue where frequent outliner updates while an extension window was open could cause severe frame drops and stuttering (for example during batch construction)."
+            }
+          ]
+        },
+        "french": {
+          "summary": "Mises à jour plus fluides du résumé lors d'actions en masse et correction de fortes chutes d'images lorsqu'une fenêtre d'extension est ouverte.",
+          "highlights": [
+            {
+              "title": "Mises à jour plus fluides du résumé lors d'actions en masse",
+              "detail": "Réduction du coût de rafraîchissement lorsque le résumé ajoute ou retire rapidement de nombreuses entrées, rendant l'interface plus fluide lors de constructions ou de recrutements en grand nombre."
+            },
+            {
+              "title": "Correctif Harmony : fortes chutes d'images lors d'actions en masse avec une fenêtre d'extension ouverte",
+              "detail": "Correction d'un problème où les mises à jour fréquentes du résumé pendant qu'une fenêtre d'extension était ouverte pouvaient provoquer de fortes chutes d'images et des saccades (par exemple lors de constructions groupées)."
+            }
+          ]
+        },
+        "german": {
+          "summary": "Flüssigere Outliner-Aktualisierungen bei Massenaktionen und Behebung starker Bildrateneinbrüche bei geöffnetem Erweiterungsfenster.",
+          "highlights": [
+            {
+              "title": "Flüssigere Outliner-Aktualisierungen bei Massenaktionen",
+              "detail": "Der Aktualisierungsaufwand wurde verringert, wenn der Outliner schnell viele Einträge hinzufügt oder entfernt, sodass die Oberfläche beim massenhaften Bauen oder Rekrutieren flüssiger bleibt."
+            },
+            {
+              "title": "Harmony-Fehlerbehebung: Starke Bildrateneinbrüche bei Massenaktionen mit geöffnetem Erweiterungsfenster",
+              "detail": "Ein Problem wurde behoben, bei dem häufige Outliner-Aktualisierungen bei geöffnetem Erweiterungsfenster (etwa beim Stapelbau) starke Bildrateneinbrüche und Ruckler verursachen konnten."
+            }
+          ]
+        },
+        "spanish": {
+          "summary": "Actualizaciones más fluidas del resumen durante acciones masivas y corrección de fuertes caídas de fotogramas con una ventana de extensión abierta.",
+          "highlights": [
+            {
+              "title": "Actualizaciones más fluidas del resumen durante acciones masivas",
+              "detail": "Se redujo el coste de actualización cuando el resumen añade o quita muchas entradas rápidamente, manteniendo la interfaz más fluida al construir o reclutar en gran cantidad."
+            },
+            {
+              "title": "Corrección de Harmony: fuertes caídas de fotogramas en acciones masivas con una ventana de extensión abierta",
+              "detail": "Se corrigió un problema por el que las actualizaciones frecuentes del resumen mientras había una ventana de extensión abierta podían provocar fuertes caídas de fotogramas y tirones (por ejemplo, al construir en lote)."
+            }
+          ]
+        },
+        "simp_chinese": {
+          "summary": "优化右侧大纲在批量操作时的刷新开销，并修复打开扩展窗口期间大量建造导致严重掉帧的问题。",
+          "highlights": [
+            {
+              "title": "减少右侧大纲频繁刷新时的卡顿",
+              "detail": "优化了右侧大纲在短时间内大量增删条目时的刷新开销，大批量建造建筑或招募部队时界面更流畅。"
+            },
+            {
+              "title": "和鸣修复：打开扩展窗口进行批量操作时严重掉帧",
+              "detail": "修复了一个问题，曾导致打开扩展窗口（例如批量建造建筑）期间，右侧大纲频繁更新会引起明显掉帧与卡顿。"
+            }
+          ]
+        },
+        "trad_chinese": {
+          "summary": "最佳化右側大綱在批次操作時的重新整理開銷，並修復開啟擴充視窗期間大量建造導致嚴重掉幀的問題。",
+          "highlights": [
+            {
+              "title": "減少右側大綱頻繁重新整理時的卡頓",
+              "detail": "最佳化了右側大綱在短時間內大量增刪項目時的重新整理開銷，大批次建造建築或招募部隊時介面更流暢。"
+            },
+            {
+              "title": "和鳴修復：開啟擴充視窗進行批次操作時嚴重掉幀",
+              "detail": "修復了一個問題，曾導致開啟擴充視窗（例如批次建造建築）期間，右側大綱頻繁更新會引起明顯掉幀與卡頓。"
+            }
+          ]
+        },
+        "japanese": {
+          "summary": "大量操作時のアウトライナー更新を高速化し、拡張ウィンドウを開いた状態での一括建設時に深刻なフレーム低下が起きる問題を修正しました。",
+          "highlights": [
+            {
+              "title": "大量操作時のアウトライナー更新を滑らかに",
+              "detail": "アウトライナーが短時間に多数の項目を追加・削除する際の更新負荷を軽減し、大量の建築や徴兵を行う際の操作感を改善しました。"
+            },
+            {
+              "title": "Harmony 修正：拡張ウィンドウ表示中の大量操作で深刻なフレーム低下",
+              "detail": "拡張ウィンドウを開いた状態で一括建設などを行う際、アウトライナーの頻繁な更新によって深刻なフレーム低下やカクつきが発生していた問題を修正しました。"
+            }
+          ]
+        },
+        "korean": {
+          "summary": "대량 작업 시 아웃라이너 갱신 부담을 줄이고, 확장 창을 연 상태에서 일괄 건설할 때 심각한 프레임 저하가 발생하던 문제를 수정했습니다.",
+          "highlights": [
+            {
+              "title": "대량 작업 시 아웃라이너 갱신 부드러움 개선",
+              "detail": "아웃라이너가 짧은 시간에 많은 항목을 추가하거나 제거할 때의 갱신 부담을 줄여 대규모 건설이나 병력 모집 중 인터페이스가 더 부드럽게 동작합니다."
+            },
+            {
+              "title": "Harmony 수정: 확장 창이 열린 상태에서 대량 작업 시 심각한 프레임 저하",
+              "detail": "확장 창을 연 상태로 일괄 건설 등을 진행할 때 아웃라이너가 자주 갱신되면서 심한 프레임 저하와 끊김이 발생하던 문제를 수정했습니다."
+            }
+          ]
+        }
+      }
+    },
+    {
       "version": "1.4.0",
       "languages": {
         "english": {

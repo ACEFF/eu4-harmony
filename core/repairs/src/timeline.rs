@@ -47,13 +47,14 @@
 
 use eu4_harmony_core_base::{called_by_game, Result};
 use eu4_harmony_core_native::{
+    containers,
     game_heap::{self, delete},
     game_string,
     hooks::Call,
     memory::Memory,
     objects::{
         campaign::{globals, tag},
-        Application, Country, GraphicalMap, InGameIdler, Province, World,
+        Application, GraphicalMap, InGameIdler, Province, World,
     },
     points::{Function, GameFunction, Point},
 };
@@ -359,37 +360,33 @@ fn should_refresh_names_policy(speed: f32, timer: f32, native_months: f32, timel
     timer >= threshold
 }
 
-fn schedule_immediate_timeline_colors(m: &Memory, idler: usize) {
-    if idler != 0 && m.u32(idler + InGameIdler::MODE).ok() == Some(TIMELINE_MAP_MODE) {
-        if let Err(e) = m.write(idler + IDLER_COLORS_DUE, &[1]) {
+fn schedule_immediate_timeline_colors(m: &Memory, idler: Option<InGameIdler>) {
+    let Some(idler) = idler else {
+        return;
+    };
+    if idler.mode(m).ok() == Some(TIMELINE_MAP_MODE as i32) {
+        if let Err(e) = m.write(idler.addr() + IDLER_COLORS_DUE, &[1]) {
             log_once!("repair: timeline cannot write IDLER_COLORS_DUE: {e}");
         }
-        if let Err(e) = m.write(idler + IDLER_COLORS_AT, &0i64.to_le_bytes()) {
+        if let Err(e) = m.write(idler.addr() + IDLER_COLORS_AT, &0i64.to_le_bytes()) {
             log_once!("repair: timeline cannot write IDLER_COLORS_AT: {e}");
         }
     }
 }
 
-fn mark_map_names_due(m: &Memory, idler: usize) -> Result<()> {
-    if idler == 0 {
-        return Err("null idler".into());
-    }
-    let app = m.ptr(idler + InGameIdler::APPLICATION)?;
-    if app == 0 {
-        return Err("null application".into());
-    }
-    let map = m.ptr(app + Application::MAP)?;
-    if map == 0 {
-        return Err("null map".into());
-    }
+fn mark_map_names_due(m: &Memory, idler: Option<InGameIdler>) -> Result<()> {
+    let idler = idler.ok_or_else(|| "null idler".to_string())?;
+    let app = idler.application(m)?.ok_or_else(|| "null application".to_string())?;
+    let map = app.map(m)?.ok_or_else(|| "null map".to_string())?;
     m.write(m.at(NAME_TIMER), &0u32.to_le_bytes())?;
-    m.write(map + GraphicalMap::NAMES_DUE, &[1])
+    map.set_names_due(m, true)
 }
 
 /// Returns 0 to run `UPDATE_APPLIED`, 1 to jump to `UPDATE_REFRESH_NAMES`, or
 /// 2 to skip directly to `UPDATE_DONE`.
 fn on_timeline_update(updated: u8, idler: usize) -> u32 {
     let m = eu4_harmony_core_native::hooked_memory();
+    let idler = InGameIdler::from_addr(idler);
     let applied = updated != 0;
     if applied {
         schedule_immediate_timeline_colors(&m, idler);
@@ -437,12 +434,11 @@ fn timeline_should_refresh_names(m: &Memory, applied: bool) -> Result<bool> {
     let native_months = f32::from_bits(m.u32(m.at(NAME_REFRESH_MONTHS))?);
     let state = active_timeline_state(m, timeline)?;
     let timeline_date = m.i32(state)?;
-    let world = m.ptr(m.at(globals::WORLD))?;
-    if world == 0 {
+    let Some(world) = World::current(m)? else {
         return Ok(false);
-    }
-    let world_date = m.i32(world + World::DATE)?;
-    let start_date = m.i32(world + WORLD_START_DATE)?;
+    };
+    let world_date = world.date(m)?;
+    let start_date = m.i32(world.addr() + WORLD_START_DATE)?;
     let has_name_event = if applied {
         let prev = LAST_TIMELINE_DATE.swap(timeline_date, Ordering::Relaxed);
         let prev_date = if prev == i32::MIN || timeline_date < prev { start_date } else { prev };
@@ -464,20 +460,23 @@ fn active_timeline_state(m: &Memory, timeline: usize) -> Result<usize> {
 mid_hook! {
     BORDER_OWNERS_HOOK(ctx) -> Done = BORDER_OWNERS_RESUME_AT => {
         let non_timeline = unsafe { *(ctx.stack_addr(0x118) as *const u8) };
+        let (p1, p2) = (Province::from_addr(ctx.rbx), Province::from_addr(ctx.r13));
         if non_timeline == 0 {
-            if let Some((t1, t2)) = timeline_border_owners(ctx.rbx, ctx.r13) {
-                ctx.r9 = t1 as usize;
-                ctx.rcx = t1 as usize;
-                ctx.r10 = t2 as usize;
-                ctx.rax = t2 as usize;
-                ctx.rdx = NULL_TAG as usize;
-                ctx.r8 = NULL_TAG as usize;
-                return Exit::Done;
+            if let (Some(p1), Some(p2)) = (p1, p2) {
+                if let Some((t1, t2)) = timeline_border_owners(p1, p2) {
+                    ctx.r9 = t1 as usize;
+                    ctx.rcx = t1 as usize;
+                    ctx.r10 = t2 as usize;
+                    ctx.rax = t2 as usize;
+                    ctx.rdx = NULL_TAG as usize;
+                    ctx.r8 = NULL_TAG as usize;
+                    return Exit::Done;
+                }
             }
         }
+        let owner1 = p1.map_or(0, |p| unsafe { p.owner_raw() }.0 as usize);
+        let owner2 = p2.map_or(0, |p| unsafe { p.owner_raw() }.0 as usize);
         unsafe {
-            let owner1 = *((ctx.rbx + Province::OWNER) as *const usize);
-            let owner2 = *((ctx.r13 + Province::OWNER) as *const usize);
             ctx.r9 = owner1;
             ctx.r10 = owner2;
             ctx.rcx = owner1;
@@ -492,17 +491,20 @@ mid_hook! {
 mid_hook! {
     STATE_BORDER_OWNERS_HOOK(ctx) -> Valid = STATE_BORDER_VALID_AT, Invalid = STATE_BORDER_INVALID_AT => {
         let non_timeline = unsafe { *(ctx.stack_addr(0x118) as *const u8) };
+        let (p1, p2) = (Province::from_addr(ctx.rdi), Province::from_addr(ctx.r13));
         if non_timeline == 0 {
-            if let Some(both_owned) = timeline_border_both_owned(ctx.rdi, ctx.r13) {
-                return if both_owned { Exit::Valid } else { Exit::Invalid };
+            if let (Some(p1), Some(p2)) = (p1, p2) {
+                if let Some(both_owned) = timeline_border_both_owned(p1, p2) {
+                    return if both_owned { Exit::Valid } else { Exit::Invalid };
+                }
             }
         }
-        let o1 = unsafe { *((ctx.rdi + Province::OWNER) as *const u64) } >> tag::VALID;
+        let o1 = p1.map_or(0, |p| unsafe { p.owner_raw() }.0) >> tag::VALID;
         ctx.rax = o1 as usize;
         if (o1 as u8) == 0 {
             return Exit::Invalid;
         }
-        let o2 = unsafe { *((ctx.r13 + Province::OWNER) as *const u64) } >> tag::VALID;
+        let o2 = p2.map_or(0, |p| unsafe { p.owner_raw() }.0) >> tag::VALID;
         ctx.rax = o2 as usize;
         if (o2 as u8) == 0 {
             return Exit::Invalid;
@@ -511,7 +513,7 @@ mid_hook! {
     }
 }
 
-fn timeline_border_owners(prov1: usize, prov2: usize) -> Option<(u64, u64)> {
+fn timeline_border_owners(prov1: Province, prov2: Province) -> Option<(u64, u64)> {
     let m = eu4_harmony_core_native::hooked_memory();
     match read_timeline_pair(&m, prov1, prov2) {
         Ok(Some((t1, t2))) => Some((normalize_border_tag(t1), normalize_border_tag(t2))),
@@ -524,7 +526,7 @@ fn timeline_border_owners(prov1: usize, prov2: usize) -> Option<(u64, u64)> {
     }
 }
 
-fn timeline_border_both_owned(prov1: usize, prov2: usize) -> Option<bool> {
+fn timeline_border_both_owned(prov1: Province, prov2: Province) -> Option<bool> {
     let m = eu4_harmony_core_native::hooked_memory();
     match read_timeline_pair(&m, prov1, prov2) {
         Ok(Some((t1, t2))) => Some(is_tag_valid(t1) && is_tag_valid(t2)),
@@ -548,7 +550,7 @@ fn normalize_border_tag(raw: u64) -> u64 {
     }
 }
 
-fn read_timeline_pair(m: &Memory, prov1: usize, prov2: usize) -> Result<Option<(u64, u64)>> {
+fn read_timeline_pair(m: &Memory, prov1: Province, prov2: Province) -> Result<Option<(u64, u64)>> {
     let timeline = m.ptr(m.at(TIMELINE_SINGLETON))?;
     if timeline == 0 {
         return Ok(None);
@@ -560,11 +562,10 @@ fn read_timeline_pair(m: &Memory, prov1: usize, prov2: usize) -> Result<Option<(
     if count == 0 {
         return Ok(None);
     }
-    let world = m.ptr(m.at(globals::WORLD))?;
-    if world == 0 {
+    let Some(world) = World::current(m)? else {
         return Ok(None);
-    }
-    let provinces = m.ptr(world + World::PROVINCES)?;
+    };
+    let provinces = world.provinces(m)?;
     let Some(idx1) = province_index(provinces, count, prov1) else {
         return Ok(None);
     };
@@ -576,8 +577,8 @@ fn read_timeline_pair(m: &Memory, prov1: usize, prov2: usize) -> Result<Option<(
     Ok(Some((t1, t2)))
 }
 
-fn province_index(provinces_base: usize, count: usize, prov: usize) -> Option<usize> {
-    let offset = prov.checked_sub(provinces_base)?;
+fn province_index(provinces_base: usize, count: usize, prov: Province) -> Option<usize> {
+    let offset = prov.addr().checked_sub(provinces_base)?;
     if !offset.is_multiple_of(Province::SIZE) {
         return None;
     }
@@ -673,12 +674,12 @@ struct TagTransition {
 #[called_by_game]
 unsafe extern "C" fn build_timeline_data(this: usize, world: usize, base: usize) -> usize {
     // `base_timeline` (`world == 0`) builds once from static disk history.
-    if world == 0 {
+    let Some(world_handle) = World::from_addr(world) else {
         return unsafe { ORIGINAL_BUILD.get()(this, world, base) };
-    }
+    };
     reset_playback_state();
     let m = eu4_harmony_core_native::hooked_memory();
-    match try_build_timeline_data(&m, this, world, base) {
+    match try_build_timeline_data(&m, this, world_handle, base) {
         Ok(()) => {
             log!("repair: timeline built cleanly");
             this
@@ -711,12 +712,12 @@ fn write_usizes(m: &Memory, addr: usize, values: &[usize]) -> Result<()> {
     m.write(addr, &bytes)
 }
 
-fn try_build_timeline_data(m: &Memory, data: usize, world: usize, base: usize) -> Result<()> {
+fn try_build_timeline_data(m: &Memory, data: usize, world: World, base: usize) -> Result<()> {
     write_usizes(m, data, &[0usize; 6])?;
 
     let prov_events = collect_province_history(m, world)?;
     let countries = collect_country_history(m, world)?;
-    let start_date = m.i32(world + WORLD_START_DATE)?;
+    let start_date = m.i32(world.addr() + WORLD_START_DATE)?;
     let reconstructed = reconstruct_events(&prov_events, &countries, start_date);
     let name_event_dates = collect_name_event_dates(&reconstructed);
 
@@ -797,15 +798,14 @@ fn cleanup_partial_build(m: &Memory, data: usize, events: &[usize], snapshots: [
 
 // --- History collection from game memory ---
 
-fn collect_province_history(m: &Memory, world: usize) -> Result<Vec<RawProvinceOwner>> {
-    let list_begin = m.ptr(world + World::PROVINCE_SLOTS_BEGIN)?;
-    let list_end = m.ptr(world + World::PROVINCE_SLOTS_END)?;
+fn collect_province_history(m: &Memory, world: World) -> Result<Vec<RawProvinceOwner>> {
+    let (list_begin, list_end) = world.province_slots_vec().bounds(m)?;
     let count = list_end.saturating_sub(list_begin) / 8;
-    let provinces = m.ptr(world + World::PROVINCES)?;
+    let provinces = world.provinces(m)?;
     let mut out = Vec::new();
     for prov_idx in 0..count {
-        let prov = provinces + prov_idx * Province::SIZE;
-        let mut node = m.ptr(prov + PROVINCE_HISTORY_HEAD)?;
+        let prov = Province::at_index(provinces, prov_idx).ok_or_else(|| "null provinces array".to_string())?;
+        let mut node = m.ptr(prov.addr() + PROVINCE_HISTORY_HEAD)?;
         while node != 0 {
             let item = m.ptr(node)?;
             let get_token = m.vslot(item, ITEM_VTABLE_GET_TOKEN)?;
@@ -832,16 +832,14 @@ fn collect_province_history(m: &Memory, world: usize) -> Result<Vec<RawProvinceO
     Ok(out)
 }
 
-fn collect_country_history(m: &Memory, world: usize) -> Result<Vec<RawCountry>> {
-    let begin = m.ptr(world + World::ALL_COUNTRIES_BEGIN)?;
-    let end = m.ptr(world + World::ALL_COUNTRIES_END)?;
-    let count = end.saturating_sub(begin) / 8;
-    let mut out = Vec::with_capacity(count);
-    for i in 0..count {
-        let country = m.ptr(begin + i * 8)?;
-        let final_tag = m.u64(country + Country::TAG)?;
+fn collect_country_history(m: &Memory, world: World) -> Result<Vec<RawCountry>> {
+    let slots = world.all_countries(m, containers::MOST)?;
+    let mut out = Vec::with_capacity(slots.len());
+    for slot in slots {
+        let country = slot.ok_or_else(|| "null country in world list".to_string())?;
+        let final_tag = country.tag(m)?.0;
         let mut items = Vec::new();
-        let mut node = m.ptr(country + Country::HISTORY_HEAD)?;
+        let mut node = country.history_head(m)?;
         while node != 0 {
             let top = m.ptr(node)?;
             read_country_item(m, top, UNDATED_DATE, false, &mut items)?;

@@ -11,12 +11,11 @@
 use eu4_harmony_core_native::game_heap;
 use eu4_harmony_core_native::objects::ModifierSet;
 use std::cell::RefCell;
+use std::num::NonZeroUsize;
 
 /// `std::vector<CModifier*>::_Emplace_reallocate(vec, end, &added)` for `set + 0x38`.
 pub const ADDED_VEC_PUSH: usize = game_heap::PTR_VEC_EMPLACE_REALLOC.rva();
 
-pub const ADDED_VEC: usize = 0x38;
-pub const ADDED_END: usize = 0x40;
 pub const ADDED_CAP: usize = 0x48;
 pub const PAIRS_OWNER: usize = 0x50;
 pub const CAP: usize = 0x60;
@@ -56,9 +55,10 @@ impl ModifierSetView {
     /// remains valid for the duration of the view's use.
     #[inline]
     pub unsafe fn from_native(addr: usize) -> Self {
-        let by_modifier_raw = unsafe { *((addr + ModifierSet::BY_MODIFIER) as *const u8) };
-        let count = unsafe { *((addr + ModifierSet::COUNT) as *const i32) }.max(0) as usize;
-        let pairs = unsafe { *((addr + ModifierSet::PAIRS) as *const *const Pair) };
+        let set = ModifierSet::new(unsafe { NonZeroUsize::new_unchecked(addr) });
+        let by_modifier_raw = u8::from(unsafe { set.by_modifier_raw() });
+        let count = unsafe { set.count_raw() }.max(0) as usize;
+        let pairs = unsafe { set.pairs_raw() } as *const Pair;
         Self { source_id: addr, by_modifier_raw, pairs, count }
     }
 
@@ -165,7 +165,7 @@ pub trait ModifierStorage {
 /// allocator (`game_heap::NEW`), vtable pair release (`+0x50`), and source
 /// vector (`+0x38`).
 pub struct LiveModifierSet {
-    addr: usize,
+    set: ModifierSet,
     by_modifier: bool,
     pairs: *mut Pair,
     count: usize,
@@ -179,18 +179,19 @@ impl LiveModifierSet {
     /// `addr` must point to a valid, exclusively-accessible `CModifier` object.
     #[inline]
     pub unsafe fn from_native(addr: usize) -> Self {
-        let by_modifier = unsafe { *((addr + ModifierSet::BY_MODIFIER) as *const u8) } != 0;
-        let pairs = unsafe { *((addr + ModifierSet::PAIRS) as *const *mut Pair) };
-        let count = unsafe { *((addr + ModifierSet::COUNT) as *const i32) }.max(0) as usize;
-        let cap = unsafe { *((addr + CAP) as *const i32) };
-        Self { addr, by_modifier, pairs, count, cap }
+        let set = ModifierSet::new(unsafe { NonZeroUsize::new_unchecked(addr) });
+        let by_modifier = unsafe { set.by_modifier_raw() };
+        let pairs = unsafe { set.pairs_raw() } as *mut Pair;
+        let count = unsafe { set.count_raw() }.max(0) as usize;
+        let cap = unsafe { *((set.addr() + CAP) as *const i32) };
+        Self { set, by_modifier, pairs, count, cap }
     }
 }
 
 impl ModifierStorage for LiveModifierSet {
     #[inline]
     fn source_id(&self) -> usize {
-        self.addr
+        self.set.addr()
     }
 
     #[inline]
@@ -224,7 +225,7 @@ impl ModifierStorage for LiveModifierSet {
     #[cold]
     #[inline(never)]
     fn grow_pairs(&mut self, needed: i32) {
-        let cap = unsafe { *((self.addr + CAP) as *const i32) };
+        let cap = unsafe { *((self.set.addr() + CAP) as *const i32) };
         let mut new_cap = cap.wrapping_mul(2);
         if new_cap < needed {
             new_cap = needed;
@@ -233,18 +234,18 @@ impl ModifierStorage for LiveModifierSet {
         let m = eu4_harmony_core_native::hooked_memory();
         let op_new: unsafe extern "C" fn(usize) -> usize = unsafe { std::mem::transmute(m.at(game_heap::NEW.rva())) };
         let new_ptr = unsafe { op_new(bytes) } as *mut Pair;
-        let count = unsafe { *((self.addr + ModifierSet::COUNT) as *const i32) };
+        let count = unsafe { self.set.count_raw() };
         if count > 0 {
-            let old_ptr = unsafe { *((self.addr + ModifierSet::PAIRS) as *const *const Pair) };
+            let old_ptr = unsafe { self.set.pairs_raw() } as *const Pair;
             unsafe { std::ptr::copy_nonoverlapping(old_ptr, new_ptr, count as usize) };
         }
-        let owner = self.addr + PAIRS_OWNER;
+        let owner = self.set.addr() + PAIRS_OWNER;
         let vtable = unsafe { *(owner as *const usize) };
         let free_fn: FreePairs = unsafe { std::mem::transmute(*((vtable + 0x10) as *const usize)) };
         unsafe { free_fn(owner) };
         unsafe {
-            *((self.addr + ModifierSet::PAIRS) as *mut usize) = new_ptr as usize;
-            *((self.addr + CAP) as *mut i32) = new_cap;
+            self.set.set_pairs_raw(new_ptr as usize);
+            *((self.set.addr() + CAP) as *mut i32) = new_cap;
         }
         self.pairs = new_ptr;
         self.cap = new_cap;
@@ -256,7 +257,7 @@ impl ModifierStorage for LiveModifierSet {
         let next = (place as i32).wrapping_add(1);
         unsafe {
             *self.pairs.add(place) = pair;
-            *((self.addr + ModifierSet::COUNT) as *mut i32) = next;
+            self.set.set_count_raw(next);
         }
         self.count = place + 1;
         place
@@ -264,17 +265,18 @@ impl ModifierStorage for LiveModifierSet {
 
     #[inline]
     fn push_added_source(&mut self, added: usize) {
-        let end = unsafe { *((self.addr + ADDED_END) as *const usize) };
-        let cap = unsafe { *((self.addr + ADDED_CAP) as *const usize) };
+        let added_vec = self.set.added().addr();
+        let end = unsafe { *((added_vec + 8) as *const usize) };
+        let cap = unsafe { *((added_vec + 16) as *const usize) };
         if end != cap {
             unsafe {
                 *(end as *mut usize) = added;
-                *((self.addr + ADDED_END) as *mut usize) = end + 8;
+                *((added_vec + 8) as *mut usize) = end + 8;
             }
         } else {
             let m = eu4_harmony_core_native::hooked_memory();
             let push: VecPush = unsafe { std::mem::transmute(m.at(ADDED_VEC_PUSH)) };
-            unsafe { push(self.addr + ADDED_VEC, end, &added) };
+            unsafe { push(added_vec, end, &added) };
         }
     }
 }

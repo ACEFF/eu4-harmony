@@ -25,6 +25,8 @@ use eu4_harmony_core_native::{
     },
     points::{GameFunction, Point},
 };
+use std::collections::HashMap;
+use std::sync::Mutex;
 
 pub use eu4_harmony_core_native::objects::{campaign::Tag, Country, CountryTable, Province, World as NativeWorld};
 pub use status::{fail, view, As, Caller, Fail, GResult, Status, View};
@@ -87,13 +89,62 @@ pub fn countries(m: &Memory, ctx: &impl InWorld) -> GResult<Vec<Tag>> {
     Ok(out)
 }
 
+struct CountryTagCache {
+    table: CountryTable,
+    by_tag: HashMap<[u8; 3], Tag>,
+}
+
+static COUNTRY_TAG_CACHE: Mutex<Option<CountryTagCache>> = Mutex::new(None);
+
+/// Drops cached country-tag lookups and releases their heap allocation.
+/// Called on session teardown so transient per-session tables are never retained.
+pub fn clear_country_cache() {
+    *COUNTRY_TAG_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
 /// Finds a country in `ctx` by its 3-letter tag (`CAS`), returning
 /// `Status::NotFound` when no country holds that tag.
+///
+/// Uses a session-scoped tag-to-slot cache validated on every hit against live
+/// game memory (`Country::tag`) so stale or relocated slots are never returned.
 pub fn country_named(m: &Memory, ctx: &impl InWorld, tag: eu4_harmony_remote::CountryTag) -> GResult<Tag> {
-    match countries(m, ctx)?.into_iter().find(|t| t.letters() == tag.0) {
-        Some(found) => Ok(found),
-        None => Err(eu4_harmony_remote::checks::countries::not_found(&tag.to_string()).into()),
+    let Some(manager) = CountryManager::current(m)? else {
+        return Err("no country manager".to_string().into());
+    };
+    if manager.list(m)? != Some(ctx.countries()) {
+        return Err("country array moved".to_string().into());
     }
+    let count = manager.count(m)?;
+    if !(0..=32767).contains(&count) {
+        return Err("country array bound".to_string().into());
+    }
+    let table = ctx.countries();
+    let cached = {
+        let guard = COUNTRY_TAG_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        guard.as_ref().filter(|c| c.table == table).and_then(|c| c.by_tag.get(&tag.0).copied())
+    };
+    if let Some(found) = cached {
+        let index = found.index();
+        if index >= 0 && i32::from(index) < count {
+            if let Some(country) = table.get(m, index as usize)? {
+                if country.tag(m)? == found {
+                    return Ok(found);
+                }
+            }
+        }
+    }
+    let all = countries(m, ctx)?;
+    let mut by_tag = HashMap::with_capacity(all.len());
+    let mut found = None;
+    for entry in all {
+        let letters = entry.letters();
+        by_tag.entry(letters).or_insert(entry);
+        if found.is_none() && letters == tag.0 {
+            found = Some(entry);
+        }
+    }
+    *COUNTRY_TAG_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some(CountryTagCache { table, by_tag });
+    found.ok_or_else(|| eu4_harmony_remote::checks::countries::not_found(&tag.to_string()).into())
 }
 
 /// The session as seen at one instant: its world, its date, and the country
@@ -223,18 +274,25 @@ pub fn special_countries(m: &Memory) -> GResult<[i32; 3]> {
 }
 
 /// The map manager's pause state, checked by its owner.
-pub fn pause_state_of(m: &Memory, ctx: &impl InWorld) -> GResult<usize> {
-    let manager = map_manager(m, ctx)?;
-    let state = m.ptr(manager + InGameIdler::PAUSE)?;
-    if m.ptr(state + PauseState::MANAGER)? != manager {
+fn pause_state_handle(m: &Memory, ctx: &impl InWorld) -> GResult<PauseState> {
+    let manager = map_manager_handle(m, ctx)?;
+    let Some(state) = manager.pause(m)? else {
+        return Err("unexpected pause owner".to_string().into());
+    };
+    if state.manager(m)? != Some(manager) {
         return Err("unexpected pause owner".to_string().into());
     }
     Ok(state)
 }
 
+/// The map manager's pause state, checked by its owner.
+pub fn pause_state_of(m: &Memory, ctx: &impl InWorld) -> GResult<usize> {
+    Ok(pause_state_handle(m, ctx)?.addr())
+}
+
 /// Whether the game is paused (the map manager's pause owner says so).
 pub fn paused(m: &Memory, ctx: &impl InWorld) -> GResult<bool> {
-    Ok(IS_PAUSED.call(m, [pause_state_of(m, ctx)?])? as u8 != 0)
+    Ok(IS_PAUSED.call(m, [pause_state_handle(m, ctx)?.addr()])? as u8 != 0)
 }
 
 /// `(pause state)`: the toggle the game console's `gamespeed` uses. When
@@ -255,15 +313,15 @@ pub fn toggle_pause(m: &Memory, state: usize) -> GResult<()> {
 /// it toggles twice: the windows are let go (they stay open, as when the
 /// player resumes), and the player's pause holds the game.
 pub fn pause_game(m: &Memory, ctx: &impl InWorld) -> GResult<()> {
-    let state = pause_state_of(m, ctx)?;
-    if m.u8(state + PauseState::PLAYER_PAUSED)? != 0 {
+    let state = pause_state_handle(m, ctx)?;
+    if state.player_paused(m)? {
         return Ok(());
     }
     if paused(m, ctx)? {
-        toggle_pause(m, state)?;
+        toggle_pause(m, state.addr())?;
     }
-    toggle_pause(m, state)?;
-    if m.u8(state + PauseState::PLAYER_PAUSED)? == 0 || !paused(m, ctx)? {
+    toggle_pause(m, state.addr())?;
+    if !state.player_paused(m)? || !paused(m, ctx)? {
         return fail(Status::Rejected, "the game does not pause");
     }
     Ok(())
@@ -286,23 +344,31 @@ pub fn is_still(m: &Memory) -> bool {
     paused(m, &world).unwrap_or(false) && !busy
 }
 
-/// The world's map manager, checked by its class.
-pub fn map_manager(m: &Memory, ctx: &impl InWorld) -> GResult<usize> {
+/// The world's map manager handle, checked by its class.
+fn map_manager_handle(m: &Memory, ctx: &impl InWorld) -> GResult<InGameIdler> {
     let Some(manager) = ctx.world().map_manager(m)? else {
         return Err("unexpected map manager".to_string().into());
     };
     if !manager.is_class(m, campaign::classes::MAP_MANAGER)? {
         return Err("unexpected map manager".to_string().into());
     }
-    Ok(manager.addr())
+    Ok(manager)
+}
+
+/// The world's map manager, checked by its class.
+pub fn map_manager(m: &Memory, ctx: &impl InWorld) -> GResult<usize> {
+    Ok(map_manager_handle(m, ctx)?.addr())
 }
 
 /// The game's session, which takes the player's commands, as the player's
 /// buttons find it: the map manager's method answers it
 /// ([`GameSession`]).
-pub fn command_session(m: &Memory, ctx: &impl InWorld) -> GResult<usize> {
-    let session = GameSession::OF_MAP_MANAGER.call(m, [map_manager(m, ctx)?])?;
-    if session == 0 || m.ptr(session)? != m.at(GameSession::CLASS) {
+pub fn command_session(m: &Memory, ctx: &impl InWorld) -> GResult<GameSession> {
+    let raw = GameSession::OF_MAP_MANAGER.call(m, [map_manager_handle(m, ctx)?.addr()])?;
+    let Some(session) = GameSession::from_addr(raw) else {
+        return Err("the map manager has no session".to_string().into());
+    };
+    if !session.is_class(m, GameSession::CLASS)? {
         return Err("the map manager has no session".to_string().into());
     }
     Ok(session)
@@ -331,9 +397,10 @@ impl ProvinceArray {
 
 /// First province and count, cross-checked between the map and `world`.
 pub fn province_array(m: &Memory, world: NativeWorld) -> GResult<ProvinceArray> {
-    let the_map = m.ptr(m.at(globals::MAP))?;
-    let first = m.ptr(the_map + Map::PROVINCES)?;
-    let end = m.ptr(the_map + Map::PROVINCES + 8)?;
+    let Some(the_map) = Map::current(m)? else {
+        return Err("no map".to_string().into());
+    };
+    let (first, end) = the_map.provinces().bounds(m)?;
     let count = containers::span(first, end, Province::SIZE, MAX_PROVINCES)?;
     if count == 0 || world.provinces(m)? != first {
         return Err("world and map province arrays differ".to_string().into());

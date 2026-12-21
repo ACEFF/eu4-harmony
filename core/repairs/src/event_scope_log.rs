@@ -16,7 +16,6 @@
 //! ID, numeric ID, target tag/province, and chain depths in `core.log`. Normal
 //! events (short acyclic chains below [`WARN_DEPTH`]) read only the scope's
 //! three link pointers and take no lock and allocate nothing.
-use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::hooks::Call;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{
@@ -237,8 +236,8 @@ fn read_scope_target(m: &Memory, scope: usize) -> ScopeTarget {
     resolve_target(primary_tag, override_tag, override_valid, province)
 }
 
-fn read_event_name(m: &Memory, event_addr: usize) -> String {
-    match event_addr.checked_add(Event::NAME).and_then(|at| game_string::key(m, at).ok()) {
+fn read_event_name(m: &Memory, event: Event) -> String {
+    match event.name().key(m).ok() {
         Some(name) if !name.is_empty() => name,
         _ => "<unknown>".to_string(),
     }
@@ -306,8 +305,8 @@ impl LogTracker {
 
 static TRACKER: Mutex<Option<LogTracker>> = Mutex::new(None);
 
-fn record_and_log(m: &Memory, event_addr: usize, scope_addr: usize, depths: ScopeDepths) {
-    let event_number = event_addr.checked_add(Event::NUMBER).and_then(|at| m.u32(at).ok()).unwrap_or(0);
+fn record_and_log(m: &Memory, event: Event, scope_addr: usize, depths: ScopeDepths) {
+    let event_number = event.number(m).unwrap_or(0);
     let decision = {
         let mut guard = TRACKER.lock().unwrap_or_else(|e| e.into_inner());
         guard.get_or_insert_with(LogTracker::new).check(event_number, depths)
@@ -318,7 +317,7 @@ fn record_and_log(m: &Memory, event_addr: usize, scope_addr: usize, depths: Scop
             log!("repair: event scope depth tracker reached {MAX_TRACKED_EVENTS} distinct events; suppressing further new event warnings until world reset");
         }
         LogDecision::Log => {
-            let name = read_event_name(m, event_addr);
+            let name = read_event_name(m, event);
             let target = read_scope_target(m, scope_addr);
             let kind = if depths.has_cycle() && depths.max_steps() < WARN_DEPTH { "cyclic" } else { "deep" };
             log!(
@@ -332,9 +331,11 @@ fn record_and_log(m: &Memory, event_addr: usize, scope_addr: usize, depths: Scop
 }
 
 fn before_trigger_event(call: &mut Call) {
-    let event_addr = call.arg(1);
+    let Some(event) = Event::from_addr(call.arg(1)) else {
+        return;
+    };
     let scope_addr = call.arg(2);
-    if event_addr == 0 || scope_addr == 0 {
+    if scope_addr == 0 {
         return;
     }
     let m = call.memory();
@@ -342,7 +343,7 @@ fn before_trigger_event(call: &mut Call) {
         return;
     };
     if depths.is_unusual() {
-        record_and_log(&m, event_addr, scope_addr, depths);
+        record_and_log(&m, event, scope_addr, depths);
     }
 }
 

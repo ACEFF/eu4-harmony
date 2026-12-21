@@ -152,6 +152,7 @@ struct State {
     geography: geography::Geography,
     orders: orders::Orders,
     wars: wars::Watch,
+    scripts: script::Cache,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -167,7 +168,16 @@ pub fn supported() -> bool {
     eu4_harmony_core_native::memory().is_some()
 }
 
+/// Releases session-scoped lookup caches (country tags, modifier keys, script
+/// flag names and events). Safe to call on session end and world reset.
+pub fn clear_lookup_caches() {
+    eu4_harmony_core_world::clear_country_cache();
+    eu4_harmony_core_world::modifiers::clear_cache();
+    with_state(|s| s.scripts.clear());
+}
+
 pub fn session_forgotten() {
+    clear_lookup_caches();
     with_state(|s| {
         s.geography.clear();
         s.orders.clear();

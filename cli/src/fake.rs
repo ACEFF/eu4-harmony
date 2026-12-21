@@ -21,7 +21,7 @@ use eu4_harmony_lua::{
     dispatch::{self, Heard},
     fetch, values,
     windows::{HostedElements, Windows},
-    Answered, Called, Element, Extension, Host, Mod, Pending, Popup, Property, WindowChange,
+    Answered, Called, Element, Extension, Host, Mod, Output, Pending, Popup, Property, WindowChange,
 };
 use eu4_harmony_manifest::Manifest;
 use eu4_harmony_remote::{
@@ -210,7 +210,7 @@ impl FakeMod {
     /// `capability`, checked against its result shape.
     pub fn reply(&self, capability: &str, value: Value) -> Result<(), String> {
         check(capability, &value)?;
-        self.deliver_reply(capability, Ok(value))
+        self.deliver_reply(capability, Ok(Output::Json(value)))
     }
 
     /// Delivers a refusal to the oldest pending [`Self::later`] call for
@@ -618,7 +618,7 @@ struct Until {
 impl Pending<Answered> for Until {
     fn poll(&mut self) -> Option<Answered> {
         let today = self.calendar.lock().unwrap_or_else(|e| e.into_inner()).today?;
-        (today >= self.until).then(|| Ok(lua_form(today)))
+        (today >= self.until).then(|| Ok(Output::Json(lua_form(today))))
     }
 }
 
@@ -821,7 +821,7 @@ impl Fake {
     }
 
     /// The answer `function` gives to `request`.
-    fn call(&self, function: &Function, request: &Value) -> Answered {
+    fn call(&self, function: &Function, request: &Value) -> Result<Value, Error> {
         let internal = |e: mlua::Error| Error::new(Code::Internal, format!("the test's answer failed: {e}"));
         let tests = self.tests.as_ref().and_then(WeakLua::try_upgrade).ok_or_else(|| Error::new(Code::Internal, "the test has ended"))?;
         let argument = values::to_lua(&tests, request).map_err(internal)?;
@@ -855,13 +855,13 @@ impl Host for Fake {
                 }
                 let calendar = self.calendar();
                 if let Some(result) = store.world.as_mut().and_then(|w| w.answer(&request, calendar)) {
-                    result
+                    result.map(Output::Json)
                 } else {
                     store.unanswered.push(name.clone());
                     Err(Error::new(Code::NotReady, format!("the fake game has no answer for {name}; give one with mod:answer(\"{name}\", ...)")))
                 }
             }
-            Some(Answer::Value(value)) => Ok(value.clone()),
+            Some(Answer::Value(value)) => Ok(Output::Json(value.clone())),
             Some(Answer::Refusal(code, message)) => Err(Error::new(*code, message.clone())),
             Some(Answer::Later) => {
                 let slot = Arc::new(Mutex::new(None));
@@ -876,7 +876,7 @@ impl Host for Fake {
                     self.store().misshapen.push(why.clone());
                     return Called::Done(Err(Error::new(Code::Internal, why)));
                 }
-                return Called::Done(answered);
+                return Called::Done(answered.map(Output::Json));
             }
         };
         Called::Done(answered)

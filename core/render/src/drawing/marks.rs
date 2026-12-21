@@ -11,6 +11,7 @@
 //! See docs/game/interface/map-drawing-reads.md, "The frame's temporary highlights".
 use super::{is_prepared_draw, on_main};
 use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::InGameIdler;
 use eu4_harmony_core_native::points::Point;
 use std::cell::RefCell;
 use std::sync::Mutex;
@@ -85,12 +86,12 @@ fn array(m: &Memory, idler: usize, pointer: usize, count: usize, width: usize, b
 
 /// Keep the frame's inputs after preparation, before publishing its idler.
 /// On an error, invalidate the previous frame without freeing its buffers.
-pub(super) fn keep(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<()> {
+pub(super) fn keep(m: &Memory, idler: InGameIdler) -> eu4_harmony_core_base::Result<()> {
     if !on_main() {
         return Ok(());
     }
     let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
-    capture_into(m, idler, kept.get_or_insert_with(Kept::default))
+    capture_into(m, idler.addr(), kept.get_or_insert_with(Kept::default))
 }
 
 pub(super) fn clear() {

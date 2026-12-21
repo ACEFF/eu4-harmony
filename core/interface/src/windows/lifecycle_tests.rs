@@ -7,7 +7,7 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc};
 struct OrderingCalls {
     held: usize,
     requested: Vec<BTreeSet<Identity>>,
-    bound: Vec<Vec<(Identity, usize, u64)>>,
+    bound: Vec<Vec<(Identity, GuiWindow, u64)>>,
     phases: Vec<&'static str>,
 }
 
@@ -28,8 +28,8 @@ struct Recording {
     owners: HashMap<usize, usize>,
     alive: HashSet<usize>,
     linked: HashSet<usize>,
-    found: HashMap<(usize, String), usize>,
-    positions: HashMap<usize, (i32, i32)>,
+    found: HashMap<(GuiWindow, String), usize>,
+    positions: HashMap<GuiWindow, (i32, i32)>,
     applied: HashMap<usize, Shown>,
     calls: Vec<(&'static str, usize)>,
     fail: Option<usize>,
@@ -130,7 +130,7 @@ impl Native for Recording {
             let mut ordering = self.ordering.borrow_mut();
             assert_eq!(ordering.held, 1);
             for owned in seen {
-                assert!(self.alive.contains(&owned.root));
+                assert!(self.alive.contains(&owned.root.addr()));
             }
             ordering.bound.push(seen.iter().map(|owned| (owned.identity.clone(), owned.root, owned.appearance)).collect());
             ordering.phases.push("bind");
@@ -156,66 +156,66 @@ impl Native for Recording {
     fn read(&mut self, path: &str, _: String) -> Result<()> {
         self.call(if path == live::WINDOWS_FILE { "definitions" } else { "popup definitions" }, 0)
     }
-    fn create(&mut self, _: &str) -> Result<usize> {
+    fn create(&mut self, _: &str) -> Result<GuiWindow> {
         self.call("create", 0)?;
-        Ok(self.allocate(0))
+        Ok(GuiWindow::from_addr(self.allocate(0)).unwrap())
     }
     fn close_panels(&mut self) -> Result<()> {
         self.call("close panels", 0)
     }
-    fn position(&mut self, root: usize, at: (i32, i32)) -> Result<()> {
-        self.call("position", root)?;
+    fn position(&mut self, root: GuiWindow, at: (i32, i32)) -> Result<()> {
+        self.call("position", root.addr())?;
         self.positions.insert(root, at);
         Ok(())
     }
-    fn placed(&mut self, root: usize) -> Result<(i32, i32)> {
-        self.call("placed", root)?;
+    fn placed(&mut self, root: GuiWindow) -> Result<(i32, i32)> {
+        self.call("placed", root.addr())?;
         Ok(self.positions[&root])
     }
-    fn find(&mut self, root: usize, _: Option<&Kind>, name: &str) -> Result<usize> {
-        self.call("find", root)?;
-        assert!(self.alive.contains(&root));
+    fn find(&mut self, root: GuiWindow, _: Option<&Kind>, name: &str) -> Result<usize> {
+        self.call("find", root.addr())?;
+        assert!(self.alive.contains(&root.addr()));
         let key = (root, name.to_string());
         if let Some(&object) = self.found.get(&key).filter(|object| self.alive.contains(object)) {
             return Ok(object);
         }
-        let object = self.allocate(root);
+        let object = self.allocate(root.addr());
         self.found.insert(key, object);
         Ok(object)
     }
-    fn keep_still(&mut self, root: usize) -> Result<()> {
-        self.call("keep still", root)
+    fn keep_still(&mut self, root: GuiWindow) -> Result<()> {
+        self.call("keep still", root.addr())
     }
-    fn show(&mut self, root: usize, shown: bool) -> Result<()> {
-        assert!(self.alive.contains(&root));
-        self.call(if shown { "show" } else { "hide" }, root)
+    fn show(&mut self, root: GuiWindow, shown: bool) -> Result<()> {
+        assert!(self.alive.contains(&root.addr()));
+        self.call(if shown { "show" } else { "hide" }, root.addr())
     }
-    fn kill(&mut self, root: usize) -> Kill {
-        if let Err(e) = self.call("kill check", root) {
+    fn kill(&mut self, root: GuiWindow) -> Kill {
+        if let Err(e) = self.call("kill check", root.addr()) {
             return Kill::NotCalled(e);
         }
-        let result = self.call("kill", root);
+        let result = self.call("kill", root.addr());
         // A failed return does not prove that the root survived. Model the
         // native side effect happening before the fault and the sweep.
-        self.destroy(root, true);
+        self.destroy(root.addr(), true);
         Kill::Attempted(result)
     }
-    fn clear_rows(&mut self, list: usize) -> Result<()> {
-        self.call("clear rows", list)?;
-        self.destroy(list, false);
+    fn clear_rows(&mut self, list: GuiListBox) -> Result<()> {
+        self.call("clear rows", list.addr())?;
+        self.destroy(list.addr(), false);
         Ok(())
     }
-    fn row(&mut self, list: usize, _: &str) -> Result<usize> {
-        self.call("row", list)?;
-        let row = self.allocate(list);
+    fn row(&mut self, list: GuiListBox, _: &str) -> Result<GuiWindow> {
+        self.call("row", list.addr())?;
+        let row = self.allocate(list.addr());
         self.rows.insert(row);
-        Ok(row)
+        Ok(GuiWindow::from_addr(row).unwrap())
     }
-    fn popup_text(&mut self, root: usize, _: &str) -> Result<()> {
-        self.call("popup text", root)
+    fn popup_text(&mut self, root: GuiWindow, _: &str) -> Result<()> {
+        self.call("popup text", root.addr())
     }
-    fn country(&mut self, object: usize, _: &str) -> Result<()> {
-        self.call("country", object)
+    fn country(&mut self, object: GuiButton, _: &str) -> Result<()> {
+        self.call("country", object.addr())
     }
     fn player(&mut self) -> Option<String> {
         Some("FRA".into())
@@ -340,7 +340,7 @@ fn definition_failures_are_retried_and_a_new_generation_retires_old_roots() {
     wants.generation = 2;
     wants.windows[0].type_name = "tools_2".into();
     reconcile(&mut native, &mut live, &wants).1.unwrap();
-    assert!(!native.alive.contains(&old));
+    assert!(!native.alive.contains(&old.addr()));
     assert_ne!(live.built[0].root, old);
     assert_eq!(live.read, Some(2));
     end_session(&mut native, &mut live).unwrap();
@@ -379,7 +379,7 @@ fn native_destruction_is_distinct_from_ours_and_duplicate_notifications_are_harm
     native_killed(&mut native, &mut live, root).unwrap();
     assert_eq!(native.calls.len(), calls);
     assert_eq!(native.occurrences("kill"), 0, "the game's own Kill must not be called recursively");
-    native.destroy(root, true);
+    native.destroy(root.addr(), true);
     reconcile(&mut native, &mut live, &wants).1.unwrap();
     assert_ne!(live.built[0].root, root);
     end_session(&mut native, &mut live).unwrap();
@@ -428,7 +428,7 @@ fn dragged_position_errors_keep_ownership_and_only_an_uncalled_kill_may_be_retri
     native.fail_named = Some("kill check");
     assert!(end_session(&mut native, &mut live).is_err());
     assert_eq!(live.closing.len(), 1);
-    assert!(native.alive.contains(&root));
+    assert!(native.alive.contains(&root.addr()));
     end_session(&mut native, &mut live).unwrap();
     assert!(live.closing.is_empty());
     assert!(native.alive.is_empty());
@@ -443,13 +443,13 @@ fn an_entered_kill_is_never_retried_even_if_its_failure_already_freed_the_root()
     end_session(&mut native, &mut live).unwrap();
     assert!(live.built.is_empty());
     assert!(live.closing.is_empty());
-    assert!(!native.alive.contains(&old_root));
+    assert!(!native.alive.contains(&old_root.addr()));
     assert!(live.reported.iter().any(|message| message.contains("ownership is uncertain")));
     let after_fault = native.calls.len();
     end_session(&mut native, &mut live).unwrap();
     reconcile(&mut native, &mut live, &wants).1.unwrap();
     assert_ne!(live.built[0].root, old_root);
-    assert!(native.calls[after_fault..].iter().all(|(_, object)| *object != old_root));
+    assert!(native.calls[after_fault..].iter().all(|(_, object)| *object != old_root.addr()));
     end_session(&mut native, &mut live).unwrap();
 }
 
@@ -569,7 +569,7 @@ fn steady_fast_path_tracks_drags_flushes_ordering_and_invalidates_on_kill_or_una
     assert!(live.is_steady(wants.applied()));
 
     // Killing an unrelated native root preserves steady state; killing a managed root invalidates it.
-    native_killed(&mut native, &mut live, 999_999).unwrap();
+    native_killed(&mut native, &mut live, GuiWindow::from_addr(999_999).unwrap()).unwrap();
     assert!(live.is_steady(wants.applied()));
     native_killed(&mut native, &mut live, root).unwrap();
     assert!(!live.is_steady(wants.applied()));

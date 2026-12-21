@@ -350,7 +350,22 @@ pub(super) fn points() -> Vec<Point> {
         // mov rax, [rcx]; lea edx, [rdi + 1]; call [rax]; mov [rbx + 0x70], rdi
         Point::keep(0x14488c3, "84 d2 74 24 e8 64 f3 ff ff 48 8b 4b 70 48 85 c9 74 0c 48 8b 01 8d 57 01 ff 10 48 89 7b 70", "a unit's place's model let go")
             .uses(&[PLACE_MODEL]),
-        Point::observe(Renderer::SCENE_BEGINS, "48 89 5c 24 08 57 48 83 ec 20 48 8b f9", "the renderer begins a scene", 1, Some(scene_begins), None),
+        Point::observe(
+            Renderer::SCENE_BEGINS,
+            "48 89 5c 24 08 57 48 83 ec 20 48 8b f9",
+            "the renderer begins a scene",
+            1,
+            Some(scene_begins),
+            Some(scene_began),
+        ),
+        Point::observe(
+            Renderer::SCENE_ENDS,
+            "48 83 ec 28 48 8b 49 08 48 8b 01 ff 90 50 01 00",
+            "the renderer ends a scene",
+            1,
+            None,
+            Some(scene_ended),
+        ),
         // mov qword ptr [rdi + 0x108], 0: the vertex declaration it keeps
         // forgotten.
         Point::keep(0x16d4e2f, "48 c7 87 08 01 00 00 00 00 00 00", "a scene forgets the renderer's vertex declaration").uses(&[RENDERER_DECLARATION]),
@@ -512,6 +527,14 @@ fn log_unexpected_scene(role: ThreadRole) {
     }
 }
 
+/// Whether the OS main thread is currently inside an active Direct3D 9
+/// `BeginScene..EndScene` pair started through `0x16d4e00` / `0x16d4e50`.
+static MAIN_IN_SCENE: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn in_main_scene() -> bool {
+    MAIN_IN_SCENE.load(Ordering::Acquire)
+}
+
 fn scene_begins(call: &mut Call) {
     match current_thread_role() {
         ThreadRole::Main => {}
@@ -525,6 +548,18 @@ fn scene_begins(call: &mut Call) {
         role @ (ThreadRole::MainParallelWorker | ThreadRole::Background) => {
             log_unexpected_scene(role);
         }
+    }
+}
+
+fn scene_began(call: &mut Call) {
+    if call.result().is_some_and(|r| (r & 0xff) != 0) && current_thread_role() == ThreadRole::Main {
+        MAIN_IN_SCENE.store(true, Ordering::Release);
+    }
+}
+
+fn scene_ended(call: &mut Call) {
+    if !call.faulted() && current_thread_role() == ThreadRole::Main {
+        MAIN_IN_SCENE.store(false, Ordering::Release);
     }
 }
 
@@ -1148,11 +1183,11 @@ mod tests {
                 continue;
             }
             if let Place::Rva(rva) = p.place {
-                // `Renderer::SCENE_BEGINS` resets vertex-declaration state on the presenting thread;
+                // `Renderer::SCENE_BEGINS` / `SCENE_ENDS` track active D3D9 scenes on the main thread;
                 // `ENTER_SECTION`/`ACQUIRE_SRW` are IAT lock-order guards; `RENDERER_TABLE`
                 // vtable slots are guarded as a table rather than individual RVAs.
                 let in_renderer_table = (RENDERER_TABLE_AT..RENDERER_TABLE_AT + 8 * RENDERER_TABLE.len()).contains(&rva);
-                if matches!(rva, Renderer::SCENE_BEGINS | ENTER_SECTION | ACQUIRE_SRW) || in_renderer_table {
+                if matches!(rva, Renderer::SCENE_BEGINS | Renderer::SCENE_ENDS | ENTER_SECTION | ACQUIRE_SRW) || in_renderer_table {
                     continue;
                 }
                 assert!(rvas.contains(&(rva as u32)), "installed crossings hook {rva:#x} ({}) is missing from crossings::guarded_rvas()", p.what);

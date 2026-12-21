@@ -24,16 +24,11 @@
 //! Checked mode (`speed::checked`) compares every cache hit against the game's
 //! original `0xa08c10`.
 use super::modifier_set::ModifierSetView;
-use crate::campaign_cache::{
-    modifier_transforms_absent, province_has_core, read_hist_tree_sig, read_hist_vec_sig, tag_idx, tag_valid, HistTreeSig, HistVecSig,
-};
+use crate::campaign_cache::{modifier_transforms_absent, province_has_core, read_hist_tree_sig, read_hist_vec_sig, tag_idx, HistTreeSig, HistVecSig};
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::objects::{
-    campaign::{
-        functions::{STATIC_LOGGER_INIT, SUBJECT_TYPE},
-        globals::{COUNTRY_MANAGER, WORLD},
-    },
-    Country, CountryManager, CountryModifiers, ModifierType, Province, World,
+    campaign::functions::{STATIC_LOGGER_INIT, SUBJECT_TYPE},
+    Country, CountryManager, ModifierType, Province, World,
 };
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
@@ -50,7 +45,6 @@ const MOD_C2_TRANSFORM_BYTE_OFFSET: usize = (MOD_YEARS_OF_NATIONALISM as usize) 
 const LOGGER_ACTIVE_FLAG: usize = 0x38;
 const PROVINCE_PREV_OWNER_FIELD: usize = 0x460;
 const PROVINCE_OWNER_HIST_END: usize = Province::OWNER_HISTORY + 8;
-const PROVINCE_CORE_HIST_END: usize = Province::CORE_HISTORY + 8;
 const PROVINCE_PREV_OWNER_1_INIT: usize = 0x2dfa;
 const PROVINCE_PREV_OWNER_1_TAG: usize = 0x2dfc;
 const PROVINCE_PREV_OWNER_2_INIT: usize = 0x2e04;
@@ -59,7 +53,6 @@ const PROVINCE_PREV_OWNER_2_TAG: usize = 0x2e06;
 const COUNTRY_HIST_TAIL: usize = Country::HISTORY_HEAD + 8;
 const COUNTRY_HIST_COUNT: usize = Country::HISTORY_HEAD + 0x10;
 const SUBJECT_TYPE_NO_NAT_SAME_CONT: usize = 0x144;
-const MODS_INNER_OFFSET: usize = 8;
 
 const MAX_PROVINCE_ID: usize = 16_384;
 const CHUNK_SHIFT: usize = 10; // 1,024 provinces per chunk (64 KiB)
@@ -387,14 +380,13 @@ unsafe fn modifier_c2_transform_absent(m: &eu4_harmony_core_native::memory::Memo
 /// for both `state == 0` and `state == 2`, and falls back to the empty
 /// singleton only when `state == 1`). Returns `None` if `state == 1`.
 #[inline]
-unsafe fn read_country_mod_c2(country: usize) -> Option<(u32, i32)> {
-    let mods = country + Country::MODIFIERS + MODS_INNER_OFFSET;
-    let state = unsafe { *((mods + CountryModifiers::STATE) as *const u32) };
+unsafe fn read_country_mod_c2(country: Country) -> Option<(u32, i32)> {
+    let mods = country.modifiers().modifiers();
+    let state = unsafe { mods.state_raw() } as u32;
     if state == 1 {
         return None;
     }
-    let set_addr = mods + CountryModifiers::OWN;
-    let view = unsafe { ModifierSetView::from_native(set_addr) };
+    let view = unsafe { ModifierSetView::from_native(mods.own().addr()) };
     let val = if view.by_modifier() {
         let idx = MOD_YEARS_OF_NATIONALISM as usize;
         if view.has_pairs() && idx < view.count() {
@@ -421,17 +413,16 @@ unsafe fn read_country_mod_c2(country: usize) -> Option<(u32, i32)> {
 }
 
 #[inline]
-unsafe fn country_at(list: usize, count: usize, idx: i16) -> Option<usize> {
-    if idx < 0 || (idx as usize) >= count {
+fn country_at(countries: &[Option<Country>], idx: i16) -> Option<Country> {
+    if idx < 0 {
         return None;
     }
-    let ptr = unsafe { *((list + (idx as usize) * 8) as *const usize) };
-    (ptr != 0).then_some(ptr)
+    countries.get(idx as usize).copied().flatten()
 }
 
 #[inline]
-unsafe fn country_type_flag(country: usize) -> Option<u8> {
-    let tg = unsafe { Country::from_addr(country)?.tech_group_raw()? };
+unsafe fn country_type_flag(country: Country) -> Option<u8> {
+    let tg = unsafe { country.tech_group_raw()? };
     Some(unsafe { tg.primitive_raw() })
 }
 
@@ -441,29 +432,29 @@ unsafe fn country_type_flag(country: usize) -> Option<u8> {
 /// function to run and populate them first.
 unsafe fn build_fingerprint(
     m: &eu4_harmony_core_native::memory::Memory,
-    list: usize,
-    country_count: usize,
-    prov: usize,
+    countries: &[Option<Country>],
+    prov: Province,
     param_3_val: i32,
     param_4: u8,
 ) -> Option<NatFingerprint> {
-    let owner_tag = unsafe { *((prov + Province::OWNER) as *const u64) };
-    let owner_idx = tag_idx(owner_tag);
-    let owner = unsafe { country_at(list, country_count, owner_idx) }?;
+    let owner_tag = unsafe { prov.owner_raw() };
+    let owner_idx = owner_tag.index();
+    let owner = country_at(countries, owner_idx)?;
 
-    let prev1_init = unsafe { *((prov + PROVINCE_PREV_OWNER_1_INIT) as *const u8) };
+    let prov_addr = prov.addr();
+    let prev1_init = unsafe { *((prov_addr + PROVINCE_PREV_OWNER_1_INIT) as *const u8) };
     if prev1_init == 0 {
         // Must let `0x9fa5b0` populate `+0x2dfa` / `+0x2dfc` at least once.
         return None;
     }
-    let prev1_tag = unsafe { std::ptr::read_unaligned((prov + PROVINCE_PREV_OWNER_1_TAG) as *const u64) };
+    let prev1_tag = unsafe { std::ptr::read_unaligned((prov_addr + PROVINCE_PREV_OWNER_1_TAG) as *const u64) };
     let prev1_idx = tag_idx(prev1_tag);
 
-    let overlord_tag = unsafe { *((owner + Country::OVERLORD) as *const u64) };
-    let overlord_idx = tag_idx(overlord_tag);
+    let overlord_tag = unsafe { owner.overlord_raw() };
+    let overlord_idx = overlord_tag.index();
 
-    let prev2_init = unsafe { *((prov + PROVINCE_PREV_OWNER_2_INIT) as *const u8) };
-    let prev2_tag = unsafe { std::ptr::read_unaligned((prov + PROVINCE_PREV_OWNER_2_TAG) as *const u64) };
+    let prev2_init = unsafe { *((prov_addr + PROVINCE_PREV_OWNER_2_INIT) as *const u8) };
+    let prev2_tag = unsafe { std::ptr::read_unaligned((prov_addr + PROVINCE_PREV_OWNER_2_TAG) as *const u64) };
     let s11_idx = if overlord_idx == prev1_idx {
         if prev2_init == 0 {
             // Must let `0xa08c10` populate `+0x2e04` / `+0x2e06` at least once.
@@ -478,22 +469,22 @@ unsafe fn build_fingerprint(
     let s11_type_flag = if s11_idx == owner_idx {
         owner_type_flag
     } else {
-        let s11_country = unsafe { country_at(list, country_count, s11_idx) }?;
+        let s11_country = country_at(countries, s11_idx)?;
         unsafe { country_type_flag(s11_country) }?
     };
 
     let (owner_mod_state, owner_mod_c2) = unsafe { read_country_mod_c2(owner) }?;
 
-    let prev_field = unsafe { *((prov + PROVINCE_PREV_OWNER_FIELD) as *const u64) };
-    let colony_pop = unsafe { *((prov + Province::COLONY_SIZE) as *const i32) };
-    let is_city = unsafe { *((prov + Province::HIDDEN) as *const u8) } & Province::CITY_BIT;
-    let extra_nat = unsafe { *((prov + Province::SEPARATISM) as *const i32) };
+    let prev_field = unsafe { *((prov_addr + PROVINCE_PREV_OWNER_FIELD) as *const u64) };
+    let colony_pop = unsafe { prov.colony_size_raw() };
+    let is_city = unsafe { prov.hidden_raw() } & Province::CITY_BIT;
+    let extra_nat = unsafe { prov.separatism_raw() };
     let define_nat = unsafe { *(m.at(DEFINE_NATIONALISM_YEARS) as *const i32) };
 
-    let subject_no_nat = if tag_valid(overlord_tag) {
+    let subject_no_nat = if overlord_tag.valid() {
         type SubjectTypeFn = unsafe extern "C" fn(usize) -> usize;
         let st_fn: SubjectTypeFn = unsafe { std::mem::transmute(m.at(SUBJECT_TYPE.rva())) };
-        let st = unsafe { st_fn(owner) };
+        let st = unsafe { st_fn(owner.addr()) };
         if st != 0 {
             unsafe { *((st + SUBJECT_TYPE_NO_NAT_SAME_CONT) as *const u8) }
         } else {
@@ -503,18 +494,17 @@ unsafe fn build_fingerprint(
         0
     };
 
-    let capital = unsafe { *((owner + Country::CAPITAL) as *const usize) };
-    let same_colonial_region =
-        capital != 0 && unsafe { *((prov + Province::COLONIAL_REGION) as *const usize) } == unsafe { *((capital + Province::COLONIAL_REGION) as *const usize) };
+    let capital = unsafe { owner.capital_raw() };
+    let same_colonial_region = capital.is_some_and(|cap| unsafe { prov.colonial_region_raw() } == unsafe { cap.colonial_region_raw() });
 
-    let owner_hist = unsafe { read_hist_vec_sig(prov + Province::OWNER_HISTORY, prov + PROVINCE_OWNER_HIST_END) };
-    let core_hist = unsafe { read_hist_vec_sig(prov + Province::CORE_HISTORY, prov + PROVINCE_CORE_HIST_END) };
+    let owner_hist = unsafe { read_hist_vec_sig(prov.owner_history()) };
+    let core_hist = unsafe { read_hist_vec_sig(prov.core_history()) };
     let has_owner_core = unsafe { province_has_core(prov, owner_idx) };
 
-    let owner_hist_tree = unsafe { read_hist_tree_sig(owner + Country::HISTORY_HEAD) };
+    let owner_hist_tree = unsafe { read_hist_tree_sig(owner.history_head_addr()) };
 
     Some(NatFingerprint {
-        owner_tag,
+        owner_tag: owner_tag.0,
         prev_field,
         colony_pop,
         is_city,
@@ -528,7 +518,7 @@ unsafe fn build_fingerprint(
         prev2_init,
         prev2_tag,
         has_owner_core,
-        overlord_tag,
+        overlord_tag: overlord_tag.0,
         owner_hist_tree,
         owner_mod_state,
         owner_mod_c2,
@@ -542,7 +532,10 @@ unsafe fn build_fingerprint(
 
 #[called_by_game]
 unsafe extern "C" fn nationalism_timeout_hook(prov: usize, out_date: *mut i32, mod_c3_ptr: *const i32, param_4: u8, param_5: u8) -> *mut i32 {
-    if prov == 0 || out_date.is_null() || mod_c3_ptr.is_null() {
+    let Some(prov_handle) = Province::from_addr(prov) else {
+        return unsafe { ORIGINAL_GET_NATIONALISM_TIMEOUT.get()(prov, out_date, mod_c3_ptr, param_4, param_5) };
+    };
+    if out_date.is_null() || mod_c3_ptr.is_null() {
         return unsafe { ORIGINAL_GET_NATIONALISM_TIMEOUT.get()(prov, out_date, mod_c3_ptr, param_4, param_5) };
     }
 
@@ -556,30 +549,32 @@ unsafe extern "C" fn nationalism_timeout_hook(prov: usize, out_date: *mut i32, m
         }
     }
 
-    let prov_id = unsafe { *((prov + Province::ID) as *const i32) };
+    let prov_id = unsafe { prov_handle.id_raw() };
     if prov_id < 0 || (prov_id as usize) >= MAX_PROVINCE_ID {
         return unsafe { ORIGINAL_GET_NATIONALISM_TIMEOUT.get()(prov, out_date, mod_c3_ptr, param_4, param_5) };
     }
-    let world = unsafe { *(m.at(WORLD) as *const usize) };
-    let country_mgr = unsafe { *(m.at(COUNTRY_MANAGER) as *const usize) };
-    let Some((list, country_count)) = CountryManager::from_addr(country_mgr).and_then(|cm| unsafe { cm.list_and_count_raw() }) else {
+    let Some(world) = (unsafe { World::current_raw(&m) }) else {
         return unsafe { ORIGINAL_GET_NATIONALISM_TIMEOUT.get()(prov, out_date, mod_c3_ptr, param_4, param_5) };
     };
-    if world == 0 || !unsafe { modifier_c2_transform_absent(&m) } {
+    let Some(cm) = (unsafe { CountryManager::current_raw(&m) }) else {
+        return unsafe { ORIGINAL_GET_NATIONALISM_TIMEOUT.get()(prov, out_date, mod_c3_ptr, param_4, param_5) };
+    };
+    let countries = unsafe { cm.countries_raw() };
+    if countries.is_empty() || !unsafe { modifier_c2_transform_absent(&m) } {
         return unsafe { ORIGINAL_GET_NATIONALISM_TIMEOUT.get()(prov, out_date, mod_c3_ptr, param_4, param_5) };
     }
 
     let param_3_val = unsafe { *mod_c3_ptr };
-    let cur_date = unsafe { *((world + World::DATE) as *const i32) };
+    let cur_date = unsafe { world.date_raw() };
     let world_gen = super::world_generation();
     let pid = prov_id as usize;
 
     let slot = cache_slot(pid);
-    let pre_fp = unsafe { build_fingerprint(&m, list, country_count, prov, param_3_val, param_4) };
+    let pre_fp = unsafe { build_fingerprint(&m, countries, prov_handle, param_3_val, param_4) };
     let mut prev_timeout = None;
     if let Some(fp) = pre_fp {
         let fp_hash = fp.hash128();
-        if let Some(cached) = slot.load(world_gen, world, fp_hash) {
+        if let Some(cached) = slot.load(world_gen, world.addr(), fp_hash) {
             prev_timeout = Some(cached);
             if let Some(cached_date) = cached.eval(cur_date) {
                 if speed::checked(&SPEED_UP) {
@@ -601,10 +596,10 @@ unsafe extern "C" fn nationalism_timeout_hook(prov: usize, out_date: *mut i32, m
     let computed_date = unsafe { *out_date };
     // Reuse `pre_fp` when already built; rebuild after the original call only
     // when lazy `+0x2dfa` / `+0x2e04` caches were uninitialized beforehand.
-    let store_fp = pre_fp.or_else(|| unsafe { build_fingerprint(&m, list, country_count, prov, param_3_val, param_4) });
+    let store_fp = pre_fp.or_else(|| unsafe { build_fingerprint(&m, countries, prov_handle, param_3_val, param_4) });
     if let Some(fp) = store_fp {
         let timeout = CachedDate::from_computed(&fp, cur_date, computed_date, prev_timeout);
-        slot.store(world_gen, world, fp.hash128(), timeout);
+        slot.store(world_gen, world.addr(), fp.hash128(), timeout);
     }
     ret
 }

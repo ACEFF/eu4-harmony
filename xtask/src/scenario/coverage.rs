@@ -187,6 +187,12 @@ mod tests {
                     "missing-color branch requires mod localisation referencing color codes absent from `textcolors`; the lock-free 256-bit deduplication set is unit-tested across all 256 bytes and concurrent threads, and the dependency points are verified by offline-check",
                 ),
             ),
+            (
+                "great_project_triggers",
+                Target::Exempt(
+                    "dangling-pointer rebase requires a mod whose `common/great_projects` triggers use `has_construction = <great_project>` before a subsequent database reallocation; index resolution, multi-reallocation rebasing, destructor removal, and shrink/empty guards are unit-tested, the dependency points are verified by offline-check, and normal startup loading runs in every release scenario",
+                ),
+            ),
             ("cursor", Target::Scenario("concurrency")),
             ("masks", Target::Scenario("quarantine")),
             ("coalitions", Target::Scenario("quarantine")),

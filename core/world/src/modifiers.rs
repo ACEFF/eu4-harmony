@@ -13,6 +13,21 @@ use eu4_harmony_remote::{
     countries::{ModifierValue, NamedModifier},
     Date,
 };
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+struct ModifierKeyCache {
+    begin: usize,
+    count: usize,
+    by_key: HashMap<Box<str>, i32>,
+}
+
+static MODIFIER_KEY_CACHE: Mutex<Option<ModifierKeyCache>> = Mutex::new(None);
+
+/// Drops cached modifier key-to-index lookups and releases their heap memory.
+pub fn clear_cache() {
+    *MODIFIER_KEY_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
 
 /// `(country + MODIFIERS)`: the country's modifiers, brought up to date;
 /// their values are at its answer's [`VALUES`].
@@ -57,26 +72,32 @@ pub fn points() -> Vec<Point> {
     ]
 }
 
+/// The country's modifiers handle, brought up to date, as the game's getter
+/// answers them.
+fn of_country_handle(m: &Memory, country: usize) -> GResult<CountryModifiers> {
+    let Some(country) = Country::from_addr(country) else {
+        return Err("no country".to_string().into());
+    };
+    CountryModifiers::from_addr(OF_COUNTRY.call(m, [country.modifiers().addr()])?).ok_or_else(|| "no modifier values".to_string().into())
+}
+
 /// The country's modifiers, brought up to date, as the game's getter
 /// answers them.
 pub fn of_country(m: &Memory, country: usize) -> GResult<usize> {
-    match OF_COUNTRY.call(m, [country + Country::MODIFIERS])? {
-        0 => Err("no modifier values".to_string().into()),
-        modifiers => Ok(modifiers),
-    }
+    Ok(of_country_handle(m, country)?.addr())
 }
 
 /// The values of the modifiers of the country at `country`, as the game's
 /// getters of one modifier take them.
 pub fn values(m: &Memory, country: usize) -> GResult<usize> {
-    Ok(of_country(m, country)? + VALUES)
+    Ok(of_country_handle(m, country)?.own().addr())
 }
 
 /// Whether the yes-or-no modifier `modifier`, by its index, is set for the
 /// country at `country`.
 pub fn has(m: &Memory, country: usize, modifier: usize) -> GResult<bool> {
-    let values = values(m, country)?;
-    Ok(HAS.call(m, [values, modifier])? & 0xff != 0)
+    let values = of_country_handle(m, country)?.own();
+    Ok(HAS.call(m, [values.addr(), modifier])? & 0xff != 0)
 }
 
 /// The kinds of modifier, by index.
@@ -99,18 +120,56 @@ pub fn key(m: &Memory, index: i32) -> GResult<String> {
 
 /// The indices of the modifiers `keys` name, in their order; refused for a
 /// key that names none.
+///
+/// Uses a session-scoped key-to-index cache validated on every hit against live
+/// modifier records so stale or relocated tables are never served.
 pub fn indices(m: &Memory, keys: &[String]) -> GResult<Vec<i32>> {
-    let records = types(m)?.read(m, MOST_TYPES)?;
-    let mut found: Vec<Option<i32>> = vec![None; keys.len()];
-    for (index, record) in records.into_iter().enumerate() {
-        let key = record.key().key(m)?;
-        for (i, asked) in keys.iter().enumerate() {
-            if found[i].is_none() && *asked == key {
-                found[i] = Some(index as i32);
+    if keys.is_empty() {
+        return Ok(Vec::new());
+    }
+    let table = types(m)?;
+    let (begin, end) = table.bounds(m)?;
+    let count = eu4_harmony_core_native::containers::span(begin, end, <ModifierType as eu4_harmony_core_native::layout::SizedNativeObject>::SIZE, MOST_TYPES)?;
+    let cached: Option<Vec<Option<i32>>> = {
+        let guard = MODIFIER_KEY_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        guard.as_ref().filter(|c| c.begin == begin && c.count == count).map(|c| keys.iter().map(|k| c.by_key.get(k.as_str()).copied()).collect())
+    };
+    if let Some(hit) = cached {
+        let mut valid = true;
+        let mut resolved = Vec::with_capacity(keys.len());
+        for (asked, maybe_index) in keys.iter().zip(hit) {
+            let Some(index) = maybe_index else {
+                // Never serve an unvalidated negative cache hit; rescan live memory.
+                valid = false;
+                break;
+            };
+            let ok = usize::try_from(index)
+                .ok()
+                .and_then(|i| table.get(m, i, MOST_TYPES).transpose())
+                .transpose()?
+                .is_some_and(|rec| rec.index(m).is_ok_and(|idx| idx == index) && rec.key().key(m).is_ok_and(|k| k == *asked));
+            if !ok {
+                valid = false;
+                break;
             }
+            resolved.push(index);
+        }
+        if valid {
+            return Ok(resolved);
         }
     }
-    keys.iter().zip(found).map(|(key, index)| index.ok_or_else(|| checks::not_found(key))).collect()
+    let records = table.read(m, MOST_TYPES)?;
+    let mut by_key = HashMap::with_capacity(records.len());
+    for (index, record) in records.into_iter().enumerate() {
+        let key = record.key().key(m)?;
+        let slot = record.index(m)?;
+        if slot == index as i32 {
+            by_key.entry(key.into_boxed_str()).or_insert(slot);
+        }
+    }
+    let result = keys.iter().map(|asked| by_key.get(asked.as_str()).copied().ok_or_else(|| checks::not_found(asked))).collect();
+    *MODIFIER_KEY_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some(ModifierKeyCache { begin, count, by_key });
+    result
 }
 
 /// What the set at `set` has of each modifier `keys` name, as the game's
@@ -165,14 +224,17 @@ pub mod checks {
 /// set's order; a place kept by modifier that holds none, and a value of
 /// nothing, are left out.
 pub fn pairs(m: &Memory, set: usize) -> GResult<Vec<(i32, i32)>> {
-    let count = m.i32(set + ModifierSet::COUNT)?;
+    let Some(set) = ModifierSet::from_addr(set) else {
+        return Err("no modifier set".to_string().into());
+    };
+    let count = set.count(m)?;
     if !(0..=MOST_TYPES as i32).contains(&count) {
         return Err(format!("a modifier set of {count} pairs").into());
     }
     if count == 0 {
         return Ok(Vec::new());
     }
-    let bytes = m.bytes(m.ptr(set + ModifierSet::PAIRS)?, count as usize * ModifierSet::PAIR)?;
+    let bytes = m.bytes(set.pairs(m)?, count as usize * ModifierSet::PAIR)?;
     Ok(bytes
         .chunks_exact(ModifierSet::PAIR)
         .map(|pair| (i32::from_le_bytes(pair[..4].try_into().unwrap()), i32::from_le_bytes(pair[4..].try_into().unwrap())))
@@ -227,6 +289,7 @@ mod tests {
     /// none.
     #[test]
     fn keys_are_found_by_their_kinds_and_an_unknown_one_refused() {
+        clear_cache();
         let image = Image::new();
         let m = image.memory();
         let mut table = Object::new(ModifierType::SIZE * 2);
@@ -236,8 +299,27 @@ mod tests {
         }
         image.u64(ModifierType::TYPES, table.at() as u64).u64(ModifierType::TYPES + 8, (table.at() + ModifierType::SIZE * 2) as u64);
         let keys = |keys: &[&str]| keys.iter().map(|k| k.to_string()).collect::<Vec<_>>();
+        assert!(indices(m, &[]).unwrap().is_empty());
         assert_eq!(indices(m, &keys(&["land_morale", "discipline", "land_morale"])).unwrap(), [1, 0, 1]);
         assert_eq!(indices(m, &keys(&["discipline", "flying"])).unwrap_err(), checks::not_found("flying"));
+
+        // Repeated lookup hits the cache; in-place overwrite at the same (begin, count) invalidates both hits and misses.
+        assert_eq!(indices(m, &keys(&["discipline"])).unwrap(), [0]);
+        let replacement = Object::new(ModifierType::SIZE).string(ModifierType::KEY, "war_exhaustion").i32(ModifierType::INDEX, 0);
+        let bytes = unsafe { std::slice::from_raw_parts(replacement.at() as *const u8, ModifierType::SIZE) };
+        table.set(0, bytes);
+        assert_eq!(indices(m, &keys(&["war_exhaustion", "land_morale"])).unwrap(), [0, 1]);
+        assert_eq!(indices(m, &keys(&["discipline"])).unwrap_err(), checks::not_found("discipline"));
+
+        // Relocating the table also rebuilds the cache.
+        let mut moved = Object::new(ModifierType::SIZE * 2);
+        for (i, key) in ["land_morale", "discipline"].into_iter().enumerate() {
+            let record = i * ModifierType::SIZE;
+            moved = moved.string(record + ModifierType::KEY, key).i32(record + ModifierType::INDEX, i as i32);
+        }
+        image.u64(ModifierType::TYPES, moved.at() as u64).u64(ModifierType::TYPES + 8, (moved.at() + ModifierType::SIZE * 2) as u64);
+        assert_eq!(indices(m, &keys(&["discipline", "land_morale"])).unwrap(), [1, 0]);
+        clear_cache();
     }
 
     /// A named modifier that ends, one that does not, one whose day is none,

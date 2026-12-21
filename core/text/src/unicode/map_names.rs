@@ -110,7 +110,8 @@ mid_hook! {
         ctx.set_edi(next);
         ctx.set_edx(next);
         ctx.xmm[1] = [0; 16];
-        ctx.set_xmm_f32(1, unsafe { *((ctx.r13 + BitmapFont::SCALE) as *const f32) });
+        let scale = BitmapFont::from_addr(ctx.r13).map_or(1.0, |font| unsafe { font.scale_raw() });
+        ctx.set_xmm_f32(1, scale);
         ctx.set_zf(glyph == 0);
         Exit::Done
     }
@@ -202,7 +203,8 @@ mid_hook! {
     BEND_HOOK(ctx) -> Done = 0xfd3f57 => {
         let lead = unsafe { *((ctx.rax + ctx.rcx) as *const u8) };
         let mut len = 0usize;
-        let glyph = unsafe { text_loops::char_glyph(ctx.rdx - BitmapFont::OWN_GLYPHS, (ctx.rax + ctx.rcx) as *const u8, &mut len) } as usize;
+        let font_addr = ctx.rdx - BitmapFont::OWN_GLYPHS;
+        let glyph = unsafe { text_loops::char_glyph(font_addr, (ctx.rax + ctx.rcx) as *const u8, &mut len) } as usize;
         ctx.r14 = glyph;
         ctx.set_eax(lead as u32);
         let next = ctx.rcx.wrapping_add(len).wrapping_sub(1);
@@ -212,7 +214,8 @@ mid_hook! {
             *(ctx.frame_addr(0x808) as *mut u8) = lead;
         }
         ctx.xmm[12] = [0; 16];
-        ctx.set_xmm_f32(12, unsafe { *((ctx.rdx + BitmapFont::SCALE_FROM_GLYPHS) as *const f32) });
+        let scale = BitmapFont::from_addr(font_addr).map_or(1.0, |font| unsafe { font.scale_raw() });
+        ctx.set_xmm_f32(12, scale);
         Exit::Done
     }
 }

@@ -9,10 +9,11 @@ use crate::{
 use eu4_harmony_core_base::{pdx, Result};
 use eu4_harmony_core_native::{
     game_text,
+    layout::NativeObject,
     memory::Memory,
     objects::{
-        gui::{classes, element, functions, window},
-        InGameIdler,
+        gui::{classes, functions},
+        GuiButton, GuiElement, GuiTextBox, GuiWindow, InGameIdler,
     },
 };
 use eu4_harmony_lua::windows::ResolvedEntry;
@@ -158,13 +159,20 @@ pub struct EntrySpec {
     pub resolved: ResolvedEntry,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct FoundEntry {
+    pub button: GuiButton,
+    pub background: Option<GuiElement>,
+    pub number: GuiTextBox,
+}
+
 pub(super) trait StripNative: ElementOps {
-    fn strip(&mut self, idler: usize) -> Result<Option<usize>>;
-    fn vanilla_shown(&mut self, strip: usize, index: usize) -> Result<bool>;
-    fn vanilla_button_placed(&mut self, strip: usize, index: usize) -> Result<Option<(i32, i32)>>;
-    fn find_entry(&mut self, strip: usize, button_name: &str, background_name: &str) -> Result<Option<(usize, usize, usize)>>;
-    fn show_number(&mut self, number: usize, previous: &mut Option<String>, text: String, at: (i32, i32)) -> Result<()>;
-    fn place(&mut self, button: usize, background: usize, at: (i32, i32), background_offset: (i32, i32)) -> Result<(i32, i32)>;
+    fn strip(&mut self, idler: InGameIdler) -> Result<Option<GuiWindow>>;
+    fn vanilla_shown(&mut self, strip: GuiWindow, index: usize) -> Result<bool>;
+    fn vanilla_button_placed(&mut self, strip: GuiWindow, index: usize) -> Result<Option<(i32, i32)>>;
+    fn find_entry(&mut self, strip: GuiWindow, button_name: &str, background_name: &str) -> Result<Option<FoundEntry>>;
+    fn show_number(&mut self, number: GuiTextBox, previous: &mut Option<String>, text: String, at: (i32, i32)) -> Result<()>;
+    fn place(&mut self, button: GuiButton, background: Option<GuiElement>, at: (i32, i32), background_offset: (i32, i32)) -> Result<(i32, i32)>;
 }
 
 struct GameStrip<'a> {
@@ -190,86 +198,101 @@ impl ElementOps for GameStrip<'_> {
 }
 
 impl StripNative for GameStrip<'_> {
-    fn strip(&mut self, idler: usize) -> Result<Option<usize>> {
-        let strip = self.m.ptr(idler + InGameIdler::PANEL_BUTTONS)?;
-        if strip == 0 || self.m.ptr(strip)? != self.m.at(classes::WINDOW) {
+    fn strip(&mut self, idler: InGameIdler) -> Result<Option<GuiWindow>> {
+        let Some(strip) = idler.panel_buttons(self.m)? else {
+            return Ok(None);
+        };
+        if !strip.is_class(self.m, classes::WINDOW)? {
             return Ok(None);
         }
         Ok(Some(strip))
     }
 
-    fn vanilla_shown(&mut self, strip: usize, index: usize) -> Result<bool> {
-        let button = native_gui::lookup(self.m, strip, (window::FIND_BUTTON, functions::FIND_BUTTON), &format!("f_button_{index}"))?;
-        Ok(button != 0 && self.m.u8(button + element::VISIBLE)? != 0)
+    fn vanilla_shown(&mut self, strip: GuiWindow, index: usize) -> Result<bool> {
+        let Some(button) = native_gui::lookup(self.m, strip, (GuiWindow::FIND_BUTTON, functions::FIND_BUTTON), &format!("f_button_{index}"))? else {
+            return Ok(false);
+        };
+        button.visible(self.m)
     }
 
-    fn vanilla_button_placed(&mut self, strip: usize, index: usize) -> Result<Option<(i32, i32)>> {
-        let button = native_gui::lookup(self.m, strip, (window::FIND_BUTTON, functions::FIND_BUTTON), &format!("f_button_{index}"))?;
-        if button == 0 || self.m.ptr(button)? != self.m.at(classes::BUTTON) {
+    fn vanilla_button_placed(&mut self, strip: GuiWindow, index: usize) -> Result<Option<(i32, i32)>> {
+        let Some(button) = native_gui::lookup(self.m, strip, (GuiWindow::FIND_BUTTON, functions::FIND_BUTTON), &format!("f_button_{index}"))? else {
+            return Ok(None);
+        };
+        if !button.is_class(self.m, classes::BUTTON)? {
             return Ok(None);
         }
         let mut resolved = 0u64;
-        functions::PLACED.call(self.m, [button, &mut resolved as *mut u64 as usize])?;
+        functions::PLACED.call(self.m, [button.addr(), &mut resolved as *mut u64 as usize])?;
         Ok(Some(super::unpack(resolved)))
     }
 
-    fn find_entry(&mut self, strip: usize, button_name: &str, background_name: &str) -> Result<Option<(usize, usize, usize)>> {
-        let button = native_gui::lookup(self.m, strip, (window::FIND_BUTTON, functions::FIND_BUTTON), button_name)?;
-        if button == 0 || native_gui::element_name(self.m, button)? != button_name.as_bytes() || self.m.ptr(button)? != self.m.at(classes::BUTTON) {
+    fn find_entry(&mut self, strip: GuiWindow, button_name: &str, background_name: &str) -> Result<Option<FoundEntry>> {
+        let Some(button) = native_gui::lookup(self.m, strip, (GuiWindow::FIND_BUTTON, functions::FIND_BUTTON), button_name)? else {
+            return Ok(None);
+        };
+        if native_gui::element_name(self.m, button)? != button_name.as_bytes() || !button.is_class(self.m, classes::BUTTON)? {
             return Ok(None);
         }
-        let background = native_gui::lookup(self.m, strip, (window::FIND_ICON, functions::FIND_ICON), background_name)?;
+        let background = native_gui::lookup(self.m, strip, (GuiWindow::FIND_ICON, functions::FIND_ICON), background_name)?;
         let number_name = format!("{button_name}_number");
-        let number = native_gui::lookup(self.m, strip, (window::FIND_TEXT, functions::FIND_TEXT), &number_name)?;
-        if number == 0 || self.m.ptr(number)? != self.m.at(classes::TEXT_BOX) || native_gui::element_name(self.m, number)? != number_name.as_bytes() {
+        let Some(number) = native_gui::lookup(self.m, strip, (GuiWindow::FIND_TEXT, functions::FIND_TEXT), &number_name)? else {
+            return Err(format!("the entry {button_name} has no independent number"));
+        };
+        if !number.is_class(self.m, classes::TEXT_BOX)? || native_gui::element_name(self.m, number)? != number_name.as_bytes() {
             return Err(format!("the entry {button_name} has no independent number"));
         }
-        Ok(Some((button, background, number)))
+        Ok(Some(FoundEntry {
+            button: GuiButton::from_addr(button.addr()).expect("non-null entry button"),
+            background,
+            number: GuiTextBox::from_addr(number.addr()).expect("non-null entry number"),
+        }))
     }
 
-    fn show_number(&mut self, number: usize, previous: &mut Option<String>, text: String, at: (i32, i32)) -> Result<()> {
+    fn show_number(&mut self, number: GuiTextBox, previous: &mut Option<String>, text: String, at: (i32, i32)) -> Result<()> {
+        let element = GuiElement::from_addr(number.addr()).expect("non-null entry number");
         let visible = !text.is_empty();
         if previous.as_ref() != Some(&text) {
             native_gui::write_text(self.m, number, &game_text::from_str(&text))?;
             *previous = Some(text);
         }
-        if (self.m.u8(number + element::VISIBLE)? != 0) != visible {
-            let (slot, function) = if visible { (element::SHOW, TEXT_SHOW) } else { (element::HIDE, TEXT_HIDE) };
-            if self.m.vslot(number, slot)? != self.m.at(function.rva()) {
+        if element.visible(self.m)? != visible {
+            let (slot, function) = if visible { (GuiElement::SHOW, TEXT_SHOW) } else { (GuiElement::HIDE, TEXT_HIDE) };
+            if number.vslot(self.m, slot)? != self.m.at(function.rva()) {
                 return Err("entry number visibility method changed".into());
             }
-            function.call(self.m, [number])?;
+            function.call(self.m, [number.addr()])?;
         }
         if visible {
-            if self.m.vslot(number, TEXT_PLACE_SLOT)? != self.m.at(TEXT_PLACE.rva()) {
+            if number.vslot(self.m, TEXT_PLACE_SLOT)? != self.m.at(TEXT_PLACE.rva()) {
                 return Err("entry number position method changed".into());
             }
             let position = [at.0, at.1];
-            TEXT_PLACE.call(self.m, [number, position.as_ptr() as usize])?;
+            TEXT_PLACE.call(self.m, [number.addr(), position.as_ptr() as usize])?;
         }
         Ok(())
     }
 
-    fn place(&mut self, button: usize, background: usize, at: (i32, i32), background_offset: (i32, i32)) -> Result<(i32, i32)> {
-        if self.m.vslot(button, element::PLACE)? != self.m.at(functions::BUTTON_PLACE.rva()) {
+    fn place(&mut self, button: GuiButton, background: Option<GuiElement>, at: (i32, i32), background_offset: (i32, i32)) -> Result<(i32, i32)> {
+        if button.vslot(self.m, GuiElement::PLACE)? != self.m.at(functions::BUTTON_PLACE.rva()) {
             return Err("entry button position method changed".into());
         }
-        functions::BUTTON_PLACE.call(self.m, [button, super::pack(at)])?;
+        functions::BUTTON_PLACE.call(self.m, [button.addr(), super::pack(at)])?;
         let mut resolved = 0u64;
-        functions::PLACED.call(self.m, [button, &mut resolved as *mut u64 as usize])?;
+        functions::PLACED.call(self.m, [button.addr(), &mut resolved as *mut u64 as usize])?;
         let (x, y) = super::unpack(resolved);
-        if background != 0 {
-            let place = self.m.vslot(background, element::PLACE)?;
+        if let Some(bg) = background {
+            let place = bg.vslot(self.m, GuiElement::PLACE)?;
             if !functions::ICON_PLACES.iter().any(|&k| self.m.at(k) == place) {
                 return Err("entry background position method changed".into());
             }
-            self.m.call(place, &[background, super::pack((x + background_offset.0, y + background_offset.1))])?;
+            self.m.call(place, &[bg.addr(), super::pack((x + background_offset.0, y + background_offset.1))])?;
         }
         Ok((x, y))
     }
 }
 
-pub(super) fn sync(m: &Memory, live: &mut Live, idler: usize, specs: &[EntrySpec]) {
+pub(super) fn sync(m: &Memory, live: &mut Live, idler: InGameIdler, specs: &[EntrySpec]) {
     let layout = current_layout();
     reconcile_with_layout(&mut GameStrip { m }, live, idler, specs, layout);
 }
@@ -279,11 +302,11 @@ pub(super) fn retire(m: &Memory, live: &mut Live, gone: impl Fn(&Entry) -> bool)
 }
 
 #[cfg(test)]
-pub(super) fn reconcile(native: &mut impl StripNative, live: &mut Live, idler: usize, specs: &[EntrySpec]) {
+pub(super) fn reconcile(native: &mut impl StripNative, live: &mut Live, idler: InGameIdler, specs: &[EntrySpec]) {
     reconcile_with_layout(native, live, idler, specs, StripLayout::vanilla());
 }
 
-pub(super) fn reconcile_with_layout(native: &mut impl StripNative, live: &mut Live, idler: usize, specs: &[EntrySpec], mut layout: StripLayout) {
+pub(super) fn reconcile_with_layout(native: &mut impl StripNative, live: &mut Live, idler: InGameIdler, specs: &[EntrySpec], mut layout: StripLayout) {
     let strip = match native.strip(idler) {
         Ok(Some(strip)) => strip,
         Ok(None) => return,
@@ -326,30 +349,30 @@ pub(super) fn reconcile_with_layout(native: &mut impl StripNative, live: &mut Li
 fn place_one(
     native: &mut impl StripNative,
     live: &mut Live,
-    strip: usize,
+    strip: GuiWindow,
     spec: &EntrySpec,
     slot: i32,
     layout: &mut StripLayout,
     live_pair: Option<((i32, i32), (i32, i32))>,
 ) -> Result<bool> {
     let (button_name, background_name) = super::entry_names(&spec.id, &spec.window);
-    let Some((button, background, number)) = native.find_entry(strip, &button_name, &background_name)? else {
+    let Some(FoundEntry { button, background, number }) = native.find_entry(strip, &button_name, &background_name)? else {
         return Ok(false);
     };
     let known = live.entries.iter().position(|e| e.extension == spec.extension && e.window == spec.window);
     let fresh = match known {
-        Some(i) => live.entries[i].strip != strip || live.entries[i].element.object != button || !native.subscribed(&live.entries[i].element),
+        Some(i) => live.entries[i].strip != strip || live.entries[i].element.object != button.addr() || !native.subscribed(&live.entries[i].element),
         None => true,
     };
     if fresh {
         if let Some(i) = known {
             let mut old = live.entries.remove(i);
-            if old.strip == strip && old.element.object == button {
+            if old.strip == strip && old.element.object == button.addr() {
                 let _ = native.unlink(&mut old.element);
             }
             live.retired.extend(old.element.retire());
         }
-        let element = native.listener(button, Look::Button)?;
+        let element = native.listener(button.addr(), Look::Button)?;
         // Retain the entry before native `link`, matching `windows::lifecycle`,
         // so a failure after native SUBSCRIBE never frees a live callback.
         live.entries.push(Entry {
@@ -357,7 +380,7 @@ fn place_one(
             window: spec.window.clone(),
             strip,
             element,
-            background: BoundElement::new(background, Look::Icon),
+            background: background.map(|bg| BoundElement::new(bg.addr(), Look::Icon)),
             number,
             number_text: None,
         });
@@ -378,8 +401,8 @@ fn place_one(
         ..Default::default()
     };
     native.apply(&mut bound.element, &shown)?;
-    if background != 0 {
-        native.apply(&mut bound.background, &Shown { visible: Some(spec.resolved.visible), ..Default::default() })?;
+    if let Some(bg) = &mut bound.background {
+        native.apply(bg, &Shown { visible: Some(spec.resolved.visible), ..Default::default() })?;
     }
     if !spec.resolved.visible {
         native.show_number(bound.number, &mut bound.number_text, String::new(), layout.number_at(slot))?;
@@ -422,30 +445,30 @@ mod tests {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     struct PlacedEntry {
         at: (i32, i32),
-        background: usize,
+        background: Option<GuiElement>,
         background_offset: (i32, i32),
     }
 
     #[derive(Default)]
     struct RecordingStrip {
-        strip: usize,
+        strip: Option<GuiWindow>,
         vanilla_used: usize,
         anchor: (i32, i32),
         live_vanilla_buttons: HashMap<usize, (i32, i32)>,
         missing_number: HashSet<String>,
-        objects: HashMap<(usize, String), (usize, usize, usize)>,
+        objects: HashMap<(GuiWindow, String), FoundEntry>,
         next_object: usize,
         linked: HashSet<usize>,
         applied: HashMap<usize, Shown>,
-        numbers: HashMap<usize, (String, (i32, i32))>,
-        placed: HashMap<usize, PlacedEntry>,
+        numbers: HashMap<GuiTextBox, (String, (i32, i32))>,
+        placed: HashMap<GuiButton, PlacedEntry>,
         calls: Vec<&'static str>,
         fail_step: Option<usize>,
     }
 
     impl RecordingStrip {
         fn new(strip: usize, vanilla_used: usize) -> Self {
-            Self { strip, vanilla_used, next_object: 100, ..Default::default() }
+            Self { strip: GuiWindow::from_addr(strip), vanilla_used, next_object: 100, ..Default::default() }
         }
 
         fn step(&mut self, name: &'static str) -> Result<()> {
@@ -490,21 +513,21 @@ mod tests {
     }
 
     impl StripNative for RecordingStrip {
-        fn strip(&mut self, _: usize) -> Result<Option<usize>> {
+        fn strip(&mut self, _: InGameIdler) -> Result<Option<GuiWindow>> {
             self.step("strip")?;
-            Ok((self.strip != 0).then_some(self.strip))
+            Ok(self.strip)
         }
 
-        fn vanilla_shown(&mut self, _: usize, index: usize) -> Result<bool> {
+        fn vanilla_shown(&mut self, _: GuiWindow, index: usize) -> Result<bool> {
             self.step("vanilla")?;
             Ok(index <= self.vanilla_used)
         }
 
-        fn vanilla_button_placed(&mut self, _: usize, index: usize) -> Result<Option<(i32, i32)>> {
+        fn vanilla_button_placed(&mut self, _: GuiWindow, index: usize) -> Result<Option<(i32, i32)>> {
             Ok(self.live_vanilla_buttons.get(&index).copied())
         }
 
-        fn find_entry(&mut self, strip: usize, button_name: &str, _: &str) -> Result<Option<(usize, usize, usize)>> {
+        fn find_entry(&mut self, strip: GuiWindow, button_name: &str, _: &str) -> Result<Option<FoundEntry>> {
             self.step("find")?;
             if self.missing_number.contains(button_name) {
                 return Err(format!("the entry {button_name} has no independent number"));
@@ -512,19 +535,23 @@ mod tests {
             let entry = *self.objects.entry((strip, button_name.to_string())).or_insert_with(|| {
                 let base = self.next_object;
                 self.next_object += 3;
-                (base, base + 1, base + 2)
+                FoundEntry {
+                    button: GuiButton::from_addr(base).unwrap(),
+                    background: GuiElement::from_addr(base + 1),
+                    number: GuiTextBox::from_addr(base + 2).unwrap(),
+                }
             });
             Ok(Some(entry))
         }
 
-        fn show_number(&mut self, number: usize, previous: &mut Option<String>, text: String, at: (i32, i32)) -> Result<()> {
+        fn show_number(&mut self, number: GuiTextBox, previous: &mut Option<String>, text: String, at: (i32, i32)) -> Result<()> {
             self.step("number")?;
             *previous = Some(text.clone());
             self.numbers.insert(number, (text, at));
             Ok(())
         }
 
-        fn place(&mut self, button: usize, background: usize, at: (i32, i32), background_offset: (i32, i32)) -> Result<(i32, i32)> {
+        fn place(&mut self, button: GuiButton, background: Option<GuiElement>, at: (i32, i32), background_offset: (i32, i32)) -> Result<(i32, i32)> {
             self.step("place")?;
             self.placed.insert(button, PlacedEntry { at, background, background_offset });
             Ok((self.anchor.0 + at.0, self.anchor.1 + at.1))
@@ -550,15 +577,17 @@ mod tests {
 
     #[test]
     fn entries_compact_slots_after_vanilla_buttons_and_rebind_cleanly_across_strip_rebuilds() {
+        let idler = InGameIdler::from_addr(1).unwrap();
         let mut native = RecordingStrip::new(10, 2);
         let mut live = Live::default();
         let mut specs = vec![spec(0, "alpha", "tools", true, true, "12", "Alpha Tools"), spec(1, "beta", "ledger", true, false, "0", "Beta Disabled")];
         let vanilla = StripLayout::vanilla();
-        reconcile(&mut native, &mut live, 1, &specs);
+        reconcile(&mut native, &mut live, idler, &specs);
         assert_eq!(live.entries.len(), 2);
         let (first_btn, second_btn) = (live.entries[0].element.object, live.entries[1].element.object);
-        assert_eq!(native.placed[&first_btn].at, vanilla.button_at(2));
-        assert_eq!(native.placed[&second_btn].at, vanilla.button_at(3));
+        let (first_btn_h, second_btn_h) = (GuiButton::from_addr(first_btn).unwrap(), GuiButton::from_addr(second_btn).unwrap());
+        assert_eq!(native.placed[&first_btn_h].at, vanilla.button_at(2));
+        assert_eq!(native.placed[&second_btn_h].at, vanilla.button_at(3));
         assert_eq!(native.numbers[&live.entries[0].number], ("12".into(), vanilla.number_at(2)));
         assert_eq!(native.applied[&second_btn].enabled, Some(false));
         assert_eq!(live.entries[1].element.tooltip(), Some(b"Beta Disabled".as_slice()));
@@ -566,20 +595,22 @@ mod tests {
         // Hiding the first entry closes the gap and suppresses its number and tooltip.
         specs[0].resolved.visible = false;
         native.placed.clear();
-        reconcile(&mut native, &mut live, 1, &specs);
-        assert!(!native.placed.contains_key(&first_btn));
+        reconcile(&mut native, &mut live, idler, &specs);
+        assert!(!native.placed.contains_key(&first_btn_h));
         assert_eq!(live.entries[0].element.tooltip(), None);
         assert_eq!(native.numbers[&live.entries[0].number].0, "");
-        assert_eq!(native.placed[&second_btn].at, vanilla.button_at(2));
+        assert_eq!(native.placed[&second_btn_h].at, vanilla.button_at(2));
 
         // Strip destruction unsubscribes only that strip's entries; rebuilding rebinds.
-        retire_with(&mut native, &mut live, |e| e.strip == 10).unwrap();
+        let strip10 = GuiWindow::from_addr(10).unwrap();
+        let strip20 = GuiWindow::from_addr(20).unwrap();
+        retire_with(&mut native, &mut live, |e| e.strip == strip10).unwrap();
         assert!(live.entries.is_empty() && native.linked.is_empty());
-        native.strip = 20;
+        native.strip = Some(strip20);
         specs[0].resolved.visible = true;
-        reconcile(&mut native, &mut live, 1, &specs);
+        reconcile(&mut native, &mut live, idler, &specs);
         assert_eq!(live.entries.len(), 2);
-        assert!(live.entries.iter().all(|e| e.strip == 20));
+        assert!(live.entries.iter().all(|e| e.strip == strip20));
         retire_with(&mut native, &mut live, |_| true).unwrap();
         assert!(native.linked.is_empty());
     }
@@ -621,10 +652,11 @@ mod tests {
         native.anchor = (2560, 1440);
         native.live_vanilla_buttons.insert(1, (2560 - 450, 1440 - 69));
         native.live_vanilla_buttons.insert(2, (2560 - 504, 1440 - 69));
+        let idler = InGameIdler::from_addr(1).unwrap();
         let mut live = Live::default();
         let specs = vec![spec(0, "conv", "tools", true, true, "7", "Tools")];
-        reconcile_with_layout(&mut native, &mut live, 1, &specs, StripLayout::vanilla());
-        let btn = live.entries[0].element.object;
+        reconcile_with_layout(&mut native, &mut live, idler, &specs, StripLayout::vanilla());
+        let btn = GuiButton::from_addr(live.entries[0].element.object).unwrap();
         assert_eq!(native.placed[&btn].at, (-558, -69));
         assert_eq!(native.placed[&btn].background_offset, StripLayout::vanilla().background_offset);
         assert_eq!(native.numbers[&live.entries[0].number].1, (-562, -29));
@@ -632,26 +664,28 @@ mod tests {
 
     #[test]
     fn failed_entry_steps_isolate_other_entries_and_clean_up_partial_subscriptions() {
+        let idler = InGameIdler::from_addr(1).unwrap();
         let specs = vec![spec(0, "alpha", "tools", true, true, "5", "Alpha"), spec(1, "beta", "ledger", true, true, "9", "Beta")];
         // A broken first entry does not prevent the second entry from placing in slot 0.
         let mut broken = RecordingStrip::new(10, 0);
         let (bad_btn, _) = super::super::entry_names("alpha", "tools");
         broken.missing_number.insert(bad_btn);
         let mut live = Live::default();
-        reconcile(&mut broken, &mut live, 1, &specs);
+        reconcile(&mut broken, &mut live, idler, &specs);
         assert_eq!(live.entries.len(), 1);
         assert_eq!(live.entries[0].window, "ledger");
-        assert_eq!(broken.placed[&live.entries[0].element.object].at, StripLayout::vanilla().first_button);
+        let placed_btn = GuiButton::from_addr(live.entries[0].element.object).unwrap();
+        assert_eq!(broken.placed[&placed_btn].at, StripLayout::vanilla().first_button);
 
         // Inject failure at every step (including `link` after native retention) and verify zero leaked subscriptions.
         let mut baseline = RecordingStrip::new(10, 1);
-        reconcile(&mut baseline, &mut Live::default(), 1, &specs[..1]);
+        reconcile(&mut baseline, &mut Live::default(), idler, &specs[..1]);
         let total = baseline.calls.len();
         for step in 1..=total {
             let mut injected = RecordingStrip::new(10, 1);
             injected.fail_step = Some(step);
             let mut state = Live::default();
-            reconcile(&mut injected, &mut state, 1, &specs[..1]);
+            reconcile(&mut injected, &mut state, idler, &specs[..1]);
             retire_with(&mut injected, &mut state, |_| true).unwrap();
             assert!(injected.linked.is_empty(), "subscription leaked after failure at step {step} ({})", baseline.calls[step - 1]);
         }

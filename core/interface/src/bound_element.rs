@@ -16,10 +16,9 @@ use super::native_gui::{self, Callback, Subscription};
 use eu4_harmony_core_base::{called_by_game, Result};
 use eu4_harmony_core_native::{
     game_text,
-    {
-        memory::Memory,
-        objects::gui::{element, functions, list_box},
-    },
+    layout::NativeObject,
+    memory::Memory,
+    objects::{gui::functions, GuiButton, GuiElement, GuiListBox, GuiTextBox},
 };
 use eu4_harmony_lua::Property;
 use std::collections::BTreeMap;
@@ -143,11 +142,12 @@ pub fn take_clicks(hears: Hears) -> Vec<Clicked> {
 /// A listener on the button `object`'s clicks, which hears them into the
 /// queue of `hears`; not yet subscribed.
 fn listener(m: &Memory, object: usize, hears: Hears) -> Result<Subscription> {
+    let button = GuiButton::from_addr(object).ok_or("unexpected click signal")?;
     let (left, right) = match hears {
         Hears::Panels => (left_click::<0> as *const () as usize, right_click::<0> as *const () as usize),
         Hears::Windows => (left_click::<1> as *const () as usize, right_click::<1> as *const () as usize),
     };
-    Subscription::new(m, object, left, right)
+    Subscription::new(m, button, left, right)
 }
 
 /// A game element the framework has bound.
@@ -222,7 +222,7 @@ impl BoundElement {
 
     /// Whether it is shown now, as the game has it.
     pub fn visible(&self, m: &Memory) -> Result<bool> {
-        Ok(m.u8(self.native_object() + element::VISIBLE)? != 0)
+        self.native_element()?.visible(m)
     }
 
     pub fn wanted_visible(&self) -> bool {
@@ -266,7 +266,7 @@ impl BoundElement {
             Look::List => {
                 if let Some(visible) = want.visible {
                     if self.visible(m)? != visible {
-                        let (slot, known) = if visible { (element::SHOW, list_box::SHOW) } else { (element::HIDE, list_box::HIDE) };
+                        let (slot, known) = if visible { (GuiElement::SHOW, GuiListBox::SHOW) } else { (GuiElement::HIDE, GuiListBox::HIDE) };
                         self.call(m, slot, &[known], &[])?;
                     }
                 }
@@ -275,7 +275,8 @@ impl BoundElement {
             Look::Text => {
                 if let Some(text) = want.text_box() {
                     if self.applied.text.as_ref() != Some(&text) {
-                        native_gui::write_text(m, self.object, &text)?;
+                        let text_box = GuiTextBox::from_addr(self.object).ok_or("null text box")?;
+                        native_gui::write_text(m, text_box, &text)?;
                         self.applied.text = Some(text);
                     }
                 }
@@ -287,26 +288,27 @@ impl BoundElement {
             Look::Button | Look::Flag | Look::Icon => {
                 if let Some(tag) = want.country.as_ref().filter(|_| self.look == Look::Flag) {
                     if self.applied.country.as_ref() != Some(tag) {
-                        native_gui::set_country(m, self.object, tag)?;
+                        let flag = GuiButton::from_addr(self.object).ok_or("null flag button")?;
+                        native_gui::set_country(m, flag, tag)?;
                         self.applied.country = Some(tag.clone());
                     }
                 }
                 if let Some(on) = want.enabled.filter(|_| self.look == Look::Button) {
                     if self.applied.enabled != Some(on) {
-                        self.call(m, element::ENABLE, &[native_gui::SET_ENABLED.rva()], &[on as usize])?;
+                        self.call(m, GuiElement::ENABLE, &[native_gui::SET_ENABLED.rva()], &[on as usize])?;
                         self.applied.enabled = Some(on);
                     }
                 }
                 if let Some(frame) = want.frame {
                     if self.applied.frame != Some(frame) {
                         let known: &[usize] = if self.look == Look::Icon { &functions::ICON_FRAMES } else { &[functions::BUTTON_FRAME] };
-                        self.call(m, element::FRAME, known, &[frame as usize])?;
+                        self.call(m, GuiElement::FRAME, known, &[frame as usize])?;
                         self.applied.frame = Some(frame);
                     }
                 }
                 if let Some(value) = want.value.filter(|_| self.look == Look::Icon) {
                     if self.applied.value != Some(value) {
-                        self.call(m, element::FRAME, &functions::ICON_FRAMES, &[(value.clamp(0.0, 1.0) * 100.0) as usize])?;
+                        self.call(m, GuiElement::FRAME, &functions::ICON_FRAMES, &[(value.clamp(0.0, 1.0) * 100.0) as usize])?;
                         self.applied.value = Some(value);
                     }
                 }
@@ -318,7 +320,7 @@ impl BoundElement {
                             (true, true) => &functions::ICON_SHOWS,
                             (false, true) => &functions::ICON_HIDES,
                         };
-                        self.call(m, if on { element::SHOW } else { element::HIDE }, known, &[])?;
+                        self.call(m, if on { GuiElement::SHOW } else { GuiElement::HIDE }, known, &[])?;
                     }
                 }
                 Ok(())
@@ -326,18 +328,22 @@ impl BoundElement {
         }
     }
 
-    fn native_object(&self) -> usize {
-        self.object + if self.look == Look::List { list_box::ELEMENT } else { 0 }
+    fn native_element(&self) -> Result<GuiElement> {
+        let addr = match self.look {
+            Look::List => GuiListBox::from_addr(self.object).ok_or("null list box")?.element_addr(),
+            _ => self.object,
+        };
+        GuiElement::from_addr(addr).ok_or_else(|| "null GUI element".into())
     }
 
     /// Calls its method in `slot` with `args`, when it is one of `known`.
     fn call(&self, m: &Memory, slot: usize, known: &[usize], args: &[usize]) -> Result<()> {
-        let object = self.native_object();
-        let at = m.vslot(object, slot)?;
+        let element = self.native_element()?;
+        let at = element.vslot(m, slot)?;
         if !known.iter().any(|&k| m.at(k) == at) {
             return Err(format!("an element's method at {slot:#x} is not one the framework knows"));
         }
-        let mut all = vec![object];
+        let mut all = vec![element.addr()];
         all.extend_from_slice(args);
         m.call(at, &all).map(|_| ())
     }
@@ -445,11 +451,11 @@ mod tests {
                 .function(native_gui::TEXT_SET.rva(), text_set as *const ())
                 .function(game_string::DESTROY_AT.rva(), destroy as *const ());
             let vtable = Object::new(0x300)
-                .u64(element::SHOW, m.at(shows) as u64)
-                .u64(element::HIDE, m.at(hides) as u64)
-                .u64(element::ENABLE, m.at(native_gui::SET_ENABLED.rva()) as u64)
-                .u64(element::FRAME, m.at(frames) as u64);
-            let element = Object::new(0x200).u64(0, vtable.at() as u64).u8(element::VISIBLE, 1);
+                .u64(GuiElement::SHOW, m.at(shows) as u64)
+                .u64(GuiElement::HIDE, m.at(hides) as u64)
+                .u64(GuiElement::ENABLE, m.at(native_gui::SET_ENABLED.rva()) as u64)
+                .u64(GuiElement::FRAME, m.at(frames) as u64);
+            let element = Object::new(0x200).u64(0, vtable.at() as u64).u8(GuiElement::VISIBLE, 1);
             taken();
             Self { image, vtable, element }
         }
@@ -468,10 +474,10 @@ mod tests {
         b.apply(m, &want).unwrap();
         assert_eq!(taken(), [("enable", 0), ("frame", 2), ("hide", 0)]);
         // The hide is the game's own here; what the game shows is what counts.
-        game.element.set(element::VISIBLE, &[0]);
+        game.element.set(GuiElement::VISIBLE, &[0]);
         b.apply(m, &want).unwrap();
         assert_eq!(taken(), [], "nothing differs");
-        game.element.set(element::VISIBLE, &[1]);
+        game.element.set(GuiElement::VISIBLE, &[1]);
         b.apply(m, &want).unwrap();
         assert_eq!(taken(), [("hide", 0)], "the game showed it again");
         b.apply(m, &Shown { enabled: Some(true), ..want }).unwrap();
@@ -482,7 +488,7 @@ mod tests {
     fn a_method_the_framework_does_not_know_is_not_called() {
         let game = Game::new(Look::Button);
         let m = game.image.memory();
-        game.vtable.set(element::HIDE, &(m.at(native_gui::SHOW) as u64).to_le_bytes());
+        game.vtable.set(GuiElement::HIDE, &(m.at(native_gui::SHOW) as u64).to_le_bytes());
         let mut b = game.bound(Look::Button);
         assert!(b.apply(m, &Shown { visible: Some(false), ..Shown::default() }).unwrap_err().contains("not one the framework knows"));
         assert_eq!(taken(), []);

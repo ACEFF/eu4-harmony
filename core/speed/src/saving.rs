@@ -18,7 +18,7 @@ pub(crate) mod update_thread;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{
     application::functions::{VECTOR_ADOPT, VECTOR_ALLOC},
-    MemoryStream,
+    MemoryStream, ValVec,
 };
 
 /// Extra headroom reserved beyond the current entry so central directory writes
@@ -36,22 +36,21 @@ pub(crate) fn is_memory_stream_vtable(m: Memory, vtable: usize) -> bool {
 /// `additional` bytes does not trigger repeated geometric reallocations in
 /// `0x1718f80`.
 pub(crate) fn reserve_memory_stream(m: Memory, out: usize, additional: usize) {
-    let Ok(vtable) = m.ptr(out) else { return };
+    let Some(stream) = MemoryStream::from_addr(out) else { return };
+    let Ok(vtable) = stream.vtable(&m) else { return };
     if !is_memory_stream_vtable(m, vtable) {
         return;
     }
-    let Ok(growing) = m.ptr(out + MemoryStream::GROWING) else { return };
-    if growing == 0 {
-        return;
-    }
-    let (Ok(cap_fixed), Ok(at)) = (m.i32(out + MemoryStream::CAPACITY), m.i32(out + MemoryStream::AT)) else { return };
+    let Ok(growing) = stream.growing(&m) else { return };
+    let Some(growing_vec) = ValVec::<u8>::from_addr(growing) else { return };
+    let (Ok(cap_fixed), Ok(at)) = (stream.capacity(&m), stream.at(&m)) else { return };
     let (Ok(cap_fixed), Ok(at)) = (usize::try_from(cap_fixed), usize::try_from(at)) else { return };
-    let (Ok(begin), Ok(end), Ok(cap_end)) = (m.ptr(growing), m.ptr(growing + 8), m.ptr(growing + 16)) else { return };
+    let (Ok(begin), Ok(end), Ok(cap_end)) = (growing_vec.begin(&m), growing_vec.end(&m), growing_vec.capacity(&m)) else { return };
     let (Some(cur_len), Some(cur_cap)) = (end.checked_sub(begin), cap_end.checked_sub(begin)) else { return };
     if cur_len > cur_cap || (cur_len > 0 && begin == 0) {
         return;
     }
-    let has_fixed_buf = m.ptr(out + MemoryStream::BUFFER).ok().is_some_and(|p| p != 0);
+    let has_fixed_buf = stream.buffer(&m).ok().is_some_and(|p| p != 0);
     let fixed_rem = if has_fixed_buf { cap_fixed.saturating_sub(at) } else { 0 };
     let need_grow = additional.saturating_sub(fixed_rem);
     let Some(needed_len) = cur_len.checked_add(need_grow) else { return };
@@ -74,5 +73,5 @@ pub(crate) fn reserve_memory_stream(m: Memory, out: usize, additional: usize) {
             return;
         }
     }
-    let _ = VECTOR_ADOPT.call(&m, [growing, new_buf, cur_len, target_cap]);
+    let _ = VECTOR_ADOPT.call(&m, [growing_vec.addr(), new_buf, cur_len, target_cap]);
 }

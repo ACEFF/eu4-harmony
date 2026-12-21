@@ -14,6 +14,7 @@
 //!   anchors in one place on quiesce, idler switch, or shutdown.
 use super::{animations, crossings, direct1, icons, marks, prepare, slides, tooltip, DRAWING, DRAWING_LENGTH, PREPARED_DRAW_THREAD};
 use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::{GuiScene, InGameIdler};
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::time::Instant;
@@ -180,8 +181,8 @@ impl PreparedIndex {
         Self { prepared_idler: AtomicUsize::new(0), prepared_seq: AtomicU64::new(0), gui_reuse_epoch: AtomicU64::new(1) }
     }
 
-    fn prepared_idler(&self) -> usize {
-        self.prepared_idler.load(Ordering::Acquire)
+    fn prepared_idler(&self) -> Option<InGameIdler> {
+        InGameIdler::from_addr(self.prepared_idler.load(Ordering::Acquire))
     }
 
     fn prepared_seq(&self) -> u64 {
@@ -189,7 +190,7 @@ impl PreparedIndex {
     }
 
     fn is_active(&self) -> bool {
-        self.prepared_idler() != 0
+        self.prepared_idler().is_some()
     }
 
     fn gui_reuse_epoch(&self) -> u64 {
@@ -200,9 +201,9 @@ impl PreparedIndex {
         self.gui_reuse_epoch.fetch_add(1, Ordering::Release);
     }
 
-    fn publish_prepared(&self, idler: usize) -> u64 {
+    fn publish_prepared(&self, idler: InGameIdler) -> u64 {
         let seq = self.prepared_seq.fetch_add(1, Ordering::AcqRel) + 1;
-        self.prepared_idler.store(idler, Ordering::Release);
+        self.prepared_idler.store(idler.addr(), Ordering::Release);
         seq
     }
 
@@ -211,10 +212,10 @@ impl PreparedIndex {
         self.bump_gui_reuse_epoch();
     }
 
-    fn drawable(&self, current_idler: usize, holding_back: Option<usize>, must_draw_here: bool) -> Option<(usize, u64)> {
-        let idler = self.prepared_idler.load(Ordering::Acquire);
+    fn drawable(&self, current_idler: Option<InGameIdler>, holding_back: Option<usize>, must_draw_here: bool) -> Option<(InGameIdler, u64)> {
+        let idler = self.prepared_idler()?;
         let seq = self.prepared_seq.load(Ordering::Acquire);
-        if idler == 0 || current_idler != idler || holding_back.is_some() || must_draw_here {
+        if current_idler != Some(idler) || holding_back.is_some() || must_draw_here {
             return None;
         }
         Some((idler, seq))
@@ -228,7 +229,7 @@ impl PreparedIndex {
 #[derive(Default)]
 struct GuiReuseState {
     current: Cell<Option<(u64, u64, bool)>>,
-    walked: Cell<Option<(usize, u64, u64, bool)>>,
+    walked: Cell<Option<(GuiScene, u64, u64, bool)>>,
 }
 
 impl GuiReuseState {
@@ -247,14 +248,14 @@ impl GuiReuseState {
         self.current.set(None);
     }
 
-    fn can_reuse(&self, graphics: usize, other_camera: bool) -> bool {
+    fn can_reuse(&self, scene: GuiScene, other_camera: bool) -> bool {
         let Some((seq, epoch, dirty)) = self.current.get() else {
             return false;
         };
-        if !dirty && self.walked.get() == Some((graphics, seq, epoch, other_camera)) {
+        if !dirty && self.walked.get() == Some((scene, seq, epoch, other_camera)) {
             return true;
         }
-        self.walked.set(Some((graphics, seq, epoch, other_camera)));
+        self.walked.set(Some((scene, seq, epoch, other_camera)));
         false
     }
 }
@@ -271,9 +272,9 @@ thread_local! {
 /// tested deterministically without live game memory.
 trait PresentationSubs {
     fn prepare_scene(&mut self) -> eu4_harmony_core_base::Result<()>;
-    fn update_tooltips(&mut self, idler: usize);
-    fn prepare_frame(&mut self, idler: usize) -> eu4_harmony_core_base::Result<()>;
-    fn keep_marks(&mut self, idler: usize);
+    fn update_tooltips(&mut self, idler: InGameIdler);
+    fn prepare_frame(&mut self, idler: InGameIdler) -> eu4_harmony_core_base::Result<()>;
+    fn keep_marks(&mut self, idler: InGameIdler);
     fn mark_crossings_prepared(&mut self);
     fn mark_icons_prepared(&mut self);
     fn notify_frame_prepared(&mut self);
@@ -283,9 +284,9 @@ trait PresentationSubs {
     fn discard_placing_icons(&mut self);
     fn clear_all_icons(&mut self);
     fn clear_crossings(&mut self);
-    fn draw_inline_native(&mut self, idler: usize);
-    fn step_l1_followers(&mut self, idler: usize) -> bool;
-    fn draw_prepared_native(&mut self, idler: usize, length: f32);
+    fn draw_inline_native(&mut self, idler: InGameIdler);
+    fn step_l1_followers(&mut self, idler: InGameIdler) -> bool;
+    fn draw_prepared_native(&mut self, idler: InGameIdler, length: f32);
     fn reset_slides(&mut self);
     fn reset_animations(&mut self);
 }
@@ -299,17 +300,17 @@ impl PresentationSubs for LiveSubs<'_> {
         super::prepare_scene(self.m)
     }
 
-    fn update_tooltips(&mut self, idler: usize) {
+    fn update_tooltips(&mut self, idler: InGameIdler) {
         if let Err(e) = tooltip::update(self.m, idler) {
             log!("drawing: the tooltips could not be updated: {e}");
         }
     }
 
-    fn prepare_frame(&mut self, idler: usize) -> eu4_harmony_core_base::Result<()> {
+    fn prepare_frame(&mut self, idler: InGameIdler) -> eu4_harmony_core_base::Result<()> {
         prepare::frame(self.m, idler)
     }
 
-    fn keep_marks(&mut self, idler: usize) {
+    fn keep_marks(&mut self, idler: InGameIdler) {
         if let Err(e) = marks::keep(self.m, idler) {
             log!("drawing: temporary map highlights could not be kept: {e}");
         }
@@ -351,11 +352,11 @@ impl PresentationSubs for LiveSubs<'_> {
         crossings::clear();
     }
 
-    fn draw_inline_native(&mut self, idler: usize) {
-        unsafe { direct1(self.m, DRAWING)(idler) };
+    fn draw_inline_native(&mut self, idler: InGameIdler) {
+        unsafe { direct1(self.m, DRAWING)(idler.addr()) };
     }
 
-    fn step_l1_followers(&mut self, idler: usize) -> bool {
+    fn step_l1_followers(&mut self, idler: InGameIdler) -> bool {
         let icons_moved = match icons::follow_camera(self.m, idler) {
             Ok(moved) => moved,
             Err(e) => {
@@ -383,7 +384,7 @@ impl PresentationSubs for LiveSubs<'_> {
         icons_moved || tooltip_moved || slides_moved
     }
 
-    fn draw_prepared_native(&mut self, idler: usize, length: f32) {
+    fn draw_prepared_native(&mut self, idler: InGameIdler, length: f32) {
         DRAWING_LENGTH.store(length.to_bits(), Ordering::Relaxed);
         struct DrawGuard;
         impl Drop for DrawGuard {
@@ -395,7 +396,7 @@ impl PresentationSubs for LiveSubs<'_> {
         let _guard = DrawGuard;
 
         let watched = eu4_harmony_core_native::probes::drawing_frame_begins(self.m);
-        unsafe { direct1(self.m, DRAWING)(idler) };
+        unsafe { direct1(self.m, DRAWING)(idler.addr()) };
         eu4_harmony_core_native::probes::drawing_frame_ends(watched);
     }
 
@@ -408,7 +409,7 @@ impl PresentationSubs for LiveSubs<'_> {
     }
 }
 
-fn stage_or_fallback_with(index: &PreparedIndex, subs: &mut impl PresentationSubs, idler: usize, allow_stage: bool) -> bool {
+fn stage_or_fallback_with(index: &PreparedIndex, subs: &mut impl PresentationSubs, idler: InGameIdler, allow_stage: bool) -> bool {
     if allow_stage {
         if let Err(e) = subs.prepare_scene() {
             log!("drawing: GUI scene could not be prepared: {e}");
@@ -433,7 +434,7 @@ fn stage_or_fallback_with(index: &PreparedIndex, subs: &mut impl PresentationSub
     false
 }
 
-fn fallback_inline_with(index: &PreparedIndex, subs: &mut impl PresentationSubs, idler: usize) {
+fn fallback_inline_with(index: &PreparedIndex, subs: &mut impl PresentationSubs, idler: InGameIdler) {
     // Let `0x815946` run `0x6eb6e0` AFTER `0x815928` (`0xe1ac80`) clears
     // temporary map highlights, matching vanilla order on paused/inline frames.
     subs.mark_tooltip_before_draw(false);
@@ -445,7 +446,7 @@ fn fallback_inline_with(index: &PreparedIndex, subs: &mut impl PresentationSubs,
     subs.draw_inline_native(idler);
 }
 
-fn draw_prepared_with(index: &PreparedIndex, reuse: &GuiReuseState, subs: &mut impl PresentationSubs, idler: usize, seq: u64, length: f32, is_l1: bool) {
+fn draw_prepared_with(index: &PreparedIndex, reuse: &GuiReuseState, subs: &mut impl PresentationSubs, idler: InGameIdler, seq: u64, length: f32, is_l1: bool) {
     let dirty = if is_l1 { subs.step_l1_followers(idler) } else { true };
     let reuse_epoch = index.gui_reuse_epoch();
     reuse.begin_frame(seq, reuse_epoch, dirty);
@@ -480,7 +481,7 @@ pub(super) fn is_active() -> bool {
     INDEX.is_active()
 }
 
-pub(super) fn prepared_idler() -> usize {
+pub(super) fn prepared_idler() -> Option<InGameIdler> {
     INDEX.prepared_idler()
 }
 
@@ -492,12 +493,12 @@ pub(super) fn bump_gui_reuse_epoch() {
     INDEX.bump_gui_reuse_epoch();
 }
 
-pub(super) fn drawable(current_idler: usize, holding_back: Option<usize>, must_draw_here: bool) -> Option<(usize, u64)> {
+pub(super) fn drawable(current_idler: Option<InGameIdler>, holding_back: Option<usize>, must_draw_here: bool) -> Option<(InGameIdler, u64)> {
     INDEX.drawable(current_idler, holding_back, must_draw_here)
 }
 
-pub(super) fn can_reuse_gui_lists(graphics: usize, other_camera: bool) -> bool {
-    GUI_REUSE.with(|reuse| reuse.can_reuse(graphics, other_camera))
+pub(super) fn can_reuse_gui_lists(scene: GuiScene, other_camera: bool) -> bool {
+    GUI_REUSE.with(|reuse| reuse.can_reuse(scene, other_camera))
 }
 
 pub(super) fn take_camera_l1_dt(now: Instant) -> f32 {
@@ -523,14 +524,14 @@ pub(super) fn enter_frame_dt_guards(cam_active: &'static AtomicU32, cam_value: &
 
 /// Stages a frame under `WorldGate` when `allow_stage` is true, or falls back
 /// cleanly to inline drawing (returning `false`).
-pub(super) fn stage_or_fallback(m: &Memory, idler: usize, allow_stage: bool) -> bool {
+pub(super) fn stage_or_fallback(m: &Memory, idler: InGameIdler, allow_stage: bool) -> bool {
     let mut subs = LiveSubs { m };
     stage_or_fallback_with(&INDEX, &mut subs, idler, allow_stage)
 }
 
 /// Runs an already-prepared draw (`0x8183b0`) on the OS main thread under
 /// `PresentationLock`, advancing L1 followers when `is_l1` is true.
-pub(super) fn draw_prepared(m: &Memory, idler: usize, seq: u64, length: f32, is_l1: bool) {
+pub(super) fn draw_prepared(m: &Memory, idler: InGameIdler, seq: u64, length: f32, is_l1: bool) {
     let mut subs = LiveSubs { m };
     GUI_REUSE.with(|reuse| {
         draw_prepared_with(&INDEX, reuse, &mut subs, idler, seq, length, is_l1);
@@ -553,7 +554,7 @@ mod tests {
         fail_scene: bool,
         fail_frame: bool,
         l1_dirty: bool,
-        reentrant_reuse_probe: Option<(usize, bool)>,
+        reentrant_reuse_probe: Option<(GuiScene, bool)>,
         reentrant_reuse_results: Vec<bool>,
         events: Vec<&'static str>,
     }
@@ -567,10 +568,10 @@ mod tests {
                 Ok(())
             }
         }
-        fn update_tooltips(&mut self, _: usize) {
+        fn update_tooltips(&mut self, _: InGameIdler) {
             self.events.push("update_tooltips");
         }
-        fn prepare_frame(&mut self, _: usize) -> eu4_harmony_core_base::Result<()> {
+        fn prepare_frame(&mut self, _: InGameIdler) -> eu4_harmony_core_base::Result<()> {
             self.events.push("prepare_frame");
             if self.fail_frame {
                 Err("frame error".into())
@@ -578,7 +579,7 @@ mod tests {
                 Ok(())
             }
         }
-        fn keep_marks(&mut self, _: usize) {
+        fn keep_marks(&mut self, _: InGameIdler) {
             self.events.push("keep_marks");
         }
         fn mark_crossings_prepared(&mut self) {
@@ -608,17 +609,17 @@ mod tests {
         fn clear_crossings(&mut self) {
             self.events.push("clear_crossings");
         }
-        fn draw_inline_native(&mut self, _: usize) {
+        fn draw_inline_native(&mut self, _: InGameIdler) {
             self.events.push("draw_inline");
         }
-        fn step_l1_followers(&mut self, _: usize) -> bool {
+        fn step_l1_followers(&mut self, _: InGameIdler) -> bool {
             self.events.push("step_l1");
             self.l1_dirty
         }
-        fn draw_prepared_native(&mut self, _: usize, _: f32) {
+        fn draw_prepared_native(&mut self, _: InGameIdler, _: f32) {
             self.events.push("draw_prepared");
-            if let Some((graphics, other_camera)) = self.reentrant_reuse_probe {
-                self.reentrant_reuse_results.push(can_reuse_gui_lists(graphics, other_camera));
+            if let Some((scene, other_camera)) = self.reentrant_reuse_probe {
+                self.reentrant_reuse_results.push(can_reuse_gui_lists(scene, other_camera));
             }
         }
         fn reset_slides(&mut self) {
@@ -656,12 +657,13 @@ mod tests {
     fn staging_success_failure_fallback_and_full_reset_preserve_order_and_clear_marks() {
         let index = PreparedIndex::new();
         let mut subs = MockSubs::default();
+        let idler = InGameIdler::from_addr(0x100).unwrap();
 
         // Successful stage publishes prepared idler and arms pre-draw tooltip flag.
-        assert!(stage_or_fallback_with(&index, &mut subs, 0x100, true));
-        assert_eq!(index.drawable(0x100, None, false), Some((0x100, 1)));
-        assert_eq!(index.drawable(0x100, Some(0x1400_1234), false), None);
-        assert_eq!(index.drawable(0x100, None, true), None);
+        assert!(stage_or_fallback_with(&index, &mut subs, idler, true));
+        assert_eq!(index.drawable(Some(idler), None, false), Some((idler, 1)));
+        assert_eq!(index.drawable(Some(idler), Some(0x1400_1234), false), None);
+        assert_eq!(index.drawable(Some(idler), None, true), None);
         assert_eq!(
             subs.events,
             [
@@ -679,7 +681,7 @@ mod tests {
         // Failure in prepare_frame triggers inline fallback, including `clear_marks`.
         subs.events.clear();
         subs.fail_frame = true;
-        assert!(!stage_or_fallback_with(&index, &mut subs, 0x100, true));
+        assert!(!stage_or_fallback_with(&index, &mut subs, idler, true));
         assert!(!index.is_active());
         assert_eq!(
             subs.events,
@@ -707,40 +709,42 @@ mod tests {
     #[test]
     fn draw_prepared_manages_gui_reuse_and_l1_dirty_invalidation() {
         let index = PreparedIndex::new();
-        let mut subs = MockSubs { reentrant_reuse_probe: Some((0x10, false)), ..MockSubs::default() };
-        let seq = index.publish_prepared(0x200);
+        let scene = GuiScene::from_addr(0x10).unwrap();
+        let idler = InGameIdler::from_addr(0x200).unwrap();
+        let mut subs = MockSubs { reentrant_reuse_probe: Some((scene, false)), ..MockSubs::default() };
+        let seq = index.publish_prepared(idler);
 
         // Full frame (`is_l1 = false`) does not step L1 followers, invalidates
         // GUI reuse, and allows `0x8183b0` to re-enter `can_reuse_gui_lists`
         // on the thread-local `GUI_REUSE` without borrowing conflicts.
         GUI_REUSE.with(|reuse| {
-            draw_prepared_with(&index, reuse, &mut subs, 0x200, seq, 0.016, false);
+            draw_prepared_with(&index, reuse, &mut subs, idler, seq, 0.016, false);
         });
         assert_eq!(subs.events, ["draw_prepared"]);
         assert_eq!(subs.reentrant_reuse_results, [false]);
         // Outside a prepared draw, `can_reuse_gui_lists` reports false.
-        assert!(!can_reuse_gui_lists(0x10, false));
+        assert!(!can_reuse_gui_lists(scene, false));
 
         // Clean L1 frame steps followers; re-entrant `can_reuse_gui_lists`
-        // matches the walked `(graphics, seq, epoch, other_camera)` tuple.
+        // matches the walked `(scene, seq, epoch, other_camera)` tuple.
         subs.events.clear();
         subs.l1_dirty = false;
         GUI_REUSE.with(|reuse| {
-            draw_prepared_with(&index, reuse, &mut subs, 0x200, seq, 0.007, true);
+            draw_prepared_with(&index, reuse, &mut subs, idler, seq, 0.007, true);
         });
         assert_eq!(subs.events, ["step_l1", "draw_prepared"]);
         assert_eq!(subs.reentrant_reuse_results, [false, true]);
 
         // Switching camera invalidates reuse for that draw; dirty L1 resets it.
-        subs.reentrant_reuse_probe = Some((0x10, true));
+        subs.reentrant_reuse_probe = Some((scene, true));
         GUI_REUSE.with(|reuse| {
-            draw_prepared_with(&index, reuse, &mut subs, 0x200, seq, 0.007, true);
+            draw_prepared_with(&index, reuse, &mut subs, idler, seq, 0.007, true);
         });
         assert_eq!(subs.reentrant_reuse_results, [false, true, false]);
 
         subs.l1_dirty = true;
         GUI_REUSE.with(|reuse| {
-            draw_prepared_with(&index, reuse, &mut subs, 0x200, seq, 0.007, true);
+            draw_prepared_with(&index, reuse, &mut subs, idler, seq, 0.007, true);
         });
         assert_eq!(subs.reentrant_reuse_results, [false, true, false, false]);
     }

@@ -5,7 +5,7 @@
 use super::super::commands::{write, Block};
 use super::super::{action, country as country_at, Ctx, GResult, Session, Tag};
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{Country, Religion, ReligionStates, World};
+use eu4_harmony_core_native::objects::{Country, Religion, ReligionState, ReligionStates, World};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::{
     choices::{Amount, Choice, Resource},
@@ -34,7 +34,7 @@ pub fn points() -> Vec<Point> {
             "49 8b 9f 30 0f 00 00 45 32 f6 48 8b 03 48 8b cb ff 50 40 84 c0 74 23 48 8b 05 99 eb 03 02 48 8b 88 a8 25 00 00 8b 43 70 ff c8 48 98 48 8d 1c 80 48 c1 e3 04 48 03 59 30 eb 07 48 8b 1d be 7a 15 02 80 7b 3b 00",
             "religion's defender",
         )
-        .uses(&[Country::STATE_RELIGION, World::RELIGION_STATES, Religion::INDEX, ReligionStates::DATA, World::RELIGION_DEFENDER + 7]),
+        .uses(&[Country::STATE_RELIGION, World::RELIGION_STATES, Religion::INDEX, ReligionStates::DATA, ReligionState::DEFENDER + 7]),
         // The claimdefender command's check asks it with no text.
         Point::keep(0xaacbf0usize, "48 8b 41 50 45 33 c0 48 c1 e8 20", "claimdefender command check"),
     ]
@@ -53,11 +53,10 @@ fn defender_of(m: &Memory, ctx: &Ctx) -> GResult<Option<Tag>> {
     let Some(religion_states) = ctx.world.religion_states(m)? else {
         return Ok(None);
     };
-    let states = religion_states.data(m)?;
-    if states == 0 {
+    let Some(state) = religion_states.get(m, index as usize - 1)? else {
         return Ok(None);
-    }
-    let tag = Tag(m.u64(states + (index as usize - 1) * World::RELIGION_STATE_SIZE + World::RELIGION_DEFENDER)?);
+    };
+    let tag = state.defender(m)?;
     Ok(tag.valid().then_some(tag))
 }
 

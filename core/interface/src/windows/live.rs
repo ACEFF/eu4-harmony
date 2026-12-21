@@ -34,11 +34,12 @@ use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     game_text,
     hooks::Call,
+    layout::NativeObject,
     memory::Memory,
     objects::{
         campaign,
-        gui::{classes, element, functions, list_box, manager, scene, window},
-        World,
+        gui::{classes, functions},
+        GuiElement, GuiListBox, GuiManager, GuiTextBox, GuiWindow, InGameIdler, World,
     },
     points::{GameFunction, Point},
 };
@@ -78,7 +79,6 @@ const TEXT_PLACE: GameFunction<2> = GameFunction::at(0x152af90);
 const TEXT_SHOW: GameFunction<1> = GameFunction::at(0x152ac90);
 const TEXT_HIDE: GameFunction<1> = GameFunction::at(0x152ad10);
 const TEXT_PLACE_SLOT: usize = 0x260;
-const LIST_ELEMENT: usize = list_box::ELEMENT;
 
 /// The strip's own vanilla slot count (`f_button_1..8`,
 /// docs/game/interface/extension-windows.md §5).
@@ -113,7 +113,7 @@ struct Bound {
 
 struct Built {
     key: Key,
-    root: usize,
+    root: GuiWindow,
     /// Where the framework put it last, to tell a drag.
     placed: (i32, i32),
     moveable: bool,
@@ -126,10 +126,10 @@ struct Built {
 struct Entry {
     extension: usize,
     window: String,
-    strip: usize,
+    strip: GuiWindow,
     element: BoundElement,
-    background: BoundElement,
-    number: usize,
+    background: Option<BoundElement>,
+    number: GuiTextBox,
     number_text: Option<String>,
 }
 
@@ -238,22 +238,20 @@ fn unpack(place: u64) -> (i32, i32) {
     (place as u32 as i32, (place >> 32) as u32 as i32)
 }
 
-fn idler(m: &Memory) -> Result<usize> {
-    let world = m.ptr(m.at(campaign::globals::WORLD))?;
-    if world == 0 {
-        return Err("no world".into());
-    }
-    let idler = m.ptr(world + World::MAP_MANAGER)?;
-    if idler == 0 || m.ptr(idler)? != m.at(campaign::classes::MAP_MANAGER) {
+fn idler(m: &Memory) -> Result<InGameIdler> {
+    let world = World::current(m)?.ok_or("no world")?;
+    let idler = world.map_manager(m)?.ok_or("no map manager")?;
+    if !idler.is_class(m, campaign::classes::MAP_MANAGER)? {
         return Err("no map manager".into());
     }
     Ok(idler)
 }
 
 /// The screen's size in GUI units.
-fn screen(m: &Memory, mgr: usize) -> Result<(i32, i32)> {
-    let scene = m.ptr(mgr + manager::SCENE)?;
-    Ok((m.i32(scene + scene::SIZE)?, m.i32(scene + scene::SIZE + 4)?))
+fn screen(m: &Memory, mgr: GuiManager) -> Result<(i32, i32)> {
+    let scene = mgr.scene(m)?.ok_or("missing GUI scene")?;
+    let [w, h] = scene.size().read_array(m)?;
+    Ok((w, h))
 }
 
 /// Where a window of `size` stands on a screen of `screen`.
@@ -265,49 +263,53 @@ fn place(window: &Window, (sw, sh): (i32, i32)) -> (i32, i32) {
 }
 
 /// Reads the definitions file `path`, served with `text`, into the game.
-fn read_definitions(m: &Memory, mgr: usize, path: &str, text: String) -> Result<()> {
+fn read_definitions(m: &Memory, mgr: GuiManager, path: &str, text: String) -> Result<()> {
     log!("windows: reading {} bytes of definitions from {path}", text.len());
     eu4_harmony_core_native::physfs::serve(path, game_text::from_str(&text));
-    native_gui::with_string(m, path.as_bytes(), |p| functions::READ_DEFINITIONS.call(m, [mgr, p]).map(|_| ()))
+    native_gui::with_string(m, path.as_bytes(), |p| functions::READ_DEFINITIONS.call(m, [mgr.addr(), p]).map(|_| ()))
 }
 
 /// A window built from the definition `name`, hidden; checked to be one.
-fn create(m: &Memory, mgr: usize, name: &str) -> Result<usize> {
-    let root = native_gui::with_string(m, name.as_bytes(), |n| functions::CREATE_WINDOW.call(m, [mgr, n]))?;
-    if root == 0 {
+fn create(m: &Memory, mgr: GuiManager, name: &str) -> Result<GuiWindow> {
+    let root = native_gui::with_string(m, name.as_bytes(), |n| functions::CREATE_WINDOW.call(m, [mgr.addr(), n]))?;
+    let Some(root) = GuiWindow::from_addr(root) else {
         return Err(format!("the game built no window {name}"));
-    }
-    if m.ptr(root)? != m.at(classes::WINDOW) || m.vslot(root, window::KILL)? != m.at(native_gui::WINDOW_KILL) {
+    };
+    if !root.is_class(m, classes::WINDOW)? || root.vslot(m, GuiWindow::KILL)? != m.at(native_gui::WINDOW_KILL) {
         return Err(format!("{name} is not a window of the kind the framework knows"));
     }
     Ok(root)
 }
 
-fn set_position(m: &Memory, root: usize, at: (i32, i32)) -> Result<()> {
-    functions::SET_POSITION.call(m, [root, pack(at)]).map(|_| ())
+fn set_position(m: &Memory, root: GuiWindow, at: (i32, i32)) -> Result<()> {
+    functions::SET_POSITION.call(m, [root.addr(), pack(at)]).map(|_| ())
 }
 
 /// The element `name` of the window `root`, of the kind `kind` looks it up
 /// by; checked to be the one of that name.
-fn find(m: &Memory, root: usize, kind: Option<&Kind>, name: &str) -> Result<usize> {
-    let object = match kind {
-        Some(Kind::List { .. }) => {
-            if m.vslot(root, window::FIND_LIST_BOX)? != m.at(functions::FIND_LIST_BOX) {
-                return Err("a window's list box lookup is not the one the framework knows".into());
-            }
-            native_gui::with_string(m, name.as_bytes(), |n| functions::FIND_LIST_BOX.call(m, [root, n]))?
+fn find(m: &Memory, root: GuiWindow, kind: Option<&Kind>, name: &str) -> Result<usize> {
+    if matches!(kind, Some(Kind::List { .. })) {
+        if root.vslot(m, GuiWindow::FIND_LIST_BOX)? != m.at(functions::FIND_LIST_BOX) {
+            return Err("a window's list box lookup is not the one the framework knows".into());
         }
-        Some(Kind::Text { .. }) => native_gui::lookup(m, root, (window::FIND_TEXT, functions::FIND_TEXT), name)?,
-        Some(Kind::Icon { .. } | Kind::Progress { .. }) => native_gui::lookup(m, root, (window::FIND_ICON, functions::FIND_ICON), name)?,
-        _ => native_gui::lookup(m, root, (window::FIND_BUTTON, functions::FIND_BUTTON), name)?,
-    };
-    if object == 0 {
-        return Err(format!("{name} not found"));
+        let object = native_gui::with_string(m, name.as_bytes(), |n| functions::FIND_LIST_BOX.call(m, [root.addr(), n]))?;
+        if object == 0 {
+            return Err(format!("{name} not found"));
+        }
+        return Ok(object);
     }
-    if !matches!(kind, Some(Kind::List { .. })) && native_gui::element_name(m, object)? != name.as_bytes() {
+    let method = match kind {
+        Some(Kind::Text { .. }) => (GuiWindow::FIND_TEXT, functions::FIND_TEXT),
+        Some(Kind::Icon { .. } | Kind::Progress { .. }) => (GuiWindow::FIND_ICON, functions::FIND_ICON),
+        _ => (GuiWindow::FIND_BUTTON, functions::FIND_BUTTON),
+    };
+    let Some(object) = native_gui::lookup(m, root, method, name)? else {
+        return Err(format!("{name} not found"));
+    };
+    if native_gui::element_name(m, object)? != name.as_bytes() {
         return Err(format!("the lookup of {name} found another element"));
     }
-    Ok(object)
+    Ok(object.addr())
 }
 
 /// How a game widget of `kind` is set.
@@ -454,7 +456,7 @@ fn player_letters(m: &Memory) -> Option<String> {
 fn open_diplomacy(m: &Memory, number: u32, side: usize) -> Result<()> {
     let named = with(|all| all.wanted.open_popup(number).map(|p| p.popup.shields[side].clone())).flatten();
     let Some(tag) = super::super::resolve_shield_country(m, named.as_deref())? else { return Ok(()) };
-    OPEN_DIPLOMACY.call(m, [idler(m)?, tag as usize])?;
+    OPEN_DIPLOMACY.call(m, [idler(m)?.addr(), tag as usize])?;
     Ok(())
 }
 
@@ -462,7 +464,7 @@ fn open_diplomacy(m: &Memory, number: u32, side: usize) -> Result<()> {
 /// built, its subscriptions are let go while its elements are alive, and
 /// one still wanted open is built again at the next frame. Ignored while
 /// the framework kills it itself, holding the lock.
-pub fn killed(m: &Memory, root: usize) {
+pub fn killed(m: &Memory, root: GuiWindow) {
     let Ok(mut guard) = LIVE.try_lock() else { return };
     let Some(live) = guard.as_mut() else { return };
     if let Err(e) = entries::retire(m, live, |entry| entry.strip == root) {
@@ -557,8 +559,10 @@ fn strip_after(call: &mut Call) {
     if call.faulted() || eu4_harmony_core_base::thread_id() != eu4_harmony_core_base::main_thread() {
         return;
     }
+    let Some(idler) = InGameIdler::from_addr(call.arg(0)) else {
+        return;
+    };
     let m = call.memory();
-    let idler = call.arg(0);
     let specs = entry_specs();
     if specs.is_empty() {
         return;
@@ -573,17 +577,17 @@ fn strip_after(call: &mut Call) {
 
 pub fn points() -> Vec<Point> {
     vec![
-        Point::keep(list_box::SHOW, "48 83 e9 08 e9 b3 e3 ff ff", "list show visual interface"),
-        Point::keep(list_box::HIDE, "48 83 e9 08 e9 fb e4 ff ff", "list hide visual interface"),
-        Point::method(list_box::ELEMENT_CLASS, element::SHOW, list_box::SHOW, "list show method"),
-        Point::method(list_box::ELEMENT_CLASS, element::HIDE, list_box::HIDE, "list hide method"),
-        Point::keep(0x152e2cdusize, "49 89 46 08", "list visual element interface").uses(&[LIST_ELEMENT]),
+        Point::keep(GuiListBox::SHOW, "48 83 e9 08 e9 b3 e3 ff ff", "list show visual interface"),
+        Point::keep(GuiListBox::HIDE, "48 83 e9 08 e9 fb e4 ff ff", "list hide visual interface"),
+        Point::method(GuiListBox::ELEMENT_CLASS, GuiElement::SHOW, GuiListBox::SHOW, "list show method"),
+        Point::method(GuiListBox::ELEMENT_CLASS, GuiElement::HIDE, GuiListBox::HIDE, "list hide method"),
+        Point::keep(0x152e2cdusize, "49 89 46 08", "list visual element interface").uses(&[GuiListBox::ELEMENT]),
         Point::keep(TEXT_PLACE, "40 53 48 83 ec 20 48 8b d9 48 8b 89 18 01 00 00", "entry number position"),
         Point::keep(TEXT_SHOW, "40 53 48 83 ec 20 80 b9 9c 01 00 00 00 48 8b d9", "entry number show"),
         Point::keep(TEXT_HIDE, "40 53 48 83 ec 20 c6 81 c5 00 00 00 00 48 8b d9", "entry number hide"),
         Point::method(classes::TEXT_BOX, TEXT_PLACE_SLOT, TEXT_PLACE.rva(), "entry number position method"),
-        Point::method(classes::TEXT_BOX, element::SHOW, TEXT_SHOW.rva(), "entry number show method"),
-        Point::method(classes::TEXT_BOX, element::HIDE, TEXT_HIDE.rva(), "entry number hide method"),
+        Point::method(classes::TEXT_BOX, GuiElement::SHOW, TEXT_SHOW.rva(), "entry number show method"),
+        Point::method(classes::TEXT_BOX, GuiElement::HIDE, TEXT_HIDE.rva(), "entry number hide method"),
         Point::keep(CLOSE_VIEWS, "48 89 5c 24 10 57 48 83 ec 20 48 8b 99 80 1b 00 00 48 8b f9", "closing the views over the map"),
         Point::keep(OPEN_DIPLOMACY, "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 20 48 8b 81 10 11", "opening the diplomacy view on a country"),
         Point::observe(CLOSE_PANELS, "48 89 5c 24 10 57 48 83 ec 20 48 8b 99 b8 10 00 00 48 8b f9", "closing the big panels", 1, Some(panels_closing), None),
@@ -715,21 +719,28 @@ mod tests {
             built: vec![
                 Built {
                     key: Key::Window(1, "tools".into()),
-                    root: 10,
+                    root: GuiWindow::from_addr(10).unwrap(),
                     placed: (0, 0),
                     moveable: false,
                     elements: vec![btn, row_btn, close_btn],
                     rows: BTreeMap::new(),
                 },
-                Built { key: Key::Popup(popup_id), root: 20, placed: (0, 0), moveable: true, elements: vec![popup_btn, shield_btn], rows: BTreeMap::new() },
+                Built {
+                    key: Key::Popup(popup_id),
+                    root: GuiWindow::from_addr(20).unwrap(),
+                    placed: (0, 0),
+                    moveable: true,
+                    elements: vec![popup_btn, shield_btn],
+                    rows: BTreeMap::new(),
+                },
             ],
             entries: vec![Entry {
                 extension: 1,
                 window: "tools".into(),
-                strip: 30,
+                strip: GuiWindow::from_addr(30).unwrap(),
                 element: entry_el,
-                background: BoundElement::new(302, Look::Icon),
-                number: 303,
+                background: Some(BoundElement::new(302, Look::Icon)),
+                number: GuiTextBox::from_addr(303).unwrap(),
                 number_text: None,
             }],
             ..Live::default()
@@ -778,32 +789,32 @@ mod tests {
         let mut live = Live {
             built: vec![Built {
                 key: Key::Window(1, "tools".into()),
-                root: 10,
+                root: GuiWindow::from_addr(10).unwrap(),
                 placed: (0, 0),
                 moveable: false,
-                elements: vec![Bound { name: "results".into(), element: list_el, tooltip_object: 500 + list_box::ELEMENT, row: None }, row_btn],
+                elements: vec![Bound { name: "results".into(), element: list_el, tooltip_object: 500 + GuiListBox::ELEMENT, row: None }, row_btn],
                 rows: BTreeMap::new(),
             }],
             entries: vec![Entry {
                 extension: 1,
                 window: "tools".into(),
-                strip: 30,
+                strip: GuiWindow::from_addr(30).unwrap(),
                 element: entry_el,
-                background: BoundElement::new(601, Look::Icon),
-                number: 602,
+                background: Some(BoundElement::new(601, Look::Icon)),
+                number: GuiTextBox::from_addr(602).unwrap(),
                 number_text: None,
             }],
             ..Live::default()
         };
 
-        assert_eq!(live.managed_tooltip(500 + list_box::ELEMENT), Some(Vec::new()), "hidden list hides its own tooltip");
+        assert_eq!(live.managed_tooltip(500 + GuiListBox::ELEMENT), Some(Vec::new()), "hidden list hides its own tooltip");
         assert_eq!(live.managed_tooltip(501), Some(Vec::new()), "hidden parent list must suppress row tooltips");
         assert_eq!(live.managed_tooltip(600), Some(b"EntryTip".to_vec()));
         assert_eq!(live.managed_tooltip(999), None);
 
         // Showing the parent list restores both the list's and the row's tooltips.
         live.built[0].elements[0].element.record_for_test(&Shown { visible: Some(true), ..Default::default() });
-        assert_eq!(live.managed_tooltip(500 + list_box::ELEMENT), Some(b"List".to_vec()));
+        assert_eq!(live.managed_tooltip(500 + GuiListBox::ELEMENT), Some(b"List".to_vec()));
         assert_eq!(live.managed_tooltip(501), Some(b"RowTip".to_vec()));
     }
 

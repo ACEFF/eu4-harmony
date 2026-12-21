@@ -9,7 +9,7 @@
 //! (docs/game/interface/camera.md).
 use super::{map_manager, with_state, GResult, World, WorldSession};
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{campaign::globals, Camera as NativeCamera, InGameIdler, Map};
+use eu4_harmony_core_native::objects::{Camera as NativeCamera, InGameIdler, InlineArray, Map};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::{
     camera::{args, Camera},
@@ -57,19 +57,19 @@ pub fn look_at(WorldSession { m, world: ctx, .. }: WorldSession, args::LookAt { 
             }
             let (manager, camera) = movable(m, &ctx)?;
             let address = with_state(|s| s.geography.province_address(m, &ctx, province))?;
-            LOOK_AT_PROVINCE.call(m, [manager, address])?;
+            LOOK_AT_PROVINCE.call(m, [manager.addr(), address])?;
             camera
         }
         (None, Some(x), Some(y)) => {
             checks::position(x, y, map_size(m)?)?;
             let (manager, camera) = movable(m, &ctx)?;
-            LOOK_AT_POSITION.call(m, [manager, x as usize, y as usize])?;
+            LOOK_AT_POSITION.call(m, [manager.addr(), x as usize, y as usize])?;
             camera
         }
         _ => return super::fail(super::Status::InvalidArgument, "look_at takes a province, or x and y"),
     };
     if glide == Some(true) {
-        return read_at(m, camera, NativeCamera::GOAL_LOOK_AT, NativeCamera::GOAL_POSITION);
+        return read_at(m, camera, camera.goal_look_at(), camera.goal_position());
     }
     settle(m, camera)
 }
@@ -78,49 +78,51 @@ pub fn look_at(WorldSession { m, world: ctx, .. }: WorldSession, args::LookAt { 
 pub fn zoom(WorldSession { m, world: ctx, .. }: WorldSession, args::Zoom { height }: args::Zoom) -> GResult<Camera> {
     checks::height(height, limits(m, find(m, &ctx)?.1)?)?;
     let (_, camera) = movable(m, &ctx)?;
-    let [x, _, z] = point(m, camera + NativeCamera::GOAL_LOOK_AT)?;
+    let [x, _, z] = point(m, camera.goal_look_at())?;
     let goal = [x, height as f32, z];
-    LOOK_FROM.call(m, [camera, goal.as_ptr() as usize])?;
+    LOOK_FROM.call(m, [camera.addr(), goal.as_ptr() as usize])?;
     settle(m, camera)
 }
 
 /// The map manager and its camera, checked by its class.
-fn find(m: &Memory, ctx: &World) -> GResult<(usize, usize)> {
-    let manager = map_manager(m, ctx)?;
-    let camera = m.ptr(manager + InGameIdler::CAMERA)?;
-    if camera == 0 || m.ptr(camera)? != m.at(NativeCamera::CLASS) {
+fn find(m: &Memory, ctx: &World) -> GResult<(InGameIdler, NativeCamera)> {
+    let manager = InGameIdler::from_addr(map_manager(m, ctx)?).ok_or_else(|| "unexpected map manager".to_string())?;
+    let Some(camera) = manager.camera(m)? else {
+        return Err("unexpected camera".to_string().into());
+    };
+    if !camera.is_class(m, NativeCamera::CLASS)? {
         return Err("unexpected camera".to_string().into());
     }
     Ok((manager, camera))
 }
 
 /// The map manager and its camera, which must not be locked.
-fn movable(m: &Memory, ctx: &World) -> GResult<(usize, usize)> {
+fn movable(m: &Memory, ctx: &World) -> GResult<(InGameIdler, NativeCamera)> {
     let (manager, camera) = find(m, ctx)?;
-    if m.u8(camera + NativeCamera::LOCKED)? != 0 {
+    if camera.locked(m)? {
         return Err(checks::locked());
     }
     Ok((manager, camera))
 }
 
 /// Puts the camera at its goal at once, and reads it there.
-fn settle(m: &Memory, camera: usize) -> GResult<Camera> {
-    SETTLE.call(m, [camera])?;
+fn settle(m: &Memory, camera: NativeCamera) -> GResult<Camera> {
+    SETTLE.call(m, [camera.addr()])?;
     read(m, camera)
 }
 
-fn read(m: &Memory, camera: usize) -> GResult<Camera> {
-    read_at(m, camera, NativeCamera::LOOK_AT, NativeCamera::POSITION)
+fn read(m: &Memory, camera: NativeCamera) -> GResult<Camera> {
+    read_at(m, camera, camera.look_at(), camera.position())
 }
 
 /// The camera as it is, or as it will be at its goal: the point it looks at
-/// from `look_at`, its height from `position`.
-fn read_at(m: &Memory, camera: usize, look_at: usize, position_at: usize) -> GResult<Camera> {
-    let [x, _, z] = point(m, camera + look_at)?;
-    let [_, height, _] = point(m, camera + position_at)?;
+/// from `look_at`, its height from `position_at`.
+fn read_at(m: &Memory, camera: NativeCamera, look_at: InlineArray<f32, 3>, position_at: InlineArray<f32, 3>) -> GResult<Camera> {
+    let [x, _, z] = point(m, look_at)?;
+    let [_, height, _] = point(m, position_at)?;
     let (width, map_height) = map_size(m)?;
     let (min_height, max_height) = limits(m, camera)?;
-    let (x, y) = position(x, z, width, map_height, m.u8(camera + NativeCamera::WRAPS)? != 0);
+    let (x, y) = position(x, z, width, map_height, camera.wraps(m)?);
     Ok(Camera { x, y, height: height.round().max(0.0) as u32, province: province_at(m, x, y)?.map(ProvinceId), min_height, max_height })
 }
 
@@ -135,10 +137,9 @@ fn position(x: f32, z: f32, width: u32, height: u32, wraps: bool) -> (u32, u32) 
 }
 
 /// A point of the camera's: x, the height, z.
-fn point(m: &Memory, at: usize) -> GResult<[f32; 3]> {
-    let mut out = [0.0; 3];
-    for (i, value) in out.iter_mut().enumerate() {
-        *value = f32::from_bits(m.u32(at + 4 * i)?);
+fn point(m: &Memory, vec: InlineArray<f32, 3>) -> GResult<[f32; 3]> {
+    let out = vec.read_array(m)?;
+    for value in out {
         if !value.is_finite() || value.abs() > 1e6 {
             return Err(format!("camera point {value}").into());
         }
@@ -147,9 +148,9 @@ fn point(m: &Memory, at: usize) -> GResult<[f32; 3]> {
 }
 
 /// The lowest and the highest the camera may be.
-fn limits(m: &Memory, camera: usize) -> GResult<(u32, u32)> {
-    let lowest = m.i32(camera + NativeCamera::MIN_HEIGHT)?;
-    let highest = m.i32(camera + NativeCamera::MAX_HEIGHT)?;
+fn limits(m: &Memory, camera: NativeCamera) -> GResult<(u32, u32)> {
+    let lowest = camera.min_height(m)?;
+    let highest = camera.max_height(m)?;
     if lowest < 0 || highest < lowest || highest > 1_000_000 {
         return Err(format!("camera heights {lowest} to {highest}").into());
     }
@@ -158,9 +159,9 @@ fn limits(m: &Memory, camera: usize) -> GResult<(u32, u32)> {
 
 /// The map's size in pixels, across and up.
 fn map_size(m: &Memory) -> GResult<(u32, u32)> {
-    let map = m.ptr(m.at(globals::MAP))?;
-    let width = m.i32(map + Map::GRID_WIDTH)?;
-    let height = m.i32(map + Map::GRID_HEIGHT)?;
+    let map = Map::current(m)?.ok_or_else(|| "map is null".to_string())?;
+    let width = map.grid_width(m)?;
+    let height = map.grid_height(m)?;
     if !(1..=65_536).contains(&width) || !(1..=65_536).contains(&height) {
         return Err(format!("map size {width} by {height}").into());
     }
@@ -169,9 +170,9 @@ fn map_size(m: &Memory) -> GResult<(u32, u32)> {
 
 /// The province at a map position on the map.
 fn province_at(m: &Memory, x: u32, y: u32) -> GResult<Option<u32>> {
-    let map = m.ptr(m.at(globals::MAP))?;
+    let map = Map::current(m)?.ok_or_else(|| "map is null".to_string())?;
     let (width, _) = map_size(m)?;
-    let ids = m.ptr(map + Map::GRID_IDS)?;
+    let ids = map.grid_ids(m)?;
     let id = m.u16(ids + 2 * (y as usize * width as usize + x as usize))? as i16;
     Ok((id > 0).then_some(id as u32))
 }

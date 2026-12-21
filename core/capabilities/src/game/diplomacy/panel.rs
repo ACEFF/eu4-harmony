@@ -10,10 +10,11 @@ use super::{
 };
 use crate::game::{countries, fail, with_state, Ctx, GResult, Session, Status, Tag};
 use eu4_harmony_core_native::game_string;
+use eu4_harmony_core_native::layout::NativeObject;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{
     diplomacy::classes,
-    AcceptanceFactor, ActionList, Country, DiplomaticAction, Province,
+    AcceptanceFactor, ActionList, DiplomaticAction, Province, StructVec,
 };
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_core_native::game_text;
@@ -274,7 +275,7 @@ fn sent(Session { m, ctx, commands, .. }: Session, country: Tag, what: &What, or
             break;
         }
     }
-    let Some(at) = found else {
+    let Some(action) = found else {
         let name = match what {
             What::Act(act) => act.name().to_string(),
             What::Scripted(key) => format!("the scripted action {key}"),
@@ -282,10 +283,10 @@ fn sent(Session { m, ctx, commands, .. }: Session, country: Tag, what: &What, or
         return fail(Status::Rejected, format!("{NOT_OFFERED} {name} toward {}", letters(country)));
     };
     if let Some(order) = order {
-        fill(m, &ctx, at, country, order)?;
+        fill(m, &ctx, action, country, order)?;
     }
-    verdict(m, at)?;
-    send(commands, m, &ctx, at, country, Vec::new())
+    verdict(m, action)?;
+    send(commands, m, &ctx, action, country, Vec::new())
 }
 
 /// Pure validation of a war-subsidy duration against the window's bounds.
@@ -345,24 +346,25 @@ fn check_trust_favors(recipient: &str, favors: u32, trust_requested: Option<u32>
 /// is in thousandths of a ducat, but where a window keeps whole ducats; a
 /// province is its number, or where a window keeps it its object; a country
 /// its tag; a rebel faction its object.
-fn fill(m: &Memory, ctx: &Ctx, at: usize, recipient: Tag, order: &PanelOrder) -> GResult<()> {
+fn fill(m: &Memory, ctx: &Ctx, action: DiplomaticAction, recipient: Tag, order: &PanelOrder) -> GResult<()> {
     let act = order.act();
     let invalid = |message: String| crate::game::Fail { status: Status::InvalidArgument, message };
     let i32_at = |offset: usize, value: i64| -> GResult<()> {
         let value = i32::try_from(value).map_err(|_| invalid(format!("{value} is too large for {}", act.name())))?;
-        Ok(m.write(at + offset, &value.to_le_bytes())?)
+        Ok(m.write(action.addr() + offset, &value.to_le_bytes())?)
     };
-    let tag_at = |offset: usize, tag: Tag| -> GResult<()> { Ok(m.write(at + offset, &tag.0.to_le_bytes())?) };
-    let province = |id: ProvinceId| -> GResult<(u32, usize)> { Ok((id.0, with_state(|s| s.geography.province_address(m, ctx, id.0))?)) };
-    let owner = |address: usize| -> GResult<Tag> { Ok(Tag(m.u64(address + Province::OWNER)?)) };
-    let controller = |address: usize| -> GResult<Tag> { Ok(Tag(m.u64(address + Province::CONTROLLER)?)) };
+    let tag_at = |offset: usize, tag: Tag| -> GResult<()> { Ok(m.write(action.addr() + offset, &tag.0.to_le_bytes())?) };
+    let province = |id: ProvinceId| -> GResult<(u32, Province)> {
+        let addr = with_state(|s| s.geography.province_address(m, ctx, id.0))?;
+        Ok((id.0, Province::from_addr(addr).ok_or_else(|| "null province".to_string())?))
+    };
     // The provinces these windows list are the other country's own.
-    let recipients = |id: ProvinceId| -> GResult<(u32, usize)> {
-        let (id, address) = province(id)?;
-        if owner(address)? != recipient {
+    let recipients = |id: ProvinceId| -> GResult<(u32, Province)> {
+        let (id, prov) = province(id)?;
+        if prov.owner(m)? != recipient {
             return Err(invalid(format!("province {id} is not {}'s, and {} chooses one of theirs", letters(recipient), act.name())));
         }
-        Ok((id, address))
+        Ok((id, prov))
     };
     let country = |tag: Tag| -> GResult<Tag> {
         crate::game::country(m, ctx, tag)?;
@@ -392,11 +394,11 @@ fn fill(m: &Memory, ctx: &Ctx, at: usize, recipient: Tag, order: &PanelOrder) ->
             i32_at(FIELDS + 4, duration as i64)
         }
         PanelOrder::SellProvince { province: id, price } => {
-            let (id, address) = province(*id)?;
-            if owner(address)? != ctx.player || controller(address)? != ctx.player {
+            let (id, prov) = province(*id)?;
+            if prov.owner(m)? != ctx.player || prov.controller(m)? != ctx.player {
                 return Err(invalid(format!("province {id} is not one the player owns and controls, which the sell province window lists")));
             }
-            if ctx.country.capital(m)?.is_some_and(|c| c.addr() == address) {
+            if ctx.country.capital(m)? == Some(prov) {
                 return Err(invalid(format!("province {id} is the player's capital, which the sell province window leaves out")));
             }
             i32_at(FIELDS, *price as i64)?;
@@ -407,12 +409,14 @@ fn fill(m: &Memory, ctx: &Ctx, at: usize, recipient: Tag, order: &PanelOrder) ->
             i32_at(FIELDS, *price as i64)?;
             i32_at(FIELDS + 4, id as i64)
         }
-        PanelOrder::FabricateClaim { province: id } | PanelOrder::ClaimStates { province: id } => Ok(m.write(at + FIELDS, &(recipients(*id)?.1 as u64).to_le_bytes())?),
+        PanelOrder::FabricateClaim { province: id } | PanelOrder::ClaimStates { province: id } => {
+            Ok(m.write(action.addr() + FIELDS, &(recipients(*id)?.1.addr() as u64).to_le_bytes())?)
+        }
         PanelOrder::TransferTradePower { percent } => i32_at(FIELDS, check_trade_power_percent(*percent)? as i64 * 10),
         PanelOrder::ThreatenWar { province: id } => {
-            let (id, address) = province(*id)?;
+            let (id, prov) = province(*id)?;
             i32_at(FIELDS, id as i64)?;
-            tag_at(FIELDS + 4, owner(address)?)
+            tag_at(FIELDS + 4, prov.owner(m)?)
         }
         PanelOrder::BreakAlliance { ally } | PanelOrder::TradeFavorsToBreakAlliance { ally } => tag_at(FIELDS, country(*ally)?),
         PanelOrder::TradeFavorsToReduceRelations { target } => tag_at(FIELDS, country(*target)?),
@@ -420,16 +424,11 @@ fn fill(m: &Memory, ctx: &Ctx, at: usize, recipient: Tag, order: &PanelOrder) ->
         // The window lists the provinces the other country owns and controls
         // with a core of the player's, and sends the core's holder with one.
         PanelOrder::TradeFavorsForCore { province: id } => {
-            let (id, address) = recipients(*id)?;
-            if controller(address)? != recipient {
+            let (id, prov) = recipients(*id)?;
+            if prov.controller(m)? != recipient {
                 return Err(invalid(format!("province {id} is not controlled by {}, and the window lists only those it controls", letters(recipient))));
             }
-            let cores = m.ptr(address + Province::CORES)?;
-            let count = eu4_harmony_core_native::containers::span(cores, m.ptr(address + Province::CORES + 8)?, 8, MOST_CORES)?;
-            let mut held = false;
-            for i in 0..count {
-                held |= Tag(m.u64(cores + i * 8)?) == ctx.player;
-            }
+            let held = prov.cores().read(m, MOST_CORES)?.into_iter().any(|t| t == ctx.player);
             if !held {
                 return Err(invalid(format!("province {id} is no core of the player's")));
             }
@@ -440,8 +439,8 @@ fn fill(m: &Memory, ctx: &Ctx, at: usize, recipient: Tag, order: &PanelOrder) ->
         PanelOrder::OfferCondottieri { army: id, price } => {
             let army = crate::game::army::own_land(m, ctx, id.0)?;
             i32_at(FIELDS, *price as i64 * 1000)?;
-            m.write(at + CONDOTTIERI_ARMY, &(army as u64).to_le_bytes())?;
-            Ok(m.write(at + CONDOTTIERI_ARMY + 8, &id.0.to_le_bytes())?)
+            m.write(action.addr() + CONDOTTIERI_ARMY, &(army.addr() as u64).to_le_bytes())?;
+            Ok(m.write(action.addr() + CONDOTTIERI_ARMY + 8, &id.0.to_le_bytes())?)
         }
         PanelOrder::OfferLoan { amount } => {
             let amount = at_least_one(*amount, "ducat")?;
@@ -451,21 +450,27 @@ fn fill(m: &Memory, ctx: &Ctx, at: usize, recipient: Tag, order: &PanelOrder) ->
         }
         PanelOrder::SupportRebels { rebels } => {
             let at_country = crate::game::country(m, ctx, recipient)?;
-            let Some(faction) = crate::game::countries::rebel_faction(m, at_country.addr(), rebels)? else {
+            let Some(faction) = crate::game::countries::rebel_faction(m, at_country, rebels)? else {
                 return fail(Status::Rejected, format!("{} has no {rebels} faction", letters(recipient)));
             };
-            Ok(m.write(at + FIELDS, &(faction as u64).to_le_bytes())?)
+            Ok(m.write(action.addr() + FIELDS, &(faction.addr() as u64).to_le_bytes())?)
         }
-        PanelOrder::AppointCardinal { pay } => Ok(m.write(at + FIELDS, &[*pay as u8])?),
+        PanelOrder::AppointCardinal { pay } => Ok(m.write(action.addr() + FIELDS, &[*pay as u8])?),
         // Each press of the window's button spends a step of favors for a
         // step of trust, while the other country owes the favors and its
         // trust is not yet full.
         PanelOrder::TradeFavorsForTrust { favors, trust } => {
             let (step, trust_step) = (m.i32(m.at(TRUST_STEP_FAVORS))? as i64, m.i32(m.at(TRUST_STEP_TRUST))? as i64);
             let other = crate::game::country(m, ctx, recipient)?;
-            let record = other.relations(m)? + ctx.player.index() as usize * Country::RELATION_SIZE;
-            let owed = m.i32(record + Country::RELATION_FAVORS)? as i64 / 1000;
-            let current_trust = m.u8(record + Country::RELATION_TRUST)? as i64;
+            if ctx.player.index() < 0 {
+                return Err(format!("{:#x} is no country's tag", ctx.player.0).into());
+            }
+            let record = other
+                .relations()
+                .get(m, ctx.player.index() as usize, 32768)?
+                .ok_or_else(|| format!("no relation record for {}", letters(ctx.player)))?;
+            let owed = record.favors(m)? as i64 / 1000;
+            let current_trust = record.trust(m)? as i64;
             let bought = check_trust_favors(&letters(recipient), *favors, *trust, owed, current_trust, step, trust_step)?;
             i32_at(FIELDS, *favors as i64 * 1000)?;
             i32_at(FIELDS + 4, bought)
@@ -489,35 +494,35 @@ fn most_trust_steps(owed: i64, trust: i64, step: i64, trust_step: i64) -> i64 {
     (owed / step).min((trust_step - trust + FULL_TRUST) / trust_step).max(0)
 }
 
-/// Which action the one at `at` is.
-fn identify(m: &Memory, at: usize) -> GResult<Option<What>> {
-    let kind = Kind::of(m, at)?;
+/// Which action `action` is.
+fn identify(m: &Memory, action: DiplomaticAction) -> GResult<Option<What>> {
+    let kind = Kind::of(m, action)?;
     if kind.token == SCRIPTED {
-        return Ok(Some(What::Scripted(name_key(m, at)?)));
+        return Ok(Some(What::Scripted(name_key(m, action)?)));
     }
     Ok(Act::of(kind.token, kind.offer).map(What::Act))
 }
 
-/// What the panel says of the action at `at`.
-fn offered(m: &Memory, at: usize) -> GResult<Offered> {
-    let kind = Kind::of(m, at)?;
-    let what = identify(m, at)?;
-    let name_key = name_key(m, at)?;
+/// What the panel says of `action`.
+fn offered(m: &Memory, action: DiplomaticAction) -> GResult<Offered> {
+    let kind = Kind::of(m, action)?;
+    let what = identify(m, action)?;
+    let name_key = name_key(m, action)?;
     let (key, title) = match &what {
         Some(What::Scripted(key)) => (key.clone(), format!("{key}_title")),
         Some(What::Act(act)) => (act.key().to_string(), format!("{name_key}TITLE")),
         None => (format!("{:#x}", kind.token), format!("{name_key}TITLE")),
     };
-    let judged = judge(m, at)?;
+    let judged = judge(m, action)?;
     let choice = if judged.can { Choice::can(Vec::new()) } else { Choice::cannot(judged.reasons, Vec::new()) };
-    Ok(Offered { what, key, name: localized(m, &title)?, choice, description: judged.description, acceptance: acceptance(m, at, kind.token)? })
+    Ok(Offered { what, key, name: localized(m, &title)?, choice, description: judged.description, acceptance: acceptance(m, action, kind.token)? })
 }
 
 /// The localisation key of the action's name, as its method writes it; a
 /// scripted action's content key.
-fn name_key(m: &Memory, at: usize) -> GResult<String> {
-    let name = m.vslot(at, DiplomaticAction::NAME)?;
-    Ok(game_text::to_utf8(&game_string::written(m, |s| m.call(name, &[at, s]))?.1))
+fn name_key(m: &Memory, action: DiplomaticAction) -> GResult<String> {
+    let name = action.vslot(m, DiplomaticAction::NAME)?;
+    Ok(game_text::to_utf8(&game_string::written(m, |s| m.call(name, &[action.addr(), s]))?.1))
 }
 
 fn localized(m: &Memory, key: &str) -> GResult<String> {
@@ -525,27 +530,26 @@ fn localized(m: &Memory, key: &str) -> GResult<String> {
     Ok(game_text::plain(&game_string::localized(m, key.as_ptr() as usize)?).trim().to_string())
 }
 
-/// Whether the other country would accept the action at `at`, as the panel's
+/// Whether the other country would accept `action`, as the panel's
 /// entry shows it: for an action that needs an answer, but those whose
 /// acceptance the panel never shows, the factors the other country's AI
 /// weighs, their sum, and whether it accepts (a sum of at least 1).
-fn acceptance(m: &Memory, at: usize, token: u32) -> GResult<Option<Acceptance>> {
-    if NO_ACCEPTANCE.contains(&token) || token == UNLAWFUL_TERRITORY || m.call(m.vslot(at, DiplomaticAction::NEEDS_ANSWER)?, &[at])? as u8 == 0 {
+fn acceptance(m: &Memory, action: DiplomaticAction, token: u32) -> GResult<Option<Acceptance>> {
+    if NO_ACCEPTANCE.contains(&token) || token == UNLAWFUL_TERRITORY || !action.needs_answer(m)? {
         return Ok(None);
     }
     let mut out = [0u64; 4];
-    let factors = THREAD_BREAKDOWN.call(m, [m.at(BREAKDOWN_KEY), out.as_mut_ptr() as usize])?;
-    if factors == 0 {
+    let Some(factors) = StructVec::<AcceptanceFactor>::from_addr(THREAD_BREAKDOWN.call(m, [m.at(BREAKDOWN_KEY), out.as_mut_ptr() as usize])?) else {
         return Err("the thread has no list of factors".to_string().into());
-    }
-    let clear = || BREAKDOWN_CLEAR.call(m, [factors]);
+    };
+    let clear = || BREAKDOWN_CLEAR.call(m, [factors.addr()]);
     clear()?;
     if token == CALL_TO_ARMS {
-        m.write(at + CALL_TO_ARMS_ASKING, &[1])?;
+        m.write(action.addr() + CALL_TO_ARMS_ASKING, &[1])?;
     }
-    let total = m.call(m.vslot(at, DiplomaticAction::ACCEPTANCE)?, &[at, factors, 1]).map(|t| t as i32);
+    let total = m.call(action.vslot(m, DiplomaticAction::ACCEPTANCE)?, &[action.addr(), factors.addr(), 1]).map(|t| t as i32);
     if token == CALL_TO_ARMS {
-        m.write(at + CALL_TO_ARMS_ASKING, &[0])?;
+        m.write(action.addr() + CALL_TO_ARMS_ASKING, &[0])?;
     }
     let read = total.map_err(crate::game::Fail::from).and_then(|total| Ok((total, read_factors(m, factors)?)));
     clear()?;
@@ -553,14 +557,12 @@ fn acceptance(m: &Memory, at: usize, token: u32) -> GResult<Option<Acceptance>> 
     Ok(Some(Acceptance { accepts: total >= 1, total: total as f64, factors }))
 }
 
-fn read_factors(m: &Memory, factors: usize) -> GResult<Vec<Factor>> {
-    let (begin, end) = (m.ptr(factors)?, m.ptr(factors + 8)?);
-    let count = eu4_harmony_core_native::containers::span(begin, end, AcceptanceFactor::SIZE, MOST_FACTORS)?;
-    (0..count)
-        .map(|i| {
-            let item = begin + i * AcceptanceFactor::SIZE;
-            let text = game_string::shown(m, item + AcceptanceFactor::TEXT)?.trim().to_string();
-            Ok(Factor { text, value: m.i32(item + AcceptanceFactor::VALUE)? as f64 })
+fn read_factors(m: &Memory, list: StructVec<AcceptanceFactor>) -> GResult<Vec<Factor>> {
+    list.read(m, MOST_FACTORS)?
+        .into_iter()
+        .map(|item| {
+            let text = item.text().shown(m)?.trim().to_string();
+            Ok(Factor { text, value: item.value(m)? as f64 })
         })
         .collect()
 }
@@ -570,7 +572,7 @@ fn read_factors(m: &Memory, factors: usize) -> GResult<Vec<Factor>> {
 struct Panel<'a> {
     m: &'a Memory,
     list: Box<[u64]>,
-    actions: Vec<usize>,
+    actions: Vec<DiplomaticAction>,
 }
 
 impl<'a> Panel<'a> {
@@ -584,8 +586,7 @@ impl<'a> Panel<'a> {
         PANEL_ACTIONS.call(m, [ctx.country.addr(), country.0 as usize, at])?;
         let (items, count) = panel.items()?;
         for i in 0..count {
-            let action = m.ptr(items + i * 8)?;
-            if action != 0 {
+            if let Some(action) = DiplomaticAction::from_addr(m.ptr(items + i * 8)?) {
                 panel.actions.push(action);
             }
         }
@@ -607,12 +608,9 @@ impl Drop for Panel<'_> {
     fn drop(&mut self) {
         let Ok((items, count)) = self.items() else { return };
         for i in 0..count {
-            let destroyed = self.m.ptr(items + i * 8).and_then(|a| {
-                if a == 0 {
-                    Ok(0)
-                } else {
-                    self.m.vslot(a, DiplomaticAction::DESTROY).and_then(|d| self.m.call(d, &[a, 1]))
-                }
+            let destroyed = self.m.ptr(items + i * 8).and_then(|a| match DiplomaticAction::from_addr(a) {
+                None => Ok(()),
+                Some(action) => action.destroy(self.m, 1),
             });
             if let Err(e) = destroyed {
                 log!("diplomacy: destroying the panel's action: {e}");
@@ -740,12 +738,17 @@ mod tests {
             let m = image.memory();
             image.function(PANEL_ACTIONS.rva(), list_maker as *const ()).function(game_string::DESTROY_AT.rva(), destroy_string as *const ());
             image.i32(TRUST_STEP_FAVORS, 10).i32(TRUST_STEP_TRUST, 5);
+            use eu4_harmony_core_native::objects::{Country, CountryRelation};
             let player = Object::country(tur(), Country::TREASURY + 4).i32(Country::TREASURY, 500_000);
-            let record = tur().index() as usize * Country::RELATION_SIZE;
-            let relations = Object::new(record + Country::RELATION_SIZE)
-                .u8(record + Country::RELATION_TRUST, 50)
-                .i32(record + Country::RELATION_FAVORS, 50_000);
-            let other = Object::country(byz(), Country::RELATIONS + 8).points_to(Country::RELATIONS, relations);
+            let record = tur().index() as usize * CountryRelation::SIZE;
+            let relations_len = record + CountryRelation::SIZE;
+            let relations = Object::new(relations_len)
+                .u8(record + CountryRelation::TRUST, 50)
+                .i32(record + CountryRelation::FAVORS, 50_000);
+            let relations_end = (relations.at() + relations_len) as u64;
+            let other = Object::country(byz(), Country::RELATIONS + 16)
+                .points_to(Country::RELATIONS, relations)
+                .u64(Country::RELATIONS + 8, relations_end);
             let countries = Object::countries(&[&player, &other]);
             let manager = image.country_manager(&countries);
             let vtable = Object::new(DiplomaticAction::NAME + 8)

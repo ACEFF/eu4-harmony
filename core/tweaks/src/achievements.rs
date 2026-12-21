@@ -69,8 +69,8 @@ pub fn follow(settings: &Settings) {
     let found = GAME_CHECKSUM.load(Ordering::Acquire);
     let Some(m) = eu4_harmony_core_native::memory().filter(|_| found != 0) else { return };
     let answer = taken_as_vanilla(found == VANILLA);
-    let at = KEPT_IN.load(Ordering::Acquire) + Achievements::VANILLA_GAME_CHECKSUM;
-    if let Err(e) = m.write(at, &[answer as u8]) {
+    let Some(achievements) = Achievements::from_addr(KEPT_IN.load(Ordering::Acquire)) else { return };
+    if let Err(e) = achievements.set_vanilla_game_checksum(m, answer) {
         log!("achievements: the game checksum's answer was not changed: {e}");
     }
 }
@@ -136,7 +136,7 @@ const SCRIPT_IRONMAN_COMPARE: usize = 0xcc6dca;
 
 mid_hook! {
     SCRIPT_IRONMAN_HOOK(ctx) -> Done = SCRIPT_IRONMAN_COMPARE => {
-        let actual = unsafe { *((ctx.rax + World::IRONMAN) as *const u8) };
+        let actual = World::from_addr(ctx.rax).map_or(0, |w| u8::from(unsafe { w.ironman_raw() }));
         ctx.rax = usize::from(ironman_for_script(actual, OUTSIDE_IRONMAN.load(Ordering::Relaxed)));
         Exit::Done
     }

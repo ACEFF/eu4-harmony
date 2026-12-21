@@ -3,9 +3,9 @@ run-name: ${{ github.event_name == 'workflow_dispatch' && 'Check release package
 
 on:
   push:
-    branches: [master]
+    branches: ['release/*.x']
     paths: [Cargo.toml]
-  # Preparation only. A version increase merged into master requests publication.
+  # Preparation only. A version increase merged into release/X.Y.x requests publication.
   workflow_dispatch:
 
 permissions:
@@ -49,9 +49,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: release-source
-          save-if: ${{ github.ref == 'refs/heads/master' }}
+          save-if: ${{ github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/release/') }}
       - name: Validate the selected source and version
-        run: cargo run --locked -p xtask -- release-check --out target/dist
+        run: cargo run --locked -p xtask -- release-check --out target/dist --branch "${{ github.ref_name }}"
       - name: Record the validated commit
         id: metadata
         shell: pwsh
@@ -85,7 +85,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: release-player
-          save-if: ${{ github.ref == 'refs/heads/master' }}
+          save-if: ${{ github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/release/') }}
       - uses: actions/download-artifact@v8
         with:
           name: release-source
@@ -105,7 +105,7 @@ jobs:
           retention-days: 7
 
   publish:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/master' && needs.request.outputs.publish == 'true'
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/') && endsWith(github.ref, '.x') && needs.request.outputs.publish == 'true'
     needs: [request, source, checks, package]
     runs-on: ubuntu-latest
     permissions:

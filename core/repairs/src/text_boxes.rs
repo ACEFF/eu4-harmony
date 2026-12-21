@@ -5,7 +5,7 @@
 use super::LettingGo;
 use eu4_harmony_core_native::{
     hooks::Call,
-    objects::gui::{classes as gui_classes, element, text_box},
+    objects::{gui::classes as gui_classes, GuiElement, GuiElementAnimation, GuiTextBox},
     points::{GameFunction, Point},
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -40,11 +40,13 @@ fn since_reset() -> String {
 fn text_box_going(call: &mut Call) {
     LettingGo::begin("text box's animation");
     let m = call.memory();
-    let boxed = call.arg(0);
+    let Some(boxed) = GuiTextBox::from_addr(call.arg(0)) else {
+        return;
+    };
     let owned = (|| {
-        let animation = m.ptr(boxed + text_box::ANIMATION)?;
+        let animation = boxed.animation(&m)?;
         if animation != 0 {
-            OWN_ANIMATION.call(&m, [boxed, animation])?;
+            OWN_ANIMATION.call(&m, [boxed.addr(), animation])?;
             TEXT_BOX_ANIMATIONS.fetch_add(1, Ordering::Relaxed);
         }
         eu4_harmony_core_base::Result::Ok(())
@@ -71,15 +73,15 @@ pub(super) fn points() -> Vec<Point> {
         Point::observe(TEXT_BOX_DESTRUCTOR, "40 53 48 83 ec 20 48 8b d9 48 8d 05 10 52 86 00 48 89 01", "text box destructor", 1, Some(text_box_going), after)
             .uses(&[gui_classes::TEXT_BOX]),
         Point::keep(0x152ab58usize, "48 8b cb 48 83 c4 20 5b e9 1b 7b 02 00", "text box destructor ends in the element's"),
-        Point::keep(OWN_ANIMATION, "48 85 d2 0f 84 a9 00 00 00 53 48 83 ec 30 4c 8b 81 90 00 00 00", "own an animation").uses(&[element::ANIMATIONS]),
+        Point::keep(OWN_ANIMATION, "48 85 d2 0f 84 a9 00 00 00 53 48 83 ec 30 4c 8b 81 90 00 00 00", "own an animation").uses(&[GuiElement::ANIMATIONS]),
         Point::keep(0x1552a22usize, "49 8b 92 98 00 00 00 48 89 5c 24 20 c6 44 24 28 01", "animation put on owned"),
-        Point::keep(0x155269ausize, "48 8d b9 90 00 00 00", "element destructor's animations").uses(&[element::ANIMATIONS]),
+        Point::keep(0x155269ausize, "48 8d b9 90 00 00 00", "element destructor's animations").uses(&[GuiElement::ANIMATIONS]),
         Point::keep(
             0x15526c0usize,
             "48 8b 17 80 7c 13 08 00 74 16 48 8b 0c 13 48 85 c9 74 0d 48 8b 01 ba 01 00 00 00 ff 10",
             "element deletes its owned animations",
         )
-        .uses(&[element::ANIMATION_OWNED]),
-        Point::keep(0x152a036usize, "48 89 9e 10 02 00 00", "text box's animation made").uses(&[text_box::ANIMATION]),
+        .uses(&[GuiElementAnimation::OWNED]),
+        Point::keep(0x152a036usize, "48 89 9e 10 02 00 00", "text box's animation made").uses(&[GuiTextBox::ANIMATION]),
     ]
 }

@@ -337,7 +337,11 @@ impl PresentBackend for LiveBackend {
     fn device_of(&mut self, renderer: usize) -> Option<*mut c_void> {
         eu4_harmony_core_base::guarded("frame present", || {
             let m = eu4_harmony_core_native::memory()?;
-            match m.ptr(renderer + Renderer::DEVICE) {
+            let Some(renderer_obj) = Renderer::from_addr(renderer) else {
+                log_once!("render: null renderer pointer");
+                return None;
+            };
+            match renderer_obj.device(m) {
                 Ok(device) => Some(device as *mut c_void),
                 Err(e) => {
                     log_once!("render: cannot read D3D9 device from renderer {renderer:#x}: {e}");

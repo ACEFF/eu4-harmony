@@ -176,15 +176,15 @@ thread_local! {
 }
 
 /// Main text with `font` begins.
-fn main_text_begins(font: usize) {
-    MAIN.set(fill::with_device_of(font, Transform::of).flatten());
+fn main_text_begins(font: Option<BitmapFont>) {
+    MAIN.set(font.and_then(|f| fill::with_device_of(f, Transform::of)).flatten());
 }
 
 /// Button/tooltip text with `font` begins: captures the render target's
 /// viewport and projection once before the glyph loop (and before any inline
 /// icon draw can overwrite vertex-shader constants).
-fn button_text_begins(font: usize) {
-    BUTTON.set(fill::with_device_of(font, Transform::of).flatten());
+fn button_text_begins(font: Option<BitmapFont>) {
+    BUTTON.set(font.and_then(|f| fill::with_device_of(f, Transform::of)).flatten());
 }
 
 /// Main text's glyph `glyph`: its corners, `left` and `bottom` and the
@@ -220,7 +220,7 @@ mid_hook! {
             *(ctx.stack_addr(0x70) as *mut f32) = bottom;
         }
         ctx.set_eax(unsafe { *(ctx.rdx as *const i16) } as i32 as u32);
-        let page_width = unsafe { *((ctx.r14 + BitmapFont::PAGE_SIZE) as *const u32) };
+        let page_width = BitmapFont::from_addr(ctx.r14).and_then(|font| unsafe { font.page_size().get_raw(0) }).unwrap_or(0);
         ctx.xmm[0] = [0; 16];
         ctx.xmm[0][..4].copy_from_slice(&page_width.to_le_bytes());
         Exit::Done
@@ -231,7 +231,7 @@ mid_hook! {
     /// Replaces `mov rax, -1` once main text has set its origin; the font is in
     /// `r14`.
     MAIN_TEXT_BEGIN_HOOK(ctx) -> Begun = MAIN_TEXT_BEGUN => {
-        main_text_begins(ctx.r14);
+        main_text_begins(BitmapFont::from_addr(ctx.r14));
         ctx.rax = usize::MAX;
         Exit::Begun
     }
@@ -246,7 +246,7 @@ mid_hook! {
         let edx = ctx.rsi as u32;
         ctx.set_edx(edx);
         unsafe { *(ctx.frame_addr(-0x10) as *mut u32) = edx };
-        button_text_begins(ctx.rdi);
+        button_text_begins(BitmapFont::from_addr(ctx.rdi));
         Exit::Begun
     }
 }
@@ -398,9 +398,9 @@ unsafe fn current_viewport(raw_texture: *mut c_void) -> Option<D3DVIEWPORT9> {
 
 /// The text texture of `element` is shown with `matrix`, which goes to the
 /// vertex shader's constants next.
-unsafe fn texture_shown(element: usize, matrix: *mut [f32; 16]) {
+unsafe fn texture_shown(element: TextTexture, matrix: *mut [f32; 16]) {
     unsafe {
-        let wrapper = *((element + TextTexture::TEXTURE) as *const usize);
+        let wrapper = element.texture_raw();
         // A texture a power of two across shows only the part of it the text
         // takes.
         if wrapper == 0 || buttons::powers_of_two() {
@@ -408,12 +408,12 @@ unsafe fn texture_shown(element: usize, matrix: *mut [f32; 16]) {
         }
         // Pure-memory early exits before touching cached state or D3D9:
         // skip degenerate, clipped/rotated, and non-plain-2D text elements.
-        let size = *((element + TextTexture::SIZE) as *const [i32; 2]);
+        let size = element.size().read_array_raw();
         let (width, height) = (size[0] as f32, size[1] as f32);
         if width < 1.0 || height < 1.0 {
             return;
         }
-        let [ex, ey] = *((element + TextTexture::EXTENT) as *const [f32; 2]);
+        let [ex, ey] = element.extent().read_array_raw();
         if (ex, ey) != (width, height) {
             return;
         }
@@ -428,7 +428,7 @@ unsafe fn texture_shown(element: usize, matrix: *mut [f32; 16]) {
         let Some(texels) = texture_dimensions(wrapper, raw) else { return };
         let Some(viewport) = current_viewport(raw) else { return };
         let Some(t) = Transform::new(m, &viewport) else { return };
-        let [cx, cy] = *((element + TextTexture::CORNER) as *const [f32; 2]);
+        let [cx, cy] = element.corner().read_array_raw();
         if let Some(shown) = show(t, (cx, cy), (ex, ey), size, texels) {
             shown.write(m, &viewport);
         }
@@ -439,7 +439,9 @@ mid_hook! {
     /// Replaces `mov r9d, -1; lea r8, [rbp-0x40]` as a text texture is shown:
     /// the element is in `rbx`, the matrix at the game's `[rbp-0x40]`.
     TEXTURE_SHOWN_HOOK(ctx) -> Done = TEXTURE_SHOWN_DONE => {
-        unsafe { texture_shown(ctx.rbx, ctx.frame_addr(-0x40) as *mut [f32; 16]) };
+        if let Some(element) = TextTexture::from_addr(ctx.rbx) {
+            unsafe { texture_shown(element, ctx.frame_addr(-0x40) as *mut [f32; 16]) };
+        }
         ctx.set_r9d(u32::MAX);
         ctx.r8 = ctx.frame_addr(-0x40);
         Exit::Done

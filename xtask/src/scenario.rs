@@ -18,6 +18,7 @@ mod coverage;
 mod crash_dumps;
 mod drawing_crossings;
 mod extension_actions;
+mod extension_perf;
 mod extensions;
 mod features;
 mod font_growth;
@@ -302,6 +303,7 @@ fn all() -> Vec<&'static dyn Scenario> {
         &framework_ui::FrameworkUi,
         &achievements::Achievements,
         &extension_actions::ExtensionActions,
+        &extension_perf::ExtensionPerf,
         &extensions::Extensions,
         &windows::Windows,
         &repairs::Repairs,
@@ -1150,7 +1152,7 @@ mod tests {
         assert_eq!(SETS[1].jobs, claim::AT_ONCE);
         assert_eq!(SETS[2].jobs, 1);
         let alone: Vec<&str> = all().iter().filter(|s| s.alone()).map(|s| s.name()).collect();
-        assert_eq!(alone, ["perf-early", "perf-late"]);
+        assert_eq!(alone, ["extension-perf", "perf-early", "perf-late"]);
         let release = expanded(&words("release"));
         assert!(release.iter().all(|s| find(s).is_some()), "{release:?}");
         for required in
@@ -1162,7 +1164,7 @@ mod tests {
         assert_eq!(smoke, ["campaign", "extension-actions"]);
         let perf = expanded(&words("perf"));
         assert_eq!(perf, ["perf-early", "perf-late"]);
-        for diagnostic in ["perf-early", "perf-late", "growth", "leak"] {
+        for diagnostic in ["extension-perf", "perf-early", "perf-late", "growth", "leak"] {
             assert!(!release.iter().any(|s| s == diagnostic), "release must not include diagnostic {diagnostic}: {release:?}");
             assert!(find(diagnostic).is_some(), "diagnostic {diagnostic} must stay registered");
         }

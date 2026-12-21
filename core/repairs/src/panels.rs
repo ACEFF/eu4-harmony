@@ -19,7 +19,7 @@ use super::LettingGo;
 use eu4_harmony_core_native::{
     hooks::Call,
     memory::Memory,
-    objects::{gui::window as gui_window, InGameIdler},
+    objects::{GuiWindow, InGameIdler},
     points::{GameFunction, Point},
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -45,7 +45,7 @@ fn kill_field(m: &Memory, owner: usize, field: usize) -> eu4_harmony_core_base::
     Ok(())
 }
 
-fn kill(m: &Memory, window: usize) -> eu4_harmony_core_base::Result<()> {
+fn kill(m: &Memory, window: GuiWindow) -> eu4_harmony_core_base::Result<()> {
     teardown::kill_window(m, "panel's window", window)?;
     KILLED.fetch_add(1, Ordering::Relaxed);
     Ok(())
@@ -330,13 +330,12 @@ fn lobby_going(call: &mut Call) {
 
 /// The hot join's lost window, which its destructor still hides: killed
 /// once it is done, keyed by `hot_join` so nested teardowns never collide.
-static HOT_JOIN_LOST_WINDOW: InFlight<usize> = InFlight::new();
+static HOT_JOIN_LOST_WINDOW: InFlight<GuiWindow> = InFlight::new();
 
 fn hot_join_going(call: &mut Call) {
     let hot_join = call.arg(0);
     going(call.memory(), "the hot join's windows", |m| {
-        let lost = m.ptr(hot_join + HOT_JOIN_LOST)?;
-        if lost != 0 {
+        if let Some(lost) = GuiWindow::from_addr(m.ptr(hot_join + HOT_JOIN_LOST)?) {
             HOT_JOIN_LOST_WINDOW.push(hot_join, lost);
         }
         if teardown::detach_and_kill_field(m, "panel's window", hot_join, HOT_JOIN_REQUEST, HOT_JOIN_MAP_MANAGER, InGameIdler::TAKE_WINDOW_OFF)? {
@@ -364,7 +363,7 @@ const COLONISATION: usize = 0x1d2a028;
 const COLONISATION_WINDOW: usize = 0x558;
 
 /// The colonisation panel's window, killed once the panel is gone.
-static COLONISATION_WINDOW_GOING: InFlight<usize> = InFlight::new();
+static COLONISATION_WINDOW_GOING: InFlight<GuiWindow> = InFlight::new();
 
 fn province_view_going(call: &mut Call) {
     let view = call.arg(0);
@@ -380,8 +379,7 @@ fn province_view_going(call: &mut Call) {
 fn colonisation_going(call: &mut Call) {
     let panel = call.arg(0);
     going(call.memory(), "the colonisation panel's window", |m| {
-        let window = m.ptr(panel + COLONISATION_WINDOW)?;
-        if window != 0 {
+        if let Some(window) = GuiWindow::from_addr(m.ptr(panel + COLONISATION_WINDOW)?) {
             COLONISATION_WINDOW_GOING.push(panel, window);
         }
         Ok(())
@@ -450,7 +448,8 @@ const FLAGSHIP_DESIGNER_WINDOW: usize = 0x570;
 /// As the map manager an in-process return lets go is going: the last made
 /// first. The country history and the papacy are closed first, as the
 /// papacy open is listed by the GUI; they stay, without their windows.
-fn map_manager_going(m: &Memory, manager: usize) {
+fn map_manager_going(m: &Memory, manager: InGameIdler) {
+    let manager = manager.addr();
     going(*m, "the map manager's panels", |m| {
         for (field, close) in [(COUNTRY_HISTORY, CLOSE_COUNTRY_HISTORY), (PAPACY, CLOSE_PAPACY)] {
             let panel = m.ptr(manager + field)?;
@@ -459,9 +458,8 @@ fn map_manager_going(m: &Memory, manager: usize) {
                 kill_field(m, panel, 0)?;
             }
         }
-        let icons = teardown::take_ptr_field(m, manager, MESSAGE_ICONS_WINDOW)?;
-        if icons != 0 {
-            InGameIdler::TAKE_WINDOW_OFF.call(m, [manager, icons])?;
+        if let Some(icons) = GuiWindow::from_addr(teardown::take_ptr_field(m, manager, MESSAGE_ICONS_WINDOW)?) {
+            InGameIdler::TAKE_WINDOW_OFF.call(m, [manager, icons.addr()])?;
             kill(m, icons)?;
         }
         let designer = m.ptr(manager + FLAGSHIP_DESIGNER)?;
@@ -513,7 +511,7 @@ pub(super) fn points() -> Vec<Point> {
         ),
         // Its loader kills the old window there before it makes a new one.
         Point::keep(0x140cae3usize, "49 8b 8f e0 00 00 00 48 85 c9 74 09 48 8b 01 ff 90 30 01 00 00", "tutorial hints' window killed")
-            .uses(&[HINTS_WINDOW, gui_window::KILL]),
+            .uses(&[HINTS_WINDOW, GuiWindow::KILL]),
         Point::observe(
             MAIN_MENU_OUT,
             "40 53 48 83 ec 20 48 89 6c 24 30 48 8b d9 48 89 7c 24 40 48 8b b9 68 07 00 00",
@@ -583,7 +581,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::method(TRADE_INTERFACE, 0, TRADE_INTERFACE_DELETE, "trade interface deleting destructor method"),
         // Its rebuild kills the trade company's window.
         Point::keep(0x13d1ae2usize, "48 8b 8e b0 00 00 00 48 8b 01 ff 90 30 01 00 00", "trade company's window killed")
-            .uses(&[TRADE_COMPANY_WINDOW, gui_window::KILL]),
+            .uses(&[TRADE_COMPANY_WINDOW, GuiWindow::KILL]),
         Point::observe(
             LEDGER_DELETE,
             "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 20 8b f2 48 8b d9 48 8d 05",
@@ -593,7 +591,7 @@ pub(super) fn points() -> Vec<Point> {
             None,
         ),
         Point::keep(0x118a988usize, "48 8b 49 38 48 85 c9 74 0d 48 8b 01 ff 90 30 01 00 00 4c 89 76 38", "ledger's window killed")
-            .uses(&[LEDGER_WINDOW, gui_window::KILL]),
+            .uses(&[LEDGER_WINDOW, GuiWindow::KILL]),
         Point::observe(
             GOTO_BOX_DELETE,
             "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 57 48 83 ec 20 8b ea 48 8b f9",
@@ -603,7 +601,7 @@ pub(super) fn points() -> Vec<Point> {
             None,
         ),
         Point::keep(0x1144bc6usize, "48 8b 4b 30 48 85 c9 74 09 48 8b 01 ff 90 30 01 00 00", "goto box's window killed")
-            .uses(&[GOTO_BOX_WINDOW, gui_window::KILL]),
+            .uses(&[GOTO_BOX_WINDOW, GuiWindow::KILL]),
         Point::observe(
             SAVE_MENU_DESTRUCTOR,
             "48 89 5c 24 08 57 48 83 ec 20 48 8b f9 48 81 c1 68 02 00 00",
@@ -729,7 +727,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x13ab45eusize, "49 8d 53 d8 41 ff d0 48 89 43 08", "shortcut picker's window"),
         Point::keep(0x803bcfusize, "48 8d 8e 60 14 00 00 49 8b d7 e8 02 77 ba 00 90", "shortcut picker made"),
         Point::keep(0x10fa421usize, "48 8b 89 70 05 00 00 48 85 c9 74 09 48 8b 01 ff 90 30 01 00 00", "flagship designer's window killed")
-            .uses(&[FLAGSHIP_DESIGNER_WINDOW, gui_window::KILL]),
+            .uses(&[FLAGSHIP_DESIGNER_WINDOW, GuiWindow::KILL]),
         Point::keep(0x80b7f8usize, "48 8b b3 30 14 00 00 45 33 ed 48 8d 3d ef d1 4a 01 48 85 f6 0f 84 a1 00 00 00", "flagship designer torn down")
             .uses(&[FLAGSHIP_DESIGNER]),
     ]

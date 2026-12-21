@@ -273,6 +273,26 @@ macro_rules! group {
                     _ => Err(E::custom(format!("no capability {}", $crate::full_name(GROUP, action)))),
                 }
             }
+
+            /// Builds a request of this group directly from an [`ArgSource`](crate::ArgSource)
+            /// without an intermediate JSON map.
+            pub(crate) fn from_action_args(
+                action: &str,
+                args: &mut impl $crate::ArgSource,
+            ) -> ::std::result::Result<Self, $crate::Error> {
+                let _ = &args;
+                match action {
+                    $(
+                        $action => {
+                            $(
+                                let $arg: $Ty = args.take(stringify!($arg))?;
+                            )*
+                            Ok(Self::$Variant { $($arg),* })
+                        }
+                    )*
+                    _ => Err($crate::Error::new($crate::Code::BadRequest, format!("no capability {}", $crate::full_name(GROUP, action)))),
+                }
+            }
         }
 
         impl<'de> serde::Deserialize<'de> for $Request {
@@ -504,6 +524,17 @@ macro_rules! groups {
                 match group {
                     $( $module::GROUP => $module::$Request::from_action_fields(action, fields).map(Self::$Group), )*
                     _ => Err(E::custom(format!("no group {group}"))),
+                }
+            }
+
+            /// Builds a player capability request directly from `group`, `action`,
+            /// and [`ArgSource`] without an intermediate JSON map or capability
+            /// index lookup. Developer-only groups are rejected, matching
+            /// [`request_from_fields`].
+            pub fn from_capability_args(group: &str, action: &str, args: &mut impl ArgSource) -> Result<Self, Error> {
+                match group {
+                    $( $module::GROUP if !is_dev_group!($($dev)?) => $module::$Request::from_action_args(action, args).map(Self::$Group), )*
+                    _ => Err(Error::new(Code::BadRequest, format!("no capability {}", full_name(group, action)))),
                 }
             }
         }
@@ -965,6 +996,12 @@ pub trait ArgKind {
     }
 }
 
+/// Source of named capability arguments for constructing a [`Request`]
+/// directly without building an intermediate JSON object.
+pub trait ArgSource {
+    fn take<T: ArgKind + de::DeserializeOwned>(&mut self, name: &'static str) -> Result<T, Error>;
+}
+
 /// Extracts argument `name` from a request's JSON object `fields`.
 /// Optional arguments deserialize from `Value::Null` when absent; required
 /// arguments fail with `missing field`.
@@ -1093,14 +1130,26 @@ impl fmt::Debug for CountryTag {
 
 impl Serialize for CountryTag {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_str(self)
+        match std::str::from_utf8(&self.0) {
+            Ok(s) => serializer.serialize_str(s),
+            Err(_) => serializer.collect_str(self),
+        }
     }
 }
 
 impl<'de> Deserialize<'de> for CountryTag {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let text = String::deserialize(deserializer)?;
-        Self::parse(&text).ok_or_else(|| de::Error::custom(format!("{text:?} is not a country tag (three letters or digits, such as FRA)")))
+        struct Visitor;
+        impl de::Visitor<'_> for Visitor {
+            type Value = CountryTag;
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("a country tag (three letters or digits, such as FRA)")
+            }
+            fn visit_str<E: de::Error>(self, text: &str) -> Result<CountryTag, E> {
+                CountryTag::parse(text).ok_or_else(|| E::custom(format!("{text:?} is not a country tag (three letters or digits, such as FRA)")))
+            }
+        }
+        deserializer.deserialize_str(Visitor)
     }
 }
 

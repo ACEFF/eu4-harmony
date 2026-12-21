@@ -29,24 +29,32 @@ pub mod world;
 pub use crate::layout::{InlineArray, NativeMap, NativeString, PtrCArray, PtrList, PtrTree, PtrVec, SizedNativeObject, StructVec, ValList, ValVec};
 pub use application::Application;
 pub use camera::{Camera, CameraViews};
+pub use console::ConsoleResult;
 pub use country::{
-    AgeAbility, AiKing, Battle, BattleSide, ChurchAspect, Country, CountryCachedData, CountryDiplomacy, CountryModifiers, Dynasty, EstateEntry, GuruTeaching,
-    IdeaGroup, IdeaGroupEntry, Leader, Loan, MercenaryCompany, ModifierType, NamedModifier, OpinionModifier, Person, RebelFaction, Regiment, Religion,
-    ReligionDatabase, ReligiousReformEntry, RouteOptions, SubjectRelation, SubjectType, TechGroup, Technology, Unit, UnitType, War,
+    Age, AgeAbility, AiKing, Battle, BattleSide, ChurchAspect, Country, CountryCachedData, CountryDiplomacy, CountryModifiers, CountryRelation, Dynasty,
+    EstateEntry, GuruTeaching, IdeaGroup, IdeaGroupEntry, Leader, Loan, MercenaryCompany, ModifierType, NamedModifier, OpinionModifier, OpinionModifierType,
+    Person, RebelFaction, RebelFactionType, Regiment, Religion, ReligionDatabase, ReligiousReformEntry, RouteOptions, SubjectEntry, SubjectRelation,
+    SubjectType, TechGroup, Technology, Unit, UnitType, War,
 };
 pub use diplomacy::{
     AcceptanceFactor, ActionList, CasusBelli, ColonialRegion, ColonialRegionRef, DeclareWarAction, DiplomaticAction, DiplomaticCommand, PeaceAction, PeaceTerm,
     PeaceTreaty, ScriptedTreaty, SendDiplomacyWindow, WarEntry, WarGoal, WarGoalList, WarGoalType, WarSide, WarSides,
 };
+pub use gui::{
+    ArmyPanel, DiplomacyDialog, EditBoxShiftHolder, GuiButton, GuiCallback, GuiDialog, GuiEditBox, GuiEditor, GuiElement, GuiElementAnimation, GuiListBox,
+    GuiListEntry, GuiManager, GuiScale, GuiScene, GuiSignal, GuiTextBox, GuiTextRenderer, GuiWindow, MainMenu, MainMenuFirstPage, MessageIcon,
+    MessageIconHolder, MouseInput, SpriteType, SubwindowEntry, TransparencyMask,
+};
 pub use province::{
-    Adjacency, Building, BuildingSlot, Construction, GreatProject, GreatProjectDef, HistoryEntry, Institution, Map, ModifierSet, Province, ProvinceGeometry,
-    Terrain,
+    Adjacency, Building, BuildingSlot, CenterOfTrade, CenterOfTradeData, Construction, Culture, EdictDefinition, GreatProject, GreatProjectDef, HistoryEntry,
+    Institution, Map, ModifierSet, Province, ProvinceEdict, ProvinceGeometry, ProvinceState, Terrain, TradeGood, TradeNode, TradeNodeDefinition,
 };
 pub use session::GameSession;
+pub use setup::GameSetup;
 pub use text::{BitmapFont, GraphicalMap, GraphicsContext, Renderer, TextTexture, TextureEntry, TextureManager};
 pub use world::{
     Achievements, CountryManager, CountryTable, Event, EventOption, EventWindow, GreatProjects, InGameIdler, LoadRequest, MapModesPanel, MessageWindow,
-    Outliner, PauseState, PendingEvent, ReligionStates, UnitView, World,
+    Outliner, OutlinerCategory, PauseState, PendingEvent, ReligionState, ReligionStates, UnitView, World,
 };
 
 /// The game's doubly linked lists: a header with the first and the last
@@ -160,9 +168,10 @@ use super::{
 /// How many window pixels a GUI unit takes, (across, down); None before the
 /// GUI exists (docs/game/interface/text-input.md §3).
 pub fn gui_scale(m: &Memory) -> Option<(f32, f32)> {
-    let gui = m.ptr(m.at(gui::globals::SCALE)).ok().filter(|&g| g != 0)?;
-    let read = |at: usize| m.u32(gui + at).ok().map(f32::from_bits).filter(|s| s.is_finite() && *s > 0.0);
-    Some((read(gui::scale::ACROSS)?, read(gui::scale::DOWN)?))
+    let gui = GuiScale::current(m).ok()??;
+    let across = gui.across(m).ok().filter(|s| s.is_finite() && *s > 0.0)?;
+    let down = gui.down(m).ok().filter(|s| s.is_finite() && *s > 0.0)?;
+    Some((across, down))
 }
 
 /// Reads the current game date (hours since 5000 BC) directly from the global

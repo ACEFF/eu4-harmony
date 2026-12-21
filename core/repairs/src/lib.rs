@@ -24,6 +24,7 @@ mod cursor;
 mod estates;
 mod event_scope_log;
 mod font_color_log;
+mod great_project_triggers;
 mod histories;
 mod history_lists;
 mod interface_parts;
@@ -53,7 +54,11 @@ mod war_overview;
 pub use cursor::simulation_suppressed_rvas as cursor_simulation_suppressed_rvas;
 pub use session_interface::around_in_process_reset;
 
-use eu4_harmony_core_native::{memory::Memory, objects::World, points::Point};
+use eu4_harmony_core_native::{
+    memory::Memory,
+    objects::{InGameIdler, World},
+    points::Point,
+};
 use std::sync::OnceLock;
 
 /// Where the world's own reset begins to clear the world (`0x74a260`), as
@@ -148,7 +153,9 @@ mid_hook! {
     /// Replaces the world's clear marking the world as being cleared: marks it,
     /// then dispatches `world_clearing` across [`REPAIRS`].
     WORLD_CLEARING_HOOK(ctx) -> Done = WORLD_CLEARING_DONE => {
-        unsafe { *((ctx.rsi + World::CLEARING) as *mut u8) = 1 };
+        if let Some(world) = World::from_addr(ctx.rsi) {
+            unsafe { world.set_clearing_raw(true) };
+        }
         world_clearing_hook();
         Exit::Done
     }
@@ -156,7 +163,7 @@ mid_hook! {
 
 /// An in-process return is tearing down the leaving map manager: each repair
 /// that cleans up map-manager-owned panels acts on it in turn.
-fn map_manager_going(m: &Memory, manager: usize) {
+fn map_manager_going(m: &Memory, manager: InGameIdler) {
     for (_, repair) in REPAIRS {
         if let Some(act) = repair.map_manager_going {
             act(m, manager);
@@ -200,7 +207,7 @@ struct Repair {
     /// country is cleared.
     world_clearing: Option<fn(&Memory)>,
     /// As the map manager torn down by an in-process return enters its destructor.
-    map_manager_going: Option<fn(&Memory, usize)>,
+    map_manager_going: Option<fn(&Memory, InGameIdler)>,
     /// After every world reset, of the world given.
     world_reset: Option<fn(&Memory, usize)>,
     /// After a world reset that read the game's history.
@@ -242,6 +249,7 @@ repair_table! {
     canal_text::REPAIR,
     event_scope_log::REPAIR,
     font_color_log::REPAIR,
+    great_project_triggers::REPAIR,
     cursor::REPAIR,
     masks::REPAIR,
     coalitions::REPAIR,

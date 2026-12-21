@@ -55,6 +55,12 @@ pub fn drain_pending_own_pages() {
     fill::drain_pending_own_pages();
 }
 
+/// Wires the predicate checked before button/tooltip layout grows a committed
+/// system font page inline on the OS main thread.
+pub fn set_can_grow_inline(f: fn() -> bool) {
+    fill::set_can_grow_inline(f);
+}
+
 /// Clears cached D3D9 text-texture metadata before a device reset.
 pub fn on_device_reset() {
     pixels::clear_caches();

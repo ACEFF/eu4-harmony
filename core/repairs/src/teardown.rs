@@ -7,7 +7,7 @@
 //! field zeroing (`write_in_process`) and quarantine (`LettingGo`) hygiene.
 use super::LettingGo;
 use eu4_harmony_core_base::Result;
-use eu4_harmony_core_native::{memory::Memory, objects::gui::window as gui_window, points::GameFunction};
+use eu4_harmony_core_native::{layout::NativeObject, memory::Memory, objects::GuiWindow, points::GameFunction};
 use std::sync::Mutex;
 
 /// Reentrant owner-keyed LIFO handoff store bridging paired `before` and
@@ -61,21 +61,20 @@ pub(super) fn take_ptr_field(m: &Memory, owner: usize, field: usize) -> Result<u
     Ok(ptr)
 }
 
-/// Kills a native GUI window through its `gui_window::KILL` vtable slot under
+/// Kills a native GUI window through its `GuiWindow::KILL` vtable slot under
 /// `LettingGo` quarantine.
-pub(super) fn kill_window(m: &Memory, repair: &'static str, window: usize) -> Result<()> {
+pub(super) fn kill_window(m: &Memory, repair: &'static str, win: GuiWindow) -> Result<()> {
     let _letting_go = LettingGo::new(repair);
-    m.call(m.vslot(window, gui_window::KILL)?, &[window])?;
+    m.call(win.vslot(m, GuiWindow::KILL)?, &[win.addr()])?;
     Ok(())
 }
 
 /// Takes the window pointer at `owner + field`, zeroes it, and kills it under
 /// `LettingGo` quarantine. Returns `true` when a non-null window was killed.
 pub(super) fn kill_window_field(m: &Memory, repair: &'static str, owner: usize, field: usize) -> Result<bool> {
-    let window = take_ptr_field(m, owner, field)?;
-    if window == 0 {
+    let Some(window) = GuiWindow::from_addr(take_ptr_field(m, owner, field)?) else {
         return Ok(false);
-    }
+    };
     kill_window(m, repair, window)?;
     Ok(true)
 }
@@ -91,13 +90,12 @@ pub(super) fn detach_and_kill_field(
     map_manager_field: usize,
     take_off: GameFunction<2>,
 ) -> Result<bool> {
-    let window = take_ptr_field(m, owner, field)?;
-    if window == 0 {
+    let Some(win) = GuiWindow::from_addr(take_ptr_field(m, owner, field)?) else {
         return Ok(false);
-    }
+    };
     let _letting_go = LettingGo::new(repair);
-    take_off.call(m, [m.ptr(owner + map_manager_field)?, window])?;
-    m.call(m.vslot(window, gui_window::KILL)?, &[window])?;
+    take_off.call(m, [m.ptr(owner + map_manager_field)?, win.addr()])?;
+    m.call(win.vslot(m, GuiWindow::KILL)?, &[win.addr()])?;
     Ok(true)
 }
 
@@ -190,7 +188,7 @@ mod tests {
         image.function(delete_rva, fake_delete as *const ());
         let m = image.memory();
 
-        let win_vtable = Object::new(gui_window::KILL + 8).u64(gui_window::KILL, fake_kill as *const () as usize as u64);
+        let win_vtable = Object::new(GuiWindow::KILL + 8).u64(GuiWindow::KILL, fake_kill as *const () as usize as u64);
         let win1 = Object::new(0x10).u64(0, win_vtable.at() as u64);
         let win2 = Object::new(0x10).u64(0, win_vtable.at() as u64);
         let good_child = Object::new(0x10).u64(0, m.at(expected_vtable_rva) as u64);

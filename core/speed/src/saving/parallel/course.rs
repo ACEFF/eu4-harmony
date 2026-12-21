@@ -12,6 +12,7 @@
 use super::{append, comparing, pool, position, read, splice, Ahead, Loop, Writing, LAST_RUN, SPEED_UP, TIMEOUT_NOTE, WAIT, WRITER_SIZE};
 use crate::pool::Work;
 use eu4_harmony_core_base::Result;
+use eu4_harmony_core_native::objects::World;
 use eu4_harmony_core_native::speed_up as speed;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
@@ -302,6 +303,7 @@ impl Game for Real {
     type Writing = Arc<Writing>;
 
     fn prepare(&mut self, which: Loop, world: usize, writer: usize) -> Result<Option<Self::Writing>> {
+        let world = World::from_addr(world).ok_or_else(|| "the world is null".to_string())?;
         Ok(Writing::new(eu4_harmony_core_native::hooked_memory(), which, world, writer)?.map(Arc::new))
     }
 

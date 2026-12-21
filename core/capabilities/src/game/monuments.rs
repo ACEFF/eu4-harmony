@@ -147,8 +147,8 @@ fn mine(m: &Memory, ctx: &Ctx) -> GResult<Vec<Mine>> {
         if id <= 0 {
             continue;
         }
-        let place = with_state(|s| s.geography.province_address(m, ctx, id as u32))?;
-        if Tag(m.u64(place + Province::OWNER)?).index() != ctx.player.index() {
+        let place = place(m, ctx, id as u32)?;
+        if place.owner(m)?.index() != ctx.player.index() {
             continue;
         }
         out.push(Mine { project, definition, key, province: id as u32 });
@@ -203,21 +203,21 @@ pub fn upgrade(Session { m, ctx, commands, .. }: Session, args::Upgrade { monume
     action::carry_out(commands, &choice, &format!("upgrade {wanted}"), || Ok(command("upgrade_great_project", &it.key, it.province, ctx.player)))
 }
 
-/// The address of a province, checked to be one.
-fn place(m: &Memory, ctx: &Ctx, id: u32) -> GResult<usize> {
+/// The province handle, checked to be one.
+fn place(m: &Memory, ctx: &Ctx, id: u32) -> GResult<Province> {
     if id == 0 {
         return Err(eu4_harmony_remote::checks::provinces::not_found(0).into());
     }
-    with_state(|s| s.geography.province_address(m, ctx, id))
+    Province::from_addr(with_state(|s| s.geography.province_address(m, ctx, id))?).ok_or_else(|| "null province".to_string().into())
 }
 
-/// Whether the player can build the great project of `definition` in the
-/// province at `place`, as the build button's check says, and its cost.
-fn build_choice(m: &Memory, ctx: &Ctx, definition: GreatProjectDef, place: usize) -> GResult<Choice> {
+/// Whether the player can build the great project of `definition` in `place`,
+/// as the build button's check says, and its cost.
+fn build_choice(m: &Memory, ctx: &Ctx, definition: GreatProjectDef, place: Province) -> GResult<Choice> {
     let mut out = 0i32;
-    BUILD_COST.call(m, [definition.addr(), &mut out as *mut i32 as usize, ctx.country.addr(), place, 0])?;
+    BUILD_COST.call(m, [definition.addr(), &mut out as *mut i32 as usize, ctx.country.addr(), place.addr(), 0])?;
     let cost = vec![Amount::new(Resource::Ducats, thousandths(out))];
-    let (can, reasons) = content::checked(m, |reasons| Ok(CAN_BUILD.call(m, [definition.addr(), ctx.country.addr(), place, reasons, 0])?))?;
+    let (can, reasons) = content::checked(m, |reasons| Ok(CAN_BUILD.call(m, [definition.addr(), ctx.country.addr(), place.addr(), reasons, 0])?))?;
     Ok(if can { Choice::can(cost) } else { Choice::cannot(reasons, cost) })
 }
 
@@ -263,12 +263,12 @@ pub fn build(Session { m, ctx, commands, .. }: Session, args::Build { monument: 
 }
 
 /// The player's capital, where the window's move button moves a monument:
-/// its address and its ID.
-fn capital(m: &Memory, ctx: &Ctx) -> GResult<(usize, u32)> {
+/// its handle and its ID.
+fn capital(m: &Memory, ctx: &Ctx) -> GResult<(Province, u32)> {
     let Some(at) = ctx.country.capital(m)? else {
         return Err(Fail { status: Status::Rejected, message: "the player has no capital to move a monument to".into() });
     };
-    Ok((at.addr(), at.id(m)? as u32))
+    Ok((at, at.id(m)? as u32))
 }
 
 /// Whether the player can move one of their great projects to their
@@ -277,12 +277,12 @@ fn capital(m: &Memory, ctx: &Ctx) -> GResult<(usize, u32)> {
 fn move_choice(m: &Memory, ctx: &Ctx, it: &Mine) -> GResult<(Choice, u32)> {
     let (at, id) = capital(m, ctx)?;
     let mut out = 0i32;
-    MOVE_COST.call(m, [it.project.addr(), &mut out as *mut i32 as usize, ctx.country.addr(), at])?;
+    MOVE_COST.call(m, [it.project.addr(), &mut out as *mut i32 as usize, ctx.country.addr(), at.addr()])?;
     let cost = vec![Amount::new(Resource::Ducats, thousandths(out))];
     if id == it.province {
         return Ok((Choice::cannot(vec![format!("{} is in the capital already", it.key)], cost), id));
     }
-    let (can, reasons) = content::checked(m, |reasons| Ok(CAN_MOVE.call(m, [it.project.addr(), ctx.country.addr(), at, 0, reasons])?))?;
+    let (can, reasons) = content::checked(m, |reasons| Ok(CAN_MOVE.call(m, [it.project.addr(), ctx.country.addr(), at.addr(), 0, reasons])?))?;
     Ok((if can { Choice::can(cost) } else { Choice::cannot(reasons, cost) }, id))
 }
 
@@ -333,8 +333,8 @@ fn building(m: &Memory, ctx: &Ctx) -> GResult<Vec<Building>> {
 }
 
 /// Whether the construction may be boosted with `check`, its cost `amount`.
-fn boost_choice(m: &Memory, check: GameFunction<2>, at: usize, amount: Amount) -> GResult<Choice> {
-    let (can, reasons) = content::checked(m, |reasons| Ok(check.call(m, [at, reasons])?))?;
+fn boost_choice(m: &Memory, check: GameFunction<2>, construction: Construction, amount: Amount) -> GResult<Choice> {
+    let (can, reasons) = content::checked(m, |reasons| Ok(check.call(m, [construction.addr(), reasons])?))?;
     Ok(if can { Choice::can(vec![amount]) } else { Choice::cannot(reasons, vec![amount]) })
 }
 
@@ -356,8 +356,8 @@ pub fn constructions(Session { m, ctx, .. }: Session) -> GResult<Vec<MonumentCon
                 start: Date(b.construction.start(m)?),
                 end: Date(b.construction.end(m)?),
                 cancel: Choice::can(Vec::new()),
-                boost_manpower: boost_choice(m, CAN_BOOST_MANPOWER, b.construction.addr(), men)?,
-                boost_ducats: boost_choice(m, CAN_BOOST_MONEY, b.construction.addr(), money)?,
+                boost_manpower: boost_choice(m, CAN_BOOST_MANPOWER, b.construction, men)?,
+                boost_ducats: boost_choice(m, CAN_BOOST_MONEY, b.construction, money)?,
                 monument: b.key,
             })
         })
@@ -395,7 +395,7 @@ pub fn boost(Session { m, ctx, commands, .. }: Session, args::Boost { monument, 
         other => return Err(Fail { status: Status::InvalidArgument, message: format!("a boost is paid with manpower or ducats, not {other}") }),
     };
     let b = under_construction(m, &ctx, &monument)?;
-    let choice = boost_choice(m, check, b.construction.addr(), amount)?;
+    let choice = boost_choice(m, check, b.construction, amount)?;
     action::carry_out(commands, &choice, &format!("boost {monument} with {with}"), || Ok(boost_command(&b.key, b.province, kind, ctx.player)))
 }
 

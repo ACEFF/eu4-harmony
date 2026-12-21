@@ -57,6 +57,45 @@ pub unsafe trait NativeObject: Copy + Sized {
     fn from_addr(addr: usize) -> Option<Self>;
     /// Raw address of this native object in `eu4.exe` memory.
     fn addr(self) -> usize;
+
+    /// Reads this object's vtable pointer (`+0x00`) through SEH-guarded [`Memory`].
+    #[inline]
+    fn vtable(self, m: &Memory) -> Result<usize> {
+        m.ptr(self.addr())
+    }
+
+    /// Reads the function pointer at byte offset `slot` in this object's vtable.
+    #[inline]
+    fn vslot(self, m: &Memory, slot: usize) -> Result<usize> {
+        m.vslot(self.addr(), slot)
+    }
+
+    /// Reads this object's vtable pointer (`+0x00`) without SEH overhead.
+    ///
+    /// # Safety
+    /// `self` must point to a live, readable polymorphic game object.
+    #[inline(always)]
+    unsafe fn vtable_raw(self) -> usize {
+        unsafe { core::ptr::read_unaligned(self.addr() as *const usize) }
+    }
+
+    /// Reads the function pointer at byte offset `slot` in this object's vtable
+    /// without SEH overhead, returning `None` if the vtable pointer or slot
+    /// entry is null (or overflows).
+    ///
+    /// # Safety
+    /// `self` must point to a live, readable polymorphic game object whose
+    /// vtable (when non-null) has a valid entry at `slot`.
+    #[inline(always)]
+    unsafe fn vslot_raw(self, slot: usize) -> Option<usize> {
+        let vtable = unsafe { self.vtable_raw() };
+        if vtable == 0 {
+            return None;
+        }
+        let slot_addr = vtable.checked_add(slot)?;
+        let method = unsafe { core::ptr::read_unaligned(slot_addr as *const usize) };
+        (method != 0).then_some(method)
+    }
 }
 
 /// Marker trait for a [`NativeObject`] whose total inline byte size in
@@ -693,6 +732,13 @@ impl<T: NativeObject> PtrVec<T> {
         m.ptr(end_addr)
     }
 
+    /// Writes `end` pointer through SEH-guarded [`Memory`].
+    #[inline]
+    pub fn set_end(self, m: &Memory, end: usize) -> Result<()> {
+        let end_addr = self.addr().checked_add(8).ok_or_else(|| "PtrVec end address overflow".to_string())?;
+        m.write(end_addr, &end.to_le_bytes())
+    }
+
     /// Reads `(begin, end)` through SEH-guarded [`Memory`].
     #[inline]
     pub fn bounds(self, m: &Memory) -> Result<(usize, usize)> {
@@ -785,6 +831,20 @@ impl<V: NativeValue> ValVec<V> {
     pub fn end(self, m: &Memory) -> Result<usize> {
         let end_addr = self.addr().checked_add(8).ok_or_else(|| "ValVec end address overflow".to_string())?;
         m.ptr(end_addr)
+    }
+
+    /// Writes `end` pointer through SEH-guarded [`Memory`].
+    #[inline]
+    pub fn set_end(self, m: &Memory, end: usize) -> Result<()> {
+        let end_addr = self.addr().checked_add(8).ok_or_else(|| "ValVec end address overflow".to_string())?;
+        m.write(end_addr, &end.to_le_bytes())
+    }
+
+    /// Reads `capacity` pointer (`+0x10`) through SEH-guarded [`Memory`].
+    #[inline]
+    pub fn capacity(self, m: &Memory) -> Result<usize> {
+        let cap_addr = self.addr().checked_add(16).ok_or_else(|| "ValVec capacity address overflow".to_string())?;
+        m.ptr(cap_addr)
     }
 
     /// Reads `(begin, end)` through SEH-guarded [`Memory`].
@@ -1079,6 +1139,31 @@ impl<V: NativeValue, const N: usize> InlineArray<V, N> {
         Some(unsafe { V::read_raw(addr) })
     }
 
+    /// Reads all `N` elements through a single SEH-guarded copy into a fixed-size array.
+    #[inline]
+    pub fn read_array(self, m: &Memory) -> Result<[V; N]> {
+        const { assert!(V::SIZE > 0) };
+        let total = N.checked_mul(V::SIZE).ok_or_else(|| "InlineArray byte length overflow".to_string())?;
+        if total == 0 {
+            // SAFETY: N == 0, `[V; 0]` is zero-sized and trivially inhabited.
+            return Ok(std::array::from_fn(|_| unreachable!()));
+        }
+        let bytes = m.bytes(self.addr(), total)?;
+        let base = bytes.as_ptr() as usize;
+        // SAFETY: `bytes` owns `N * V::SIZE` readable bytes copied from game memory.
+        Ok(std::array::from_fn(|i| unsafe { V::read_raw(base + i * V::SIZE) }))
+    }
+
+    /// Reads all `N` elements directly without SEH overhead.
+    ///
+    /// # Safety
+    /// `self.addr()..self.addr() + N * V::SIZE` must be valid for reads.
+    #[inline(always)]
+    pub unsafe fn read_array_raw(self) -> [V; N] {
+        const { assert!(V::SIZE > 0) };
+        std::array::from_fn(|i| unsafe { V::read_raw(self.addr() + i * V::SIZE) })
+    }
+
     /// Reads all `N` elements through a single SEH-guarded copy.
     #[inline]
     pub fn read_all(self, m: &Memory) -> Result<Vec<V>> {
@@ -1095,6 +1180,28 @@ impl<V: NativeValue, const N: usize> InlineArray<V, N> {
             out.push(unsafe { V::read_raw(base + i * V::SIZE) });
         }
         Ok(out)
+    }
+}
+
+impl<V: NativeWrite, const N: usize> InlineArray<V, N> {
+    /// Writes element `index` through SEH-guarded [`Memory`], rejecting `index >= N`.
+    #[inline]
+    pub fn set(self, m: &Memory, index: usize, value: V) -> Result<()> {
+        const { assert!(V::SIZE > 0) };
+        if index >= N {
+            return Err(format!("inline array index {index} out of bounds (len {N})"));
+        }
+        let addr = index.checked_mul(V::SIZE).and_then(|off| self.addr().checked_add(off)).ok_or_else(|| "InlineArray element address overflow".to_string())?;
+        V::write_mem(m, addr, value)
+    }
+
+    /// Writes all `N` elements through SEH-guarded [`Memory`].
+    #[inline]
+    pub fn write_array(self, m: &Memory, values: [V; N]) -> Result<()> {
+        for (i, value) in values.into_iter().enumerate() {
+            self.set(m, i, value)?;
+        }
+        Ok(())
     }
 }
 
@@ -1237,6 +1344,13 @@ impl NativeString {
         self.0.get()
     }
 
+    /// Reads the byte length (`_Mysize` at `+0x10`) through SEH-guarded [`Memory`].
+    #[inline]
+    pub fn len(self, m: &Memory) -> Result<usize> {
+        let addr = self.addr().checked_add(game_string::SIZE).ok_or_else(|| "NativeString len address overflow".to_string())?;
+        m.ptr(addr)
+    }
+
     /// Reads the raw game-text bytes through SEH-guarded [`Memory`].
     #[inline]
     pub fn read(self, m: &Memory) -> Result<Vec<u8>> {
@@ -1268,6 +1382,27 @@ impl NativeString {
     #[inline(always)]
     pub unsafe fn raw_bytes(&self) -> &[u8] {
         unsafe { game_string::text(self.addr() as *const u8) }
+    }
+
+    /// Reads the stored byte length (`size`) without SEH overhead.
+    ///
+    /// # Safety
+    /// `self` must point to a live, readable `std::string` header.
+    #[inline(always)]
+    pub unsafe fn len_raw(self) -> usize {
+        unsafe { ((self.addr() + game_string::SIZE) as *const usize).read_unaligned() }
+    }
+
+    /// Zero-copy view of the string's raw bytes without SEH overhead,
+    /// validating `size <= capacity`, `size <= max_len`, and a non-null heap
+    /// buffer before constructing the slice.
+    ///
+    /// # Safety
+    /// `self` must point to a readable `std::string` header and any valid
+    /// backing buffer must remain unmutated while the slice is in use.
+    #[inline(always)]
+    pub unsafe fn raw_bytes_bounded(&self, max_len: usize) -> Option<&[u8]> {
+        unsafe { game_string::text_bounded(self.addr() as *const u8, max_len) }
     }
 }
 
@@ -1625,7 +1760,16 @@ mod tests {
         let empty_str_obj = Object::new(game_string::OBJECT).u64(game_string::SIZE, 0).u64(game_string::CAPACITY, game_string::INLINE as u64);
         assert_eq!(unsafe { NativeString::from_addr(empty_str_obj.at()).unwrap().raw_bytes() }, b"");
         let null_heap_str_obj = Object::new(game_string::OBJECT).u64(0, 0).u64(game_string::SIZE, 10).u64(game_string::CAPACITY, 31);
-        assert_eq!(unsafe { NativeString::from_addr(null_heap_str_obj.at()).unwrap().raw_bytes() }, b"");
+        let null_heap_nstr = NativeString::from_addr(null_heap_str_obj.at()).unwrap();
+        assert_eq!(unsafe { null_heap_nstr.raw_bytes() }, b"");
+        assert_eq!(unsafe { null_heap_nstr.len_raw() }, 10);
+        assert_eq!(unsafe { null_heap_nstr.raw_bytes_bounded(1024) }, None);
+        assert_eq!(unsafe { heap_nstr.raw_bytes_bounded(1024) }, Some(&b"ab_justified_wars"[..]));
+        assert_eq!(unsafe { heap_nstr.raw_bytes_bounded(8) }, None);
+        let torn_str_obj = Object::new(game_string::OBJECT).u64(game_string::SIZE, 32).u64(game_string::CAPACITY, 15);
+        let torn_nstr = NativeString::from_addr(torn_str_obj.at()).unwrap();
+        assert_eq!(unsafe { torn_nstr.len_raw() }, 32);
+        assert_eq!(unsafe { torn_nstr.raw_bytes_bounded(1024) }, None);
 
         // NativeMap & PtrTree<Child>
         assert_eq!(std::mem::size_of::<NativeMap>(), std::mem::size_of::<usize>());
