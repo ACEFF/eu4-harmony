@@ -90,7 +90,6 @@ fn wire_all() {
                 base::guarded("text costs", text::unicode::log_costs_when_due);
             },
             overlay_before_present: before_any_present,
-            discard_late: interface::tooltips::discard_late,
             before_reset: shutdown::release_d3d9_overlays_and_caches,
         },
         drawing: render::DrawingHooks {
@@ -104,8 +103,11 @@ fn wire_all() {
         early_sync: proxy::sync_once,
     });
     framework_ui::set_hooks(framework_ui::FrameworkUiHooks { request_restart: session::transition::request_restart });
-    speed::loading::font_parse::set_high_glyph_hooks(text::unicode::install_preparsed_font_glyphs, text::unicode::verify_preparsed_font_glyphs);
-    speed::loading_times::set_before_main_menu(|| base::guarded("font pages", text::unicode::drain_pending_own_pages));
+    speed::set_hooks(speed::SpeedHooks {
+        install_high_glyphs: text::unicode::install_preparsed_font_glyphs,
+        verify_high_glyphs: text::unicode::verify_preparsed_font_glyphs,
+        before_main_menu: || base::guarded("font pages", text::unicode::drain_pending_own_pages),
+    });
     text::unicode::set_can_grow_inline(render::drawing::can_grow_font_page_inline);
     interface::set_hooks(interface::InterfaceHooks {
         mod_id: lua::mod_id,
@@ -114,12 +116,12 @@ fn wire_all() {
             base::guarded("game settings vsync sync", render::vsync::flush_game_settings_save);
             text::unicode::log_once();
             safe_point::main_menu_frame(frontend);
-            speed::loading_times::log_main_menu();
+            speed::on_main_menu_frame();
             if show_corner {
                 framework_ui::main_menu_frame();
             }
         },
-        framework_tooltip_at: framework_ui::tooltip_at,
+        pointer_over_framework_ui: framework_ui::pointer_over_ui,
         edit_box_tooltip: text::unicode::edit_box_view::merged_tooltip,
     });
     capabilities::set_hooks(capabilities::CapabilityHooks {
@@ -183,7 +185,7 @@ fn wire_all() {
             }
             Happening::Restarting => {
                 render::drawing::quiesce_for_transition();
-                speed::saving::background::wait();
+                speed::wait_background_save();
                 remote::restarting();
             }
         }
@@ -199,8 +201,8 @@ fn wire_all() {
     });
     session::saves::set_hooks(session::saves::SaveHooks {
         collect_save_data: lua::collect_save_data,
-        join_parallel_save: speed::saving::parallel::join,
-        wait_background_save: speed::saving::background::wait,
+        join_parallel_save: speed::join_parallel_save,
+        wait_background_save: speed::wait_background_save,
     });
     session::day::set_hooks(session::day::DayHooks {
         on_begin: || {
@@ -226,7 +228,7 @@ fn wire_all() {
     debug_assert!(render::is_wired(), "render hooks must be wired during bootstrap");
 }
 
-unsafe fn before_any_present(renderer: usize, device: Option<*mut std::ffi::c_void>, frame: Option<render::input::FrameSize>) {
+unsafe fn before_any_present(device: Option<*mut std::ffi::c_void>, frame: Option<render::input::FrameSize>) {
     base::guarded("framework UI frame", || {
         if let Some(device) = device {
             // The framework UI is as large as the game's own, whatever its scale.
@@ -236,7 +238,6 @@ unsafe fn before_any_present(renderer: usize, device: Option<*mut std::ffi::c_vo
             unsafe { framework_ui::frame(device, scale, in_game_menu, frame) }
         }
     });
-    base::guarded("native tooltip over framework UI", || interface::tooltips::draw_late(renderer));
 }
 
 fn start(m: memory::Memory) -> std::result::Result<String, Failure> {
@@ -264,7 +265,7 @@ fn start(m: memory::Memory) -> std::result::Result<String, Failure> {
     dev::validate_speed_plan(native::speed_up::game_path(&render::drawing::SPEED_UP))?;
     points::register_checked(&this_build::declared());
     let installed = points::install(m, &this_build::installed(m)).map_err(|reason| Failure::mismatch(reason, startup_failure::FailureStage::Points))?;
-    eu4_harmony_core_speed::loading::fast_lexer::sync_registration();
+    speed::on_after_install();
     dev::after_install();
     Ok(format!("baseline {baseline}: {} dependency points match; {} hooks, {} writes", installed.checked, installed.hooks, installed.writes))
 }
@@ -519,7 +520,7 @@ mod cross_crate_tests {
     use super::init_dev_loc;
     use eu4_harmony_core_base::{loc, zip};
     use eu4_harmony_core_session::saves;
-    use eu4_harmony_core_speed::saving;
+    use eu4_harmony_core_speed as speed;
     use eu4_harmony_core_text::wording::TEMPLATES;
     use eu4_harmony_loc::Language;
     use std::collections::BTreeSet;
@@ -534,7 +535,7 @@ mod cross_crate_tests {
             .map(|(n, d)| (zip::Entry { time: 0x6a2b, date: 0x5b64, attributes: 0x20, ..zip::Entry::stored(n.as_bytes(), d) }, d.as_slice()))
             .collect();
         let raw = zip::write(entries.iter().map(|(e, d)| (e, *d)));
-        let packed = saving::background::compact(&raw).unwrap().unwrap();
+        let packed = speed::compact_background_save(&raw).unwrap().unwrap();
         let dir = std::env::temp_dir().join(format!("eu4harmony-background-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("test.eu4");

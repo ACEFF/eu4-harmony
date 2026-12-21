@@ -16,7 +16,6 @@
 //!    with framework notices posted and no crash.
 use super::{
     framework_ui::{click_control, find_control, read_zip_entries, wait_state, wait_troubleshooting_zip, RemoveOnDrop},
-    game::set_setting,
     logs::Mark,
     text, Build, Game, Parameter, Parameters, Played, Scenario, Stop, CRASH_HANDLER, READING_A_DUMP,
 };
@@ -218,8 +217,7 @@ impl Scenario for CrashDumps {
             .map_err(|e| Stop::Failed(e.to_string()))?;
         let _cleanup_mod = RemoveDirOnDrop(bad_mod.clone());
 
-        let harmony_settings = user.harmony().join("settings.txt");
-        set_setting(&harmony_settings, "body_font", "\"Nonexistent QA Font 12345\"")?;
+        game.set_harmony_setting("body_font", "\"Nonexistent QA Font 12345\"")?;
         let recovery_mark = Mark::of(&user);
         game.mods(vec![bad_mod]);
         game.options(Some("[test-switches]\ntest-notice = true\n".into()));

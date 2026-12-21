@@ -3,20 +3,56 @@
 //! either `achievements_with_changed_checksum` or `achievements_outside_ironman`
 //! is off. The game's date never advances, so the scenario does not
 //! deliberately unlock an achievement on the platform.
-use super::{game::set_setting, logs::Mark, Build, Game, Parameter, Parameters, Played, Scenario, Stop};
+use super::{logs::Mark, Build, Game, Parameter, Parameters, Played, Stop, TypedScenario};
 use eu4_harmony_remote::{decisions::DecisionRequest, menu::MenuRequest, session::Session, time::TimeRequest, CountryTag};
-use serde_json::{json, Value};
+use serde::{Deserialize, Serialize};
 use std::{
     fs,
     path::PathBuf,
     time::{Duration, Instant},
 };
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub(super) struct SavedStepRecord {
+    ironman: bool,
+    eligible: bool,
+    tracked_count: usize,
+    #[serde(default)]
+    tracked: Vec<u32>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub(super) struct IronmanReloadRecord {
+    save: String,
+    player: Option<String>,
+    date: String,
+    save_checksum_repaired: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub(crate) struct AchievementsRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    before_load: Option<SavedStepRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    after_load: Option<SavedStepRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    after_tag_change_load: Option<SavedStepRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    changed_checksum_off: Option<SavedStepRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    outside_ironman_off: Option<SavedStepRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    setting_off: Option<SavedStepRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ironman_in_game_load: Option<IronmanReloadRecord>,
+}
+
 pub struct Achievements;
 
 const IRONMAN_SAVE: &str = "test-ironman-1444";
 
-impl Scenario for Achievements {
+impl TypedScenario for Achievements {
+    type Record = AchievementsRecord;
     fn name(&self) -> &'static str {
         "achievements"
     }
@@ -45,21 +81,20 @@ impl Scenario for Achievements {
         vec![crate::repo().join("xtask/src/scenario/mods/qa-checksum")]
     }
 
-    fn play(&self, game: &mut Game, _: &Parameters, record: &mut Value) -> Played<()> {
+    fn play_record(&self, game: &mut Game, _: &Parameters, record: &mut AchievementsRecord) -> Played<()> {
         let user = game.user()?;
         // These files belong to this scenario's claim, never the player.
         game.end();
-        set_setting(&user.path().join("settings.txt"), "compress_autosave", "no")?;
-        let settings = user.harmony().join("settings.txt");
-        set_setting(&settings, "achievements_with_changed_checksum", "yes")?;
-        set_setting(&settings, "achievements_outside_ironman", "yes")?;
+        game.set_game_setting("compress_autosave", "no")?;
+        game.set_harmony_setting("achievements_with_changed_checksum", "yes")?;
+        game.set_harmony_setting("achievements_outside_ironman", "yes")?;
         game.restart()?;
         let core_mark = Mark::of(&user);
         let country = CountryTag(*b"CAS");
         let began: Session = game.ask(&MenuRequest::Start { country: Some(country) })?;
         let () = game.ask(&TimeRequest::Pause {})?;
         let before = save(game)?;
-        *record = json!({ "before_load": before.json() });
+        record.before_load = Some(before.to_record());
         game.check(!before.ironman && before.eligible, "the new game is not eligible outside ironman with changed checksum")?;
         game.check(!before.tracked.is_empty(), "eligible non-ironman modded game has no tracked achievements")?;
 
@@ -67,7 +102,7 @@ impl Scenario for Achievements {
         let () = game.ask(&TimeRequest::Pause {})?;
         game.check(loaded.date == began.date && loaded.player == began.player, "the in-game load changed the game date or player")?;
         let after = save(game)?;
-        record["after_load"] = after.json();
+        record.after_load = Some(after.to_record());
         game.check(!after.ironman && after.eligible, "the in-game load lost non-ironman modded achievement eligibility")?;
         game.check(after.tracked == before.tracked, "the in-game load changed the tracked achievement list while paused")?;
 
@@ -92,7 +127,7 @@ impl Scenario for Achievements {
             format!("in-game load after forming Spain landed on {:?}/{}", loaded_cas.player, loaded_cas.date),
         )?;
         let after_tag_load = save(game)?;
-        record["after_tag_change_load"] = after_tag_load.json();
+        record.after_tag_change_load = Some(after_tag_load.to_record());
         game.check(
             !after_tag_load.ironman && after_tag_load.eligible,
             "in-game load after forming Spain lost achievement eligibility (stale achievements+0x80 tag)",
@@ -124,20 +159,20 @@ impl Scenario for Achievements {
             .into_iter()
             .any(|m| m.contains("the save checksum of a file is summed by the game"));
         game.check(!checksum_fallback, "save_checksum repair fell back to the game's file stream sum during in-game load")?;
-        record["ironman_in_game_load"] = json!({
-            "save": IRONMAN_SAVE,
-            "player": ironman_reload.player.map(|p| p.to_string()),
-            "date": ironman_reload.date.to_string(),
-            "save_checksum_repaired": !checksum_fallback,
+        record.ironman_in_game_load = Some(IronmanReloadRecord {
+            save: IRONMAN_SAVE.into(),
+            player: ironman_reload.player.map(|p| p.to_string()),
+            date: ironman_reload.date.to_string(),
+            save_checksum_repaired: !checksum_fallback,
         });
 
         game.end();
-        set_setting(&settings, "achievements_with_changed_checksum", "no")?;
+        game.set_harmony_setting("achievements_with_changed_checksum", "no")?;
         game.restart()?;
         let _: Session = game.ask(&MenuRequest::Start { country: Some(country) })?;
         let () = game.ask(&TimeRequest::Pause {})?;
         let checksum_off = save(game)?;
-        record["changed_checksum_off"] = checksum_off.json();
+        record.changed_checksum_off = Some(checksum_off.to_record());
         game.check(
             !checksum_off.ironman && !checksum_off.eligible,
             "a modded game earned achievement eligibility with achievements_with_changed_checksum off",
@@ -145,38 +180,41 @@ impl Scenario for Achievements {
         game.check(checksum_off.tracked.is_empty(), "a modded game tracked achievements with achievements_with_changed_checksum off")?;
 
         game.end();
-        set_setting(&settings, "achievements_with_changed_checksum", "yes")?;
-        set_setting(&settings, "achievements_outside_ironman", "no")?;
+        game.set_harmony_setting("achievements_with_changed_checksum", "yes")?;
+        game.set_harmony_setting("achievements_outside_ironman", "no")?;
         game.restart()?;
         let _: Session = game.ask(&MenuRequest::Start { country: Some(country) })?;
         let () = game.ask(&TimeRequest::Pause {})?;
         let off = save(game)?;
-        record["outside_ironman_off"] = off.json();
+        record.outside_ironman_off = Some(off.to_record());
         game.check(!off.ironman && !off.eligible, "a non-ironman game earned achievement eligibility with achievements_outside_ironman off")?;
         game.check(off.tracked.is_empty(), "a non-ironman game tracked achievements with achievements_outside_ironman off")?;
         game.return_to_menu()
     }
 
-    fn report(&self, record: &Value) -> Vec<String> {
+    fn report_record(&self, record: &AchievementsRecord) -> Vec<String> {
         let mut lines =
             vec!["### Achievement tracking".into(), String::new(), "| Step | Ironman | Eligible | Tracked |".into(), "| --- | --- | --- | --- |".into()];
-        for (key, label) in [
-            ("before_load", "New game"),
-            ("after_load", "In-game load"),
-            ("after_tag_change_load", "In-game load after tag change"),
-            ("changed_checksum_off", "Changed checksum off"),
-            ("outside_ironman_off", "Outside ironman off"),
-            ("setting_off", "Setting off"),
+        for (step, label) in [
+            (record.before_load.as_ref(), "New game"),
+            (record.after_load.as_ref(), "In-game load"),
+            (record.after_tag_change_load.as_ref(), "In-game load after tag change"),
+            (record.changed_checksum_off.as_ref(), "Changed checksum off"),
+            (record.outside_ironman_off.as_ref(), "Outside ironman off"),
+            (record.setting_off.as_ref(), "Setting off"),
         ] {
-            if let Some(step) = record.get(key) {
-                lines.push(format!("| {label} | {} | {} | {} |", step["ironman"], step["eligible"], step["tracked_count"]));
+            if let Some(step) = step {
+                lines.push(format!("| {label} | {} | {} | {} |", step.ironman, step.eligible, step.tracked_count));
             }
         }
-        if let Some(im) = record.get("ironman_in_game_load") {
+        if let Some(im) = &record.ironman_in_game_load {
             lines.push(String::new());
             lines.push(format!(
                 "Ironman in-game load ({}): player {}, date {}, save_checksum repaired {}.",
-                im["save"], im["player"], im["date"], im["save_checksum_repaired"]
+                im.save,
+                im.player.as_deref().unwrap_or("none"),
+                im.date,
+                im.save_checksum_repaired
             ));
         }
         lines
@@ -191,8 +229,8 @@ struct Saved {
 }
 
 impl Saved {
-    fn json(&self) -> Value {
-        json!({ "ironman": self.ironman, "eligible": self.eligible, "tracked_count": self.tracked.len(), "tracked": self.tracked })
+    fn to_record(&self) -> SavedStepRecord {
+        SavedStepRecord { ironman: self.ironman, eligible: self.eligible, tracked_count: self.tracked.len(), tracked: self.tracked.clone() }
     }
 }
 
@@ -360,7 +398,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("eu4h-ach-setting-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let path = dir.join("eu4-harmony").join("settings.txt");
-        set_setting(&path, "achievements_outside_ironman", "yes").unwrap();
+        crate::scenario::game::set_setting(&path, "achievements_outside_ironman", "yes").unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "achievements_outside_ironman=yes\n");
         let _ = fs::remove_dir_all(&dir);
     }

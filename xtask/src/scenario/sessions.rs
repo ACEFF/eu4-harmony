@@ -15,7 +15,7 @@
 //!    ironman, running-time transitions, player shield + visual liveness checks,
 //!    and memory / growth bounds.
 use super::{
-    game::{read_setting, set_setting},
+    game::read_setting,
     logs::Mark,
     perf::Process,
     snapshot::{self, DEFAULT_COUNTRIES, DEFAULT_PROVINCES},
@@ -91,14 +91,13 @@ impl Scenario for Sessions {
         let [first, second, ironman, late] = ["first_save", "second_save", "ironman_save", "late_save"].map(|p| crate::saves::save_name(&parameters.text(p)));
         let user = game.user()?;
         let game_settings = user.path().join("settings.txt");
-        let harmony_settings = user.harmony().join("settings.txt");
 
         // Phase 1: default player settings (compress_autosave = yes,
         // save_ironman_before_load = no, return_without_restart = yes).
         game.end();
-        set_setting(&game_settings, "compress_autosave", "yes")?;
-        set_setting(&harmony_settings, "return_without_restart", "yes")?;
-        set_setting(&harmony_settings, "save_ironman_before_load", "no")?;
+        game.set_game_setting("compress_autosave", "yes")?;
+        game.set_harmony_setting("return_without_restart", "yes")?;
+        game.set_harmony_setting("save_ironman_before_load", "no")?;
         game.restart()?;
 
         let there: Vec<Save> = game.ask(&MenuRequest::Saves {})?;
@@ -256,8 +255,8 @@ impl Scenario for Sessions {
         // Phase 2: uncompressed autosaves (exercises buffered plain-text save-input)
         // + save_ironman_before_load = yes + repeated memory/stability rounds.
         game.end();
-        set_setting(&game_settings, "compress_autosave", "no")?;
-        set_setting(&harmony_settings, "save_ironman_before_load", "yes")?;
+        game.set_game_setting("compress_autosave", "no")?;
+        game.set_harmony_setting("save_ironman_before_load", "yes")?;
         game.restart()?;
         steps = Steps { last: 0, process: game.ask::<Menu>(&MenuRequest::State {})?.process, record: steps.record };
 
@@ -428,7 +427,7 @@ impl Scenario for Sessions {
 
         // Phase 3: return_without_restart = no must restart the process (new process ID).
         game.end();
-        set_setting(&harmony_settings, "return_without_restart", "no")?;
+        game.set_harmony_setting("return_without_restart", "no")?;
         game.restart()?;
         let pid_before = game.ask::<Menu>(&MenuRequest::State {})?.process;
         let _: Session = game.ask(&MenuRequest::Start { country: Some(tag) })?;

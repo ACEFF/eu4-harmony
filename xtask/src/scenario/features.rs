@@ -12,11 +12,7 @@
 //!    modes preserved via `map: restored map mode`);
 //! 5. Sound/music loudness & leveling settings (`music_loudness`,
 //!    `music_leveling`) initialization and mixing path.
-use super::{
-    game::{set_graphics_setting, set_setting},
-    logs::Mark,
-    text, visual, Build, Game, Parameter, Parameters, Played, Scenario,
-};
+use super::{logs::Mark, text, visual, Build, Game, Parameter, Parameters, Played, Scenario};
 use eu4_harmony_remote::{
     camera::{Camera, CameraRequest},
     input::{Direction, InputRequest, Keys},
@@ -54,7 +50,6 @@ impl Scenario for Features {
     fn play(&self, game: &mut Game, _: &Parameters, record: &mut Value) -> Played<()> {
         let user = game.user()?;
         let harmony_settings = user.harmony().join("settings.txt");
-        let game_settings = user.path().join("settings.txt");
         let pdx_settings = user.path().join("pdx_settings.txt");
         let fra = CountryTag(*b"FRA");
         let paris = ProvinceId(183);
@@ -65,19 +60,19 @@ impl Scenario for Features {
         // music loudness & leveling enabled.
         game.end();
         let _ = std::fs::remove_file(&pdx_settings);
-        set_graphics_setting(&game_settings, "vsync", "no")?;
-        set_setting(&harmony_settings, "zoom_in_center", "cursor")?;
-        set_setting(&harmony_settings, "zoom_out_center", "cursor")?;
-        set_setting(&harmony_settings, "zoom_step", "1.60")?;
-        set_setting(&harmony_settings, "zoom_smoothing", "0")?;
-        set_setting(&harmony_settings, "frame_rate_limit", "30")?;
-        set_setting(&harmony_settings, "game_speed_1", "1")?;
-        set_setting(&harmony_settings, "game_speed_2", "10")?;
-        set_setting(&harmony_settings, "game_speed_3", "30")?;
-        set_setting(&harmony_settings, "game_speed_4", "60")?;
-        set_setting(&harmony_settings, "game_speed_5", "unlimited")?;
-        set_setting(&harmony_settings, "music_loudness", "yes")?;
-        set_setting(&harmony_settings, "music_leveling", "yes")?;
+        game.set_graphics_setting("vsync", "no")?;
+        game.set_harmony_setting("zoom_in_center", "cursor")?;
+        game.set_harmony_setting("zoom_out_center", "cursor")?;
+        game.set_harmony_setting("zoom_step", "1.60")?;
+        game.set_harmony_setting("zoom_smoothing", "0")?;
+        game.set_harmony_setting("frame_rate_limit", "30")?;
+        game.set_harmony_setting("game_speed_1", "1")?;
+        game.set_harmony_setting("game_speed_2", "10")?;
+        game.set_harmony_setting("game_speed_3", "30")?;
+        game.set_harmony_setting("game_speed_4", "60")?;
+        game.set_harmony_setting("game_speed_5", "unlimited")?;
+        game.set_harmony_setting("music_loudness", "yes")?;
+        game.set_harmony_setting("music_leveling", "yes")?;
         game.restart()?;
 
         let log_mark = Mark::of(&user);
@@ -207,11 +202,11 @@ impl Scenario for Features {
         game.end();
         std::fs::write(&pdx_settings, "\"Graphics\"={\n\t\"vsync\"={\n\t\tversion=0\n\t\tvalue=\"yes\"\n\t}\n}\n")
             .map_err(|e| super::Stop::Failed(format!("write {}: {e}", pdx_settings.display())))?;
-        set_setting(&harmony_settings, "zoom_in_center", "screen")?;
-        set_setting(&harmony_settings, "zoom_out_center", "screen")?;
-        set_setting(&harmony_settings, "zoom_step", "1.20")?;
-        set_setting(&harmony_settings, "zoom_smoothing", "100")?;
-        set_setting(&harmony_settings, "frame_rate_limit", "unlimited")?;
+        game.set_harmony_setting("zoom_in_center", "screen")?;
+        game.set_harmony_setting("zoom_out_center", "screen")?;
+        game.set_harmony_setting("zoom_step", "1.20")?;
+        game.set_harmony_setting("zoom_smoothing", "100")?;
+        game.set_harmony_setting("frame_rate_limit", "unlimited")?;
         game.restart()?;
 
         let _: Session = game.ask(&MenuRequest::Start { country: Some(fra) })?;

@@ -59,7 +59,7 @@ use eu4_harmony_core_native::objects::{
 use eu4_harmony_core_native::points::{Function, GameFunction, Point};
 use eu4_harmony_core_native::speed_up::SpeedUp;
 use pacing::{DeadlineWake, ForwardedInput, FrameRateConfig, L2Request, MsgWakeMode};
-use sim::{MainWorldTurn, SimJob, TwoThreadGate};
+use sim::{SimJob, TwoThreadGate};
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -321,6 +321,7 @@ fn points() -> Vec<Point> {
         Point::keep(IDLER_SWITCH_GOES_ON, "74 19 48 8b 06", "the idler switch goes on"),
         Point::mid_hook(GUI_WALK_GATE, "49 8b ce e8 3f ff ff ff", "the first GUI scene's list walk gate", &GUI_WALK_GATE_HOOK),
         Point::keep(GUI_DRAW_LIST_CALL, "48 8b d7 49 8b ce", "the first GUI scene's prepared list drawn"),
+        Point::keep(SETUP_RENDER_STATE, "48 89 5c 24 08 57 48 83 ec 20 48 8b f9 48 8d 91 bc 25 03 00", "GUI render state setup"),
     ]
     .into_iter()
     .chain(prepare::points())
@@ -942,7 +943,7 @@ unsafe extern "C" fn ingame_frame_hook(idler: usize, is_normal: u8) {
 
     let m = eu4_harmony_core_native::hooked_memory();
     let mut host = LiveHost { m: &m, orig: Some(orig) };
-    TURN.with(|t| t.run_main_turn(&mut host, &PACING, idler_obj));
+    TURN.with(|t| t.run_main_turn(&GATE, &mut host, &PACING, idler_obj));
     maybe_log_stats(m.base);
 }
 
@@ -960,41 +961,7 @@ impl FrameHost for LiveHost<'_> {
         staged::is_active()
     }
 
-    fn take_l2_pending(&mut self) -> bool {
-        GATE.take_l2_pending()
-    }
-
-    fn take_hover_l2_pending(&mut self) -> bool {
-        GATE.take_hover_l2_pending()
-    }
-
-    fn has_l2_pending(&self) -> bool {
-        GATE.has_l2_pending()
-    }
-
-    fn is_sim_busy(&self) -> bool {
-        GATE.is_sim_busy()
-    }
-
-    fn request_l2_input(&mut self) {
-        GATE.request_l2_input();
-    }
-
-    fn begin_main_turn(&mut self, need_world: bool, max_wait: Option<Duration>) -> MainWorldTurn {
-        GATE.begin_main_turn(need_world, max_wait)
-    }
-
-    fn begin_hover_turn(&mut self, max_wait: Duration) -> MainWorldTurn {
-        GATE.begin_hover_turn(max_wait)
-    }
-
-    fn with_presentation_lock<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
-        let _pres = GATE.acquire_presentation();
-        f(self)
-    }
-
-    fn with_l1_presentation_locks<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
-        let _pres = GATE.acquire_presentation();
+    fn with_l1_learn_locks<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
         let _learn = LearnLocksGuard::enter();
         f(self)
     }
@@ -1153,20 +1120,13 @@ impl FrameHost for LiveHost<'_> {
         MidDayYieldState { world, saved_rand, saved_daily }
     }
 
-    fn restore_mid_day_flags_for_resume(&mut self, state: MidDayYieldState) {
+    fn restore_mid_day_flags(&mut self, state: MidDayYieldState, for_quiesce: bool) {
         if let Some(w) = state.world {
             let _ = w.set_daily_update(self.m, state.saved_daily != 0);
             let _ = self.m.write(w.addr() + WORLD_IN_MID_DAY, &[0]);
         }
-        let _ = self.m.write(self.m.at(RANDOM_FORBIDDEN), &[state.saved_rand]);
-    }
-
-    fn restore_mid_day_flags_for_quiesce(&mut self, state: MidDayYieldState) {
-        if let Some(w) = state.world {
-            let _ = w.set_daily_update(self.m, state.saved_daily != 0);
-            let _ = self.m.write(w.addr() + WORLD_IN_MID_DAY, &[0]);
-        }
-        let _ = self.m.write(self.m.at(RANDOM_FORBIDDEN), &[0]);
+        let rand = if for_quiesce { 0 } else { state.saved_rand };
+        let _ = self.m.write(self.m.at(RANDOM_FORBIDDEN), &[rand]);
     }
 
     fn restore_random_forbidden(&mut self, saved_rand: u8) {
@@ -1205,10 +1165,6 @@ impl FrameHost for LiveHost<'_> {
         super::present::complete_prepared_full_frame();
     }
 
-    fn end_main_turn(&mut self, turn: MainWorldTurn, dispatch: Option<SimJob>) {
-        GATE.end_main_turn(turn, dispatch);
-    }
-
     fn draw_staged_full(&mut self, idler: InGameIdler, draw_started: Instant) {
         let seq = staged::prepared_seq();
         let length = MAIN_LOOP.with(|s| {
@@ -1221,10 +1177,6 @@ impl FrameHost for LiveHost<'_> {
         STATS.full_drawn.fetch_add(1, Ordering::Relaxed);
     }
 
-    fn quiesce_gate(&mut self, on_main: bool) {
-        GATE.quiesce(on_main);
-    }
-
     fn cleanup_after_quiesce(&mut self, on_main: bool, deferred_cleanup: coordinator::DeferredCleanup) {
         staged::reset_all(self.m, on_main);
         if !on_main {
@@ -1234,13 +1186,11 @@ impl FrameHost for LiveHost<'_> {
             coordinator::DeferredCleanup::Keep => {}
             coordinator::DeferredCleanup::Drain => {
                 let _pres = GATE.acquire_presentation();
-                deferred::done(self.m);
-                deferred::free_meshes();
+                deferred::drain_and_free_meshes(self.m);
             }
             coordinator::DeferredCleanup::Discard => {
                 let _pres = GATE.acquire_presentation();
-                deferred::discard();
-                deferred::free_meshes();
+                deferred::discard_and_free_meshes(self.m);
             }
         }
     }
@@ -1275,7 +1225,7 @@ fn run_prepared_draw(m: &Memory, idler: InGameIdler, seq: u64, length: f32, is_l
 /// freed here before staging or inline drawing.
 fn frame_draws(idler: usize) {
     let m = eu4_harmony_core_native::hooked_memory();
-    deferred::free_meshes();
+    deferred::free_meshes(&m);
     let Some(idler_obj) = InGameIdler::from_addr(idler) else {
         unsafe { direct1(&m, DRAWING)(idler) };
         return;
@@ -1535,7 +1485,7 @@ fn quiesce_simulation(drain_deferred: bool) {
     }
     let m = eu4_harmony_core_native::hooked_memory();
     let mut host = LiveHost { m: &m, orig: None };
-    TURN.with(|t| t.quiesce(&mut host, on_main(), drain_deferred));
+    TURN.with(|t| t.quiesce(&GATE, &mut host, on_main(), drain_deferred));
 }
 
 fn idler_switches() {
@@ -1570,10 +1520,6 @@ pub fn quiesce_for_transition() {
 /// Quiesces simulation before a Direct3D 9 device reset on the OS main thread.
 pub(super) fn device_reset() {
     quiesce_simulation(false);
-}
-
-pub fn tooltip_invalidated(owner: usize) {
-    tooltip::owner_invalidated(owner);
 }
 
 /// Every function RVA guarded by crossing observers or deferred hooks in `drawing`.
@@ -1781,8 +1727,8 @@ fn maybe_log_stats(base: usize) {
 
 #[cfg(test)]
 mod tests {
-    use super::{prepare_scene_with, DrawingHooks};
-    use eu4_harmony_core_native::memory::Memory;
+    use super::*;
+    use eu4_harmony_core_native::test_image::{Image, Object};
     use std::cell::RefCell;
 
     thread_local! {
@@ -1807,5 +1753,109 @@ mod tests {
         prepare_scene_with(|| ORDER.with(|o| o.borrow_mut().push("grow_font_pages")), Some(&hooks), &Memory { base: 0 }).unwrap();
         let events = ORDER.with(|o| std::mem::take(&mut *o.borrow_mut()));
         assert_eq!(events, ["grow_font_pages", "prepare_scene"]);
+    }
+
+    #[test]
+    fn same_live_world_rejects_quiesce_world_swap_return_and_app_quit() {
+        use eu4_harmony_core_native::objects::{application::globals::APP, campaign::globals::WORLD};
+        let img = Image::new();
+        let m = img.memory();
+        let world = Object::new(0x100);
+        let idler = Object::new(InGameIdler::RETURN + 8);
+        let app = Object::new(APP_PUMP_QUITS.max(APP_QUITS) + 8);
+        img.u64(WORLD, world.at() as u64);
+        img.u64(APP, app.at() as u64);
+        let idler_handle = InGameIdler::from_addr(idler.at()).unwrap();
+        let world_handle = World::from_addr(world.at());
+
+        assert!(same_live_world(m, idler_handle, world_handle, false));
+        assert!(!same_live_world(m, idler_handle, world_handle, true), "quiesced frame is not live");
+        assert!(!same_live_world(m, idler_handle, None, false), "null world_before is not live");
+        assert!(!same_live_world(m, idler_handle, World::from_addr(world.at() + 8), false), "replaced world pointer is not live");
+
+        idler.set(InGameIdler::RETURN, &[1]);
+        assert!(!same_live_world(m, idler_handle, world_handle, false), "returning to menu is not live");
+        idler.set(InGameIdler::RETURN, &[0]);
+
+        app.set(APP_QUITS, &[1]);
+        assert!(!same_live_world(m, idler_handle, world_handle, false), "app quitting is not live");
+        app.set(APP_QUITS, &[0]);
+
+        app.set(APP_PUMP_QUITS, &[1]);
+        assert!(!same_live_world(m, idler_handle, world_handle, false), "pump quitting is not live");
+    }
+
+    #[test]
+    fn event_list_predicates_detect_wheel_and_arrow_nodes_and_bound_cycles() {
+        let m = Memory { base: 0 };
+        let wheel_node = Object::new(EVENT_NEXT + 8).i32(EVENT_KIND, 0).i32(EVENT_SUBTYPE, 4);
+        let arrow_node = Object::new(EVENT_NEXT + 8).u32(0, 0x4000_0050).i32(EVENT_KIND, 1).u64(EVENT_NEXT, wheel_node.at() as u64);
+        let head_ptr = Object::new(8).u64(0, arrow_node.at() as u64);
+
+        assert!(event_list_has_wheel(&m, head_ptr.at()));
+        assert!(event_list_has_arrow(&m, head_ptr.at()));
+
+        // A non-wheel / non-arrow cyclic node must terminate cleanly via the 256-node cap.
+        let cycle = Object::new(EVENT_NEXT + 8).i32(EVENT_KIND, 9).i32(EVENT_SUBTYPE, 0);
+        cycle.set(EVENT_NEXT, &(cycle.at() as u64).to_le_bytes());
+        let cycle_head = Object::new(8).u64(0, cycle.at() as u64);
+        assert!(!event_list_has_wheel(&m, cycle_head.at()));
+        assert!(!event_list_has_arrow(&m, cycle_head.at()));
+    }
+
+    #[test]
+    fn gui_wheel_blocking_and_edit_box_focus_read_native_gui_manager_state() {
+        let img = Image::new();
+        let m = img.memory();
+
+        let elem = Object::new(GUI_ELEMENT_ALLOWS_WHEEL + 8).u8(GUI_ELEMENT_ALLOWS_WHEEL, 0);
+        let edit_box = Object::new(GuiEditBox::LISTENER + GuiEditBox::FOCUSED + 0x200);
+        let listener_addr = edit_box.at() + GuiEditBox::LISTENER;
+        edit_box.set(GuiEditBox::LISTENER, &(m.at(EDIT_BOX_LISTENER) as u64).to_le_bytes());
+        edit_box.set(GuiEditBox::FOCUSED, &[1]);
+
+        let gui_mgr = Object::new(GUI_HOVERED.max(GuiManager::FOCUSED_LISTENER) + 8)
+            .u64(GUI_HOVERED, elem.at() as u64)
+            .u64(GuiManager::FOCUSED_LISTENER, listener_addr as u64);
+        img.u64(GUI_MANAGER, gui_mgr.at() as u64);
+
+        assert!(gui_blocks_wheel(m), "hovered element with allows_wheel == 0 must block map zoom");
+        elem.set(GUI_ELEMENT_ALLOWS_WHEEL, &[1]);
+        assert!(!gui_blocks_wheel(m));
+
+        assert!(gui_edit_box_focused(m), "focused edit-box listener must report keyboard focus");
+        edit_box.set(GuiEditBox::FOCUSED, &[0]);
+        assert!(!gui_edit_box_focused(m));
+    }
+
+    #[test]
+    fn local_command_queue_and_single_player_session_predicates_validate_native_fields() {
+        use eu4_harmony_core_native::objects::{application::globals::APP, campaign::globals::WORLD};
+        let img = Image::new();
+        let m = img.memory();
+
+        let queue = Object::new(0x200).u64(TBB_QUEUE_HEAD, 10).u64(TBB_QUEUE_INVALID, 2).u64(TBB_QUEUE_TAIL, 12);
+        let handler = Object::new(0x200).u64(0, m.at(LOCAL_HANDLER_VTABLE) as u64).u32(LOCAL_HANDLER_LIST_COUNT, 0).u64(LOCAL_HANDLER_QUEUE, queue.at() as u64);
+        let session = Object::new(SESSION_HANDLER + 8).u64(SESSION_HANDLER, handler.at() as u64);
+        let world = Object::new(World::MULTIPLAYER + 8).i32(World::MULTIPLAYER, 0);
+        let app = Object::new(0x400).u64(APP_SESSION, session.at() as u64);
+        let idler = Object::new(InGameIdler::RETURN + 8);
+        let idler_handle = InGameIdler::from_addr(idler.at()).unwrap();
+        img.u64(WORLD, world.at() as u64);
+        img.u64(APP, app.at() as u64);
+
+        assert!(!local_command_queue_nonempty(m, session.at()), "tail == head + invalid means empty");
+        queue.set(TBB_QUEUE_TAIL, &13u64.to_le_bytes());
+        assert!(local_command_queue_nonempty(m, session.at()), "tail > head + invalid means queued item");
+        queue.set(TBB_QUEUE_TAIL, &12u64.to_le_bytes());
+        handler.set(LOCAL_HANDLER_LIST_COUNT, &1u32.to_le_bytes());
+        assert!(local_command_queue_nonempty(m, session.at()), "non-empty staging list means queued item");
+
+        assert_eq!(live_single_player_session(m, idler_handle), Some((app.at(), session.at())));
+        world.set(World::MULTIPLAYER, &1i32.to_le_bytes());
+        assert_eq!(live_single_player_session(m, idler_handle), None, "multiplayer session never offloads");
+        world.set(World::MULTIPLAYER, &0i32.to_le_bytes());
+        app.set(APP_MINIMIZED, &[1]);
+        assert_eq!(live_single_player_session(m, idler_handle), None, "minimized app does not offload");
     }
 }

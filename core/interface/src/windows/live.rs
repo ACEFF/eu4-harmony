@@ -72,8 +72,6 @@ const OPEN_VIEW: usize = 0x820990;
 /// as a click on one of the game's shields does
 /// (docs/game/interface/message-pop-up-actions.md §3).
 const OPEN_DIPLOMACY: GameFunction<2> = GameFunction::at(0x821420);
-/// The idler's tooltip of an element under the pointer `(idler, out, element)`.
-const TOOLTIP: usize = 0xb81870;
 /// The idler's laying out of the panel button strip `(idler)`.
 const STRIP_LAYOUT: usize = 0x80c9f0;
 /// Independent instant-text methods (research/panel-entry-text.md).
@@ -480,7 +478,6 @@ pub fn killed(m: &Memory, root: GuiWindow) {
 /// The session ended: every window and pop-up is killed, and the state
 /// forgets them.
 pub fn session_ended() {
-    crate::tooltip_state::clear();
     STRIP_DIRTY.store(false, Ordering::Release);
     if let Some(m) = eu4_harmony_core_native::memory() {
         with_live(|live| {
@@ -504,13 +501,6 @@ pub fn session_ended() {
 fn panels_closing(_: &mut Call) {
     if !OPENING.load(Ordering::Relaxed) {
         with(|all| all.close_panels());
-    }
-}
-
-/// Passes the actual hit to the shared native presentation adapter.
-fn tooltip_after(call: &mut Call) {
-    if !call.faulted() && eu4_harmony_core_base::thread_id() == eu4_harmony_core_base::main_thread() {
-        crate::tooltip_state::hit(call.arg(2));
     }
 }
 
@@ -609,7 +599,6 @@ pub fn points() -> Vec<Point> {
             Some(panels_closing),
             None,
         ),
-        Point::observe(TOOLTIP, "48 89 5c 24 08 48 89 54 24 10 55 56 57 41 54 41", "the map manager's tooltip", 3, None, Some(tooltip_after)),
         Point::observe(
             STRIP_LAYOUT,
             "40 55 53 56 57 41 54 41 55 41 56 41 57 48 8d 6c 24 e1 48 81 ec f8 00 00",

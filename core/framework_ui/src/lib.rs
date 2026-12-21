@@ -65,6 +65,8 @@ enum CornerContext {
 trait UiHost {
     type Fonts: FontSystem;
     fn ui_language(&self) -> Language;
+    fn install_channel(&self) -> eu4_harmony_folders::InstallChannel;
+    fn build_commit(&self) -> Option<&'static str>;
     fn words(&self, key: &str, args: &[(&str, &str)]) -> String;
     fn words_in(&self, language: Language, key: &str, args: &[(&str, &str)]) -> String;
     fn mod_text(&self, id: &str, key: &str) -> Option<String>;
@@ -75,6 +77,7 @@ trait UiHost {
     fn font_system(&self) -> Self::Fonts;
     fn mod_cards(&self) -> &[mods_window::Card];
     fn notice_current(&self) -> Option<eu4_harmony_core_base::notice::Showing>;
+    fn post_notice(&mut self, key: &'static str, repeat: eu4_harmony_core_base::notice::Repeat, message: eu4_harmony_core_base::notice::Message);
     fn dismiss_notice(&mut self);
     fn troubleshooting_state(&self) -> eu4_harmony_core_base::troubleshooting::State;
     fn start_troubleshooting(&mut self);
@@ -140,6 +143,14 @@ impl UiHost for LiveHost {
         lang::ui()
     }
 
+    fn install_channel(&self) -> eu4_harmony_folders::InstallChannel {
+        eu4_harmony_core_base::paths::install_channel()
+    }
+
+    fn build_commit(&self) -> Option<&'static str> {
+        eu4_harmony_core_base::paths::build_commit()
+    }
+
     fn words(&self, key: &str, args: &[(&str, &str)]) -> String {
         words_with(key, args)
     }
@@ -184,6 +195,10 @@ impl UiHost for LiveHost {
 
     fn notice_current(&self) -> Option<eu4_harmony_core_base::notice::Showing> {
         eu4_harmony_core_base::notice::current()
+    }
+
+    fn post_notice(&mut self, key: &'static str, repeat: eu4_harmony_core_base::notice::Repeat, message: eu4_harmony_core_base::notice::Message) {
+        eu4_harmony_core_base::notice::post(key, repeat, message);
     }
 
     fn dismiss_notice(&mut self) {
@@ -361,8 +376,8 @@ fn format_version_badge(version: &str, codename: Option<&str>, channel: eu4_harm
 
 /// The active build's compact version badge for the corner bar (never includes
 /// the build commit hash so the bar stays compact).
-fn active_version_badge(words_with: mods_window::Words) -> String {
-    format_version_badge(env!("CARGO_PKG_VERSION"), eu4_harmony_folders::VERSION_CODENAME, eu4_harmony_core_base::paths::install_channel(), words_with)
+fn active_version_badge(channel: eu4_harmony_folders::InstallChannel, words_with: mods_window::Words) -> String {
+    format_version_badge(env!("CARGO_PKG_VERSION"), eu4_harmony_folders::VERSION_CODENAME, channel, words_with)
 }
 
 /// Formats the About page version badge, appending the packaged short commit
@@ -382,14 +397,8 @@ fn format_about_version_badge(
 }
 
 /// The active build's version badge for the About page.
-fn about_version_badge(words_with: mods_window::Words) -> String {
-    format_about_version_badge(
-        env!("CARGO_PKG_VERSION"),
-        eu4_harmony_folders::VERSION_CODENAME,
-        eu4_harmony_core_base::paths::install_channel(),
-        eu4_harmony_core_base::paths::build_commit(),
-        words_with,
-    )
+pub(crate) fn about_version_badge(channel: eu4_harmony_folders::InstallChannel, commit: Option<&str>, words_with: mods_window::Words) -> String {
+    format_about_version_badge(env!("CARGO_PKG_VERSION"), eu4_harmony_folders::VERSION_CODENAME, channel, commit, words_with)
 }
 
 /// Formats the two lines shown in the compact corner card's brand header:
@@ -429,14 +438,19 @@ fn corner_brand_lines(
 /// in-game menu: brand/version header on top (`About`), `Mods | Settings` side
 /// by side below. Narrow enough to sit beside the main menu's
 /// `PersistentSocialButtons` at 1080p 1.0x.
-fn corner(context: CornerContext, screen: (f32, f32), measure: &dyn Measure, words_with: mods_window::Words) -> Vec<CornerItem> {
+fn corner(
+    context: CornerContext,
+    screen: (f32, f32),
+    channel: eu4_harmony_folders::InstallChannel,
+    measure: &dyn Measure,
+    words_with: mods_window::Words,
+) -> Vec<CornerItem> {
     if context == CornerContext::None {
         return Vec::new();
     }
     #[cfg(any(feature = "dev", test))]
-    let full_brand = format!("Harmony {}", active_version_badge(words_with));
-    let (brand_primary, brand_subtitle) =
-        corner_brand_lines(env!("CARGO_PKG_VERSION"), eu4_harmony_folders::VERSION_CODENAME, eu4_harmony_core_base::paths::install_channel(), words_with);
+    let full_brand = format!("Harmony {}", active_version_badge(channel, words_with));
+    let (brand_primary, brand_subtitle) = corner_brand_lines(env!("CARGO_PKG_VERSION"), eu4_harmony_folders::VERSION_CODENAME, channel, words_with);
     let mods_label = words_with("EU4HARMONY_MODS_BUTTON", &[]);
     let settings_label = words_with("EU4HARMONY_SETTINGS_BUTTON", &[]);
 
@@ -569,13 +583,18 @@ fn restart_prompt_window(words: &dyn Fn(&str) -> String) -> Window {
 /// Modal showing player-facing highlights for one or more recent Harmony
 /// releases, shown once automatically after an update and re-openable from
 /// Settings → About.
-fn update_notes_window(entries: &[crate::update_notes::VersionNotes], auto_show: bool, words_with: mods_window::Words) -> Window {
+fn update_notes_window(
+    entries: &[crate::update_notes::VersionNotes],
+    auto_show: bool,
+    channel: eu4_harmony_folders::InstallChannel,
+    words_with: mods_window::Words,
+) -> Window {
     let mut body = Vec::new();
     for (idx, entry) in entries.iter().enumerate() {
         if idx > 0 {
             body.push(Widget::Divider);
         }
-        let version = if entry.version == env!("CARGO_PKG_VERSION") { active_version_badge(words_with) } else { format!("v{}", entry.version) };
+        let version = if entry.version == env!("CARGO_PKG_VERSION") { active_version_badge(channel, words_with) } else { format!("v{}", entry.version) };
         body.push(Widget::ReleaseHeader { name: "Harmony".into(), version, summary: entry.notes.summary.clone() });
         for highlight in &entry.notes.highlights {
             body.push(Widget::Highlight { title: highlight.title.clone(), detail: highlight.detail.clone() });
@@ -709,7 +728,9 @@ impl<H: UiHost> Shell<H> {
         };
         let troubleshooting = self.host.troubleshooting_state();
         let has_update_notes = self.host.has_update_notes();
-        let snapshot = SettingsSnapshot { current: &current, troubleshooting: &troubleshooting, has_update_notes };
+        let channel = self.host.install_channel();
+        let build_commit = self.host.build_commit();
+        let snapshot = SettingsSnapshot { current: &current, troubleshooting: &troubleshooting, has_update_notes, channel, build_commit };
         let session = with_settings_words(&self.host, |words| {
             SettingsSession::open(OpenSettings { next, fonts, display_hz, dumps, in_game, initial_page, screen: self.screen }, &snapshot, words, measure)
         });
@@ -726,7 +747,9 @@ impl<H: UiHost> Shell<H> {
         let current = self.host.current_settings();
         let troubleshooting = self.host.troubleshooting_state();
         let has_update_notes = self.host.has_update_notes();
-        let snapshot = SettingsSnapshot { current: &current, troubleshooting: &troubleshooting, has_update_notes };
+        let channel = self.host.install_channel();
+        let build_commit = self.host.build_commit();
+        let snapshot = SettingsSnapshot { current: &current, troubleshooting: &troubleshooting, has_update_notes, channel, build_commit };
         if let Some(settings) = self.modals.settings_mut() {
             with_settings_words(&self.host, |words| settings.chose(id, index, &snapshot, words, measure));
         }
@@ -830,8 +853,9 @@ impl<H: UiHost> Shell<H> {
             return;
         }
         let auto_show = self.host.update_notes_auto_show();
+        let channel = self.host.install_channel();
         let ww = |key: &str, args: &[(&str, &str)]| host_words(&self.host, preview, key, args);
-        let mut window = update_notes_window(&entries, auto_show, &ww);
+        let mut window = update_notes_window(&entries, auto_show, channel, &ww);
         window.center(measure, self.screen.0, self.screen.1);
         self.modals.push(Modal::UpdateNotes { window, in_game });
     }
@@ -919,7 +943,7 @@ impl<H: UiHost> Shell<H> {
                         self.modals.remove(ModalKind::RestartPrompt);
                         if let Err(e) = self.host.request_restart() {
                             log!("framework UI: restart request failed: {e}");
-                            eu4_harmony_core_base::notice::post(
+                            self.host.post_notice(
                                 "restart failed",
                                 eu4_harmony_core_base::notice::Repeat::Always,
                                 eu4_harmony_core_base::notice::Message::new("EU4HARMONY_RESTART_FAILED"),
@@ -1025,7 +1049,7 @@ impl<H: UiHost> Shell<H> {
         if let Down(x, y) = event {
             let w = |key: &str, args: &[(&str, &str)]| self.host.words(key, args);
             let ctx = self.corner_context();
-            let hit = corner(ctx, self.screen, measure, &w).into_iter().find(|item| item.rect.contains(x, y));
+            let hit = corner(ctx, self.screen, self.host.install_channel(), measure, &w).into_iter().find(|item| item.rect.contains(x, y));
             match hit.map(|item| item.opens) {
                 Some(Opens::About) => self.open_settings_at(measure, Some(Page::About)),
                 Some(Opens::Settings) => self.open_settings(measure),
@@ -1062,7 +1086,7 @@ impl<H: UiHost> Shell<H> {
         let ctx = self.corner_context();
         if ctx != CornerContext::None && !self.modal() {
             let w = |key: &str, args: &[(&str, &str)]| self.host.words(key, args);
-            let items = corner(ctx, self.screen, measure, &w);
+            let items = corner(ctx, self.screen, self.host.install_channel(), measure, &w);
             if let (Some(brand), Some(mods), Some(settings)) = (items.first(), items.get(1), items.get(2)) {
                 let card = Rect { x: brand.rect.x, y: brand.rect.y, w: brand.rect.w, h: brand.rect.h + mods.rect.h };
                 out.push(Command::RoundFill { rect: card, color: widgets::BACKGROUND, radius: 6.0 });
@@ -1161,7 +1185,7 @@ impl<H: UiHost> Shell<H> {
         let ctx = self.corner_context();
         if ctx != CornerContext::None {
             let w = |key: &str, args: &[(&str, &str)]| self.host.words(key, args);
-            if corner(ctx, self.screen, measure, &w).into_iter().any(|item| item.rect.contains(x, y)) {
+            if corner(ctx, self.screen, self.host.install_channel(), measure, &w).into_iter().any(|item| item.rect.contains(x, y)) {
                 return Some(Default::default());
             }
         }
@@ -1187,7 +1211,7 @@ impl<H: UiHost> Shell<H> {
 
         let corner_items = if ctx != CornerContext::None && !self.modal() {
             let w = |key: &str, args: &[(&str, &str)]| self.host.words(key, args);
-            corner(ctx, self.screen, measure, &w)
+            corner(ctx, self.screen, self.host.install_channel(), measure, &w)
                 .into_iter()
                 .map(|item| Control {
                     id: match item.opens {
@@ -1261,16 +1285,16 @@ impl FrameworkUi {
     }
 }
 
-/// Suppresses the game's native tooltip whenever the pointer is over any
-/// framework UI surface; framework UI draws its own Scheme A tooltips directly
-/// in [`Shell::commands`].
-pub fn tooltip_at() -> Option<Vec<u8>> {
+/// Whether the pointer is currently over any framework UI surface, so the
+/// game's native tooltip stays suppressed while framework UI draws its own
+/// tooltips directly in [`Shell::commands`].
+pub fn pointer_over_ui() -> bool {
     if FAILED.load(Ordering::Relaxed) || eu4_harmony_core_render::present::holding() {
-        return None;
+        return false;
     }
-    let guard = UI.try_lock().ok()?;
-    let ui = guard.as_ref()?;
-    ui.shell.tooltip_content(&ui.font).map(|_| Vec::new())
+    let Ok(guard) = UI.try_lock() else { return false };
+    let Some(ui) = guard.as_ref() else { return false };
+    ui.shell.tooltip_content(&ui.font).is_some()
 }
 
 pub fn handle_input(event: input::Event) -> bool {
@@ -1357,12 +1381,11 @@ pub fn answer_debug(
 mod tests {
     use super::*;
     use crate::settings_session::{
-        advanced_page, chosen_settings, footer_notice, main_menu_only_tooltip, read_back, settings_page, test_active_version_badge, troubleshooting_line,
-        MAIN_MENU_ONLY_KEY, RESTART_LINE, SETTINGS_LIST, SETTINGS_WIDTH,
+        advanced_page, main_menu_only_tooltip, settings_page, troubleshooting_line, MAIN_MENU_ONLY_KEY, SETTINGS_LIST, SETTINGS_WIDTH,
     };
-    use crate::widgets::Side;
     use eu4_harmony_core_base::settings::{FrameRateLimit, GameSpeed, ZoomCenter};
     use eu4_harmony_core_fonts::system_font::Face;
+    use eu4_harmony_folders::InstallChannel;
 
     fn test_settings_session<F: FontSystem>(
         current: &Settings,
@@ -1374,7 +1397,7 @@ mod tests {
         words_with: mods_window::Words<'_>,
     ) -> SettingsSession<F> {
         let idle = eu4_harmony_core_base::troubleshooting::State::Idle;
-        let snapshot = SettingsSnapshot { current, troubleshooting: &idle, has_update_notes };
+        let snapshot = SettingsSnapshot { current, troubleshooting: &idle, has_update_notes, channel: InstallChannel::Public, build_commit: None };
         let ww = |_: Option<Language>, key: &str, args: &[(&str, &str)]| words_with(key, args);
         let words = SettingsWords { words_with: &ww, words_in: &keys_in };
         SettingsSession::open(
@@ -1466,39 +1489,30 @@ mod tests {
     }
 
     #[test]
-    fn the_settings_window_reads_back_what_it_shows() {
-        for (shown, before) in [(Settings::default(), every_setting_changed()), (every_setting_changed(), Settings::default())] {
-            let side = Side::new("pages", Page::ALL.iter().map(|p| keys(p.title())).collect(), SETTINGS_LIST);
-            let window = Window::new("", Vec::new(), SETTINGS_WIDTH).with_side(side).with_pages(pages(&shown, 60));
-            let mut read = before;
-            read_back(&window, &shown, 60, false, &mut read);
-            assert_eq!(read, shown);
+    fn the_settings_session_draft_round_trips_and_preserves_manual_game_speed() {
+        for shown in
+            [Settings { language: Some(Language::English), ..Settings::default() }, Settings { language: Some(Language::English), ..every_setting_changed() }]
+        {
+            let session = test_settings_session(&shown, &shown, FontsPage::new(Some(fonts_page::tests::installed()), &shown), 60, false, false, &keys_with);
+            assert_eq!(session.chosen(), shown);
+            assert!(!session.is_dirty());
         }
-        let mut kept = every_setting_changed();
-        read_back(&Window::new("", Vec::new(), SETTINGS_WIDTH), &Settings::default(), 60, false, &mut kept);
-        assert_eq!(kept, every_setting_changed());
 
-        // A manually configured non-preset game speed stays intact unless slid.
+        // A manually configured non-preset game speed stays intact until slid.
         let manual = Settings { game_speed_3: GameSpeed::days_per_second(7.5), ..Settings::default() };
-        let side = Side::new("pages", Page::ALL.iter().map(|p| keys(p.title())).collect(), SETTINGS_LIST);
-        let mut window = Window::new("", Vec::new(), SETTINGS_WIDTH).with_side(side).with_pages(pages(&manual, 60));
-        let mut unchanged = Settings::default();
-        read_back(&window, &manual, 60, false, &mut unchanged);
-        assert_eq!(unchanged.game_speed_3, GameSpeed::days_per_second(7.5));
-        // Sliding it to another step replaces the manual value with the new preset.
-        let speed_page = Page::ALL.iter().position(|&p| p == Page::GameSpeed).unwrap();
-        window.select_page(speed_page);
+        let mut session = test_settings_session(&manual, &manual, FontsPage::new(Some(fonts_page::tests::installed()), &manual), 60, false, false, &keys_with);
+        assert_eq!(session.chosen().game_speed_3, GameSpeed::days_per_second(7.5));
+        // Sliding it to another step replaces the manual value with the new preset;
+        // sliding back to the opening index restores the manual baseline.
+        let ww = |_: Option<Language>, key: &str, args: &[(&str, &str)]| keys_with(key, args);
+        let words = SettingsWords { words_with: &ww, words_in: &keys_in };
         let target_idx = GameSpeed::days_per_second(15.0).slider_index();
-        for widget in &mut window.body {
-            if let Widget::Labeled { control, .. } = widget {
-                if let Widget::Slider { id: "game_speed_3", value, .. } = control.as_mut() {
-                    *value = target_idx;
-                }
-            }
-        }
-        let mut slid = manual.clone();
-        read_back(&window, &manual, 60, false, &mut slid);
-        assert_eq!(slid.game_speed_3, GameSpeed::days_per_second(15.0));
+        session.slid("game_speed_3", target_idx, &manual, &words);
+        assert_eq!(session.chosen().game_speed_3, GameSpeed::days_per_second(15.0));
+        assert!(session.is_dirty());
+        session.slid("game_speed_3", manual.game_speed_3.slider_index(), &manual, &words);
+        assert_eq!(session.chosen().game_speed_3, GameSpeed::days_per_second(7.5));
+        assert!(!session.is_dirty());
     }
 
     #[test]
@@ -1530,43 +1544,39 @@ mod tests {
         let next = Settings { language: Some(Language::English), ..Settings::default() };
         let page = FontsPage::new(Some(fonts_page::tests::installed()), &next);
         let mut session = test_settings_session(&next, &next, page, 60, false, false, &keys_with);
-        let languages = Language::ALL.iter().map(|l| l.native_name().to_string()).collect();
         let korean = Language::ALL.iter().position(|&l| l == Language::Korean).unwrap();
-        session.window_mut().set_options("language", languages, korean);
+        let idle = eu4_harmony_core_base::troubleshooting::State::Idle;
+        let snapshot =
+            SettingsSnapshot { current: &next, troubleshooting: &idle, has_update_notes: false, channel: InstallChannel::Public, build_commit: None };
+        let ww = |_: Option<Language>, key: &str, args: &[(&str, &str)]| keys_with(key, args);
+        let words = SettingsWords { words_with: &ww, words_in: &keys_in };
+        session.chose("language", korean, &snapshot, &words, &FixedMeasure);
         assert_eq!(session.chosen(), Settings { language: Some(Language::Korean), ..next });
-    }
-
-    fn restart_shown(w: &mut Window) -> String {
-        match &w.footer_mut()[RESTART_LINE] {
-            Widget::Label(text) => text.clone(),
-            _ => panic!("the restart line is a label"),
-        }
     }
 
     #[test]
     fn the_restart_line_shows_while_a_change_waits_for_the_next_start() {
         let current = Settings { language: Some(Language::English), ..Settings::default() };
-        let mut session =
-            test_settings_session(&current, &current, FontsPage::new(Some(fonts_page::tests::installed()), &current), 60, false, false, &keys_with);
-        assert_eq!(restart_shown(session.window_mut()), "");
+        let session = test_settings_session(&current, &current, FontsPage::new(Some(fonts_page::tests::installed()), &current), 60, false, false, &keys_with);
+        assert_eq!(session.footer_notice_text(), "");
         let mut sound = current.clone();
         sound.music_loudness = !sound.music_loudness;
-        let mut session = test_settings_session(&current, &sound, FontsPage::new(Some(fonts_page::tests::installed()), &sound), 60, false, false, &keys_with);
-        assert_eq!(restart_shown(session.window_mut()), "");
+        let session = test_settings_session(&current, &sound, FontsPage::new(Some(fonts_page::tests::installed()), &sound), 60, false, false, &keys_with);
+        assert_eq!(session.footer_notice_text(), "");
         let mut outline = current.clone();
         outline.map_outline = !outline.map_outline;
-        let mut session =
-            test_settings_session(&current, &outline, FontsPage::new(Some(fonts_page::tests::installed()), &outline), 60, false, false, &keys_with);
-        assert_eq!(restart_shown(session.window_mut()), "EU4HARMONY_SETTINGS_RESTART");
-        let page = FontsPage::new(Some(fonts_page::tests::installed()), &current);
+        let session = test_settings_session(&current, &outline, FontsPage::new(Some(fonts_page::tests::installed()), &outline), 60, false, false, &keys_with);
+        assert_eq!(session.footer_notice_text(), "EU4HARMONY_SETTINGS_RESTART");
         let mut session =
             test_settings_session(&current, &current, FontsPage::new(Some(fonts_page::tests::installed()), &current), 60, false, false, &keys_with);
-        let languages = Language::ALL.iter().map(|l| l.native_name().to_string()).collect();
         let korean = Language::ALL.iter().position(|&l| l == Language::Korean).unwrap();
-        session.window_mut().set_options("language", languages, korean);
-        let notice = footer_notice(session.window(), &current, &current, &page, 60, false, &keys);
-        session.window_mut().footer_mut()[RESTART_LINE] = notice;
-        assert_eq!(restart_shown(session.window_mut()), "EU4HARMONY_SETTINGS_RESTART");
+        let idle = eu4_harmony_core_base::troubleshooting::State::Idle;
+        let snapshot =
+            SettingsSnapshot { current: &current, troubleshooting: &idle, has_update_notes: false, channel: InstallChannel::Public, build_commit: None };
+        let ww = |_: Option<Language>, key: &str, args: &[(&str, &str)]| keys_with(key, args);
+        let words = SettingsWords { words_with: &ww, words_in: &keys_in };
+        session.chose("language", korean, &snapshot, &words, &FixedMeasure);
+        assert_eq!(session.footer_notice_text(), "EU4HARMONY_SETTINGS_RESTART");
     }
 
     #[test]
@@ -1605,10 +1615,10 @@ mod tests {
         };
 
         let current = Settings { language: Some(Language::English), ..Settings::default() };
-        let page = FontsPage::new(Some(fonts_page::tests::installed()), &current);
         let short_words_with = |key: &str, args: &[(&str, &str)]| if args.is_empty() { short_words(key) } else { keys_with(key, args) };
         let idle = eu4_harmony_core_base::troubleshooting::State::Idle;
-        let snapshot = SettingsSnapshot { current: &current, troubleshooting: &idle, has_update_notes: false };
+        let snapshot =
+            SettingsSnapshot { current: &current, troubleshooting: &idle, has_update_notes: false, channel: InstallChannel::Public, build_commit: None };
         let ww = |_: Option<Language>, key: &str, args: &[(&str, &str)]| short_words_with(key, args);
         let words = SettingsWords { words_with: &ww, words_in: &keys_in };
         let mut session = SettingsSession::open(
@@ -1625,45 +1635,47 @@ mod tests {
             &words,
             &Mono,
         );
-        let window = session.window_mut();
-        assert_eq!(chosen_settings(window, &current, &page, 180, false).frame_rate_limit, FrameRateLimit::Display);
+        assert_eq!(session.chosen().frame_rate_limit, FrameRateLimit::Display);
 
         let display_idx = Page::ALL.iter().position(|&p| p == Page::Display).unwrap();
-        let (dx, dy) = text_pos(window, "Display");
-        assert_eq!(window.mouse_down(&Mono, dx, dy), Some(Action::Chose("pages", display_idx)));
-        let _ = text_pos(window, "Frame rate limit");
-        let (hx, hy) = text_pos(window, "180");
-        let (fx, fy) = text_pos(window, "60");
-        let (ux, uy) = text_pos(window, "∞");
-        assert_eq!(window.tooltip_at(&Mono, fx, fy), Some(Default::default()));
-        assert_eq!(window.tooltip_at(&Mono, ux, uy), Some(eu4_harmony_lua::Text::key("EU4HARMONY_SETTINGS_FRAME_RATE_UNLIMITED_TOOLTIP".into())));
+        let (dx, dy) = text_pos(session.window(), "Display");
+        assert_eq!(session.window_mut().mouse_down(&Mono, dx, dy), Some(Action::Chose("pages", display_idx)));
+        session.chose("pages", display_idx, &snapshot, &words, &Mono);
+        let _ = text_pos(session.window(), "Frame rate limit");
+        let (hx, hy) = text_pos(session.window(), "180");
+        let (fx, fy) = text_pos(session.window(), "60");
+        let (ux, uy) = text_pos(session.window(), "∞");
+        assert_eq!(session.window().tooltip_at(&Mono, fx, fy), Some(Default::default()));
+        assert_eq!(session.window().tooltip_at(&Mono, ux, uy), Some(eu4_harmony_lua::Text::key("EU4HARMONY_SETTINGS_FRAME_RATE_UNLIMITED_TOOLTIP".into())));
 
-        assert_eq!(window.mouse_down(&Mono, fx, fy), Some(Action::Chose("frame_rate_limit", 1)));
-        window.footer_mut()[RESTART_LINE] = footer_notice(window, &current, &current, &page, 180, false, &short_words);
-        assert_eq!(restart_shown(window), "");
-        assert_eq!(chosen_settings(window, &current, &page, 180, false).frame_rate_limit, FrameRateLimit::Hz(60));
+        assert_eq!(session.window_mut().mouse_down(&Mono, fx, fy), Some(Action::Chose("frame_rate_limit", 1)));
+        session.chose("frame_rate_limit", 1, &snapshot, &words, &Mono);
+        assert_eq!(session.footer_notice_text(), "");
+        assert_eq!(session.chosen().frame_rate_limit, FrameRateLimit::Hz(60));
 
-        assert_eq!(window.mouse_down(&Mono, ux, uy), Some(Action::Chose("frame_rate_limit", 8)));
-        window.footer_mut()[RESTART_LINE] = footer_notice(window, &current, &current, &page, 180, false, &short_words);
-        assert_eq!(restart_shown(window), "");
-        assert_eq!(chosen_settings(window, &current, &page, 180, false).frame_rate_limit, FrameRateLimit::Unlimited);
+        assert_eq!(session.window_mut().mouse_down(&Mono, ux, uy), Some(Action::Chose("frame_rate_limit", 8)));
+        session.chose("frame_rate_limit", 8, &snapshot, &words, &Mono);
+        assert_eq!(session.footer_notice_text(), "");
+        assert_eq!(session.chosen().frame_rate_limit, FrameRateLimit::Unlimited);
 
-        assert_eq!(window.mouse_down(&Mono, hx, hy), Some(Action::Chose("frame_rate_limit", 6)));
-        assert_eq!(chosen_settings(window, &current, &page, 180, false).frame_rate_limit, FrameRateLimit::Display);
+        assert_eq!(session.window_mut().mouse_down(&Mono, hx, hy), Some(Action::Chose("frame_rate_limit", 6)));
+        session.chose("frame_rate_limit", 6, &snapshot, &words, &Mono);
+        assert_eq!(session.chosen().frame_rate_limit, FrameRateLimit::Display);
 
         // VSync is a NextStart toggle on the Display page: toggling it in the
         // main menu shows the restart notice.
-        let (vx, vy) = text_pos(window, "Vertical sync");
-        assert_eq!(window.mouse_down(&Mono, vx, vy), Some(Action::Switched("vsync", false)));
-        window.footer_mut()[RESTART_LINE] = footer_notice(window, &current, &current, &page, 180, false, &short_words);
-        assert_eq!(restart_shown(window), "EU4HARMONY_SETTINGS_RESTART");
-        assert!(!chosen_settings(window, &current, &page, 180, false).vsync);
-        assert_eq!(window.mouse_down(&Mono, vx, vy), Some(Action::Switched("vsync", true)));
-        window.footer_mut()[RESTART_LINE] = footer_notice(window, &current, &current, &page, 180, false, &short_words);
-        assert_eq!(restart_shown(window), "");
-        assert!(chosen_settings(window, &current, &page, 180, false).vsync);
+        let (vx, vy) = text_pos(session.window(), "Vertical sync");
+        assert_eq!(session.window_mut().mouse_down(&Mono, vx, vy), Some(Action::Switched("vsync", false)));
+        session.switched("vsync", false, &current, &words);
+        assert_eq!(session.footer_notice_text(), "EU4HARMONY_SETTINGS_RESTART");
+        assert!(!session.chosen().vsync);
+        assert_eq!(session.window_mut().mouse_down(&Mono, vx, vy), Some(Action::Switched("vsync", true)));
+        session.switched("vsync", true, &current, &words);
+        assert_eq!(session.footer_notice_text(), "");
+        assert!(session.chosen().vsync);
 
-        let slider_tracks: Vec<Rect> = window
+        let slider_tracks: Vec<Rect> = session
+            .window()
             .draw(&Mono)
             .into_iter()
             .filter_map(|c| match c {
@@ -1671,26 +1683,32 @@ mod tests {
                 _ => None,
             })
             .collect();
-        let _ = text_pos(window, "50%");
-        let _ = text_pos(window, "Map zoom smoothing");
-        assert_eq!(window.mouse_down(&Mono, slider_tracks[0].x + 1.0, slider_tracks[0].y + 2.0), Some(Action::Slid("zoom_smoothing", 0)));
-        window.mouse_up();
-        let _ = text_pos(window, "1.30×");
-        let _ = text_pos(window, "Map zoom step");
-        assert_eq!(window.mouse_down(&Mono, slider_tracks[1].x + 1.0, slider_tracks[1].y + 2.0), Some(Action::Slid("zoom_step", 105)));
-        let _ = window.mouse_move(slider_tracks[1].x + slider_tracks[1].w + 20.0, slider_tracks[1].y + 2.0);
-        window.mouse_up();
-        window.footer_mut()[RESTART_LINE] = footer_notice(window, &current, &current, &page, 180, false, &short_words);
-        assert_eq!(restart_shown(window), "");
-        let saved = chosen_settings(window, &current, &page, 180, false);
+        let _ = text_pos(session.window(), "50%");
+        let _ = text_pos(session.window(), "Map zoom smoothing");
+        assert_eq!(session.window_mut().mouse_down(&Mono, slider_tracks[0].x + 1.0, slider_tracks[0].y + 2.0), Some(Action::Slid("zoom_smoothing", 0)));
+        session.slid("zoom_smoothing", 0, &current, &words);
+        session.window_mut().mouse_up();
+        let _ = text_pos(session.window(), "1.30×");
+        let _ = text_pos(session.window(), "Map zoom step");
+        assert_eq!(session.window_mut().mouse_down(&Mono, slider_tracks[1].x + 1.0, slider_tracks[1].y + 2.0), Some(Action::Slid("zoom_step", 105)));
+        session.slid("zoom_step", 105, &current, &words);
+        assert_eq!(
+            session.window_mut().mouse_move(slider_tracks[1].x + slider_tracks[1].w + 20.0, slider_tracks[1].y + 2.0),
+            Some(Action::Slid("zoom_step", 200))
+        );
+        session.slid("zoom_step", 200, &current, &words);
+        session.window_mut().mouse_up();
+        assert_eq!(session.footer_notice_text(), "");
+        let saved = session.chosen();
         assert_eq!(saved.zoom_smoothing, 0);
         assert_eq!(saved.zoom_step, 200);
         assert_eq!(saved.zoom_in_center, ZoomCenter::Cursor);
         assert_eq!(saved.zoom_out_center, ZoomCenter::Cursor);
 
-        let _ = text_pos(window, "Map zoom-in center");
-        let _ = text_pos(window, "Map zoom-out center");
-        let screen_positions: Vec<(f32, f32)> = window
+        let _ = text_pos(session.window(), "Map zoom-in center");
+        let _ = text_pos(session.window(), "Map zoom-out center");
+        let screen_positions: Vec<(f32, f32)> = session
+            .window()
             .draw(&Mono)
             .into_iter()
             .filter_map(|c| match c {
@@ -1699,11 +1717,12 @@ mod tests {
             })
             .collect();
         assert_eq!(screen_positions.len(), 2);
-        assert_eq!(window.mouse_down(&Mono, screen_positions[0].0, screen_positions[0].1), Some(Action::Chose("zoom_in_center", 1)));
-        assert_eq!(window.mouse_down(&Mono, screen_positions[1].0, screen_positions[1].1), Some(Action::Chose("zoom_out_center", 1)));
-        window.footer_mut()[RESTART_LINE] = footer_notice(window, &current, &current, &page, 180, false, &short_words);
-        assert_eq!(restart_shown(window), "");
-        let saved = chosen_settings(window, &current, &page, 180, false);
+        assert_eq!(session.window_mut().mouse_down(&Mono, screen_positions[0].0, screen_positions[0].1), Some(Action::Chose("zoom_in_center", 1)));
+        session.chose("zoom_in_center", 1, &snapshot, &words, &Mono);
+        assert_eq!(session.window_mut().mouse_down(&Mono, screen_positions[1].0, screen_positions[1].1), Some(Action::Chose("zoom_out_center", 1)));
+        session.chose("zoom_out_center", 1, &snapshot, &words, &Mono);
+        assert_eq!(session.footer_notice_text(), "");
+        let saved = session.chosen();
         assert_eq!(saved.zoom_in_center, ZoomCenter::Screen);
         assert_eq!(saved.zoom_out_center, ZoomCenter::Screen);
     }
@@ -1754,7 +1773,7 @@ mod tests {
         let mut session =
             test_settings_session(&current, &current, FontsPage::new(Some(fonts_page::tests::installed()), &current), 60, false, false, &keys_with);
         let about = Page::ALL.iter().position(|&p| p == Page::About).unwrap();
-        let version = test_active_version_badge(&keys_with);
+        let version = about_version_badge(InstallChannel::Public, None, &keys_with);
         assert!(matches!(&session.window().pages[about][1], Widget::AboutHero { version: v, link_id: OPEN_ISSUES, .. } if *v == version));
         assert!(!has_action_button(&session.window().pages[about], VIEW_UPDATE_NOTES));
         session
@@ -1839,7 +1858,7 @@ mod tests {
         const SOCIAL_RIGHT_1080: f32 = 960.0 + 436.0 - 100.0 + 392.0;
         for lang in Language::ALL {
             let ww = |key: &str, args: &[(&str, &str)]| loc::framework(lang, key, args);
-            let items = corner(CornerContext::MainMenu, (1920.0, 1080.0), &RealisticMeasure, &ww);
+            let items = corner(CornerContext::MainMenu, (1920.0, 1080.0), InstallChannel::Public, &RealisticMeasure, &ww);
             let card = card_bounds(&items);
             assert_eq!(card.y, 1080.0 - CORNER_MARGIN_BOTTOM - card.h, "{lang:?}: {card:?}");
             assert!(card.x >= SOCIAL_RIGHT_1080 + 10.0, "{lang:?} corner card {card:?} overlaps PersistentSocialButtons right edge {SOCIAL_RIGHT_1080}");
@@ -1858,6 +1877,8 @@ mod tests {
 
     struct FakeHost {
         ui_language: Language,
+        install_channel: InstallChannel,
+        build_commit: Option<&'static str>,
         real_loc: bool,
         current: Settings,
         next: Settings,
@@ -1865,6 +1886,7 @@ mod tests {
         save_error: Option<String>,
         notice: Option<eu4_harmony_core_base::notice::Showing>,
         notice_key: Option<(u64, &'static str, &'static str)>,
+        posted_notices: Vec<&'static str>,
         dismissed: usize,
         dumps_config: local_dumps::Configuration,
         dump_pending: Option<DumpAction>,
@@ -1874,6 +1896,7 @@ mod tests {
         opened_urls: Vec<String>,
         opened_logs: usize,
         restarts: usize,
+        restart_error: Option<String>,
         update_notes: std::collections::BTreeMap<Language, Vec<crate::update_notes::VersionNotes>>,
         update_notes_auto_show: bool,
         pending_update_notes: Option<crate::update_notes::PendingUpdateNotes>,
@@ -1883,6 +1906,8 @@ mod tests {
         fn default() -> Self {
             Self {
                 ui_language: Language::English,
+                install_channel: InstallChannel::Public,
+                build_commit: None,
                 real_loc: false,
                 current: Settings::default(),
                 next: Settings::default(),
@@ -1890,6 +1915,7 @@ mod tests {
                 save_error: None,
                 notice: None,
                 notice_key: None,
+                posted_notices: Vec::new(),
                 dismissed: 0,
                 dumps_config: local_dumps::Configuration::NotConfigured,
                 dump_pending: None,
@@ -1899,6 +1925,7 @@ mod tests {
                 opened_urls: Vec::new(),
                 opened_logs: 0,
                 restarts: 0,
+                restart_error: None,
                 update_notes: std::collections::BTreeMap::new(),
                 update_notes_auto_show: true,
                 pending_update_notes: None,
@@ -1910,6 +1937,12 @@ mod tests {
         type Fonts = Option<fonts_page::Table>;
         fn ui_language(&self) -> Language {
             self.ui_language
+        }
+        fn install_channel(&self) -> InstallChannel {
+            self.install_channel
+        }
+        fn build_commit(&self) -> Option<&'static str> {
+            self.build_commit
         }
         fn words(&self, key: &str, args: &[(&str, &str)]) -> String {
             if self.real_loc {
@@ -1962,6 +1995,9 @@ mod tests {
             }
             self.notice.clone()
         }
+        fn post_notice(&mut self, key: &'static str, _repeat: eu4_harmony_core_base::notice::Repeat, _message: eu4_harmony_core_base::notice::Message) {
+            self.posted_notices.push(key);
+        }
         fn dismiss_notice(&mut self) {
             self.dismissed += 1;
             self.notice = None;
@@ -2007,6 +2043,9 @@ mod tests {
             Ok(())
         }
         fn request_restart(&mut self) -> Result<(), String> {
+            if let Some(err) = &self.restart_error {
+                return Err(err.clone());
+            }
             self.restarts += 1;
             Ok(())
         }
@@ -2057,7 +2096,7 @@ mod tests {
     fn shell_corner_buttons_version_link_modal_stacking_and_expiry() {
         let mut shell = Shell::new(FakeHost::default());
         shell.sync_frame(10, Some(10), false, (1280.0, 720.0), 1.0);
-        let items = corner(CornerContext::MainMenu, shell.screen, &FixedMeasure, &keys_with);
+        let items = corner(CornerContext::MainMenu, shell.screen, shell.host.install_channel(), &FixedMeasure, &keys_with);
         assert_eq!(items.len(), 3);
         let brand = items.iter().find(|i| i.opens == Opens::About).unwrap();
         assert!(brand.label.contains(env!("CARGO_PKG_VERSION")));
@@ -2114,13 +2153,13 @@ mod tests {
         let (sv_x, sv_y) = text_pos(settings_window_of(&shell), "EU4HARMONY_SETTINGS_SAVE");
         assert!(shell.event(&FixedMeasure, input::Event::Down(sv_x, sv_y)));
         assert!(shell.modals.settings().is_some());
-        assert_eq!(restart_shown(settings_window_mut(&mut shell)), "EU4HARMONY_SETTINGS_SAVE_FAILED ERROR=disk full");
+        assert_eq!(shell.modals.settings().unwrap().footer_notice_text(), "EU4HARMONY_SETTINGS_SAVE_FAILED ERROR=disk full");
 
         // Switch to LanguageFonts, toggle map_outline (requires restart), clear error, and save.
         shell.host.save_error = None;
         let (lx, ly) = side_pos(settings_window_of(&shell), Page::LanguageFonts);
         assert!(shell.event(&FixedMeasure, input::Event::Down(lx, ly)));
-        settings_window_mut(&mut shell).set_toggle("map_outline", false);
+        shell.settings_switched("map_outline", false);
         let (sv_x, sv_y) = text_pos(settings_window_of(&shell), "EU4HARMONY_SETTINGS_SAVE");
         assert!(shell.event(&FixedMeasure, input::Event::Down(sv_x, sv_y)));
         // Settings closed and restart confirmation modal popped up.
@@ -2130,6 +2169,16 @@ mod tests {
         assert!(shell.event(&FixedMeasure, input::Event::Down(rn_x, rn_y)));
         assert_eq!(shell.modals.top_kind(), None);
         assert_eq!(shell.host.restarts, 1);
+
+        // If restarting fails, Shell reports it through UiHost::post_notice.
+        shell.host.restart_error = Some("cannot spawn".into());
+        shell.open_settings(&FixedMeasure);
+        let (sv_x, sv_y) = text_pos(settings_window_of(&shell), "EU4HARMONY_SETTINGS_SAVE");
+        assert!(shell.event(&FixedMeasure, input::Event::Down(sv_x, sv_y)));
+        assert_eq!(shell.modals.top_kind(), Some(ModalKind::RestartPrompt));
+        let (rn_x, rn_y) = text_pos(modal_window(&shell, ModalKind::RestartPrompt).unwrap(), "EU4HARMONY_RESTART_NOW");
+        assert!(shell.event(&FixedMeasure, input::Event::Down(rn_x, rn_y)));
+        assert_eq!(shell.host.posted_notices, ["restart failed"]);
     }
 
     #[test]
@@ -2141,7 +2190,7 @@ mod tests {
 
         shell.sync_frame(21, None, true, (1280.0, 720.0), 1.0);
         assert_eq!(shell.corner_context(), CornerContext::InGameMenu);
-        let items = corner(CornerContext::InGameMenu, shell.screen, &FixedMeasure, &keys_with);
+        let items = corner(CornerContext::InGameMenu, shell.screen, shell.host.install_channel(), &FixedMeasure, &keys_with);
         assert_eq!(items.len(), 3);
         let mods_rect = items.iter().find(|i| i.opens == Opens::Mods).unwrap().rect;
         let settings_rect = items.iter().find(|i| i.opens == Opens::Settings).unwrap().rect;
@@ -2162,11 +2211,11 @@ mod tests {
         let settings = shell.modals.settings_mut().expect("settings open");
         assert!(settings.in_game());
         assert_eq!(settings.active_page(), Some(Page::Sessions));
-        assert_eq!(restart_shown(settings.window_mut()), "");
+        assert_eq!(settings.footer_notice_text(), "");
 
         let (ax, ay) = side_pos(settings_window_of(&shell), Page::Achievements);
         assert!(shell.event(&FixedMeasure, input::Event::Down(ax, ay)));
-        assert_eq!(restart_shown(settings_window_mut(&mut shell)), MAIN_MENU_ONLY_KEY);
+        assert_eq!(shell.modals.settings().unwrap().footer_notice_text(), MAIN_MENU_ONLY_KEY);
         let (tx, ty) = text_pos(settings_window_of(&shell), "EU4HARMONY_SETTINGS_ACHIEVEMENTS_OUTSIDE_IRONMAN");
         assert_eq!(settings_window_of(&shell).tooltip_at(&FixedMeasure, tx, ty), Some(main_menu_only_tooltip()));
         assert!(shell.event(&FixedMeasure, input::Event::Move(tx, ty)));
@@ -2180,7 +2229,7 @@ mod tests {
 
         let (sound_x, sound_y) = side_pos(settings_window_of(&shell), Page::Sound);
         assert!(shell.event(&FixedMeasure, input::Event::Down(sound_x, sound_y)));
-        assert_eq!(restart_shown(settings_window_mut(&mut shell)), "");
+        assert_eq!(shell.modals.settings().unwrap().footer_notice_text(), "");
         let (ml_x, ml_y) = text_pos(settings_window_of(&shell), "EU4HARMONY_SETTINGS_MUSIC_LOUDNESS");
         assert!(shell.event(&FixedMeasure, input::Event::Down(ml_x, ml_y)));
         let (save_x, save_y) = text_pos(settings_window_of(&shell), "EU4HARMONY_SETTINGS_SAVE");
@@ -2315,7 +2364,7 @@ mod tests {
         let (rc_x, rc_y) = text_pos(settings_window_of(&shell), "EU4HARMONY_SETTINGS_REMOTE_CONTROL");
         assert!(shell.event(&FixedMeasure, input::Event::Down(rc_x, rc_y)));
         assert_eq!(settings_window_of(&shell).is_on("remote_control"), Some(true));
-        assert_eq!(restart_shown(settings_window_mut(&mut shell)), "EU4HARMONY_SETTINGS_RESTART");
+        assert_eq!(shell.modals.settings().unwrap().footer_notice_text(), "EU4HARMONY_SETTINGS_RESTART");
         let (sv_x, sv_y) = text_pos(settings_window_of(&shell), "EU4HARMONY_SETTINGS_SAVE");
         assert!(shell.event(&FixedMeasure, input::Event::Down(sv_x, sv_y)));
         assert_eq!(shell.modals.top_kind(), Some(ModalKind::RestartPrompt));
@@ -2389,10 +2438,10 @@ mod tests {
         // stays English until saved.
         assert_eq!(shell.display_language(), Language::SimpChinese);
         assert_eq!(shell.host.ui_language(), Language::English);
-        let w = settings_window_mut(&mut shell);
+        assert_eq!(shell.modals.settings().unwrap().footer_notice_text(), zh("EU4HARMONY_SETTINGS_RESTART"));
+        let w = settings_window_of(&shell);
         assert_eq!(w.title, zh("EU4HARMONY_SETTINGS_TITLE"));
         assert_eq!(w.side.as_ref().unwrap().items[0], zh("EU4HARMONY_SETTINGS_PAGE_LANGUAGE_FONTS"));
-        assert_eq!(restart_shown(w), zh("EU4HARMONY_SETTINGS_RESTART"));
         assert_eq!((w.x, w.y), (123.0, 45.0));
         assert_eq!(w.is_on("music_loudness"), Some(false));
 

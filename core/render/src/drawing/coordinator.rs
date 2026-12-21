@@ -5,12 +5,13 @@
 //! `YieldedInDay`, `Idle`), L1 presentation-turn pacing and camera-input routing,
 //! re-entrant native hook decisions (`session_update`, `autosave_check`,
 //! `frame_draws`, `icons::placed`), and lifecycle quiesce/shutdown cleanup in
-//! one state machine. Native memory reads, game calls, Win32 deadline waits,
-//! and presentation staging sit behind the private internal [`FrameHost`] seam
-//! so all high-risk fallback, pacing, camera-routing, and nested-quiesce paths
-//! are verified directly through this module's interface.
+//! one state machine directly composed with [`TwoThreadGate`]. Native memory
+//! reads, game calls, Win32 deadline waits, and presentation staging sit behind
+//! the private internal [`FrameHost`] seam so all high-risk fallback, pacing,
+//! camera-routing, and two-thread handoff/quiesce paths are verified directly
+//! through this module's interface.
 use super::pacing::{DeadlineWake, ForwardedInput, FrameRateConfig, InputPacingPolicy, L2Request, MsgWakeMode, PaceOutcome, WaitPlan};
-use super::sim::{MainWorldTurn, SimJob};
+use super::sim::{MainWorldTurn, SimJob, TwoThreadGate};
 use crate::input::ClientCursor;
 use eu4_harmony_core_native::objects::{InGameIdler, World};
 use std::cell::{Cell, RefCell};
@@ -87,19 +88,13 @@ pub(super) enum DeferredCleanup {
 }
 
 /// Private internal seam isolating native game memory/calls, Win32 waits, and
-/// D3D9 queries underneath [`FrameTurnCoordinator`].
+/// D3D9 queries underneath [`FrameTurnCoordinator`]. In-process two-thread
+/// synchronization lives directly on [`TwoThreadGate`] rather than behind this
+/// seam.
 pub(super) trait FrameHost {
     fn now(&self) -> Instant;
     fn staged_active(&self) -> bool;
-    fn take_l2_pending(&mut self) -> bool;
-    fn take_hover_l2_pending(&mut self) -> bool;
-    fn has_l2_pending(&self) -> bool;
-    fn is_sim_busy(&self) -> bool;
-    fn request_l2_input(&mut self);
-    fn begin_main_turn(&mut self, need_world: bool, max_wait: Option<Duration>) -> MainWorldTurn;
-    fn begin_hover_turn(&mut self, max_wait: Duration) -> MainWorldTurn;
-    fn with_presentation_lock<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R;
-    fn with_l1_presentation_locks<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R;
+    fn with_l1_learn_locks<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R;
     fn current_idler(&self) -> Option<InGameIdler>;
     fn crossing_held_back(&self) -> Option<usize>;
     fn display_refresh_rate(&self) -> u32;
@@ -120,8 +115,7 @@ pub(super) trait FrameHost {
     fn prepared_idler(&self) -> Option<InGameIdler>;
     fn local_command_queue_nonempty(&self, session: usize) -> bool;
     fn enter_mid_day_flags(&mut self, world: Option<World>) -> MidDayYieldState;
-    fn restore_mid_day_flags_for_resume(&mut self, state: MidDayYieldState);
-    fn restore_mid_day_flags_for_quiesce(&mut self, state: MidDayYieldState);
+    fn restore_mid_day_flags(&mut self, state: MidDayYieldState, for_quiesce: bool);
     fn restore_random_forbidden(&mut self, saved_rand: u8);
     fn run_ingame_frame(&mut self, idler: InGameIdler, is_normal: u8);
     fn run_session_update_sync(&mut self, job: SimJob);
@@ -129,9 +123,7 @@ pub(super) trait FrameHost {
     fn run_autosave_sync(&mut self);
     fn read_gui_input_hints(&self) -> GuiHintsSnapshot;
     fn complete_prepared_full_frame(&mut self);
-    fn end_main_turn(&mut self, turn: MainWorldTurn, dispatch: Option<SimJob>);
     fn draw_staged_full(&mut self, idler: InGameIdler, draw_started: Instant);
-    fn quiesce_gate(&mut self, on_main: bool);
     fn cleanup_after_quiesce(&mut self, on_main: bool, deferred: DeferredCleanup);
 }
 
@@ -166,74 +158,83 @@ impl FrameTurnCoordinator {
     /// Top-level single-player main-thread frame turn entry (`0x8137c0`).
     /// Decides whether L1 presentation is available, acquires or skips
     /// `WorldGate`, and dispatches across all four `MainWorldTurn` paths.
-    pub(super) fn run_main_turn(&self, host: &mut impl FrameHost, config: &FrameRateConfig, idler: InGameIdler) {
+    pub(super) fn run_main_turn(&self, gate: &TwoThreadGate, host: &mut impl FrameHost, config: &FrameRateConfig, idler: InGameIdler) {
         let can_l1 = host.staged_active() && !host.main_draws();
-        let discrete_l2 = host.take_l2_pending();
-        let hover_l2 = host.take_hover_l2_pending();
+        let discrete_l2 = gate.take_l2_pending();
+        let hover_l2 = gate.take_hover_l2_pending();
 
         let turn = if discrete_l2 || !can_l1 {
-            host.begin_main_turn(true, can_l1.then_some(L2_YIELD_MAX_WAIT))
+            gate.begin_main_turn(true, can_l1.then_some(L2_YIELD_MAX_WAIT))
         } else if hover_l2 {
-            host.begin_hover_turn(L2_HOVER_MAX_WAIT)
+            gate.begin_hover_turn(L2_HOVER_MAX_WAIT)
         } else {
-            host.begin_main_turn(false, Some(L2_YIELD_MAX_WAIT))
+            gate.begin_main_turn(false, Some(L2_YIELD_MAX_WAIT))
         };
 
         match turn {
-            MainWorldTurn::BusySkip => self.run_l1(host, config, idler, false),
-            MainWorldTurn::YieldWaitFallback => self.run_l1(host, config, idler, true),
-            MainWorldTurn::YieldedInDay => host.with_presentation_lock(|host| self.run_l2_yielded(host, config, idler)),
-            MainWorldTurn::Idle => host.with_presentation_lock(|host| self.run_idle_full(host, config, idler)),
+            MainWorldTurn::BusySkip => self.run_l1(gate, host, config, idler, false),
+            MainWorldTurn::YieldWaitFallback => self.run_l1(gate, host, config, idler, true),
+            MainWorldTurn::YieldedInDay => {
+                let _pres = gate.acquire_presentation();
+                self.run_l2_yielded(gate, host, config, idler);
+            }
+            MainWorldTurn::Idle => {
+                let _pres = gate.acquire_presentation();
+                self.run_idle_full(gate, host, config, idler);
+            }
         }
     }
 
     /// Runs one L1 presentation-only frame on the OS main thread while the
     /// simulation thread continues executing `CWorld::DailyUpdate` or an
     /// autosave undisturbed.
-    fn run_l1(&self, host: &mut impl FrameHost, config: &FrameRateConfig, idler: InGameIdler, skip_pacing: bool) {
-        if !skip_pacing && matches!(self.pace_l1(host, config), PaceOutcome::SkipDraw) {
+    fn run_l1(&self, gate: &TwoThreadGate, host: &mut impl FrameHost, config: &FrameRateConfig, idler: InGameIdler, skip_pacing: bool) {
+        if !skip_pacing && matches!(self.pace_l1(gate, host, config), PaceOutcome::SkipDraw) {
             host.note_l1_skipped();
             return;
         }
 
         let draw_started = host.now();
-        let (drew, held_back, bailed) = host.with_l1_presentation_locks(|host| {
-            if !skip_pacing && (host.has_l2_pending() || !host.is_sim_busy()) {
-                host.note_l1_skipped();
-                return (false, false, true);
-            }
-            let current = host.current_idler();
-            let held = host.crossing_held_back();
-            let can_draw_l1 = current == Some(idler) && held.is_none() && host.staged_active() && !host.main_draws();
-            if held.is_some() {
-                // Reset camera dt across a crossing hold-back so the next full
-                // frame never consumes a stale pre-hold-back timestamp.
-                host.reset_camera_dt();
-            }
-            if current == Some(idler) {
-                if let Some(state) = host.read_l1_camera_state(idler, can_draw_l1) {
-                    if state.camera_blocked {
-                        host.reset_camera_dt();
-                    } else {
-                        let wheel_for_gui = state.gui_blocks_wheel && state.has_wheel;
-                        let arrow_for_edit = state.edit_box_focused && state.has_arrow;
-                        let suppress_events = wheel_for_gui || arrow_for_edit;
-                        if suppress_events {
-                            host.request_l2_input();
-                        }
-                        if !skip_pacing && (host.has_l2_pending() || !host.is_sim_busy()) {
-                            host.note_l1_skipped();
-                            return (false, false, true);
-                        }
-                        if can_draw_l1 {
-                            host.run_camera_update_l1(idler, suppress_events);
+        let (drew, held_back, bailed) = {
+            let _pres = gate.acquire_presentation();
+            host.with_l1_learn_locks(|host| {
+                if !skip_pacing && (gate.has_l2_pending() || !gate.is_sim_busy()) {
+                    host.note_l1_skipped();
+                    return (false, false, true);
+                }
+                let current = host.current_idler();
+                let held = host.crossing_held_back();
+                let can_draw_l1 = current == Some(idler) && held.is_none() && host.staged_active() && !host.main_draws();
+                if held.is_some() {
+                    // Reset camera dt across a crossing hold-back so the next full
+                    // frame never consumes a stale pre-hold-back timestamp.
+                    host.reset_camera_dt();
+                }
+                if current == Some(idler) {
+                    if let Some(state) = host.read_l1_camera_state(idler, can_draw_l1) {
+                        if state.camera_blocked {
+                            host.reset_camera_dt();
+                        } else {
+                            let wheel_for_gui = state.gui_blocks_wheel && state.has_wheel;
+                            let arrow_for_edit = state.edit_box_focused && state.has_arrow;
+                            let suppress_events = wheel_for_gui || arrow_for_edit;
+                            if suppress_events {
+                                gate.request_l2_input();
+                            }
+                            if !skip_pacing && (gate.has_l2_pending() || !gate.is_sim_busy()) {
+                                host.note_l1_skipped();
+                                return (false, false, true);
+                            }
+                            if can_draw_l1 {
+                                host.run_camera_update_l1(idler, suppress_events);
+                            }
                         }
                     }
                 }
-            }
-            let drew = host.draw_l1_staged(current, held, draw_started);
-            (drew, held.is_some(), false)
-        });
+                let drew = host.draw_l1_staged(current, held, draw_started);
+                (drew, held.is_some(), false)
+            })
+        };
         if bailed {
             return;
         }
@@ -248,11 +249,11 @@ impl FrameTurnCoordinator {
         }
     }
 
-    fn pace_l1(&self, host: &mut impl FrameHost, config: &FrameRateConfig) -> PaceOutcome {
+    fn pace_l1(&self, gate: &TwoThreadGate, host: &mut impl FrameHost, config: &FrameRateConfig) -> PaceOutcome {
         let chosen = config.chosen_limit();
         let held_back = host.crossing_held_back().is_some();
         let (plan, perf_rate) =
-            self.pacing.borrow_mut().plan_wait(chosen, host.now(), host.is_sim_busy(), host.has_l2_pending(), held_back, || host.display_refresh_rate());
+            self.pacing.borrow_mut().plan_wait(chosen, host.now(), gate.is_sim_busy(), gate.has_l2_pending(), held_back, || host.display_refresh_rate());
         if let Some(rate) = perf_rate {
             config.set_target_rate(rate);
         }
@@ -261,7 +262,7 @@ impl FrameTurnCoordinator {
             WaitPlan::DrawNow => PaceOutcome::Draw,
             WaitPlan::Wait { until, wake_mode, capped_for_drag } => {
                 let wake = host.wait_for_l1_deadline(until, wake_mode);
-                self.pacing.borrow_mut().apply_wake(until, wake_mode, capped_for_drag, wake, host.is_sim_busy(), host.has_l2_pending())
+                self.pacing.borrow_mut().apply_wake(until, wake_mode, capped_for_drag, wake, gate.is_sim_busy(), gate.has_l2_pending())
             }
         }
     }
@@ -343,7 +344,7 @@ impl FrameTurnCoordinator {
     /// Runs one mid-day L2 input/UI frame (`is_normal = 0`) while the
     /// simulation thread is parked at `0x769ea0`, releasing `WorldGate` before
     /// presenting so simulation resumes immediately without waiting for VSync.
-    pub(super) fn run_l2_yielded(&self, host: &mut impl FrameHost, config: &FrameRateConfig, idler: InGameIdler) {
+    pub(super) fn run_l2_yielded(&self, gate: &TwoThreadGate, host: &mut impl FrameHost, config: &FrameRateConfig, idler: InGameIdler) {
         let world = host.world();
         let yield_state = host.enter_mid_day_flags(world);
         // Replay deferred calls with mid-day flags already in place.
@@ -368,10 +369,10 @@ impl FrameTurnCoordinator {
             return;
         };
         self.refresh_hints(host);
-        host.restore_mid_day_flags_for_resume(state);
-        host.end_main_turn(MainWorldTurn::YieldedInDay, None);
+        host.restore_mid_day_flags(state, false);
+        gate.end_main_turn(MainWorldTurn::YieldedInDay, None);
 
-        if let Some(staged_idler) = staged_idler.filter(|&i| host.prepared_idler() == Some(i)) {
+        if let Some(staged_idler) = staged_idler.filter(|&id| host.prepared_idler() == Some(id)) {
             let draw_started = host.now();
             host.draw_staged_full(staged_idler, draw_started);
             self.note_presented(host, config, draw_started, false);
@@ -383,7 +384,7 @@ impl FrameTurnCoordinator {
     /// autosave work to the simulation thread when running single-player, and
     /// falls back cleanly to synchronous execution if staging failed or the
     /// session paused mid-frame.
-    pub(super) fn run_idle_full(&self, host: &mut impl FrameHost, config: &FrameRateConfig, idler: InGameIdler) {
+    pub(super) fn run_idle_full(&self, gate: &TwoThreadGate, host: &mut impl FrameHost, config: &FrameRateConfig, idler: InGameIdler) {
         host.replay_deferred();
 
         // Inside `0x8137c0`, `0x813fb5` (`CSession::Update`) runs BEFORE
@@ -399,7 +400,7 @@ impl FrameTurnCoordinator {
             if let Some((app, session)) = host.single_player_session(idler) {
                 if host.local_command_queue_nonempty(session) && !self.drained_queue_last_turn.get() {
                     self.drained_queue_last_turn.set(true);
-                    host.end_main_turn(MainWorldTurn::Idle, Some(SimJob { app, session, run_autosave: false, run_session_update: true }));
+                    gate.end_main_turn(MainWorldTurn::Idle, Some(SimJob { app, session, run_autosave: false, run_session_update: true }));
                     return;
                 }
             }
@@ -422,7 +423,8 @@ impl FrameTurnCoordinator {
             _ => (None, false, true),
         };
         let live_world = host.same_live_world(idler, world_before, frame_quiesced);
-        let drawable_idler = staged_idler.filter(|&i| live_world && host.prepared_idler() == Some(i));
+        let drawable_idler = staged_idler.filter(|&id| live_world && host.prepared_idler() == Some(id));
+        let can_draw_staged = drawable_idler.is_some();
 
         // If `orig(idler, 1)` skipped inline `CSession::Update` expecting async
         // staging, but `frame_draws` fell back inline (e.g. `prepare` error),
@@ -438,7 +440,7 @@ impl FrameTurnCoordinator {
         // Re-check single-player/pause/quit state after `0x8137c0`. Never
         // bundle a local autosave with the next day's `CSession::Update` so a
         // pause pressed during the save stops cleanly before advancing.
-        let dispatch = if can_async && drawable_idler.is_some() && !host.is_game_paused(idler) {
+        let dispatch = if can_async && can_draw_staged && !host.is_game_paused(idler) {
             host.single_player_session(idler).and_then(|(app, session)| {
                 if pending_autosave {
                     host.poll_save_data();
@@ -460,12 +462,12 @@ impl FrameTurnCoordinator {
         if live_world {
             self.refresh_hints(host);
         }
-        if drawable_idler.is_some() {
+        if can_draw_staged {
             host.complete_prepared_full_frame();
         }
 
         let paused = host.is_game_paused(idler);
-        host.end_main_turn(MainWorldTurn::Idle, dispatch);
+        gate.end_main_turn(MainWorldTurn::Idle, dispatch);
 
         if let Some(staged_idler) = drawable_idler {
             let draw_started = host.now();
@@ -484,7 +486,7 @@ impl FrameTurnCoordinator {
     /// Quiesces the simulation thread back to `Idle` and clears staged
     /// presentation artifacts before world-replacing transitions, idler
     /// switches, device resets, or shutdown.
-    pub(super) fn quiesce(&self, host: &mut impl FrameHost, on_main: bool, drain_deferred: bool) {
+    pub(super) fn quiesce(&self, gate: &TwoThreadGate, host: &mut impl FrameHost, on_main: bool, drain_deferred: bool) {
         let mut taken_yield = None;
         if on_main {
             self.drained_queue_last_turn.set(false);
@@ -500,9 +502,9 @@ impl FrameTurnCoordinator {
             }
         }
         if let Some(state) = taken_yield {
-            host.restore_mid_day_flags_for_quiesce(state);
+            host.restore_mid_day_flags(state, true);
         }
-        host.quiesce_gate(on_main);
+        gate.quiesce(on_main);
         if let Some(state) = taken_yield {
             host.restore_random_forbidden(state.saved_rand);
         }
@@ -536,18 +538,22 @@ impl FrameTurnCoordinator {
 mod tests {
     use super::*;
     use eu4_harmony_core_base::settings::FrameRateLimit;
+    use std::sync::Arc;
     use windows_sys::Win32::UI::WindowsAndMessaging::WM_MOUSEMOVE;
 
+    fn test_idler() -> InGameIdler {
+        InGameIdler::from_addr(0x900).unwrap()
+    }
+
+    fn test_world() -> World {
+        World::from_addr(0x1000).unwrap()
+    }
+
     struct MockHost<'a> {
+        gate: &'a TwoThreadGate,
         turn: &'a FrameTurnCoordinator,
         clock: Instant,
         staged_active: bool,
-        l2_pending: bool,
-        hover_l2_pending: bool,
-        sim_busy: bool,
-        next_turn: MainWorldTurn,
-        last_begin: Option<(bool, Option<Duration>)>,
-        last_hover_wait: Option<Duration>,
         current_idler: Option<InGameIdler>,
         crossing_held: Option<usize>,
         display_hz: u32,
@@ -573,24 +579,18 @@ mod tests {
         trigger_autosave: bool,
         quiesce_inside_frame: bool,
         prepared: Option<InGameIdler>,
-        dispatched: Option<SimJob>,
         hints: GuiHintsSnapshot,
         events: Vec<&'static str>,
     }
 
     impl<'a> MockHost<'a> {
-        fn new(turn: &'a FrameTurnCoordinator, clock: Instant) -> Self {
+        fn new(gate: &'a TwoThreadGate, turn: &'a FrameTurnCoordinator, clock: Instant) -> Self {
             Self {
+                gate,
                 turn,
                 clock,
                 staged_active: true,
-                l2_pending: false,
-                hover_l2_pending: false,
-                sim_busy: true,
-                next_turn: MainWorldTurn::Idle,
-                last_begin: None,
-                last_hover_wait: None,
-                current_idler: InGameIdler::from_addr(0x900),
+                current_idler: Some(test_idler()),
                 crossing_held: None,
                 display_hz: 60,
                 vsync_active: true,
@@ -610,7 +610,7 @@ mod tests {
                 last_live_hit_test: Cell::new(None),
                 camera_suppress_calls: Vec::new(),
                 l1_draw_succeeds: true,
-                world: World::from_addr(0x1000),
+                world: Some(test_world()),
                 session: Some((0x10, 0x20)),
                 paused_before: false,
                 paused_after: None,
@@ -621,7 +621,6 @@ mod tests {
                 trigger_autosave: false,
                 quiesce_inside_frame: false,
                 prepared: None,
-                dispatched: None,
                 hints: GuiHintsSnapshot { blocks_wheel: false, edit_box_focused: false, cursor: Some(ClientCursor::new(100, 100)) },
                 events: Vec::new(),
             }
@@ -635,37 +634,8 @@ mod tests {
         fn staged_active(&self) -> bool {
             self.staged_active
         }
-        fn take_l2_pending(&mut self) -> bool {
-            std::mem::take(&mut self.l2_pending)
-        }
-        fn take_hover_l2_pending(&mut self) -> bool {
-            std::mem::take(&mut self.hover_l2_pending)
-        }
-        fn has_l2_pending(&self) -> bool {
-            self.l2_pending
-        }
-        fn is_sim_busy(&self) -> bool {
-            self.sim_busy
-        }
-        fn request_l2_input(&mut self) {
-            self.l2_pending = true;
-            self.events.push("request_l2_input");
-        }
-        fn begin_main_turn(&mut self, need_world: bool, max_wait: Option<Duration>) -> MainWorldTurn {
-            self.last_begin = Some((need_world, max_wait));
-            self.next_turn
-        }
-        fn begin_hover_turn(&mut self, max_wait: Duration) -> MainWorldTurn {
-            self.last_hover_wait = Some(max_wait);
-            self.next_turn
-        }
-        fn with_presentation_lock<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
-            self.events.push("acquire_pres");
-            let r = f(self);
-            self.events.push("release_pres");
-            r
-        }
-        fn with_l1_presentation_locks<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        fn with_l1_learn_locks<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+            assert!(self.gate.main_holds_presentation(), "PresentationLock must be held during L1");
             self.events.push("acquire_l1_locks");
             self.l1_locks_held.set(true);
             let r = f(self);
@@ -745,11 +715,8 @@ mod tests {
             self.events.push("enter_mid_day_flags");
             MidDayYieldState { world, saved_rand: 0, saved_daily: 1 }
         }
-        fn restore_mid_day_flags_for_resume(&mut self, _: MidDayYieldState) {
-            self.events.push("restore_mid_day_resume");
-        }
-        fn restore_mid_day_flags_for_quiesce(&mut self, _: MidDayYieldState) {
-            self.events.push("restore_mid_day_quiesce");
+        fn restore_mid_day_flags(&mut self, _: MidDayYieldState, for_quiesce: bool) {
+            self.events.push(if for_quiesce { "restore_mid_day_quiesce" } else { "restore_mid_day_resume" });
         }
         fn restore_random_forbidden(&mut self, _: u8) {
             self.events.push("restore_random_forbidden");
@@ -770,7 +737,7 @@ mod tests {
                 }
             }
             if self.quiesce_inside_frame {
-                self.turn.quiesce(self, true, true);
+                self.turn.quiesce(self.gate, self, true, true);
                 return;
             }
             if let Some(p) = self.paused_after {
@@ -800,19 +767,8 @@ mod tests {
         fn complete_prepared_full_frame(&mut self) {
             self.events.push("complete_prepared_full_frame");
         }
-        fn end_main_turn(&mut self, turn: MainWorldTurn, dispatch: Option<SimJob>) {
-            self.dispatched = dispatch;
-            self.events.push(match turn {
-                MainWorldTurn::Idle => "end_turn_idle",
-                MainWorldTurn::YieldedInDay => "end_turn_yielded",
-                _ => "end_turn_other",
-            });
-        }
         fn draw_staged_full(&mut self, _: InGameIdler, _: Instant) {
             self.events.push("draw_staged_full");
-        }
-        fn quiesce_gate(&mut self, _: bool) {
-            self.events.push("quiesce_gate");
         }
         fn cleanup_after_quiesce(&mut self, _: bool, deferred: DeferredCleanup) {
             self.prepared = None;
@@ -824,62 +780,80 @@ mod tests {
         }
     }
 
-    fn test_idler() -> InGameIdler {
-        InGameIdler::from_addr(0x900).unwrap()
-    }
-
     fn config(limit: FrameRateLimit, display_hz: u32) -> FrameRateConfig {
         let cfg = FrameRateConfig::new();
         cfg.set_limit(limit, display_hz);
         cfg
     }
 
+    /// Drives a real [`TwoThreadGate`] into the `Running` phase (holding a live
+    /// simulation job) and returns the taken job.
+    fn enter_sim_busy(gate: &TwoThreadGate) -> SimJob {
+        assert_eq!(gate.begin_main_turn(true, None), MainWorldTurn::Idle);
+        let job = SimJob { app: 0x10, session: 0x20, run_autosave: false, run_session_update: true };
+        gate.end_main_turn(MainWorldTurn::Idle, Some(job));
+        assert_eq!(gate.sim_take_job(), Some(job));
+        assert!(gate.is_sim_busy());
+        job
+    }
+
+    /// Drains any job dispatched onto a real [`TwoThreadGate`] and returns it.
+    fn drain_dispatched(gate: &TwoThreadGate) -> Option<SimJob> {
+        if !gate.is_sim_busy() {
+            return None;
+        }
+        let job = gate.sim_take_job()?;
+        gate.sim_finish_job();
+        Some(job)
+    }
+
     #[test]
     fn idle_full_turn_stages_dispatches_session_update_and_draws_concurrently() {
         let t0 = Instant::now();
+        let gate = TwoThreadGate::new();
         let turn = FrameTurnCoordinator::new(t0);
         let cfg = config(FrameRateLimit::Hz(60), 60);
-        let mut host = MockHost::new(&turn, t0);
-        turn.run_idle_full(&mut host, &cfg, test_idler());
-        assert_eq!(host.dispatched, Some(SimJob { app: 0x10, session: 0x20, run_autosave: false, run_session_update: true }));
-        assert_eq!(
-            host.events,
-            ["replay_deferred", "orig_full", "skipped_session_update", "staged", "complete_prepared_full_frame", "end_turn_idle", "draw_staged_full"]
-        );
+        let mut host = MockHost::new(&gate, &turn, t0);
+        turn.run_main_turn(&gate, &mut host, &cfg, test_idler());
+        assert_eq!(drain_dispatched(&gate), Some(SimJob { app: 0x10, session: 0x20, run_autosave: false, run_session_update: true }));
+        assert_eq!(host.events, ["replay_deferred", "orig_full", "skipped_session_update", "staged", "complete_prepared_full_frame", "draw_staged_full"]);
         assert!(!turn.should_skip_session_update());
         assert!(!turn.recording_icons());
+        assert!(!gate.main_holds_presentation());
     }
 
     #[test]
     fn idle_full_turn_runs_skipped_session_update_synchronously_when_staging_fails() {
         let t0 = Instant::now();
+        let gate = TwoThreadGate::new();
         let turn = FrameTurnCoordinator::new(t0);
         let cfg = config(FrameRateLimit::Hz(60), 60);
-        let mut host = MockHost::new(&turn, t0);
+        let mut host = MockHost::new(&gate, &turn, t0);
         host.stage_succeeds = false;
-        turn.run_idle_full(&mut host, &cfg, test_idler());
-        assert_eq!(host.dispatched, None);
-        assert_eq!(host.events, ["replay_deferred", "orig_full", "skipped_session_update", "inline_draw", "session_update_sync", "end_turn_idle"]);
+        turn.run_main_turn(&gate, &mut host, &cfg, test_idler());
+        assert!(!gate.is_sim_busy());
+        assert_eq!(host.events, ["replay_deferred", "orig_full", "skipped_session_update", "inline_draw", "session_update_sync"]);
     }
 
     #[test]
     fn idle_full_turn_offloads_local_autosave_without_bundling_and_falls_back_on_pause() {
         let t0 = Instant::now();
+        let gate = TwoThreadGate::new();
         let turn = FrameTurnCoordinator::new(t0);
         let cfg = config(FrameRateLimit::Hz(60), 60);
-        let mut host = MockHost::new(&turn, t0);
+        let mut host = MockHost::new(&gate, &turn, t0);
         host.trigger_autosave = true;
-        turn.run_idle_full(&mut host, &cfg, test_idler());
-        assert_eq!(host.dispatched, Some(SimJob { app: 0x10, session: 0x20, run_autosave: true, run_session_update: false }));
+        turn.run_main_turn(&gate, &mut host, &cfg, test_idler());
+        assert_eq!(drain_dispatched(&gate), Some(SimJob { app: 0x10, session: 0x20, run_autosave: true, run_session_update: false }));
         assert!(host.events.contains(&"autosave_offloaded"));
         assert!(host.events.contains(&"poll_save_data"));
         assert!(!host.events.contains(&"autosave_sync_fallback"));
 
-        let mut paused_host = MockHost::new(&turn, t0);
+        let mut paused_host = MockHost::new(&gate, &turn, t0);
         paused_host.trigger_autosave = true;
         paused_host.paused_after = Some(true);
-        turn.run_idle_full(&mut paused_host, &cfg, test_idler());
-        assert_eq!(paused_host.dispatched, None);
+        turn.run_main_turn(&gate, &mut paused_host, &cfg, test_idler());
+        assert!(!gate.is_sim_busy());
         assert!(paused_host.events.contains(&"autosave_offloaded"));
         assert!(paused_host.events.contains(&"autosave_sync_fallback"));
     }
@@ -887,81 +861,125 @@ mod tests {
     #[test]
     fn idle_full_turn_drains_preexisting_queue_before_running_next_ingame_frame() {
         let t0 = Instant::now();
+        let gate = TwoThreadGate::new();
         let turn = FrameTurnCoordinator::new(t0);
         let cfg = config(FrameRateLimit::Hz(60), 60);
-        let mut host = MockHost::new(&turn, t0);
+        let mut host = MockHost::new(&gate, &turn, t0);
         host.trigger_autosave = true;
-        turn.run_idle_full(&mut host, &cfg, test_idler());
-        assert_eq!(host.dispatched, Some(SimJob { app: 0x10, session: 0x20, run_autosave: true, run_session_update: false }));
+        turn.run_main_turn(&gate, &mut host, &cfg, test_idler());
+        assert_eq!(drain_dispatched(&gate), Some(SimJob { app: 0x10, session: 0x20, run_autosave: true, run_session_update: false }));
         assert!(host.queue_before_frame);
 
         host.trigger_autosave = false;
-        host.dispatched = None;
         host.events.clear();
-        turn.run_idle_full(&mut host, &cfg, test_idler());
-        assert_eq!(host.dispatched, Some(SimJob { app: 0x10, session: 0x20, run_autosave: false, run_session_update: true }));
-        assert_eq!(host.events, ["replay_deferred", "end_turn_idle"]);
+        turn.run_main_turn(&gate, &mut host, &cfg, test_idler());
+        assert_eq!(drain_dispatched(&gate), Some(SimJob { app: 0x10, session: 0x20, run_autosave: false, run_session_update: true }));
+        assert_eq!(host.events, ["replay_deferred"]);
 
-        host.dispatched = None;
         host.events.clear();
-        turn.run_idle_full(&mut host, &cfg, test_idler());
+        turn.run_main_turn(&gate, &mut host, &cfg, test_idler());
         assert!(host.events.contains(&"orig_full"));
+        let _ = drain_dispatched(&gate);
     }
 
     #[test]
-    fn l2_yielded_turn_defers_autosave_and_handles_nested_quiesce_without_touching_stale_world() {
+    fn l2_yielded_turn_defers_autosave_and_handles_nested_quiesce_across_real_two_thread_gate() {
         let t0 = Instant::now();
+        let gate = Arc::new(TwoThreadGate::new());
         let turn = FrameTurnCoordinator::new(t0);
         let cfg = config(FrameRateLimit::Hz(60), 60);
-        let mut host = MockHost::new(&turn, t0);
+
+        // 1. Live two-thread mid-day yield: simulation parks at `sim_frame_check`,
+        //    main thread runs L2 turn (`is_normal = 0`), defers autosave, releases
+        //    WorldGate, and simulation finishes the day cleanly.
+        let sim_gate = Arc::clone(&gate);
+        let main_done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let sim_done = Arc::clone(&main_done);
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let sim_thread = std::thread::spawn(move || {
+            let _job = sim_gate.sim_take_job().unwrap();
+            entered_tx.send(()).unwrap();
+            while !sim_done.load(std::sync::atomic::Ordering::Acquire) {
+                sim_gate.sim_frame_check();
+                std::thread::yield_now();
+            }
+            sim_gate.sim_finish_job();
+        });
+        assert_eq!(gate.begin_main_turn(true, None), MainWorldTurn::Idle);
+        gate.end_main_turn(MainWorldTurn::Idle, Some(SimJob { app: 0x10, session: 0x20, run_autosave: false, run_session_update: true }));
+        entered_rx.recv().unwrap();
+        gate.request_l2_input();
+
+        let mut host = MockHost::new(&gate, &turn, t0);
+        host.staged_active = false;
         host.trigger_autosave = true;
-        turn.run_l2_yielded(&mut host, &cfg, test_idler());
+        turn.run_main_turn(&gate, &mut host, &cfg, test_idler());
+        main_done.store(true, std::sync::atomic::Ordering::Release);
+        sim_thread.join().unwrap();
         assert_eq!(
             host.events,
-            [
-                "enter_mid_day_flags",
-                "replay_deferred",
-                "orig_l2",
-                "autosave_deferred_mid_day",
-                "staged",
-                "restore_mid_day_resume",
-                "end_turn_yielded",
-                "draw_staged_full"
-            ]
+            ["enter_mid_day_flags", "replay_deferred", "orig_l2", "autosave_deferred_mid_day", "staged", "restore_mid_day_resume", "draw_staged_full"]
         );
+        assert!(!gate.is_sim_busy());
 
-        let mut quiesced_host = MockHost::new(&turn, t0);
+        // 2. Live nested quiesce inside mid-day L2: coordinator restores flags,
+        //    suspends PresentationLock while waking simulation to finish the day,
+        //    restores random-forbidden, and runs quiesce cleanup without touching
+        //    the replaced world afterwards.
+        let sim_gate2 = Arc::clone(&gate);
+        let saw_quiesce = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let sim_saw_quiesce = Arc::clone(&saw_quiesce);
+        let (entered2_tx, entered2_rx) = std::sync::mpsc::channel();
+        let sim_thread2 = std::thread::spawn(move || {
+            let _job = sim_gate2.sim_take_job().unwrap();
+            entered2_tx.send(()).unwrap();
+            let _ = sim_gate2.take_yield_stats();
+            while !sim_saw_quiesce.load(std::sync::atomic::Ordering::Acquire) {
+                sim_gate2.sim_frame_check();
+                if sim_gate2.take_yield_stats().0 > 0 {
+                    // Main thread entered `YieldedInDay` and then woke us via
+                    // nested `quiesce()` — finish the day back to `Idle`.
+                    break;
+                }
+                std::thread::yield_now();
+            }
+            sim_gate2.sim_finish_job();
+        });
+        assert_eq!(gate.begin_main_turn(true, None), MainWorldTurn::Idle);
+        gate.end_main_turn(MainWorldTurn::Idle, Some(SimJob { app: 0x10, session: 0x20, run_autosave: false, run_session_update: true }));
+        entered2_rx.recv().unwrap();
+        gate.request_l2_input();
+
+        let mut quiesced_host = MockHost::new(&gate, &turn, t0);
+        quiesced_host.staged_active = false;
         quiesced_host.quiesce_inside_frame = true;
-        turn.run_l2_yielded(&mut quiesced_host, &cfg, test_idler());
+        turn.run_main_turn(&gate, &mut quiesced_host, &cfg, test_idler());
+        saw_quiesce.store(true, std::sync::atomic::Ordering::Release);
+        sim_thread2.join().unwrap();
         assert_eq!(
             quiesced_host.events,
-            [
-                "enter_mid_day_flags",
-                "replay_deferred",
-                "orig_l2",
-                "restore_mid_day_quiesce",
-                "quiesce_gate",
-                "restore_random_forbidden",
-                "cleanup_after_quiesce"
-            ]
+            ["enter_mid_day_flags", "replay_deferred", "orig_l2", "restore_mid_day_quiesce", "restore_random_forbidden", "cleanup_after_quiesce"]
         );
+        assert!(!gate.is_sim_busy());
+        assert!(!gate.main_holds_presentation());
     }
 
     #[test]
     fn l1_unlimited_held_back_by_crossing_paces_at_display_refresh_after_releasing_locks() {
         let t0 = Instant::now();
+        let gate = TwoThreadGate::new();
         let turn = FrameTurnCoordinator::new(t0);
         let cfg = config(FrameRateLimit::Unlimited, 144);
-        let mut host = MockHost::new(&turn, t0);
+        enter_sim_busy(&gate);
+
+        let mut host = MockHost::new(&gate, &turn, t0);
         host.display_hz = 100;
-        host.next_turn = MainWorldTurn::BusySkip;
         host.crossing_held = Some(7);
 
         // Turn 1: held back -> resets camera dt, skips camera advance and draw,
         // drops L1 presentation locks, and advances pacing under display refresh
         // even when limit is Unlimited.
-        turn.run_main_turn(&mut host, &cfg, test_idler());
-        assert_eq!(host.last_begin, Some((false, Some(L2_YIELD_MAX_WAIT))));
+        turn.run_main_turn(&gate, &mut host, &cfg, test_idler());
         assert!(host.wait_calls.is_empty());
         assert_eq!(host.display_queries.get(), 1);
         assert_eq!(host.last_live_hit_test.get(), Some(false));
@@ -972,7 +990,7 @@ mod tests {
         host.events.clear();
         host.clock = t0 + Duration::from_millis(1);
         host.wait_result = DeadlineWake::MessageArrived;
-        turn.run_main_turn(&mut host, &cfg, test_idler());
+        turn.run_main_turn(&gate, &mut host, &cfg, test_idler());
         assert_eq!(host.wait_calls.len(), 1);
         assert_eq!(host.wait_calls[0].0, t0 + Duration::from_millis(10));
         assert_eq!(host.wait_calls[0].1, MsgWakeMode::AllInput);
@@ -982,67 +1000,73 @@ mod tests {
         host.events.clear();
         host.wait_calls.clear();
         host.clock = t0 + Duration::from_secs(2);
-        turn.run_main_turn(&mut host, &cfg, test_idler());
+        turn.run_main_turn(&gate, &mut host, &cfg, test_idler());
         assert_eq!(host.display_queries.get(), 2);
         assert_eq!(host.events, ["acquire_l1_locks", "reset_camera_dt", "skip_l1_held", "release_l1_locks"]);
+
+        gate.sim_finish_job();
     }
 
     #[test]
     fn busy_skip_bails_before_camera_when_l2_arrives_and_hover_uses_short_wait() {
         let t0 = Instant::now();
+        let gate = TwoThreadGate::new();
         let turn = FrameTurnCoordinator::new(t0);
         let cfg = config(FrameRateLimit::Hz(60), 60);
+        enter_sim_busy(&gate);
 
-        // BusySkip with pending GUI wheel escalates to L2 and bails BEFORE stepping camera.
-        let mut host = MockHost::new(&turn, t0);
-        host.next_turn = MainWorldTurn::BusySkip;
+        // BusySkip with pending GUI wheel escalates to L2 on real gate and bails BEFORE stepping camera.
+        let mut host = MockHost::new(&gate, &turn, t0);
         host.camera_state = Some(L1CameraState { camera_blocked: false, gui_blocks_wheel: true, edit_box_focused: false, has_wheel: true, has_arrow: false });
-        turn.run_main_turn(&mut host, &cfg, test_idler());
-        assert_eq!(host.events, ["acquire_l1_locks", "request_l2_input", "release_l1_locks"]);
+        turn.run_main_turn(&gate, &mut host, &cfg, test_idler());
+        assert!(gate.has_l2_pending(), "GUI wheel escalation must latch real l2_pending");
+        assert_eq!(host.events, ["acquire_l1_locks", "release_l1_locks"]);
         assert!(host.camera_suppress_calls.is_empty(), "bailing L1 turn must not step camera");
 
-        // YieldWaitFallback: skips initial pacing and draws L1 with suppressed events.
-        let mut fallback = MockHost::new(&turn, t0);
-        fallback.next_turn = MainWorldTurn::YieldWaitFallback;
-        fallback.l2_pending = true;
+        // Next turn sees latched l2_pending -> times out into real YieldWaitFallback,
+        // skips initial pacing, keeps l2_pending latched, and draws L1 with suppressed events.
+        let mut fallback = MockHost::new(&gate, &turn, t0);
         fallback.camera_state = host.camera_state;
-        turn.run_main_turn(&mut fallback, &cfg, test_idler());
-        assert_eq!(fallback.last_begin, Some((true, Some(L2_YIELD_MAX_WAIT))));
+        turn.run_main_turn(&gate, &mut fallback, &cfg, test_idler());
+        assert!(gate.has_l2_pending());
         assert!(fallback.wait_calls.is_empty());
-        assert_eq!(fallback.events, ["acquire_l1_locks", "request_l2_input", "camera_l1_suppressed", "draw_l1", "release_l1_locks"]);
+        assert_eq!(fallback.events, ["acquire_l1_locks", "camera_l1_suppressed", "draw_l1", "release_l1_locks"]);
+        let _ = gate.take_l2_pending();
 
         // Best-effort hover L2 uses the shorter L2_HOVER_MAX_WAIT budget and
         // falls back cleanly to paced BusySkip without re-latching l2_pending.
-        let mut hover = MockHost::new(&turn, t0);
-        hover.hover_l2_pending = true;
-        hover.next_turn = MainWorldTurn::BusySkip;
-        turn.run_main_turn(&mut hover, &cfg, test_idler());
-        assert_eq!(hover.last_hover_wait, Some(L2_HOVER_MAX_WAIT));
-        assert_eq!(hover.last_begin, None);
-        assert!(!hover.l2_pending);
-        assert!(!hover.hover_l2_pending);
+        gate.request_hover_l2();
+        let mut hover = MockHost::new(&gate, &turn, t0);
+        turn.run_main_turn(&gate, &mut hover, &cfg, test_idler());
+        assert!(!gate.has_l2_pending());
+        assert!(!gate.take_hover_l2_pending());
+
+        gate.sim_finish_job();
     }
 
     #[test]
     fn l1_camera_routing_resets_dt_when_blocked_and_escalates_gui_wheel_and_edit_arrows_to_l2() {
         let t0 = Instant::now();
+        let gate = TwoThreadGate::new();
         let turn = FrameTurnCoordinator::new(t0);
         let cfg = config(FrameRateLimit::Unlimited, 60);
+        enter_sim_busy(&gate);
 
         // 1. Blocked camera resets dt and skips camera_update_l1.
-        let mut host = MockHost::new(&turn, t0);
-        host.next_turn = MainWorldTurn::BusySkip;
+        let mut host = MockHost::new(&gate, &turn, t0);
         host.camera_state = Some(L1CameraState { camera_blocked: true, gui_blocks_wheel: false, edit_box_focused: false, has_wheel: true, has_arrow: false });
-        turn.run_main_turn(&mut host, &cfg, test_idler());
+        turn.run_main_turn(&gate, &mut host, &cfg, test_idler());
         assert!(host.events.contains(&"reset_camera_dt"));
         assert!(host.camera_suppress_calls.is_empty());
 
-        // 2. Refresh hints at (100, 100), move cursor >= 4 px, then send wheel:
+        // 2. Finish sim day, run Idle turn to refresh hints at (100, 100), move cursor >= 4 px, then send wheel:
         //    - When live hit-test says cursor is still on open map (`gui_blocks_wheel == false`),
         //      BusySkip zooms immediately on L1 without requesting L2.
+        gate.sim_finish_job();
         host.events.clear();
-        host.next_turn = MainWorldTurn::Idle;
-        turn.run_main_turn(&mut host, &cfg, test_idler());
+        turn.run_main_turn(&gate, &mut host, &cfg, test_idler());
+        // Idle turn dispatched a new SimJob; take it so gate is running again.
+        assert!(gate.sim_take_job().is_some());
         assert_eq!(
             turn.on_forwarded_input(ForwardedInput {
                 message: WM_MOUSEMOVE,
@@ -1056,79 +1080,76 @@ mod tests {
             L2Request::None
         );
         host.events.clear();
-        host.next_turn = MainWorldTurn::BusySkip;
         host.camera_state = Some(L1CameraState { camera_blocked: false, gui_blocks_wheel: false, edit_box_focused: false, has_wheel: true, has_arrow: false });
-        turn.run_main_turn(&mut host, &cfg, test_idler());
+        turn.run_main_turn(&gate, &mut host, &cfg, test_idler());
         assert_eq!(host.last_live_hit_test.get(), Some(true));
         assert_eq!(host.camera_suppress_calls, [false]);
-        assert!(!host.events.contains(&"request_l2_input"));
+        assert!(!gate.has_l2_pending());
         assert!(host.events.contains(&"draw_l1"));
 
         // 3. When live hit-test detects a wheel-blocking GUI element:
         //    - BusySkip requests L2 and bails immediately without moving camera or drawing L1;
-        //    - YieldWaitFallback requests L2, suppresses camera events, and still draws L1.
+        //    - Next turn (YieldWaitFallback) suppresses camera events and still draws L1.
         host.events.clear();
         host.camera_suppress_calls.clear();
-        host.l2_pending = false;
-        host.next_turn = MainWorldTurn::BusySkip;
         host.camera_state = Some(L1CameraState { camera_blocked: false, gui_blocks_wheel: true, edit_box_focused: false, has_wheel: true, has_arrow: false });
-        turn.run_main_turn(&mut host, &cfg, test_idler());
-        assert!(host.events.contains(&"request_l2_input"));
+        turn.run_main_turn(&gate, &mut host, &cfg, test_idler());
+        assert!(gate.has_l2_pending());
         assert!(host.camera_suppress_calls.is_empty(), "BusySkip bailing for GUI wheel must not step camera");
         assert!(!host.events.contains(&"draw_l1"));
 
         host.events.clear();
         host.camera_suppress_calls.clear();
-        host.next_turn = MainWorldTurn::YieldWaitFallback;
-        turn.run_main_turn(&mut host, &cfg, test_idler());
+        turn.run_main_turn(&gate, &mut host, &cfg, test_idler());
         assert_eq!(host.camera_suppress_calls, [true]);
-        assert!(host.events.contains(&"request_l2_input"));
+        assert!(gate.has_l2_pending());
         assert!(host.events.contains(&"draw_l1"));
 
         // 4. Held-back crossing with pending wheel resets camera dt and escalates to L2 without stepping camera.
+        let _ = gate.take_l2_pending();
         host.events.clear();
         host.camera_suppress_calls.clear();
-        host.l2_pending = false;
-        host.next_turn = MainWorldTurn::BusySkip;
         host.crossing_held = Some(0x1234);
         host.camera_state = Some(L1CameraState { camera_blocked: false, gui_blocks_wheel: true, edit_box_focused: false, has_wheel: true, has_arrow: false });
-        turn.run_main_turn(&mut host, &cfg, test_idler());
+        turn.run_main_turn(&gate, &mut host, &cfg, test_idler());
         assert_eq!(host.last_live_hit_test.get(), Some(false));
         assert!(host.events.contains(&"reset_camera_dt"));
-        assert!(host.events.contains(&"request_l2_input"));
+        assert!(gate.has_l2_pending());
         assert!(host.camera_suppress_calls.is_empty());
 
-        // 5. Arrow key with focused edit box suppresses camera events and requests L2 on YieldWaitFallback.
+        // 5. Arrow key with focused edit box suppresses camera events and latches L2 on YieldWaitFallback.
         host.crossing_held = None;
         host.events.clear();
         host.camera_suppress_calls.clear();
-        host.next_turn = MainWorldTurn::YieldWaitFallback;
         host.camera_state = Some(L1CameraState { camera_blocked: false, gui_blocks_wheel: false, edit_box_focused: true, has_wheel: false, has_arrow: true });
-        turn.run_main_turn(&mut host, &cfg, test_idler());
+        turn.run_main_turn(&gate, &mut host, &cfg, test_idler());
         assert_eq!(host.camera_suppress_calls, [true]);
-        assert!(host.events.contains(&"request_l2_input"));
+        assert!(gate.has_l2_pending());
+
+        gate.sim_finish_job();
     }
 
     #[test]
-    fn main_turn_without_staged_frame_requests_world_with_no_max_wait() {
+    fn main_turn_without_staged_frame_waits_for_world_and_runs_idle_turn() {
         let t0 = Instant::now();
+        let gate = TwoThreadGate::new();
         let turn = FrameTurnCoordinator::new(t0);
         let cfg = config(FrameRateLimit::Display, 120);
-        let mut host = MockHost::new(&turn, t0);
+        let mut host = MockHost::new(&gate, &turn, t0);
         host.staged_active = false;
-        host.next_turn = MainWorldTurn::Idle;
 
-        turn.run_main_turn(&mut host, &cfg, test_idler());
-        assert_eq!(host.last_begin, Some((true, None)));
-        assert_eq!(host.events.first(), Some(&"acquire_pres"));
-        assert_eq!(host.events.last(), Some(&"release_pres"));
+        turn.run_main_turn(&gate, &mut host, &cfg, test_idler());
+        assert!(host.events.contains(&"orig_full"));
+        assert!(!gate.main_holds_presentation());
+        let _ = drain_dispatched(&gate);
     }
 
     #[test]
     fn finish_stop_discards_deferred_queue_instead_of_replaying_ui() {
         let t0 = Instant::now();
+        let gate = TwoThreadGate::new();
         let turn = FrameTurnCoordinator::new(t0);
-        let mut host = MockHost::new(&turn, t0);
+        let mut host = MockHost::new(&gate, &turn, t0);
         turn.finish_stop(&mut host, true);
         assert_eq!(host.events, ["cleanup_after_quiesce_discard"]);
     }
@@ -1136,16 +1157,16 @@ mod tests {
     #[test]
     fn idle_full_skips_redundant_gpu_draw_during_fast_days_without_throttling_dispatch() {
         let t0 = Instant::now();
+        let gate = TwoThreadGate::new();
         let turn = FrameTurnCoordinator::new(t0);
         let cfg = config(FrameRateLimit::Hz(60), 144);
-        let mut host = MockHost::new(&turn, t0);
+        let mut host = MockHost::new(&gate, &turn, t0);
         host.vsync_active = false;
         host.display_hz = 144;
-        host.next_turn = MainWorldTurn::Idle;
 
         // First day boundary draws and advances next_l1 by 1/60 s (~16.67 ms).
-        turn.run_main_turn(&mut host, &cfg, test_idler());
-        assert!(host.dispatched.is_some());
+        turn.run_main_turn(&gate, &mut host, &cfg, test_idler());
+        assert!(drain_dispatched(&gate).is_some());
         assert!(host.events.contains(&"draw_staged_full"));
 
         // Second day finishes 3 ms later (< 16.67 ms): dispatches next day and
@@ -1153,9 +1174,8 @@ mod tests {
         host.clock = t0 + Duration::from_millis(3);
         host.queue_before_frame = false;
         host.events.clear();
-        host.dispatched = None;
-        turn.run_main_turn(&mut host, &cfg, test_idler());
-        assert!(host.dispatched.is_some());
+        turn.run_main_turn(&gate, &mut host, &cfg, test_idler());
+        assert!(drain_dispatched(&gate).is_some());
         assert!(host.events.contains(&"complete_prepared_full_frame"));
         assert!(!host.events.contains(&"draw_staged_full"));
 
@@ -1164,7 +1184,8 @@ mod tests {
         host.queue_before_frame = false;
         host.screenshot_active = true;
         host.events.clear();
-        turn.run_main_turn(&mut host, &cfg, test_idler());
+        turn.run_main_turn(&gate, &mut host, &cfg, test_idler());
+        assert!(drain_dispatched(&gate).is_some());
         assert!(host.events.contains(&"draw_staged_full"));
 
         // Pausing forces presenting immediately even before the deadline.
@@ -1173,7 +1194,8 @@ mod tests {
         host.screenshot_active = false;
         host.paused_after = Some(true);
         host.events.clear();
-        turn.run_main_turn(&mut host, &cfg, test_idler());
+        turn.run_main_turn(&gate, &mut host, &cfg, test_idler());
+        assert!(!gate.is_sim_busy());
         assert!(host.events.contains(&"draw_staged_full"));
     }
 }

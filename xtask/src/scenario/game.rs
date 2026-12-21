@@ -123,6 +123,7 @@ struct StartedWith {
     options: Option<String>,
     mods: Vec<PathBuf>,
     preserve_dlc_load: bool,
+    preserve_settings: bool,
     corrupt_core: bool,
 }
 
@@ -151,6 +152,10 @@ pub struct Game {
     /// Whether the next start leaves `dlc_load.json` untouched (one-shot;
     /// consumed by [`Self::start`]).
     preserve_dlc_load: bool,
+    /// Whether the current scenario mutated game or framework settings (so
+    /// restarts within the scenario preserve those edits, while the next
+    /// scenario forces a fresh restart and synthetic settings reset).
+    settings_dirty: bool,
     /// Whether the next start passes a non-PE dummy core DLL to exercise
     /// `version.dll`'s live load-failure handling (one-shot; consumed by
     /// [`Self::start`]).
@@ -208,6 +213,7 @@ impl Game {
             mods: Vec::new(),
             build: None,
             preserve_dlc_load: false,
+            settings_dirty: false,
             corrupt_core: false,
             started_with: None,
             running: false,
@@ -248,6 +254,40 @@ impl Game {
     /// Leaves the test game's `dlc_load.json` untouched on the next start.
     pub fn preserve_dlc_load(&mut self, preserve: bool) {
         self.preserve_dlc_load = preserve;
+    }
+
+    /// Marks the claim's game or framework settings as mutated by this
+    /// scenario so intra-scenario restarts preserve them and the following
+    /// scenario resets synthetic settings and restarts cleanly.
+    pub fn mark_settings_dirty(&mut self) {
+        self.settings_dirty = true;
+    }
+
+    /// Updates a top-level setting in the claim's `settings.txt` and marks
+    /// settings dirty for the current scenario.
+    pub fn set_game_setting(&mut self, key: &str, value: &str) -> Played<()> {
+        let user = self.user()?;
+        set_setting(&user.path().join("settings.txt"), key, value)?;
+        self.settings_dirty = true;
+        Ok(())
+    }
+
+    /// Updates a key inside `graphics={ ... }` in the claim's `settings.txt`
+    /// and marks settings dirty for the current scenario.
+    pub fn set_graphics_setting(&mut self, key: &str, value: &str) -> Played<()> {
+        let user = self.user()?;
+        set_graphics_setting(&user.path().join("settings.txt"), key, value)?;
+        self.settings_dirty = true;
+        Ok(())
+    }
+
+    /// Updates a top-level setting in the claim's `eu4-harmony/settings.txt`
+    /// and marks settings dirty for the current scenario.
+    pub fn set_harmony_setting(&mut self, key: &str, value: &str) -> Played<()> {
+        let user = self.user()?;
+        set_setting(&user.harmony().join("settings.txt"), key, value)?;
+        self.settings_dirty = true;
+        Ok(())
     }
 
     /// Uses a non-PE dummy core DLL on the next start to verify `version.dll`
@@ -575,15 +615,25 @@ impl Game {
     pub fn next_scenario(&mut self) {
         self.preserve_dlc_load = false;
         self.corrupt_core = false;
-        let fits = self.started_with.as_ref().is_some_and(|started| {
-            !started.preserve_dlc_load
-                && !started.corrupt_core
-                && self.saves.iter().all(|s| started.saves.contains(s))
-                && started.options == self.options
-                && started.mods == self.mods
-        });
+        let dirty = std::mem::take(&mut self.settings_dirty);
+        let fits = !dirty
+            && self.started_with.as_ref().is_some_and(|started| {
+                !started.preserve_dlc_load
+                    && !started.preserve_settings
+                    && !started.corrupt_core
+                    && self.saves.iter().all(|s| started.saves.contains(s))
+                    && started.options == self.options
+                    && started.mods == self.mods
+            });
         if self.runs() && !fits {
             self.end();
+        }
+        if !self.runs() {
+            if let Some(user) = &self.user {
+                if let Err(e) = claim::reset_synthetic_settings(user) {
+                    eprintln!("warning: cannot reset synthetic settings for next scenario: {e}");
+                }
+            }
         }
         self.running = self.runs();
         self.ends_before = self.run.ends().len();
@@ -608,6 +658,7 @@ impl Game {
     fn start(&mut self) -> Played<f64> {
         self.transport.disconnect();
         let preserve_dlc_load = std::mem::take(&mut self.preserve_dlc_load);
+        let preserve_settings = self.settings_dirty;
         let corrupt_core = std::mem::take(&mut self.corrupt_core);
         let starting = Starting {
             saves: self.saves.clone(),
@@ -615,13 +666,20 @@ impl Game {
             mods: self.mods.clone(),
             build: self.build.clone(),
             preserve_dlc_load,
+            preserve_settings,
             corrupt_core,
             ..Default::default()
         };
         match self.run.start(&starting, self.menu_wait) {
             Ok(seconds) => {
-                self.started_with =
-                    Some(StartedWith { saves: self.saves.clone(), options: self.options.clone(), mods: self.mods.clone(), preserve_dlc_load, corrupt_core });
+                self.started_with = Some(StartedWith {
+                    saves: self.saves.clone(),
+                    options: self.options.clone(),
+                    mods: self.mods.clone(),
+                    preserve_dlc_load,
+                    preserve_settings,
+                    corrupt_core,
+                });
                 self.running = true;
                 Ok(seconds)
             }
@@ -1010,6 +1068,60 @@ mod tests {
         m.did.lock().unwrap().clear();
         game.next_scenario();
         assert!(m.did().contains(&Did::End(GAME.id)), "next_scenario must end a game started with preserve_dlc_load");
+    }
+
+    #[test]
+    fn settings_mutations_preserve_across_restarts_and_reset_for_next_scenario() {
+        let dir = std::env::temp_dir().join(format!("eu4h-game-settings-iso-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let user = UserFolder::new(dir.clone());
+        claim::reset_synthetic_settings(&user).unwrap();
+
+        let (transport, _) = ScriptedTransport::new(|_| ok_json(json!({})));
+        let (m, mut game) = scripted_game(true, transport);
+        game.user = Some(user.clone());
+
+        game.set_game_setting("compress_autosave", "no").unwrap();
+        game.set_harmony_setting("language", "\"simp_chinese\"").unwrap();
+        assert_eq!(game.restart(), Ok(30.0));
+        assert!(m.prepared.lock().unwrap().last().unwrap().preserve_settings, "intra-scenario restart must preserve edited settings");
+        assert_eq!(read_setting(&user.path().join("settings.txt"), "compress_autosave").as_deref(), Some("no"));
+        assert_eq!(read_setting(&user.harmony().join("settings.txt"), "language").as_deref(), Some("simp_chinese"));
+
+        // Moving to the next scenario ends the dirty game and resets synthetic settings on disk.
+        m.did.lock().unwrap().clear();
+        game.next_scenario();
+        assert!(m.did().contains(&Did::End(GAME.id)), "next_scenario must end a game with dirty settings");
+        assert_eq!(read_setting(&user.path().join("settings.txt"), "compress_autosave").as_deref(), Some("yes"));
+        assert_eq!(read_setting(&user.harmony().join("settings.txt"), "language").as_deref(), Some("english"));
+
+        // Next scenario's own start does not request preserve_settings.
+        assert_eq!(game.restart(), Ok(30.0));
+        assert!(!m.prepared.lock().unwrap().last().unwrap().preserve_settings);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mark_settings_dirty_preserves_music_cache_across_restart_and_clears_on_next_scenario() {
+        let dir = std::env::temp_dir().join(format!("eu4h-game-music-iso-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let user = UserFolder::new(dir.clone());
+        claim::reset_synthetic_settings(&user).unwrap();
+
+        let (transport, _) = ScriptedTransport::new(|_| ok_json(json!({})));
+        let (m, mut game) = scripted_game(true, transport);
+        game.user = Some(user.clone());
+
+        let music_cache = user.harmony().join("music.txt");
+        std::fs::write(&music_cache, "track=120\n").unwrap();
+        game.mark_settings_dirty();
+        assert_eq!(game.restart(), Ok(30.0));
+        assert!(m.prepared.lock().unwrap().last().unwrap().preserve_settings, "marked intra-scenario restart must preserve warmed music.txt");
+        assert!(music_cache.is_file());
+
+        game.next_scenario();
+        assert!(!music_cache.exists(), "next_scenario must clear warmed music.txt");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

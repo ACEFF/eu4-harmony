@@ -110,9 +110,8 @@ impl PhaseClock {
 /// Releases framework D3D9 overlay and cache resources shared between
 /// `before_reset` (device loss/reset) and shutdown teardown.
 pub(crate) fn release_d3d9_overlays_and_caches() {
-    eu4_harmony_core_interface::tooltips::clear();
     eu4_harmony_core_framework_ui::device_reset();
-    eu4_harmony_core_speed::loading::flag_atlas::on_device_reset();
+    eu4_harmony_core_speed::on_device_reset();
     eu4_harmony_core_text::unicode::on_device_reset();
 }
 
@@ -122,17 +121,14 @@ trait ShutdownTargets {
     fn now(&self) -> Instant;
     fn stop_simulation(&mut self);
     fn begin_sound_shutdown(&mut self);
-    fn begin_ui_textures_shutdown(&mut self);
+    fn begin_speed_shutdown(&mut self);
     fn release_d3d9_overlays_and_caches(&mut self);
     fn shutdown_screenshot(&mut self, limit: Duration) -> bool;
     fn clear_d3d9_device(&mut self);
     fn release_unicode_d3d9(&mut self) -> usize;
     fn detach_window_input(&mut self);
     fn drain_sound(&mut self, limit: Duration) -> bool;
-    fn drain_ui_textures(&mut self, limit: Duration) -> bool;
-    fn drain_background_saves(&mut self, limit: Duration) -> bool;
-    fn join_trigger_free(&mut self);
-    fn stop_dir_watchers(&mut self) -> usize;
+    fn drain_speed_shutdown(&mut self, limits: eu4_harmony_core_speed::DrainLimits) -> eu4_harmony_core_speed::DrainReport;
     fn checkpoint_logs(&mut self);
     fn record_log(&mut self, line: String);
 }
@@ -149,8 +145,8 @@ impl ShutdownTargets for LiveTargets {
     fn begin_sound_shutdown(&mut self) {
         eu4_harmony_core_tweaks::sound::begin_shutdown();
     }
-    fn begin_ui_textures_shutdown(&mut self) {
-        eu4_harmony_core_speed::loading::ui_textures::begin_shutdown();
+    fn begin_speed_shutdown(&mut self) {
+        eu4_harmony_core_speed::begin_shutdown();
     }
     fn release_d3d9_overlays_and_caches(&mut self) {
         release_d3d9_overlays_and_caches();
@@ -170,17 +166,8 @@ impl ShutdownTargets for LiveTargets {
     fn drain_sound(&mut self, limit: Duration) -> bool {
         eu4_harmony_core_tweaks::sound::shutdown(limit)
     }
-    fn drain_ui_textures(&mut self, limit: Duration) -> bool {
-        eu4_harmony_core_speed::loading::ui_textures::shutdown(limit)
-    }
-    fn drain_background_saves(&mut self, limit: Duration) -> bool {
-        eu4_harmony_core_speed::saving::background::wait_within(limit)
-    }
-    fn join_trigger_free(&mut self) {
-        eu4_harmony_core_speed::loading::trigger_profile::join_background_free();
-    }
-    fn stop_dir_watchers(&mut self) -> usize {
-        eu4_harmony_core_speed::loading::listed::stop()
+    fn drain_speed_shutdown(&mut self, limits: eu4_harmony_core_speed::DrainLimits) -> eu4_harmony_core_speed::DrainReport {
+        eu4_harmony_core_speed::drain_shutdown(limits)
     }
     fn checkpoint_logs(&mut self) {
         eu4_harmony_core_base::log::checkpoint_for_shutdown();
@@ -208,7 +195,7 @@ impl ShutdownCoordinator {
 
         targets.stop_simulation();
         targets.begin_sound_shutdown();
-        targets.begin_ui_textures_shutdown();
+        targets.begin_speed_shutdown();
 
         targets.release_d3d9_overlays_and_caches();
         if !targets.shutdown_screenshot(SCREENSHOT_DRAIN_LIMIT) {
@@ -257,15 +244,16 @@ impl ShutdownCoordinator {
         if !targets.drain_sound(SOUND_DRAIN_LIMIT) {
             targets.record_log(format!("shutdown: music PhysFS analysis did not finish within {:.0} ms; continuing to PHYSFS_deinit", ms(SOUND_DRAIN_LIMIT)));
         }
-        if !targets.drain_ui_textures(UI_TEXTURE_DRAIN_LIMIT) {
+        let speed_report =
+            targets.drain_speed_shutdown(eu4_harmony_core_speed::DrainLimits { ui_textures: UI_TEXTURE_DRAIN_LIMIT, background_saves: SAVE_DRAIN_LIMIT });
+        if !speed_report.ui_textures_drained {
             targets.record_log(format!("shutdown: UI texture preload did not finish within {:.0} ms; continuing to PHYSFS_deinit", ms(UI_TEXTURE_DRAIN_LIMIT)));
         }
-        if !targets.drain_background_saves(SAVE_DRAIN_LIMIT) {
+        if !speed_report.background_saves_drained {
             targets
                 .record_log(format!("shutdown: background save compression did not finish within {:.0} ms; continuing to PHYSFS_deinit", ms(SAVE_DRAIN_LIMIT)));
         }
-        targets.join_trigger_free();
-        let watchers_stopped = targets.stop_dir_watchers();
+        let watchers_stopped = speed_report.watchers_stopped;
         let elapsed = targets.now().saturating_duration_since(drain_started);
         targets
             .record_log(format!("shutdown: drained framework background threads in {:.1} ms ({watchers_stopped} directory watcher(s) stopped)", ms(elapsed)));
@@ -393,8 +381,8 @@ mod tests {
         fn begin_sound_shutdown(&mut self) {
             self.events.push("begin_sound_shutdown");
         }
-        fn begin_ui_textures_shutdown(&mut self) {
-            self.events.push("begin_ui_textures_shutdown");
+        fn begin_speed_shutdown(&mut self) {
+            self.events.push("begin_speed_shutdown");
         }
         fn release_d3d9_overlays_and_caches(&mut self) {
             self.events.push("release_d3d9_overlays_and_caches");
@@ -417,20 +405,13 @@ mod tests {
             self.events.push("drain_sound");
             self.sound_drained
         }
-        fn drain_ui_textures(&mut self, _: Duration) -> bool {
-            self.events.push("drain_ui_textures");
-            self.ui_textures_drained
-        }
-        fn drain_background_saves(&mut self, _: Duration) -> bool {
-            self.events.push("drain_background_saves");
-            self.saves_drained
-        }
-        fn join_trigger_free(&mut self) {
-            self.events.push("join_trigger_free");
-        }
-        fn stop_dir_watchers(&mut self) -> usize {
-            self.events.push("stop_dir_watchers");
-            self.watchers_stopped
+        fn drain_speed_shutdown(&mut self, _: eu4_harmony_core_speed::DrainLimits) -> eu4_harmony_core_speed::DrainReport {
+            self.events.push("drain_speed_shutdown");
+            eu4_harmony_core_speed::DrainReport {
+                ui_textures_drained: self.ui_textures_drained,
+                background_saves_drained: self.saves_drained,
+                watchers_stopped: self.watchers_stopped,
+            }
         }
         fn checkpoint_logs(&mut self) {
             self.events.push("checkpoint_logs");
@@ -465,7 +446,7 @@ mod tests {
             [
                 "stop_simulation",
                 "begin_sound_shutdown",
-                "begin_ui_textures_shutdown",
+                "begin_speed_shutdown",
                 "release_d3d9_overlays_and_caches",
                 "shutdown_screenshot",
                 "clear_d3d9_device",
@@ -473,10 +454,7 @@ mod tests {
                 "detach_window_input",
                 "begin_sound_shutdown",
                 "drain_sound",
-                "drain_ui_textures",
-                "drain_background_saves",
-                "join_trigger_free",
-                "stop_dir_watchers",
+                "drain_speed_shutdown",
                 "checkpoint_logs",
             ]
         );
@@ -497,7 +475,7 @@ mod tests {
         targets.advance(12);
         coord.on_physfs_deinit_after(&mut targets);
 
-        assert_eq!(targets.events, ["drain_sound", "drain_ui_textures", "drain_background_saves", "join_trigger_free", "stop_dir_watchers", "checkpoint_logs"]);
+        assert_eq!(targets.events, ["drain_sound", "drain_speed_shutdown", "checkpoint_logs"]);
         assert!(!targets.logs.iter().any(|l| l.contains("SteamAPI_Shutdown")));
         assert!(targets.logs.iter().any(|l| l.contains("PHYSFS_deinit finished in 12.0 ms (total shutdown 12.0 ms)")));
     }
@@ -516,7 +494,7 @@ mod tests {
         coord.on_physfs_deinit_after(&mut targets);
 
         assert!(targets.events.contains(&"detach_window_input"));
-        assert!(targets.events.contains(&"stop_dir_watchers"));
+        assert!(targets.events.contains(&"drain_speed_shutdown"));
         assert!(targets.events.contains(&"checkpoint_logs"));
         assert!(targets.logs.iter().any(|l| l.contains("leaving locked surface intact")));
         assert!(targets.logs.iter().any(|l| l.contains("music PhysFS analysis did not finish")));

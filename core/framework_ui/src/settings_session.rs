@@ -1,7 +1,7 @@
-//! Self-contained settings-window session (`SettingsSession`) encapsulating
-//! page construction, draft read-back, language preview rebuilds, page-level
-//! default resets, Windows dump status controls, and troubleshooting state.
-use crate::about_version_badge;
+//! Self-contained settings-window session (`SettingsSession`) owning one
+//! authoritative `draft: Settings` model alongside page construction, language
+//! preview rebuilds, page-level default resets, Windows dump status controls,
+//! and troubleshooting state.
 use crate::fonts_page::{FontSystem, FontsPage};
 use crate::mods_window;
 use crate::widgets::{ButtonStyle, Measure, RowButton, Side, SliderFormat, Widget, Window};
@@ -24,7 +24,7 @@ pub(crate) const SAVE: &str = "save";
 pub(crate) const CANCEL: &str = "cancel";
 
 /// Footer slot index holding the status/restart/error notice above the action bar.
-pub(crate) const RESTART_LINE: usize = 0;
+const RESTART_LINE: usize = 0;
 
 /// Settings window geometry in GUI units.
 pub(crate) const SETTINGS_WIDTH: f32 = 800.0;
@@ -86,6 +86,8 @@ pub(crate) struct SettingsSnapshot<'a> {
     pub(crate) current: &'a Settings,
     pub(crate) troubleshooting: &'a troubleshooting::State,
     pub(crate) has_update_notes: bool,
+    pub(crate) channel: eu4_harmony_folders::InstallChannel,
+    pub(crate) build_commit: Option<&'a str>,
 }
 
 /// Parameters for opening a new [`SettingsSession`].
@@ -99,12 +101,14 @@ pub(crate) struct OpenSettings<F: FontSystem> {
     pub(crate) screen: (f32, f32),
 }
 
-/// Active settings editing session owning the window, draft/baseline snapshots,
-/// font-page controller, live language preview, and dump status.
+/// Active settings editing session owning the window, one authoritative
+/// `draft` model, baseline snapshots, font-page controller, live language
+/// preview, and dump status.
 pub(crate) struct SettingsSession<F: FontSystem> {
     window: Window,
     opened_next: Settings,
     opened_draft: Settings,
+    draft: Settings,
     fonts: FontsPage<F>,
     preview_language: Option<Language>,
     display_hz: u32,
@@ -114,19 +118,23 @@ pub(crate) struct SettingsSession<F: FontSystem> {
 
 impl<F: FontSystem> SettingsSession<F> {
     pub(crate) fn open(params: OpenSettings<F>, snapshot: &SettingsSnapshot<'_>, words: &SettingsWords<'_>, measure: &dyn Measure) -> Self {
+        let mut draft = params.next.clone();
+        if !params.in_game {
+            params.fonts.apply_to(&mut draft);
+        }
         let mut session = Self {
             window: Window::new(String::new(), Vec::new(), SETTINGS_WIDTH),
-            opened_draft: params.next.clone(),
+            opened_draft: draft.clone(),
             opened_next: params.next,
+            draft,
             fonts: params.fonts,
             preview_language: None,
             display_hz: params.display_hz,
             dumps_status: params.dumps,
             in_game: params.in_game,
         };
-        let mut window = session.build_window(&session.opened_next, params.initial_page, snapshot, words);
+        let mut window = session.build_window(params.initial_page, snapshot, words);
         window.center(measure, params.screen.0, params.screen.1);
-        session.opened_draft = session.chosen_from(&window);
         session.window = window;
         session
     }
@@ -152,18 +160,22 @@ impl<F: FontSystem> SettingsSession<F> {
     }
 
     pub(crate) fn chosen(&self) -> Settings {
-        self.chosen_from(&self.window)
+        self.draft.clone()
     }
 
     pub(crate) fn is_dirty(&self) -> bool {
-        self.chosen() != self.opened_draft
+        self.draft != self.opened_draft
     }
 
-    fn chosen_from(&self, window: &Window) -> Settings {
-        chosen_settings(window, &self.opened_next, &self.fonts, self.display_hz, self.in_game)
+    #[cfg(test)]
+    pub(crate) fn footer_notice_text(&self) -> &str {
+        match &self.window.footer()[RESTART_LINE] {
+            Widget::Label(text) => text.as_str(),
+            _ => "",
+        }
     }
 
-    fn build_window(&self, draft: &Settings, initial_page: Option<Page>, snapshot: &SettingsSnapshot<'_>, words: &SettingsWords<'_>) -> Window {
+    fn build_window(&self, initial_page: Option<Page>, snapshot: &SettingsSnapshot<'_>, words: &SettingsWords<'_>) -> Window {
         let preview = self.preview_language;
         let ww = |key: &str, args: &[(&str, &str)]| (words.words_with)(preview, key, args);
         let w = |key: &str| (words.words_with)(preview, key, &[]);
@@ -171,16 +183,19 @@ impl<F: FontSystem> SettingsSession<F> {
             .into_iter()
             .map(|page| match page {
                 Page::LanguageFonts => {
-                    let widgets = self.fonts.widgets(draft, &w, words.words_in);
+                    let widgets = self.fonts.widgets(&self.draft, &w, words.words_in);
                     if self.in_game {
                         disable_main_menu_only(widgets)
                     } else {
                         widgets
                     }
                 }
-                Page::Advanced => advanced_page(draft, self.display_hz, &self.dumps_status, self.in_game, &w, &ww),
-                Page::About => about_page(snapshot.troubleshooting, snapshot.has_update_notes, &w, &ww),
-                _ => settings_page(page, draft, &self.opened_next, self.display_hz, self.in_game, &ww),
+                Page::Advanced => advanced_page(&self.draft, self.display_hz, &self.dumps_status, self.in_game, &w, &ww),
+                Page::About => {
+                    let about_version = crate::about_version_badge(snapshot.channel, snapshot.build_commit, &ww);
+                    about_page(snapshot.troubleshooting, snapshot.has_update_notes, &about_version, &w, &ww)
+                }
+                _ => settings_page(page, &self.draft, &self.opened_next, self.display_hz, self.in_game, &ww),
             })
             .collect();
         let footer = vec![
@@ -205,8 +220,63 @@ impl<F: FontSystem> SettingsSession<F> {
         }
         let resettable = page_resettable(&window, self.in_game);
         window.set_row_button_enabled(RESET_PAGE, resettable);
-        window.footer_mut()[RESTART_LINE] = footer_notice(&window, snapshot.current, &self.opened_next, &self.fonts, self.display_hz, self.in_game, &w);
+        window.footer_mut()[RESTART_LINE] = footer_notice(&window, snapshot.current, &self.draft, self.in_game, &w);
         window
+    }
+
+    fn apply_choice(&mut self, id: &str, index: usize) {
+        let Some(setting) = settings::SETTINGS.iter().find(|s| s.key == id) else { return };
+        if self.in_game && !setting.editable_in_game() {
+            return;
+        }
+        match setting.shows {
+            Shows::FrameRate { field, .. } => {
+                let before = (field.get)(&self.opened_next);
+                let (choices, initial) = settings::frame_rate_choices(before, self.display_hz);
+                if index == initial {
+                    (field.set)(&mut self.draft, before);
+                } else if let Some(&choice) = choices.get(index) {
+                    (field.set)(&mut self.draft, choice);
+                }
+            }
+            Shows::ZoomCenter { field, .. } => {
+                if let Some(center) = ZoomCenter::from_choice_index(index) {
+                    (field.set)(&mut self.draft, center);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn apply_toggle(&mut self, id: &str, on: bool) {
+        let Some(setting) = settings::SETTINGS.iter().find(|s| s.key == id) else { return };
+        if self.in_game && !setting.editable_in_game() {
+            return;
+        }
+        if let Shows::Toggle { field, .. } = setting.shows {
+            (field.set)(&mut self.draft, on);
+        }
+    }
+
+    fn apply_slider(&mut self, id: &str, value: u32) {
+        let Some(setting) = settings::SETTINGS.iter().find(|s| s.key == id) else { return };
+        if self.in_game && !setting.editable_in_game() {
+            return;
+        }
+        match setting.shows {
+            Shows::Slider { min, max, field, .. } => {
+                (field.set)(&mut self.draft, value.clamp(min, max));
+            }
+            Shows::GameSpeed { field, .. } => {
+                let before = (field.get)(&self.opened_next);
+                if value == before.slider_index() {
+                    (field.set)(&mut self.draft, before);
+                } else {
+                    (field.set)(&mut self.draft, GameSpeed::from_slider_index(value));
+                }
+            }
+            _ => {}
+        }
     }
 
     /// Handles a choice bar or drop-down selection (including live language
@@ -216,12 +286,11 @@ impl<F: FontSystem> SettingsSession<F> {
             if let Some(&new_lang) = Language::ALL.get(index) {
                 if new_lang != self.fonts.language() {
                     let active_page = self.active_page();
-                    let mut draft = self.chosen();
                     let w = |key: &str| (words.words_in)(new_lang, key);
                     self.preview_language = Some(new_lang);
                     self.fonts.chose(&mut self.window, id, index, &w, words.words_in);
-                    draft.language = Some(new_lang);
-                    let mut rebuilt = self.build_window(&draft, active_page, snapshot, words);
+                    self.fonts.apply_to(&mut self.draft);
+                    let mut rebuilt = self.build_window(active_page, snapshot, words);
                     rebuilt.restore_view_from(&self.window, measure);
                     self.window = rebuilt;
                     return;
@@ -232,15 +301,20 @@ impl<F: FontSystem> SettingsSession<F> {
         let w = |key: &str| (words.words_with)(preview, key, &[]);
         if !self.in_game {
             self.fonts.chose(&mut self.window, id, index, &w, words.words_in);
+            self.fonts.apply_to(&mut self.draft);
         }
+        self.apply_choice(id, index);
         let resettable = page_resettable(&self.window, self.in_game);
         self.window.set_row_button_enabled(RESET_PAGE, resettable);
         self.refresh_footer(snapshot.current, words);
     }
 
     pub(crate) fn switched(&mut self, id: &str, on: bool, current: &Settings, words: &SettingsWords<'_>) {
-        if id == "map_outline" {
+        if id == "map_outline" && !self.in_game {
+            self.draft.map_outline = on;
             self.fonts.set_map_outline(&mut self.window, on);
+        } else {
+            self.apply_toggle(id, on);
         }
         self.refresh_footer(current, words);
     }
@@ -248,19 +322,21 @@ impl<F: FontSystem> SettingsSession<F> {
     pub(crate) fn slid(&mut self, id: &str, value: u32, current: &Settings, words: &SettingsWords<'_>) {
         if !self.in_game {
             self.fonts.set_size(&mut self.window, id, value);
+            self.fonts.apply_to(&mut self.draft);
         }
+        self.apply_slider(id, value);
         self.refresh_footer(current, words);
     }
 
     pub(crate) fn refresh_footer(&mut self, current: &Settings, words: &SettingsWords<'_>) {
         let preview = self.preview_language;
         let w = |key: &str| (words.words_with)(preview, key, &[]);
-        self.window.footer_mut()[RESTART_LINE] = footer_notice(&self.window, current, &self.opened_next, &self.fonts, self.display_hz, self.in_game, &w);
+        self.window.footer_mut()[RESTART_LINE] = footer_notice(&self.window, current, &self.draft, self.in_game, &w);
     }
 
     /// Resets only the currently active page to its defaults, clearing any
-    /// manual non-preset baseline values on that page so `read_back` returns
-    /// exact defaults.
+    /// manual non-preset baseline values on that page so `draft` holds exact
+    /// defaults.
     pub(crate) fn reset_active_page(&mut self, current: &Settings, words: &SettingsWords<'_>) {
         if !page_resettable(&self.window, self.in_game) {
             return;
@@ -271,22 +347,22 @@ impl<F: FontSystem> SettingsSession<F> {
         let w = |key: &str| (words.words_with)(preview, key, &[]);
         let ww = |key: &str, args: &[(&str, &str)]| (words.words_with)(preview, key, args);
         let defaults = Settings::default();
-        let mut shown = if self.in_game { self.opened_next.clone() } else { defaults.clone() };
         for setting in settings::SETTINGS.iter().filter(|s| s.page == page && (!self.in_game || s.editable_in_game())) {
             setting.copy(&defaults, &mut self.opened_next);
-            setting.copy(&defaults, &mut shown);
+            setting.copy(&defaults, &mut self.draft);
         }
         match page {
             Page::LanguageFonts => {
                 self.fonts.reset_defaults(&mut self.window, &w, words.words_in);
+                self.fonts.apply_to(&mut self.draft);
             }
             Page::Advanced => {
-                let widgets = advanced_page(&shown, self.display_hz, &self.dumps_status, self.in_game, &w, &ww);
+                let widgets = advanced_page(&self.draft, self.display_hz, &self.dumps_status, self.in_game, &w, &ww);
                 replace_page(&mut self.window, index, widgets);
             }
             Page::About => {}
             _ => {
-                let widgets = settings_page(page, &shown, &self.opened_next, self.display_hz, self.in_game, &ww);
+                let widgets = settings_page(page, &self.draft, &self.opened_next, self.display_hz, self.in_game, &ww);
                 replace_page(&mut self.window, index, widgets);
             }
         }
@@ -299,8 +375,7 @@ impl<F: FontSystem> SettingsSession<F> {
         let preview = self.preview_language;
         let w = |key: &str| (words.words_with)(preview, key, &[]);
         let ww = |key: &str, args: &[(&str, &str)]| (words.words_with)(preview, key, args);
-        let draft = self.chosen();
-        let widgets = advanced_page(&draft, self.display_hz, &self.dumps_status, self.in_game, &w, &ww);
+        let widgets = advanced_page(&self.draft, self.display_hz, &self.dumps_status, self.in_game, &w, &ww);
         replace_page(&mut self.window, index, widgets);
     }
 
@@ -335,9 +410,9 @@ fn disable_main_menu_only(widgets: Vec<Widget>) -> Vec<Widget> {
 /// The widgets of the settings in [`settings::SETTINGS`] that `page` shows,
 /// in their order there, showing the values `shown` has on a `display_hz`
 /// display (with frame-rate choice options anchored to `options_base` so
-/// rebuilding preserves choice indices for [`read_back`]); each interactive
-/// widget's id is its setting's key. When `in_game` is true, settings that
-/// cannot be modified during a session are disabled.
+/// rebuilding preserves choice indices); each interactive widget's id is its
+/// setting's key. When `in_game` is true, settings that cannot be modified
+/// during a session are disabled.
 pub(crate) fn setting_widgets(
     page: Page,
     shown: &Settings,
@@ -516,12 +591,18 @@ pub(crate) fn advanced_page(
 /// The About page: brand hero card with version badge and clickable issue
 /// tracker link, optional current-version release notes button, compact
 /// troubleshooting export button, and privacy note.
-fn about_page(troubleshooting: &troubleshooting::State, has_update_notes: bool, words: &dyn Fn(&str) -> String, words_with: mods_window::Words) -> Vec<Widget> {
+fn about_page(
+    troubleshooting: &troubleshooting::State,
+    has_update_notes: bool,
+    about_version: &str,
+    words: &dyn Fn(&str) -> String,
+    words_with: mods_window::Words,
+) -> Vec<Widget> {
     let mut page = vec![
         Widget::PageHeader(words("EU4HARMONY_SETTINGS_PAGE_ABOUT")),
         Widget::AboutHero {
             name: "Harmony".into(),
-            version: about_version_badge(words_with),
+            version: about_version.to_string(),
             link_id: OPEN_ISSUES,
             link_label: words_with("EU4HARMONY_ABOUT_ISSUES", &[("ISSUES", ISSUES)]),
         },
@@ -559,81 +640,13 @@ fn page_resettable(w: &Window, in_game: bool) -> bool {
 /// The line at [`RESTART_LINE`]: in the main menu, says when a change waits
 /// for the next start; in a game, says when the viewed page can only be
 /// changed from the main menu; empty otherwise so the buttons stay put.
-pub(crate) fn footer_notice(
-    w: &Window,
-    current: &Settings,
-    next: &Settings,
-    fonts: &FontsPage<impl FontSystem>,
-    display_hz: u32,
-    in_game: bool,
-    words: &dyn Fn(&str) -> String,
-) -> Widget {
+fn footer_notice(w: &Window, current: &Settings, draft: &Settings, in_game: bool, words: &dyn Fn(&str) -> String) -> Widget {
     if in_game {
         let locked = w.side.as_ref().and_then(|s| Page::ALL.get(s.selected)).is_some_and(|p| !p.editable_in_game());
         return Widget::Label(if locked { words(MAIN_MENU_ONLY_KEY) } else { String::new() });
     }
-    let waits = current.waits_for_restart(&chosen_settings(w, next, fonts, display_hz, false));
+    let waits = current.waits_for_restart(draft);
     Widget::Label(if waits { words("EU4HARMONY_SETTINGS_RESTART") } else { String::new() })
-}
-
-/// Takes into `chosen` what the settings window `w` shows of the settings
-/// in [`settings::SETTINGS`]; one it does not show (or that is disabled in
-/// a game) keeps its value.
-pub(crate) fn read_back(w: &Window, next: &Settings, display_hz: u32, in_game: bool, chosen: &mut Settings) {
-    for setting in &settings::SETTINGS {
-        if in_game && !setting.editable_in_game() {
-            continue;
-        }
-        match setting.shows {
-            Shows::Toggle { field, .. } => {
-                if let Some(on) = w.is_on(setting.key) {
-                    (field.set)(chosen, on);
-                }
-            }
-            Shows::FrameRate { field, .. } => {
-                if let Some(index) = w.selected(setting.key) {
-                    let before = (field.get)(next);
-                    let (choices, initial) = settings::frame_rate_choices(before, display_hz);
-                    if index == initial {
-                        (field.set)(chosen, before);
-                    } else if let Some(&choice) = choices.get(index) {
-                        (field.set)(chosen, choice);
-                    }
-                }
-            }
-            Shows::Slider { field, .. } => {
-                if let Some(value) = w.value(setting.key) {
-                    (field.set)(chosen, value);
-                }
-            }
-            Shows::ZoomCenter { field, .. } => {
-                if let Some(center) = w.selected(setting.key).and_then(ZoomCenter::from_choice_index) {
-                    (field.set)(chosen, center);
-                }
-            }
-            Shows::GameSpeed { field, .. } => {
-                if let Some(index) = w.value(setting.key) {
-                    let before = (field.get)(next);
-                    if index == before.slider_index() {
-                        (field.set)(chosen, before);
-                    } else {
-                        (field.set)(chosen, GameSpeed::from_slider_index(index));
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// The settings the settings window `w` saves: `next`, which it was opened
-/// with, as `w` changed it.
-pub(crate) fn chosen_settings(w: &Window, next: &Settings, fonts: &FontsPage<impl FontSystem>, display_hz: u32, in_game: bool) -> Settings {
-    let mut chosen = next.clone();
-    if !in_game {
-        fonts.read_back(w, &mut chosen);
-    }
-    read_back(w, next, display_hz, in_game, &mut chosen);
-    chosen
 }
 
 /// Replaces the page at `index` in a multi-page window whether it is currently
@@ -644,10 +657,4 @@ fn replace_page(window: &mut Window, index: usize, widgets: Vec<Widget>) {
     } else {
         window.pages[index] = widgets;
     }
-}
-
-/// Helper for unit tests verifying the active About version badge format.
-#[cfg(test)]
-pub(crate) fn test_active_version_badge(words_with: mods_window::Words) -> String {
-    crate::active_version_badge(words_with)
 }

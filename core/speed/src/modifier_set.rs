@@ -16,8 +16,6 @@ use std::num::NonZeroUsize;
 /// `std::vector<CModifier*>::_Emplace_reallocate(vec, end, &added)` for `set + 0x38`.
 pub const ADDED_VEC_PUSH: usize = game_heap::PTR_VEC_EMPLACE_REALLOC.rva();
 
-pub const ADDED_VEC: usize = 0x38;
-pub const ADDED_END: usize = 0x40;
 pub const ADDED_CAP: usize = 0x48;
 pub const PAIRS_OWNER: usize = 0x50;
 pub const CAP: usize = 0x60;

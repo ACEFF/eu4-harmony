@@ -45,7 +45,7 @@ use crate::{
     files, repo, Result,
 };
 use eu4_harmony_folders::UserFolder;
-use serde::{Deserialize, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -191,6 +191,103 @@ pub trait Scenario: Sync {
     }
     /// Its sections of the report, from its record; headings from `###`.
     fn report(&self, record: &Value) -> Vec<String>;
+}
+
+/// A scenario with a strongly-typed `Record` shared between playing and
+/// reporting so key names cannot drift across `report.json` round-trips.
+///
+/// Partial records populated before an early failure are still serialized into
+/// the run's `report.json`, and `report` decodes the exact same type.
+pub(crate) trait TypedScenario: Sync {
+    type Record: Default + Serialize + DeserializeOwned;
+
+    fn name(&self) -> &'static str;
+    fn about(&self) -> &'static str;
+    fn build(&self, parameters: &Parameters) -> Build;
+    fn minutes(&self) -> u32;
+    fn alone(&self) -> bool {
+        false
+    }
+    fn expects_crash(&self) -> bool {
+        false
+    }
+    fn expected_log_patterns(&self) -> &'static [&'static str] {
+        &[]
+    }
+    fn parameters(&self) -> &'static [Parameter];
+    fn options(&self, _parameters: &Parameters) -> Option<String> {
+        Some(String::new())
+    }
+    fn saves(&self, _parameters: &Parameters) -> Vec<String> {
+        Vec::new()
+    }
+    fn mods(&self, _parameters: &Parameters) -> Vec<PathBuf> {
+        Vec::new()
+    }
+    fn play_record(&self, game: &mut Game, parameters: &Parameters, record: &mut Self::Record) -> Played<()>;
+    fn report_record(&self, record: &Self::Record) -> Vec<String>;
+}
+
+impl<T: TypedScenario> Scenario for T {
+    fn name(&self) -> &'static str {
+        TypedScenario::name(self)
+    }
+
+    fn about(&self) -> &'static str {
+        TypedScenario::about(self)
+    }
+
+    fn build(&self, parameters: &Parameters) -> Build {
+        TypedScenario::build(self, parameters)
+    }
+
+    fn minutes(&self) -> u32 {
+        TypedScenario::minutes(self)
+    }
+
+    fn alone(&self) -> bool {
+        TypedScenario::alone(self)
+    }
+
+    fn expects_crash(&self) -> bool {
+        TypedScenario::expects_crash(self)
+    }
+
+    fn expected_log_patterns(&self) -> &'static [&'static str] {
+        TypedScenario::expected_log_patterns(self)
+    }
+
+    fn parameters(&self) -> &'static [Parameter] {
+        TypedScenario::parameters(self)
+    }
+
+    fn options(&self, parameters: &Parameters) -> Option<String> {
+        TypedScenario::options(self, parameters)
+    }
+
+    fn saves(&self, parameters: &Parameters) -> Vec<String> {
+        TypedScenario::saves(self, parameters)
+    }
+
+    fn mods(&self, parameters: &Parameters) -> Vec<PathBuf> {
+        TypedScenario::mods(self, parameters)
+    }
+
+    fn play(&self, game: &mut Game, parameters: &Parameters, record: &mut Value) -> Played<()> {
+        let mut typed = T::Record::default();
+        let outcome = TypedScenario::play_record(self, game, parameters, &mut typed);
+        if let Ok(value) = serde_json::to_value(&typed) {
+            *record = value;
+        }
+        outcome
+    }
+
+    fn report(&self, record: &Value) -> Vec<String> {
+        match serde_json::from_value::<T::Record>(record.clone()) {
+            Ok(typed) => TypedScenario::report_record(self, &typed),
+            Err(e) => vec![format!("Record could not be decoded for {}: {e}", TypedScenario::name(self))],
+        }
+    }
 }
 
 fn all() -> Vec<&'static dyn Scenario> {
@@ -1453,6 +1550,55 @@ mod tests {
         let overridden = Parameters::of(sess, &[("sessions".into(), "first_save".into(), custom.display().to_string())]).unwrap();
         assert!(missing_saves(&[(sess, overridden)], &dir).is_empty());
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn typed_scenario_preserves_partial_records_on_failure_and_decodes_for_report() {
+        #[derive(Default, Serialize, Deserialize)]
+        struct SampleRecord {
+            #[serde(default)]
+            completed_steps: u32,
+            #[serde(default)]
+            note: Option<String>,
+        }
+
+        struct PartialTyped;
+        impl TypedScenario for PartialTyped {
+            type Record = SampleRecord;
+            fn name(&self) -> &'static str {
+                "partial-typed"
+            }
+            fn about(&self) -> &'static str {
+                "typed record test"
+            }
+            fn build(&self, _: &Parameters) -> Build {
+                Build::Player
+            }
+            fn minutes(&self) -> u32 {
+                1
+            }
+            fn parameters(&self) -> &'static [Parameter] {
+                &[]
+            }
+            fn play_record(&self, _: &mut Game, _: &Parameters, record: &mut SampleRecord) -> Played<()> {
+                record.completed_steps = 2;
+                record.note = Some("before failure".into());
+                Err(Stop::Failed("stopped early".into()))
+            }
+            fn report_record(&self, record: &SampleRecord) -> Vec<String> {
+                vec![format!("steps={} note={}", record.completed_steps, record.note.as_deref().unwrap_or(""))]
+            }
+        }
+
+        let dir = fresh_user_dir("typed-partial");
+        let env = FakeRunnerEnv { user_dir: dir.clone(), stack: Vec::new() };
+        let mut game = Game::with_transport(Box::new(StubRunGame::empty()), Box::new(StubTransport));
+        let entry = play_with(&PartialTyped, &Parameters::default(), &mut game, "owner", Path::new("build"), Path::new("out"), &env);
+        assert_eq!(entry.outcome, Outcome::Failed);
+        assert_eq!(entry.record["completed_steps"], 2);
+        assert_eq!(entry.record["note"], "before failure");
+        assert_eq!(Scenario::report(&PartialTyped, &entry.record), vec!["steps=2 note=before failure"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -18,11 +18,7 @@
 //! 5. Timeline history playback (`repairs/timeline.rs`) on a late save
 //!    (`observer-1800.7.1`), verifying clean builder completion, playback frame
 //!    progression and clean exit back to the session.
-use super::{
-    game::{read_setting, set_setting},
-    logs::Mark,
-    text, visual, Build, Game, Parameter, Parameters, Played, Scenario, Stop,
-};
+use super::{game::read_setting, logs::Mark, text, visual, Build, Game, Parameter, Parameters, Played, Scenario, Stop};
 use eu4_harmony_remote::{
     countries::{Country, CountryRequest, RelationKind},
     input::{Button, InputRequest, Keys},
@@ -80,7 +76,7 @@ impl Scenario for Repairs {
         let late_save = crate::saves::save_name(&parameters.text("late_save"));
         let user = game.user()?;
         game.end();
-        set_setting(&user.path().join("settings.txt"), "compress_autosave", "no")?;
+        game.set_game_setting("compress_autosave", "no")?;
         game.restart()?;
 
         let _: Session = game.ask(&MenuRequest::Start { country: Some(CountryTag(*b"FRA")) })?;

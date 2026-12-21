@@ -140,10 +140,14 @@ impl TestGameFolder {
         if starting.player_settings {
             let player = sources.player_user.as_ref().ok_or("player user folder not resolved for --player-settings")?;
             apply_player_game_settings(player, &test_user, !starting.visible)?;
+        } else if !starting.preserve_settings {
+            write_clean_game_settings(&test_user)?;
         }
         if starting.player_framework_settings {
             let player = sources.player_user.as_ref().ok_or("player user folder not resolved for --player-framework-settings")?;
             apply_player_framework_settings(player, &test_user)?;
+        } else if !starting.preserve_settings {
+            write_clean_framework_settings(&test_user)?;
         }
         copy_saves(&sources.dev_saves, &test_user.save_games(), &starting.saves)?;
         if !starting.preserve_dlc_load {
@@ -277,12 +281,39 @@ pub(super) fn copy(from: &Path, to: &Path) -> Result<()> {
     fs::copy(from, to).map(drop).map_err(|e| format!("cannot copy {} to {}: {e}", from.display(), to.display()))
 }
 
-fn make_user_folder(user: &Path) -> Result<()> {
-    let harmony = user.join("eu4-harmony");
-    fs::create_dir_all(&harmony).map_err(|e| format!("cannot make {}: {e}", user.display()))?;
-    fs::write(user.join("settings.txt"), CLEAN_GAME_SETTINGS).map_err(|e| format!("cannot write {}: {e}", user.join("settings.txt").display()))?;
+const PLAYER_FRAMEWORK_SETTINGS_EXTRAS: [&str; 2] = ["music.txt", "music-loudness.txt"];
+
+fn write_clean_game_settings(target: &UserFolder) -> Result<()> {
+    fs::create_dir_all(target.path()).map_err(|e| format!("cannot make {}: {e}", target.path().display()))?;
+    let to = target.path().join("settings.txt");
+    fs::write(&to, CLEAN_GAME_SETTINGS).map_err(|e| format!("cannot write {}: {e}", to.display()))?;
+    for name in PLAYER_GAME_SETTINGS_EXTRAS {
+        remove_file(&target.path().join(name))?;
+    }
+    Ok(())
+}
+
+fn write_clean_framework_settings(target: &UserFolder) -> Result<()> {
+    let harmony = target.harmony();
+    fs::create_dir_all(&harmony).map_err(|e| format!("cannot make {}: {e}", harmony.display()))?;
     let clean_harmony = Settings::default_for(Language::English).render();
-    fs::write(harmony.join("settings.txt"), clean_harmony).map_err(|e| format!("cannot write {}: {e}", harmony.join("settings.txt").display()))?;
+    let to = harmony.join("settings.txt");
+    fs::write(&to, clean_harmony).map_err(|e| format!("cannot write {}: {e}", to.display()))?;
+    for name in PLAYER_FRAMEWORK_SETTINGS_EXTRAS {
+        remove_file(&harmony.join(name))?;
+    }
+    Ok(())
+}
+
+/// Resets both synthetic game settings and synthetic framework settings under
+/// `target` to clean defaults and clears any leftover player companion files.
+pub(crate) fn reset_synthetic_settings(target: &UserFolder) -> Result<()> {
+    write_clean_game_settings(target)?;
+    write_clean_framework_settings(target)
+}
+
+fn make_user_folder(user: &Path) -> Result<()> {
+    reset_synthetic_settings(&UserFolder::new(user.to_path_buf()))?;
     Playset::default().write(&user.join("dlc_load.json"))?;
     init_private_mods(&user.join("mod"))?;
     Ok(())
@@ -726,12 +757,34 @@ mod tests {
         assert_eq!(loaded["enabled_mods"], serde_json::json!(["mod/ugc_1.mod", "mod/local.mod", "mod/eu4harmony-test-qa-extra.mod"]));
         assert_eq!(loaded["disabled_dlcs"], serde_json::json!(["dlc/d2.dlc"]));
 
-        // Hidden start rewrites fullScreen=yes -> fullScreen=no + borderless=yes.
+        // Hidden start rewrites fullScreen=yes -> fullScreen=no + borderless=yes,
+        // and resets framework settings (and companion music files) when
+        // player_framework_settings is false.
         let hidden = Starting { visible: false, player_settings: true, ..Starting::default() };
         ws.prepare_start(&sources, &hidden, |_| {}).unwrap();
         let hidden_txt = fs::read_to_string(ws.path().join("user\\settings.txt")).unwrap();
         assert!(hidden_txt.contains("\tfullScreen=no\r\n") && hidden_txt.contains("\tborderless=yes\r\n"), "{hidden_txt}");
         assert!(!ws.path().join("user\\mod\\ugc_1.mod").exists(), "clean start clears previously inherited player descriptors");
+        assert_eq!(
+            fs::read_to_string(ws.path().join("user\\eu4-harmony\\settings.txt")).unwrap(),
+            Settings::default_for(Language::English).render(),
+            "omitting player_framework_settings resets synthetic framework settings"
+        );
+        assert!(!ws.path().join("user\\eu4-harmony\\music.txt").exists());
+        assert!(!ws.path().join("user\\eu4-harmony\\music-loudness.txt").exists());
+
+        // Subsequent clean start resets game settings and clears player companion files;
+        // preserve_settings keeps explicit scenario edits across restarts.
+        ws.prepare_start(&sources, &Starting::default(), |_| {}).unwrap();
+        assert_eq!(fs::read_to_string(ws.path().join("user\\settings.txt")).unwrap(), CLEAN_GAME_SETTINGS);
+        assert!(!ws.path().join("user\\gameplaysettings.txt").exists());
+        assert!(!ws.path().join("user\\shortcuts.txt").exists());
+
+        s.write("claim\\user\\eu4-harmony\\settings.txt", "language=\"japanese\"\n");
+        s.write("claim\\user\\settings.txt", "compress_autosave=no\n");
+        ws.prepare_start(&sources, &Starting { preserve_settings: true, ..Starting::default() }, |_| {}).unwrap();
+        assert_eq!(fs::read_to_string(ws.path().join("user\\eu4-harmony\\settings.txt")).unwrap(), "language=\"japanese\"\n");
+        assert_eq!(fs::read_to_string(ws.path().join("user\\settings.txt")).unwrap(), "compress_autosave=no\n");
     }
 
     #[test]

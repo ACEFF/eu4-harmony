@@ -38,7 +38,6 @@ pub use super::native_gui::{MODIFIER_CTRL, MODIFIER_SHIFT};
 const PANEL_UPDATE: usize = 0x1450660;
 const PANEL_DESTROY: usize = 0x144f560;
 const PANEL_RECREATE: usize = 0x1450580;
-const TOOLTIP: usize = 0x1453b70;
 
 /// The name of the frame the framework puts under a window's button area,
 /// and of the button that is its background.
@@ -570,13 +569,6 @@ pub(super) fn window_gone(m: Memory, window: GuiWindow) {
     retire(m, |b| b.root == window);
 }
 
-/// The actual native hit, for the shared presentation adapter.
-fn tooltip_after(call: &mut Call) {
-    if call.result() == Some(call.arg(1)) && eu4_harmony_core_base::thread_id() == eu4_harmony_core_base::main_thread() {
-        crate::tooltip_state::hit(call.arg(2));
-    }
-}
-
 /// Every bound visual element participates, whether it listens for clicks or
 /// not. An empty managed value still replaces the native content.
 pub fn managed_tooltip(element: usize) -> Option<Vec<u8>> {
@@ -592,7 +584,6 @@ pub fn points() -> Vec<Point> {
         Point::observe(PANEL_UPDATE, "48 89 5c 24 08 88 54 24 10 55 56 57 41 54 41 55", "army panel update", 2, None, Some(panel_after)),
         Point::observe(PANEL_DESTROY, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 18 41", "army panel destructor", 2, Some(panel_destroy), None),
         Point::observe(PANEL_RECREATE, "40 53 48 83 ec 40 48 8b d9 48 8b 05 e8 f8 ee 00", "army panel rebuild", 1, Some(panel_recreate), None),
-        Point::observe(TOOLTIP, "48 89 5c 24 08 48 89 74 24 10 55 57 41 54 41 56", "army panel tooltip", 3, None, Some(tooltip_after)),
     ]
 }
 

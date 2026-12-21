@@ -21,6 +21,7 @@ use record::Claim;
 pub use record::Process;
 pub use record::{GameEnd, AT_ONCE};
 use std::{path::Path, time::Duration};
+pub(crate) use workspace::reset_synthetic_settings;
 
 /// The owner `--owner` names, which every command of a claim needs.
 pub fn owner(args: &Args) -> Result<String> {
@@ -222,6 +223,7 @@ fn starting_from_args(args: &Args) -> Result<Starting> {
         mods,
         build: None,
         preserve_dlc_load: false,
+        preserve_settings: false,
         corrupt_core: false,
     })
 }
