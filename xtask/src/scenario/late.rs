@@ -505,6 +505,9 @@ fn play_checked(game: &mut Game, parameters: &Parameters, record: &mut Value) ->
 
     // Phase 1b: Second Harmony launch (now `music.txt` is populated, exercising
     // `music` speed-up checks alongside every remaining reachable checkable speed-up).
+    // Preserve framework files across this intra-scenario restart so `music.txt`
+    // warmed in Phase 1a is not wiped before Phase 1b starts.
+    game.mark_settings_dirty();
     game.restart()?;
 
     if let Some(vanilla_1800) = &vanilla_1800 {

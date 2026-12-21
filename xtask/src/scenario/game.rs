@@ -630,7 +630,9 @@ impl Game {
         }
         if !self.runs() {
             if let Some(user) = &self.user {
-                let _ = claim::reset_synthetic_settings(user);
+                if let Err(e) = claim::reset_synthetic_settings(user) {
+                    eprintln!("warning: cannot reset synthetic settings for next scenario: {e}");
+                }
             }
         }
         self.running = self.runs();
@@ -1096,6 +1098,29 @@ mod tests {
         // Next scenario's own start does not request preserve_settings.
         assert_eq!(game.restart(), Ok(30.0));
         assert!(!m.prepared.lock().unwrap().last().unwrap().preserve_settings);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mark_settings_dirty_preserves_music_cache_across_restart_and_clears_on_next_scenario() {
+        let dir = std::env::temp_dir().join(format!("eu4h-game-music-iso-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let user = UserFolder::new(dir.clone());
+        claim::reset_synthetic_settings(&user).unwrap();
+
+        let (transport, _) = ScriptedTransport::new(|_| ok_json(json!({})));
+        let (m, mut game) = scripted_game(true, transport);
+        game.user = Some(user.clone());
+
+        let music_cache = user.harmony().join("music.txt");
+        std::fs::write(&music_cache, "track=120\n").unwrap();
+        game.mark_settings_dirty();
+        assert_eq!(game.restart(), Ok(30.0));
+        assert!(m.prepared.lock().unwrap().last().unwrap().preserve_settings, "marked intra-scenario restart must preserve warmed music.txt");
+        assert!(music_cache.is_file());
+
+        game.next_scenario();
+        assert!(!music_cache.exists(), "next_scenario must clear warmed music.txt");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
