@@ -214,11 +214,17 @@ pub enum Called {
     Later(Box<dyn Pending<Answered>>),
 }
 
-/// A capability's answer as Lua is to have it, written as JSON in Lua's form
-/// (`eu4_harmony_remote::form::as_lua`: an army's ID a number, a date an
-/// object of year, month and day); `null` for one with no result. Or why it
-/// failed.
-pub type Answered = Result<Value, eu4_harmony_remote::Error>;
+/// A capability's output handed from a [`Host`] to the Lua runtime: either a
+/// typed catalogue [`Answer`](eu4_harmony_remote::Answer) (serialized directly
+/// into Lua values without an intermediate JSON tree) or a pre-built JSON value
+/// in Lua's form (used by the CLI's fake game tests).
+pub enum Output {
+    Answer(eu4_harmony_remote::Answer),
+    Json(Value),
+}
+
+/// A capability's answer as Lua is to have it, or why it failed.
+pub type Answered = Result<Output, eu4_harmony_remote::Error>;
 
 /// An answer still to come, asked for whenever the host polls its
 /// extensions.
@@ -554,14 +560,16 @@ impl Extension {
 /// one that waits, the wait sentinel and the number its task waits on.
 /// Called wrongly (outside a handler, arguments of the wrong kind) it is an
 /// error.
-fn call(lua: &Lua, at: &sandbox::Calling, name: &str, args: MultiValue) -> mlua::Result<MultiValue> {
+fn call(lua: &Lua, at: &sandbox::Calling, capability: &eu4_harmony_remote::Capability, args: MultiValue) -> mlua::Result<MultiValue> {
     if !running(at.serial) {
-        return Err(mlua::Error::runtime(format!("game.{name}: the game is reached only from a handler, at a safe point, not at the top of main.lua")));
+        return Err(mlua::Error::runtime(format!(
+            "game.{}: the game is reached only from a handler, at a safe point, not at the top of main.lua",
+            capability.name()
+        )));
     }
-    let request = sandbox::request(name, args).map_err(|e| mlua::Error::runtime(format!("game.{name}: {e}")))?;
-    let request = eu4_harmony_remote::request_from_fields(request).map_err(|e| mlua::Error::runtime(format!("game.{name}: {}", e.message)))?;
+    let request = sandbox::request_direct(capability, args).map_err(|e| mlua::Error::runtime(format!("game.{}: {e}", capability.name())))?;
     match at.host.run(at.index, request) {
-        Called::Done(response) => answer(lua, name, response),
+        Called::Done(response) => answer(lua, || capability.name(), response),
         Called::Later(pending) => Ok(Waits::keep(&at.waits, &at.wait, Waiting::Capability(pending))),
     }
 }
@@ -588,12 +596,21 @@ fn fetch(at: &sandbox::Calling, hosts: &[String], url: &str, options: Option<Tab
 
 /// A capability's answer as Lua values: the result (`true` for one with
 /// none), or `nil, err` for a refusal; an error for a request the game could
-/// not read.
-fn answer(lua: &Lua, name: &str, answered: Answered) -> mlua::Result<MultiValue> {
+/// not read. `name` is evaluated only on the cold error path.
+fn answer(lua: &Lua, name: impl FnOnce() -> String, answered: Answered) -> mlua::Result<MultiValue> {
     match answered {
-        Ok(Value::Null) => Ok(MultiValue::from_iter([LuaValue::Boolean(true)])),
-        Ok(json) => Ok(MultiValue::from_iter([values::to_lua(lua, &json)?])),
-        Err(e) if matches!(e.code, Code::BadRequest | Code::Unavailable) => Err(mlua::Error::runtime(format!("game.{name}: {}", e.message))),
+        Ok(Output::Answer(answer)) => {
+            let serialized = eu4_harmony_remote::form::as_lua(|| values::serialize_to_lua(lua, &answer));
+            match serialized {
+                Ok(LuaValue::Nil) => Ok(MultiValue::from_iter([LuaValue::Boolean(true)])),
+                Ok(value) => Ok(MultiValue::from_iter([value])),
+                Err(values::SerializeError::Lua(e)) => Err(e),
+                Err(values::SerializeError::Custom(e)) => sandbox::failure(lua, Code::Internal.name(), &format!("the answer cannot be written: {e}")),
+            }
+        }
+        Ok(Output::Json(Value::Null)) => Ok(MultiValue::from_iter([LuaValue::Boolean(true)])),
+        Ok(Output::Json(json)) => Ok(MultiValue::from_iter([values::to_lua(lua, &json)?])),
+        Err(e) if matches!(e.code, Code::BadRequest | Code::Unavailable) => Err(mlua::Error::runtime(format!("game.{}: {}", name(), e.message))),
         Err(e) => sandbox::failure(lua, e.code.name(), &e.message),
     }
 }
@@ -856,7 +873,7 @@ impl Extension {
                 continue;
             }
             let came = match &mut task.wait {
-                Waiting::Capability(pending) => pending.poll().map(|response| answer(&self.lua, &task.from, response)),
+                Waiting::Capability(pending) => pending.poll().map(|response| answer(&self.lua, || task.from.clone(), response)),
                 Waiting::Fetch(pending, deadline) => match pending.poll() {
                     Some(response) => Some(fetch::answer(&self.lua, response)),
                     None if now >= *deadline => Some(fetch::answer(&self.lua, Err(fetch::Failure::Timeout))),

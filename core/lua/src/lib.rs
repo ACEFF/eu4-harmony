@@ -23,7 +23,7 @@ use eu4_harmony_core_interface::ui;
 use eu4_harmony_core_session::saves;
 use eu4_harmony_lua::{
     dispatch::{self, Heard},
-    fetch, Answered, Called, Element, Extension, Host, Mod, Pending, Popup, WindowChange,
+    fetch, Answered, Called, Element, Extension, Host, Mod, Output, Pending, Popup, WindowChange,
 };
 use eu4_harmony_remote::extensions::args;
 use eu4_harmony_remote::{Code, Error, Request, Response};
@@ -573,14 +573,14 @@ impl<S: Surface> Pending<Answered> for Later<S> {
         let mut answer = None;
         let now = self.surface.now();
         self.surface.with_catalogue(self.caller, &mut |c| c.at(None, now, &Place::Game, &mut |at| answer = self.wait.poll(at)));
-        answer.map(lua_form)
+        answer.map(direct_output)
     }
 }
 
-/// A response as the Lua host takes it: the answer written in Lua's form.
-fn lua_form(response: Response) -> Answered {
-    let answer = response?;
-    eu4_harmony_remote::form::as_lua(|| serde_json::to_value(&answer)).map_err(|e| Error::new(Code::Internal, format!("the answer cannot be written: {e}")))
+/// Hands a typed catalogue response straight to the Lua host without an
+/// intermediate JSON tree.
+fn direct_output(response: Response) -> Answered {
+    response.map(Output::Answer)
 }
 
 impl<S: Surface> Host for LuaHost<S> {
@@ -592,7 +592,7 @@ impl<S: Surface> Host for LuaHost<S> {
             let Some(request) = request.take() else { return };
             // Extensions give no input, which only remote clients have.
             called = Some(match c.run(request, game::As::Game, None, now) {
-                catalogue::Outcome::Done(response) | catalogue::Outcome::Held(response, _) => Called::Done(lua_form(response)),
+                catalogue::Outcome::Done(response) | catalogue::Outcome::Held(response, _) => Called::Done(direct_output(response)),
                 catalogue::Outcome::Later(wait) => Called::Later(Box::new(Later { surface: self.surface.clone(), caller, wait })),
             });
         });

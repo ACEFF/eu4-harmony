@@ -438,3 +438,29 @@ fn the_lua_descriptions_agree_with_the_permissions() {
         assert!(lua::FUNCTIONS.iter().any(|f| f.permission == Some(p.name)), "nothing needs {}", p.name);
     }
 }
+
+#[test]
+fn from_capability_args_rejects_dev_groups_and_builds_player_requests() {
+    struct MapArgs(serde_json::Map<String, Value>);
+    impl ArgSource for MapArgs {
+        fn take<T: ArgKind + serde::de::DeserializeOwned>(&mut self, name: &'static str) -> Result<T, Error> {
+            match self.0.remove(name) {
+                Some(v) => serde_json::from_value(v).map_err(|e| Error::new(Code::BadRequest, e.to_string())),
+                None if T::OPTIONAL => serde_json::from_value(Value::Null).map_err(|e| Error::new(Code::BadRequest, e.to_string())),
+                None => Err(Error::new(Code::BadRequest, format!("missing field `{name}`"))),
+            }
+        }
+    }
+    for (group, action) in [("memory", "get"), ("performance", "begin"), ("framework_ui", "state"), ("native_ui", "tree"), ("unknown", "get")] {
+        let mut empty = MapArgs(serde_json::Map::new());
+        let err = Request::from_capability_args(group, action, &mut empty).unwrap_err();
+        assert_eq!(err.code, Code::BadRequest, "{group}.{action}");
+    }
+    let mut fields = serde_json::Map::new();
+    fields.insert("province".into(), json!(1816));
+    let mut args = MapArgs(fields);
+    assert_eq!(
+        Request::from_capability_args("province", "get", &mut args).unwrap(),
+        Request::Province(provinces::ProvinceRequest::Get { province: ProvinceId(1816) })
+    );
+}

@@ -9,12 +9,12 @@
 //! and `game`.
 use super::{
     files,
-    values::{self, date_text},
+    values::{self, DeMode, ElemMode},
     windows, Element, Host, Mod, Waits,
 };
-use eu4_harmony_remote::{capabilities, shape::Shape, Capability, Kind};
+use eu4_harmony_remote::{capabilities, ArgKind, ArgSource, Capability, Code, Error, Kind, Request};
 use mlua::{Function, Lua, LuaOptions, MultiValue, StdLib, Table, Thread, Value as LuaValue, Variadic};
-use serde_json::{Map, Number, Value};
+use serde_json::Value;
 use std::{
     ffi::c_void,
     path::{Path, PathBuf},
@@ -194,10 +194,16 @@ pub fn open(at: &Opening) -> mlua::Result<Opened> {
     let fetch = lua.create_function(move |_, (url, options): (String, Option<Table>)| super::fetch(&at_fetch, &hosts, &url, options))?;
 
     // game, built by the prelude around the host's functions.
+    let call_caps: Box<[Capability]> = extension_capabilities().collect();
+    let names = lua.create_sequence_from(call_caps.iter().map(|c| c.name()))?;
     let at_call = calling.clone();
-    let call = lua.create_function(move |lua, (name, args): (String, MultiValue)| super::call(lua, &at_call, &name, args))?;
+    let call = lua.create_function(move |lua, (index, args): (usize, MultiValue)| {
+        let Some(capability) = index.checked_sub(1).and_then(|i| call_caps.get(i)) else {
+            return Err(mlua::Error::runtime("no such capability for extensions"));
+        };
+        super::call(lua, &at_call, capability, args)
+    })?;
     let task = lua.create_function(|_, ()| Ok(super::current_task()))?;
-    let names = lua.create_sequence_from(extension_capabilities().map(|c| c.name()))?;
     let at_element = calling.clone();
     let set_element =
         lua.create_function(move |lua, (element, property, value): (String, String, LuaValue)| set_element(lua, &at_element, &element, &property, value))?;
@@ -561,17 +567,14 @@ fn paint(lua: &Lua, at: &Calling, colors: Table) -> mlua::Result<MultiValue> {
     }
 }
 
-/// A capability's request as JSON, from its Lua arguments: the required
-/// ones in order, then the optional ones in a table.
-pub fn request(name: &str, args: MultiValue) -> Result<Map<String, Value>, String> {
-    let Some(capability) = eu4_harmony_remote::capability(name).filter(|c| for_extensions(c)) else {
-        return Err("no such capability for extensions".into());
-    };
-    let required: Vec<_> = capability.args.iter().filter(|a| !a.optional).collect();
-    let optional: Vec<_> = capability.args.iter().filter(|a| a.optional).collect();
-    let mut given: Vec<LuaValue> = args.into_iter().collect();
-    let options = if given.len() == required.len() + 1 && !optional.is_empty() {
-        match given.pop() {
+/// Builds a typed [`Request`] directly from Lua arguments without an
+/// intermediate JSON object or capability index lookup: required arguments in
+/// order, then an optional table of named options.
+pub fn request_direct(capability: &Capability, mut args: MultiValue) -> Result<Request, String> {
+    let required_count = capability.args.iter().filter(|a| !a.optional).count();
+    let has_optional = required_count < capability.args.len();
+    let options = if args.len() == required_count + 1 && has_optional {
+        match args.pop_back() {
             Some(LuaValue::Table(t)) => Some(t),
             Some(other) => return Err(format!("its options are a table, not a {}", other.type_name())),
             None => None,
@@ -579,26 +582,118 @@ pub fn request(name: &str, args: MultiValue) -> Result<Map<String, Value>, Strin
     } else {
         None
     };
-    if given.len() != required.len() {
-        let names: Vec<&str> = required.iter().map(|a| a.name).collect();
-        let more = if optional.is_empty() { String::new() } else { ", then a table of options".to_string() };
-        return Err(format!("takes {} ({}){more}; got {} value(s)", required.len(), names.join(", "), given.len()));
+    if args.len() != required_count {
+        let names: Vec<&str> = capability.args.iter().filter(|a| !a.optional).map(|a| a.name).collect();
+        let more = if !has_optional { String::new() } else { ", then a table of options".to_string() };
+        return Err(format!("takes {required_count} ({}){more}; got {} value(s)", names.join(", "), args.len()));
     }
-    let mut fields = Map::new();
-    fields.insert("capability".into(), Value::String(name.into()));
-    for (arg, value) in required.iter().zip(&given) {
-        fields.insert(arg.name.into(), arg_json(arg.kind, value).map_err(|e| format!("{}: {e}", arg.name))?);
-    }
-    if let Some(options) = options {
-        for pair in options.pairs::<String, LuaValue>() {
-            let (key, value) = pair.map_err(|e| e.to_string())?;
-            let Some(arg) = optional.iter().find(|a| a.name == key) else {
-                return Err(format!("has no option {key}"));
+    if let Some(ref options) = options {
+        for pair in options.pairs::<LuaValue, LuaValue>() {
+            let (key, _) = pair.map_err(|e| e.to_string())?;
+            let LuaValue::String(s) = key else {
+                return Err(format!("bad argument: expected string option key, got {}", key.type_name()));
             };
-            fields.insert(arg.name.into(), arg_json(arg.kind, &value).map_err(|e| format!("{key}: {e}"))?);
+            let key = s.to_str().map_err(|_| "a key that is not UTF-8".to_string())?;
+            if !capability.args.iter().any(|a| a.optional && a.name == key.as_ref()) {
+                return Err(format!("has no option {}", key.as_ref()));
+            }
         }
     }
-    Ok(fields)
+    let mut source = LuaArgSource { required: args, options };
+    Request::from_capability_args(capability.group, capability.action, &mut source).map_err(|e| e.message)
+}
+
+struct LuaArgSource {
+    required: MultiValue,
+    options: Option<Table>,
+}
+
+impl ArgSource for LuaArgSource {
+    fn take<T: ArgKind + serde::de::DeserializeOwned>(&mut self, name: &'static str) -> Result<T, Error> {
+        let value = if T::OPTIONAL {
+            match &self.options {
+                Some(options) => options.raw_get::<LuaValue>(name).map_err(|e| Error::new(Code::BadRequest, e.to_string()))?,
+                None => LuaValue::Nil,
+            }
+        } else {
+            self.required.pop_front().ok_or_else(|| Error::new(Code::BadRequest, format!("missing field `{name}`")))?
+        };
+        if T::OPTIONAL && matches!(value, LuaValue::Nil) {
+            return values::deserialize_from_lua(&value, DeMode::Plain).map_err(|e| Error::new(Code::BadRequest, e.0));
+        }
+        let mode = check_lua_arg(T::KIND, &value).map_err(|e| Error::new(Code::BadRequest, format!("{name}: {e}")))?;
+        values::deserialize_from_lua(&value, mode).map_err(|e| Error::new(Code::BadRequest, e.0))
+    }
+}
+
+/// Validates that `value` matches the Lua shape of `kind` and returns the
+/// [`DeMode`] used to deserialize it directly into the target Rust type.
+fn check_lua_arg(kind: Kind, value: &LuaValue) -> Result<DeMode, String> {
+    let wrong = || format!("{} such as {}, not {}", article(kind.name()), kind.example(), article(value.type_name()));
+    let mode = match kind {
+        Kind::Province | Kind::Integer => is_integer(value).then_some(DeMode::Integer),
+        Kind::Number => is_number(value).then_some(DeMode::Plain),
+        Kind::Boolean => matches!(value, LuaValue::Boolean(_)).then_some(DeMode::Plain),
+        Kind::Text | Kind::Country | Kind::UnitKind | Kind::Button | Kind::Direction | Kind::Keys | Kind::PowerKind | Kind::TributeType => {
+            matches!(value, LuaValue::String(_)).then_some(DeMode::Plain)
+        }
+        Kind::Army => is_army(value).then_some(DeMode::Army),
+        Kind::Date => is_date(value).then_some(DeMode::Date),
+        Kind::Provinces => is_sequence_of(value, is_integer)?.then_some(DeMode::Seq(ElemMode::Integer)),
+        Kind::Countries | Kind::Words => is_sequence_of(value, is_string)?.then_some(DeMode::Seq(ElemMode::Plain)),
+        Kind::Armies => is_sequence_of(value, is_army)?.then_some(DeMode::Seq(ElemMode::Army)),
+        Kind::Allies => (is_string(value) || is_sequence_of(value, is_string)?).then_some(DeMode::Allies),
+        Kind::Terms => is_sequence_of(value, is_table)?.then_some(DeMode::Seq(ElemMode::Plain)),
+        Kind::Scope => matches!(value, LuaValue::Table(_)).then_some(DeMode::Plain),
+    };
+    mode.ok_or_else(wrong)
+}
+
+fn is_integer(value: &LuaValue) -> bool {
+    values::as_integer(value).is_some()
+}
+
+fn is_number(value: &LuaValue) -> bool {
+    match value {
+        LuaValue::Integer(_) => true,
+        LuaValue::Number(n) => n.is_finite(),
+        _ => false,
+    }
+}
+
+fn is_string(value: &LuaValue) -> bool {
+    matches!(value, LuaValue::String(_))
+}
+
+fn is_table(value: &LuaValue) -> bool {
+    matches!(value, LuaValue::Table(_))
+}
+
+fn is_army(value: &LuaValue) -> bool {
+    is_integer(value) || is_string(value)
+}
+
+fn is_date(value: &LuaValue) -> bool {
+    match value {
+        LuaValue::String(_) => true,
+        LuaValue::Table(t) => t.raw_get::<i64>("year").is_ok() && t.raw_get::<i64>("month").is_ok() && t.raw_get::<i64>("day").is_ok(),
+        _ => false,
+    }
+}
+
+fn is_sequence_of(value: &LuaValue, pred: fn(&LuaValue) -> bool) -> Result<bool, String> {
+    let LuaValue::Table(t) = value else { return Ok(false) };
+    let len = t.raw_len();
+    let mut count = 0usize;
+    for pair in t.pairs::<LuaValue, LuaValue>() {
+        let (key, item) = pair.map_err(|e| e.to_string())?;
+        count += 1;
+        let in_range = matches!(key, LuaValue::Integer(k) if k >= 1 && (k as usize) <= len);
+        if !in_range || !pred(&item) {
+            return Ok(false);
+        }
+    }
+    Ok(count == len)
 }
 
 /// `word` after "a", or "an" before a vowel.
@@ -607,85 +702,16 @@ fn article(word: &str) -> String {
     format!("{} {word}", if an { "an" } else { "a" })
 }
 
-/// One argument as JSON, as its kind's shape says Lua passes it. An army is
-/// the one kind whose JSON its shape does not say: Lua passes its ID as a
-/// number or as text, and JSON writes it as text.
-fn arg_json(kind: Kind, value: &LuaValue) -> Result<Value, String> {
-    let wrong = || format!("{} such as {}, not {}", article(kind.name()), kind.example(), article(value.type_name()));
-    let json = match kind {
-        Kind::Army => army(value),
-        Kind::Armies => sequence(value, |id| Ok(army(id)))?,
-        _ => shaped(&kind.shape(), value)?,
-    };
-    json.ok_or_else(wrong)
-}
-
-/// `value` as JSON, when it has `shape`; an error for a table JSON cannot
-/// write.
-fn shaped(shape: &Shape, value: &LuaValue) -> Result<Option<Value>, String> {
-    Ok(match (shape, value) {
-        (Shape::Integer, _) => integer(value).map(Value::from),
-        (Shape::Number, LuaValue::Integer(i)) => Some(Value::from(*i)),
-        (Shape::Number, LuaValue::Number(n)) => Number::from_f64(*n).map(Value::Number),
-        (Shape::Boolean, LuaValue::Boolean(b)) => Some(Value::Bool(*b)),
-        (Shape::Text | Shape::Words(_), _) => string(value).map(Value::String),
-        (Shape::Date, _) => date_text(value).map(Value::String),
-        (Shape::Optional(_), LuaValue::Nil) => Some(Value::Null),
-        (Shape::Optional(inner), _) => shaped(inner, value)?,
-        (Shape::List(inner), _) => sequence(value, |item| shaped(inner, item))?,
-        (Shape::Either(shapes), _) => {
-            for shape in shapes {
-                if let Some(json) = shaped(shape, value)? {
-                    return Ok(Some(json));
-                }
-            }
-            None
-        }
-        (Shape::Object { .. } | Shape::Map(_), LuaValue::Table(_)) | (Shape::Any, _) => Some(values::to_json(value)?),
-        _ => None,
-    })
-}
-
-/// A table whose keys are 1 to its length, as a JSON array of its values,
-/// each as `item` writes it.
-fn sequence(value: &LuaValue, item: impl Fn(&LuaValue) -> Result<Option<Value>, String>) -> Result<Option<Value>, String> {
-    let LuaValue::Table(t) = value else { return Ok(None) };
-    if t.pairs::<LuaValue, LuaValue>().count() != t.raw_len() {
-        return Ok(None);
-    }
-    let mut items = Vec::new();
-    for value in t.clone().sequence_values::<LuaValue>() {
-        match item(&value.map_err(|e| e.to_string())?)? {
-            Some(json) => items.push(json),
-            None => return Ok(None),
-        }
-    }
-    Ok(Some(Value::Array(items)))
-}
-
-/// An army's ID, a number or its decimal text, as JSON's text.
-fn army(value: &LuaValue) -> Option<Value> {
-    integer(value).map(|i| i.to_string()).or_else(|| string(value)).map(Value::String)
-}
-
-fn integer(value: &LuaValue) -> Option<i64> {
-    match value {
-        LuaValue::Integer(i) => Some(*i),
-        LuaValue::Number(n) if n.fract() == 0.0 => Some(*n as i64),
-        _ => None,
-    }
-}
-
-fn string(value: &LuaValue) -> Option<String> {
-    match value {
-        LuaValue::String(s) => s.to_str().ok().map(|s| s.to_string()),
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn direct(name: &str, args: MultiValue) -> Result<Request, String> {
+        let Some(capability) = eu4_harmony_remote::capability(name).filter(|c| for_extensions(c)) else {
+            return Err("no such capability for extensions".into());
+        };
+        request_direct(capability, args)
+    }
 
     #[test]
     fn paths_stay_under_their_root() {
@@ -702,40 +728,71 @@ mod tests {
     fn a_request_takes_required_arguments_in_order_and_options_in_a_table() {
         let lua = Lua::new();
         let args = |code: &str| lua.load(code).eval::<MultiValue>().unwrap();
-        let request = |name: &str, args: MultiValue| request(name, args).map(Value::Object);
+        let to_json = |name: &str, args: MultiValue| direct(name, args).map(|r| serde_json::to_value(r).unwrap());
         assert_eq!(
-            request("army.move", args("return 545460846646, 151")).unwrap(),
+            to_json("army.move", args("return 545460846646, 151")).unwrap(),
             serde_json::json!({"capability": "army.move", "army": "545460846646", "province": 151})
         );
         assert_eq!(
-            request("diplomacy.declare_war", args("return 'ENG', 'cb_core', { province = 167, call_allies = { 'DUL', 'CND' } }")).unwrap(),
+            to_json("diplomacy.declare_war", args("return 'ENG', 'cb_core', { province = 167, call_allies = { 'DUL', 'CND' } }")).unwrap(),
             serde_json::json!({"capability": "diplomacy.declare_war", "country": "ENG", "casus_belli": "cb_core", "province": 167, "call_allies": ["DUL", "CND"]})
         );
-        assert_eq!(request("camera.look_at", args("return { province = 151 }")).unwrap(), serde_json::json!({"capability": "camera.look_at", "province": 151}));
-        assert!(request("army.move", args("return 1")).unwrap_err().contains("takes 2 (army, province)"));
-        assert!(request("army.move", args("return 1, 'x'")).unwrap_err().contains("province: a province such as 151, not a string"));
-        assert!(request("loan.repay", args("return 'x'")).unwrap_err().contains("loan: an integer such as 3, not a string"));
-        assert!(request("building.build", args("return 1, 2")).unwrap_err().contains("building: a text such as text, not an integer"));
-        assert!(request("camera.look_at", args("return { height = 3 }")).unwrap_err().contains("no option height"));
-        assert!(request("menu.load", args("return 'x'")).unwrap_err().contains("no such capability for extensions"));
+        assert_eq!(to_json("camera.look_at", args("return { province = 151 }")).unwrap(), serde_json::json!({"capability": "camera.look_at", "province": 151}));
+        assert_eq!(
+            to_json("script.flag", args("return { country = 'MNG' }, 'my_flag'")).unwrap(),
+            serde_json::json!({"capability": "script.flag", "scope": {"country": "MNG"}, "name": "my_flag"})
+        );
+        assert_eq!(
+            to_json("script.flag", args("return { province = 1816 }, 'my_flag'")).unwrap(),
+            serde_json::json!({"capability": "script.flag", "scope": {"province": 1816}, "name": "my_flag"})
+        );
+        assert_eq!(
+            to_json("script.flag", args("return { global = true }, 'my_flag'")).unwrap(),
+            serde_json::json!({"capability": "script.flag", "scope": {"global": true}, "name": "my_flag"})
+        );
+        assert!(direct("army.move", args("return 1")).unwrap_err().contains("takes 2 (army, province)"));
+        assert!(direct("army.move", args("return 1, 'x'")).unwrap_err().contains("province: a province such as 151, not a string"));
+        assert!(direct("loan.repay", args("return 'x'")).unwrap_err().contains("loan: an integer such as 3, not a string"));
+        assert!(direct("building.build", args("return 1, 2")).unwrap_err().contains("building: a text such as text, not an integer"));
+        assert!(direct("camera.look_at", args("return { height = 3 }")).unwrap_err().contains("no option height"));
+        assert!(direct("menu.load", args("return 'x'")).unwrap_err().contains("no such capability for extensions"));
     }
 
     #[test]
     fn every_kind_takes_what_its_shape_says_lua_passes() {
         let lua = Lua::new();
-        let json = |kind: Kind, code: &str| arg_json(kind, &lua.load(code).eval::<LuaValue>().unwrap());
-        assert_eq!(json(Kind::Army, "return 545460846646").unwrap(), serde_json::json!("545460846646"));
-        assert_eq!(json(Kind::Army, "return '545460846646'").unwrap(), serde_json::json!("545460846646"));
-        assert_eq!(json(Kind::Armies, "return { 12, '34' }").unwrap(), serde_json::json!(["12", "34"]));
-        assert_eq!(json(Kind::Province, "return 151.0").unwrap(), serde_json::json!(151));
-        assert_eq!(json(Kind::Date, "return { year = 1444, month = 11, day = 11 }").unwrap(), serde_json::json!("1444.11.11"));
-        assert_eq!(json(Kind::Date, "return '1444.11.11'").unwrap(), serde_json::json!("1444.11.11"));
-        assert_eq!(json(Kind::Allies, "return 'all'").unwrap(), serde_json::json!("all"));
-        assert_eq!(json(Kind::Allies, "return { 'DUL', 'CND' }").unwrap(), serde_json::json!(["DUL", "CND"]));
-        assert_eq!(json(Kind::Provinces, "return {}").unwrap(), serde_json::json!([]));
-        assert_eq!(json(Kind::UnitKind, "return 'infantry'").unwrap(), serde_json::json!("infantry"));
+        let eval = |code: &str| lua.load(code).eval::<LuaValue>().unwrap();
+        let parse = |kind: Kind, code: &str| -> Result<serde_json::Value, String> {
+            let v = eval(code);
+            let mode = check_lua_arg(kind, &v)?;
+            match kind {
+                Kind::Army => values::deserialize_from_lua::<eu4_harmony_remote::ArmyId>(&v, mode).map(|x| serde_json::to_value(x).unwrap()),
+                Kind::Armies => values::deserialize_from_lua::<eu4_harmony_remote::ArmyList>(&v, mode).map(|x| serde_json::to_value(x).unwrap()),
+                Kind::Province => values::deserialize_from_lua::<eu4_harmony_remote::ProvinceId>(&v, mode).map(|x| serde_json::to_value(x).unwrap()),
+                Kind::Provinces => values::deserialize_from_lua::<eu4_harmony_remote::ProvinceList>(&v, mode).map(|x| serde_json::to_value(x).unwrap()),
+                Kind::Date => values::deserialize_from_lua::<eu4_harmony_remote::Date>(&v, mode).map(|x| serde_json::to_value(x).unwrap()),
+                Kind::Allies => values::deserialize_from_lua::<eu4_harmony_remote::diplomacy::CallAllies>(&v, mode).map(|x| serde_json::to_value(x).unwrap()),
+                Kind::UnitKind => values::deserialize_from_lua::<eu4_harmony_remote::recruiting::UnitKind>(&v, mode).map(|x| serde_json::to_value(x).unwrap()),
+                Kind::Terms => values::deserialize_from_lua::<eu4_harmony_remote::peace::Terms>(&v, mode).map(|x| serde_json::to_value(x).unwrap()),
+                Kind::Boolean => values::deserialize_from_lua::<bool>(&v, mode).map(|x| serde_json::to_value(x).unwrap()),
+                Kind::Countries => values::deserialize_from_lua::<eu4_harmony_remote::CountryList>(&v, mode).map(|x| serde_json::to_value(x).unwrap()),
+                _ => unreachable!(),
+            }
+            .map_err(|e| e.0)
+        };
+        assert_eq!(parse(Kind::Army, "return 545460846646").unwrap(), serde_json::json!("545460846646"));
+        assert_eq!(parse(Kind::Army, "return '545460846646'").unwrap(), serde_json::json!("545460846646"));
+        assert_eq!(parse(Kind::Armies, "return { 12, '34' }").unwrap(), serde_json::json!(["12", "34"]));
+        assert_eq!(parse(Kind::Province, "return 151.0").unwrap(), serde_json::json!(151));
+        assert_eq!(parse(Kind::Date, "return { year = 1444, month = 11, day = 11 }").unwrap(), serde_json::json!("1444.11.11"));
+        assert_eq!(parse(Kind::Date, "return '1444.11.11'").unwrap(), serde_json::json!("1444.11.11"));
+        assert_eq!(parse(Kind::Allies, "return 'all'").unwrap(), serde_json::json!("all"));
+        assert_eq!(parse(Kind::Allies, "return { 'DUL', 'CND' }").unwrap(), serde_json::json!(["DUL", "CND"]));
+        assert_eq!(parse(Kind::Allies, "return {}").unwrap(), serde_json::json!([]));
+        assert_eq!(parse(Kind::Provinces, "return {}").unwrap(), serde_json::json!([]));
+        assert_eq!(parse(Kind::UnitKind, "return 'infantry'").unwrap(), serde_json::json!("infantry"));
         assert_eq!(
-            json(Kind::Terms, "return { { term = 'demand_provinces', province = 236 } }").unwrap(),
+            parse(Kind::Terms, "return { { term = 'demand_provinces', province = 236 } }").unwrap(),
             serde_json::json!([{"term": "demand_provinces", "province": 236}])
         );
         for (kind, bad, wrong) in [
@@ -747,8 +804,31 @@ mod tests {
             (Kind::Provinces, "return { 151, x = 2 }", "a provinces such as 151,152, not a table"),
             (Kind::Terms, "return { term = 'humiliate' }", "a terms such as [{\"term\":\"humiliate\"}], not a table"),
             (Kind::Terms, "return 'humiliate'", "a terms such as [{\"term\":\"humiliate\"}], not a string"),
+            // Sparse / zero / negative integer keys must not spoof a 1..=len sequence.
+            (Kind::Provinces, "return { [0] = 151, [2] = 152 }", "a provinces such as 151,152, not a table"),
+            (Kind::Countries, "return { [-1] = 'FRA', [2] = 'ENG' }", "a countries such as FRA,ENG, not a table"),
+            (Kind::Allies, "return { [0] = 'DUL', [2] = 'CND' }", "an allies such as DUL,CND, not a table"),
+            // Out-of-range finite integral floats and non-finite floats must not saturate.
+            (Kind::Province, "return 1e30", "a province such as 151, not a number"),
+            (Kind::Army, "return 1e30", "an army such as 4294967377, not a number"),
+            (Kind::Army, "return 9223372036854775808.0", "an army such as 4294967377, not a number"),
+            (Kind::Number, "return math.huge", "a number such as 2.5, not a number"),
+            (Kind::Number, "return 0/0", "a number such as 2.5, not a number"),
         ] {
-            assert_eq!(json(kind, bad).unwrap_err(), wrong, "{bad}");
+            assert_eq!(parse(kind, bad).unwrap_err(), wrong, "{bad}");
         }
+        // Extreme i64 date fields must produce a normal date parse error rather than a buffer overflow.
+        let extreme_date = parse(Kind::Date, "return { year = -1000000000000000000, month = -1000000000000000000, day = -1000000000000000000 }").unwrap_err();
+        assert!(extreme_date.contains("is not a date"), "{extreme_date}");
+        assert!(parse(Kind::Date, "return '1444.2.29'").unwrap_err().contains("is not a date"));
+        // Negative integer rejected for unsigned province ID.
+        assert!(parse(Kind::Province, "return -1").is_err());
+        // Non-UTF-8 string rejected cleanly.
+        assert!(direct("country.get", lua.load(r#"return "\xff""#).eval::<MultiValue>().unwrap()).unwrap_err().contains("UTF-8"));
+        // Invalid Scope tables and non-string option keys rejected cleanly.
+        for bad_scope in ["return {}, 'f'", "return { country = 'MNG', province = 1 }, 'f'", "return { [1] = 'MNG' }, 'f'"] {
+            assert!(direct("script.flag", lua.load(bad_scope).eval::<MultiValue>().unwrap()).is_err(), "{bad_scope}");
+        }
+        assert!(direct("camera.look_at", lua.load("return { [1] = 151 }").eval::<MultiValue>().unwrap()).unwrap_err().contains("option key"));
     }
 }
