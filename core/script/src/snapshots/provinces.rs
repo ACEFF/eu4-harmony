@@ -25,7 +25,12 @@ impl Land {
         }
         if e.has(ShipCompleted) {
             for project in p.constructions().read(m, 4096)? {
-                if project.kind(m)? == NAVY_CONSTRUCTION {
+                if project.kind(m)? != MILITARY_CONSTRUCTION {
+                    continue;
+                }
+                // The first three military unit kinds are infantry, cavalry and artillery.
+                let Some(unit) = UnitType::from_addr(project.makes(m)?) else { continue };
+                if unit.is_class(m, classes::UNIT_TYPE)? && (3..Country::UNIT_KINDS as i32).contains(&unit.kind(m)?) {
                     s.ships.push(project.country(m)?);
                 }
             }
@@ -79,8 +84,9 @@ impl Land {
         if self.controller != n.controller {
             let mut control = |a| out.push(province(a).from(self.controller));
             control(ProvinceControllerChanged);
-            if n.controller.valid() && n.controller.kind() == tag::REBELS {
+            if is_rebel(n.controller) {
                 control(RebelsOccupyProvince);
+                return;
             }
             if self.owner == n.owner && n.owner.normal() {
                 if n.controller == n.owner {
@@ -88,7 +94,7 @@ impl Land {
                 } else if n.controller.normal() {
                     if self.controller == self.owner {
                         control(ProvinceOccupied);
-                    } else if self.controller.normal() {
+                    } else if self.controller.normal() && !is_rebel(self.controller) {
                         control(OccupationTransferred);
                     }
                 }
@@ -148,6 +154,17 @@ mod tests {
     fn tag(index: u64) -> Tag {
         Tag(1 << 56 | index << 32)
     }
+    #[test]
+    fn rebels_are_a_special_country_and_do_not_count_as_foreign_occupiers() {
+        let rebels = Tag(u64::from_le_bytes([b'R', b'E', b'B', 0, 0, 0, 0, 1]));
+        let province = |controller| Land { owner: tag(1), controller, ..Land::default() };
+        let mut events = Vec::new();
+        province(tag(1)).control(&province(rebels), 149, &mut events);
+        province(rebels).control(&province(rebels), 149, &mut events);
+        assert_eq!(events, [Event::province(ProvinceControllerChanged, 149).from(tag(1)), Event::province(RebelsOccupyProvince, 149).from(tag(1)),]);
+        assert!(!is_rebel(tag(7)));
+    }
+
     #[test]
     fn a_change_of_owner_does_not_count_as_occupation() {
         let province = |owner, controller| Land { owner: tag(owner), controller: tag(controller), ..Land::default() };

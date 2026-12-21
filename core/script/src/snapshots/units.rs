@@ -37,7 +37,7 @@ impl Forces {
     }
     pub fn rebels(&mut self, m: &Memory, p: world::Province) -> GResult<()> {
         for u in p.units().read(m, world::MAX_UNITS)? {
-            if u.vtable(m)? != m.at(classes::ARMY) || u.owner(m)?.kind() != tag::REBELS {
+            if u.vtable(m)? != m.at(classes::ARMY) || !is_rebel(u.owner(m)?) {
                 continue;
             }
             let fighting = u.battle(m)?.is_some() || u.retreating().read_array(m)?.into_iter().any(|r| r);
@@ -70,7 +70,12 @@ impl Forces {
                 }
             }
             if e.has(LeaderAssigned) || e.has(LeaderUnassigned) {
-                s.leader = u.leader(m)?.map(|l| l.number(m)).transpose()?;
+                // An unled unit can point at the game's shared null leader.
+                if let Some(leader) = u.leader(m)? {
+                    if leader.unit(m)? == Some(u) {
+                        s.leader = Some(leader.number(m)?);
+                    }
+                }
             }
             if land && e.reads(Source::Units) {
                 s.aboard = u.fleet(m)?.is_some();
@@ -255,6 +260,54 @@ mod tests {
         now.compare(&now, &land, &land, &mut events);
         assert!(events.is_empty());
     }
+    #[test]
+    fn an_unled_army_only_reports_real_leader_transitions() {
+        let mut old = Forces::default();
+        let mut events = Vec::new();
+        let land = BTreeMap::new();
+        for leader in [None, Some(17), None] {
+            let mut now = Forces::default();
+            now.units.insert(1, UnitState { land: true, leader, ..UnitState::default() });
+            old.compare(&now, &land, &land, &mut events);
+            old = now;
+        }
+        assert_eq!(events.iter().map(|e| e.action).collect::<Vec<_>>(), [ArmyCreated, LeaderAssigned, LeaderUnassigned]);
+    }
+
+    #[test]
+    fn only_an_army_lost_in_combat_or_retreat_counts_as_defeated() {
+        let mut old = Forces::default();
+        old.rebels.insert(1, RebelArmy { province: 149, fighting: true });
+        old.rebels.insert(2, RebelArmy { province: 317, fighting: false });
+        let mut events = Vec::new();
+        let land = BTreeMap::new();
+        Forces::default().compare(&old, &land, &land, &mut events);
+        old.compare(&old, &land, &land, &mut events);
+        old.compare(&Forces::default(), &land, &land, &mut events);
+        assert_eq!(events, [Event::province(RebelsSpawned, 149), Event::province(RebelsSpawned, 317), Event::province(RebelsDefeated, 149)]);
+    }
+
+    #[test]
+    fn ship_completion_requires_a_new_ship_and_a_matching_port_order() {
+        let owner = Tag(1);
+        let mut now = Forces::default();
+        now.units.insert(1, UnitState { location: 148, owner, members: vec![1, 2], ..UnitState::default() });
+        let port = |province, builder| {
+            let mut state = Land::default();
+            state.ships.push(builder);
+            BTreeMap::from([(province, state)])
+        };
+        let after = BTreeMap::from([(148, Land::default()), (317, Land::default())]);
+        let mut events = Vec::new();
+        let empty = Forces::default();
+        empty.compare(&empty, &port(148, owner), &after, &mut events);
+        empty.compare(&now, &port(317, owner), &after, &mut events);
+        empty.compare(&now, &port(148, Tag(2)), &after, &mut events);
+        assert!(events.is_empty());
+        empty.compare(&now, &port(148, owner), &after, &mut events);
+        assert_eq!(events, [Event::country(ShipCompleted, owner)]);
+    }
+
     #[test]
     fn ships_captured_in_battle_do_not_sink() {
         let mut old = Forces::default();

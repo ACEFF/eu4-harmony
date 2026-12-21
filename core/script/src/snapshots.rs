@@ -11,10 +11,7 @@ use eu4_harmony_core_native::{
     containers,
     layout::PtrCArray,
     memory::Memory,
-    objects::{
-        campaign::{classes, tag},
-        CountryDiplomacy, IdeaGroup, NamedModifier, OpinionModifier, War,
-    },
+    objects::{campaign::classes, CountryDiplomacy, IdeaGroup, NamedModifier, OpinionModifier, UnitType, War},
 };
 use eu4_harmony_core_world::{self as world, Country, GResult, Tag, World};
 use std::collections::{BTreeMap, BTreeSet};
@@ -31,6 +28,13 @@ pub(crate) struct OrderHistory {
     pub changed_advisors: BTreeSet<[u8; 3]>,
     pub dismissed: BTreeSet<u32>,
 }
+
+// Rebel armies and occupied provinces carry the special country's tag.
+// The tag kind used by rebel factions does not identify that country.
+fn is_rebel(tag: Tag) -> bool {
+    tag.valid() && tag.letters() == *b"REB"
+}
+
 const MOST: usize = 32768;
 #[derive(Default)]
 pub(crate) struct Snapshot {
@@ -195,7 +199,9 @@ const PROGRESS: usize = 0xcb0;
 const PERSONALITIES: usize = 0x80;
 const BLOCKADE_SHIFT: usize = 6;
 const BLOCKADED: u8 = 1 << BLOCKADE_SHIFT;
-const NAVY_CONSTRUCTION: u32 = 0x2c81;
+const MILITARY_CONSTRUCTION: u32 = 0x28c8;
+const COALITION_TARGET: usize = 0x18f8;
+
 const LAST_LOOTED: usize = 0x8cc;
 const CENTER: usize = 0x840;
 const TRUCE: usize = 0x45;
@@ -204,7 +210,12 @@ pub(super) fn points() -> Vec<eu4_harmony_core_native::points::Point> {
     use eu4_harmony_core_native::points::Point;
     vec![
         Point::keep(0xc42012usize, "0f b6 84 0a 58 09 00 00 c0 e8 06 24 01", "blockaded port flag").uses(&[world::Province::HIDDEN, BLOCKADE_SHIFT]),
-        Point::keep_bytes(0x2155c40usize, &[NAVY_CONSTRUCTION.to_le_bytes().as_slice(), b"navy_construction\0"].concat(), "navy construction token"),
+        Point::keep_bytes(
+            0x20856f8usize,
+            &[MILITARY_CONSTRUCTION.to_le_bytes().as_slice(), b"military_construction\0"].concat(),
+            "military construction token",
+        ),
+        Point::keep(0x2ddf7cusize, "49 8d 8f f8 18 00 00 e8 38 a6 db ff", "country writer checks the coalition target").uses(&[COALITION_TARGET]),
         Point::keep(0x2dfc73usize, "49 8d 8f 98 0c 00 00 e8 91 a3 db ff", "country active disasters").uses(&[ACTIVE_DISASTERS]),
         Point::keep(0x2dfcd0usize, "4d 8d b7 b0 0c 00 00", "country disaster progress vector").uses(&[PROGRESS]),
         Point::keep(0x42152busize, "41 03 00 49 83 c0 04", "sum disaster progress entries"),

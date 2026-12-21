@@ -6,13 +6,14 @@ use crate::{
     snapshots::Snapshot,
 };
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_world::{commands::Written, country_named, World};
+use eu4_harmony_core_world::{commands::Written, countries, country_named, World};
 use eu4_harmony_remote::CountryTag;
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Order {
     Province(Action, u32),
     Country(Action, CountryTag),
+    Abdicate(i16),
     Army(Action, u64),
     Regiment(u64),
 }
@@ -21,6 +22,12 @@ impl Order {
         Some(match self {
             Self::Province(a, p) => Event::province(a, p),
             Self::Country(a, t) => Event::country(a, country_named(m, w, t).ok()?),
+            Self::Abdicate(index) => {
+                // Resolve against the current table with its checked bounds. The court
+                // writes a numeric index even when it happens to be three digits long.
+                let tag = countries(m, w).ok()?.into_iter().find(|t| t.normal() && t.index() == index)?;
+                Event::country(Abdication, tag)
+            }
             Self::Regiment(id) => Event::country(RegimentDisbanded, prior?.regiment_owner(id)?),
             Self::Army(a, id) => Event::country(a, prior?.army_owner(id)?),
         })
@@ -75,8 +82,11 @@ pub(crate) fn parse(kind: &str, text: &str) -> Option<Order> {
         Some(Order::Army(a, (u64::from(id) << 32) | u64::from(kind)))
     };
     match kind {
-        "abdicate_command" | "debase_currency" => country(if kind == "abdicate_command" { Abdication } else { CurrencyDebased }, &["country"])
-            .or_else(|| member(if kind == "abdicate_command" { Abdication } else { CurrencyDebased })),
+        "abdicate_command" => {
+            let index = c.field(&["country"])?.parse::<i16>().ok()?;
+            (index > 0).then_some(Order::Abdicate(index))
+        }
+        "debase_currency" => country(CurrencyDebased, &["country"]).or_else(|| member(CurrencyDebased)),
         "join_religion_league" => country(ReligiousLeagueJoined, &["country"]),
         "execute_rebel_acceptance_command" => country(RebelDemandsAccepted, &["scope", "country"]),
         "disband_regiment" => Some(Order::Regiment(c.first_id()?)),
@@ -119,6 +129,16 @@ pub(crate) fn parse(kind: &str, text: &str) -> Option<Order> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn abdication_uses_a_numeric_country_index() {
+        let parse_order = |args: &str| parse("abdicate_command", args);
+        assert_eq!(parse_order("abdicate_command={ sender=1 country=38 }"), Some(Order::Abdicate(38)));
+        assert_eq!(parse_order("abdicate_command={ country=123 }"), Some(Order::Abdicate(123)));
+        for args in ["country=0", "country=-1", "country=32768", "sender=1"] {
+            assert_eq!(parse_order(&format!("abdicate_command={{ {args} }}")), None);
+        }
+    }
+
     #[test]
     fn reads_nested_and_repeated_arguments() {
         assert_eq!(

@@ -19,7 +19,7 @@ pub(super) struct Nation {
     loans: Vec<Debt>,
     ideas: BTreeMap<u32, Ideas>,
     rivals: Vec<Tag>,
-    coalition: Vec<Tag>,
+    coalition_target: Option<Tag>,
     modifiers: Modifiers,
     opinions: BTreeMap<u64, Vec<String>>,
 }
@@ -117,7 +117,10 @@ impl Nation {
                     s.rivals.push(t);
                 }
             }
-            s.coalition = c.coalition().read(m, MOST)?;
+            // Read the member's coalition_target. The nearby preferred target and
+            // its reverse list track AI preferences even after a member leaves.
+            let target = Tag(m.u64(c.addr() + COALITION_TARGET)?);
+            s.coalition_target = target.normal().then_some(target);
         }
         if e.reads(Source::CountryModifiers) {
             s.modifiers = Modifiers::read(m, c.named_modifiers().read(m, MOST)?)?;
@@ -286,17 +289,19 @@ impl Nation {
             }
         }
         self.modifiers.compare(&n.modifiers, date, &mut emit, false);
-        for (old, new, added, removed) in [(&self.rivals, &n.rivals, RivalSet, RivalRemoved), (&self.coalition, &n.coalition, CoalitionJoined, CoalitionLeft)] {
-            for (before, after, action) in [(old, new, added), (new, old, removed)] {
-                for &other in after {
-                    if other.normal() && !before.contains(&other) {
-                        out.push(if action == RivalSet || action == RivalRemoved {
-                            Event::country(action, t).from(other)
-                        } else {
-                            Event::country(action, other).from(t)
-                        });
-                    }
+        for (before, after, action) in [(&self.rivals, &n.rivals, RivalSet), (&n.rivals, &self.rivals, RivalRemoved)] {
+            for &other in after {
+                if !before.contains(&other) {
+                    out.push(Event::country(action, t).from(other));
                 }
+            }
+        }
+        if self.coalition_target != n.coalition_target {
+            if let Some(target) = self.coalition_target {
+                out.push(Event::country(CoalitionLeft, t).from(target));
+            }
+            if let Some(target) = n.coalition_target {
+                out.push(Event::country(CoalitionJoined, t).from(target));
             }
         }
         for (old, new, action) in [(&self.opinions, &n.opinions, OpinionModifierAdded), (&n.opinions, &self.opinions, OpinionModifierRemoved)] {
@@ -382,6 +387,27 @@ impl Conflict {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn coalition_changes_keep_the_member_as_root() {
+        let member = Tag(1);
+        let first = Tag(2);
+        let second = Tag(3);
+        let nation = |coalition_target| Nation { tag: member, coalition_target, ..Nation::default() };
+        let mut events = Vec::new();
+        for (before, after) in [(None, Some(first)), (Some(first), Some(first)), (Some(first), Some(second)), (Some(second), None)] {
+            nation(before).compare(&nation(after), 0, &OrderHistory::default(), &mut events);
+        }
+        assert_eq!(
+            events,
+            [
+                Event::country(CoalitionJoined, member).from(first),
+                Event::country(CoalitionLeft, member).from(first),
+                Event::country(CoalitionJoined, member).from(second),
+                Event::country(CoalitionLeft, member).from(second),
+            ]
+        );
+    }
+
     #[test]
     fn separate_peace_requires_an_answer_and_a_continuing_war() {
         let leader = Tag(1 << 56);
