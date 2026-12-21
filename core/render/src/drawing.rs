@@ -1221,7 +1221,7 @@ fn run_prepared_draw(m: &Memory, idler: usize, seq: u64, length: f32, is_l1: boo
 /// freed here before staging or inline drawing.
 fn frame_draws(idler: usize) {
     let m = eu4_harmony_core_native::hooked_memory();
-    deferred::free_meshes();
+    deferred::free_meshes(&m);
     let allow_stage = TURN.with(FrameTurnCoordinator::should_stage_draw) && !main_draws(&m);
     if staged::stage_or_fallback(&m, idler, allow_stage) {
         TURN.with(|t| t.record_staged_draw(idler));

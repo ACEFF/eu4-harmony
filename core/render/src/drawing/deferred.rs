@@ -174,7 +174,7 @@ impl DeferredLog {
         }
     }
 
-    /// Replays queued calls and releases all queued meshes atomically (for
+    /// Replays queued calls and releases all queued meshes together (for
     /// quiesce transitions where no subsequent `0x10a6d00` frame draw follows).
     fn drain_and_release_meshes(&self, target: &mut impl ReplayTarget) {
         self.replay(target);
@@ -184,7 +184,11 @@ impl DeferredLog {
     /// Discards queued calls (dropping owned native buffers cleanly without
     /// replaying into tearing-down game objects) and releases queued meshes.
     fn discard_and_release_meshes(&self, target: &mut impl ReplayTarget) {
-        let _ = self.take_items();
+        if let Some((taken, doing)) = self.take_items() {
+            // Drop owned buffers before clearing `doing`, matching `replay`.
+            drop(taken);
+            drop(doing);
+        }
         self.release_meshes(target);
     }
 
@@ -935,9 +939,8 @@ unsafe extern "C" fn mesh_let_go(mesh: usize, free: u32) -> usize {
 
 /// Frees deferred mesh objects after the in-game update (`0x10a6d00`) has
 /// dropped their pointers from map marker lists.
-pub(super) fn free_meshes() {
-    let m = eu4_harmony_core_native::hooked_memory();
-    DEFERRED.release_meshes(&mut NativeReplay(&m));
+pub(super) fn free_meshes(m: &Memory) {
+    DEFERRED.release_meshes(&mut NativeReplay(m));
 }
 
 #[called_by_game]

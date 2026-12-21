@@ -901,6 +901,7 @@ mod tests {
         gate.request_l2_input();
 
         let mut host = MockHost::new(&gate, &turn, t0);
+        host.staged_active = false;
         host.trigger_autosave = true;
         turn.run_main_turn(&gate, &mut host, &cfg, 0x900);
         main_done.store(true, std::sync::atomic::Ordering::Release);
@@ -940,6 +941,7 @@ mod tests {
         gate.request_l2_input();
 
         let mut quiesced_host = MockHost::new(&gate, &turn, t0);
+        quiesced_host.staged_active = false;
         quiesced_host.quiesce_inside_frame = true;
         turn.run_main_turn(&gate, &mut quiesced_host, &cfg, 0x900);
         saw_quiesce.store(true, std::sync::atomic::Ordering::Release);

@@ -353,7 +353,6 @@ impl<F: FontSystem> SettingsSession<F> {
         }
         match page {
             Page::LanguageFonts => {
-                self.draft.map_outline = defaults.map_outline;
                 self.fonts.reset_defaults(&mut self.window, &w, words.words_in);
                 self.fonts.apply_to(&mut self.draft);
             }

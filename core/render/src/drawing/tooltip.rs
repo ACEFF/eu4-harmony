@@ -215,10 +215,6 @@ fn placed(tooltips: usize, cursor: usize, place_at: usize) {
     }
 }
 
-/// Before the drawing thread draws a frame, under the lock: the tooltip
-/// moved by what the cursor moved since the main thread placed it, kept on
-/// the screen as the game keeps it, and set as the game sets it. Returns
-/// whether the tooltip changed position.
 /// Clears the cached tooltip when its owner is invalidated or destroyed
 /// (`0` clears unconditionally).
 fn owner_invalidated(owner: usize) {
@@ -236,6 +232,10 @@ fn observe_holder_deleted(_: &mut Call) {
     owner_invalidated(0);
 }
 
+/// Before the drawing thread draws a frame, under the lock: the tooltip
+/// moved by what the cursor moved since the main thread placed it, kept on
+/// the screen as the game keeps it, and set as the game sets it. Returns
+/// whether the tooltip changed position.
 pub(super) fn follow_cursor(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<bool> {
     let mut placing = PLACING.lock().unwrap_or_else(|e| e.into_inner());
     let Some((placed, set)) = placing.as_mut() else {
