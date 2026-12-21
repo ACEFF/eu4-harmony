@@ -137,7 +137,7 @@ fn every_point_uses_what_it_names() {
     let mut wrong = Vec::new();
     for point in crate::this_build::declared().iter().filter(|p| !p.uses.is_empty()) {
         let Place::Rva(rva) = point.place else { continue };
-        let code = eu4_harmony_analysis::instructions(&hex(point.bytes).unwrap(), rva);
+        let code = eu4_harmony_analysis::instructions(&hex(&point.bytes).unwrap(), rva);
         let carried: Vec<u64> = code.iter().flat_map(eu4_harmony_analysis::values).collect();
         for &value in point.uses {
             if !carried.contains(&(value as u64)) {

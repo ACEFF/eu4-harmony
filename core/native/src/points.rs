@@ -9,6 +9,7 @@ use super::{
     memory::Memory,
 };
 use eu4_harmony_core_base::Result;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ffi::CStr;
 use std::marker::PhantomData;
@@ -184,7 +185,7 @@ pub enum Action {
 pub struct Point {
     pub place: Place,
     /// What must be there, as space-separated hex.
-    pub bytes: &'static str,
+    pub bytes: Cow<'static, str>,
     pub what: &'static str,
     pub action: Action,
     /// Receives the point's address, for code that calls or reads it.
@@ -201,12 +202,18 @@ pub struct Point {
 }
 
 impl Point {
-    fn new(place: impl Into<Place>, bytes: &'static str, what: &'static str, action: Action) -> Self {
-        Self { place: place.into(), bytes, what, action, record: None, uses: &[], method: None, import: None }
+    fn new(place: impl Into<Place>, bytes: impl Into<Cow<'static, str>>, what: &'static str, action: Action) -> Self {
+        Self { place: place.into(), bytes: bytes.into(), what, action, record: None, uses: &[], method: None, import: None }
     }
 
     pub fn keep(place: impl Into<Place>, bytes: &'static str, what: &'static str) -> Self {
         Self::new(place, bytes, what, Action::Keep)
+    }
+
+    /// Declares a read-only dependency point whose expected bytes are supplied
+    /// directly as raw bytes rather than a space-separated hex string.
+    pub fn keep_bytes(place: impl Into<Place>, bytes: &[u8], what: &'static str) -> Self {
+        Self::new(place, Cow::Owned(spaced(bytes)), what, Action::Keep)
     }
 
     pub fn observe(place: impl Into<Place>, bytes: &'static str, what: &'static str, argc: u32, before: Option<Observer>, after: Option<Observer>) -> Self {
@@ -423,7 +430,7 @@ pub fn malformed(point: &Point) -> Vec<String> {
         return if keeps { Vec::new() } else { vec![format!("{}: a method or an import only names its function", describe(point))] };
     }
     let mut problems = Vec::new();
-    let expected = match hex(point.bytes) {
+    let expected = match hex(&point.bytes) {
         Ok(bytes) if !bytes.is_empty() => bytes,
         Ok(_) => return vec![format!("{}: no bytes", describe(point))],
         Err(e) => return vec![format!("{}: {e}", describe(point))],
@@ -526,7 +533,7 @@ pub fn check(m: Memory, points: &[Point], lookup: &Lookup) -> Result<Vec<usize>>
         }
         let expected = match point.method {
             Some(function) => ((m.base + function) as u64).to_le_bytes().to_vec(),
-            None => hex(point.bytes)?,
+            None => hex(&point.bytes)?,
         };
         let found = resolve(m, point.place, lookup).and_then(|at| m.bytes(at, expected.len()).map(|found| (at, found)));
         match (found, point.method) {
