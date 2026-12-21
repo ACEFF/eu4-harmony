@@ -36,22 +36,22 @@ pub(super) struct QuarantineRepairEntry {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct QuarantineRecord {
-    #[serde(default)]
-    checks: u64,
-    #[serde(default)]
-    blocks_remaining: u64,
-    #[serde(default)]
-    blocks_recycled: u64,
-    #[serde(default)]
-    total_kept_blocks: u64,
-    #[serde(default)]
-    bytes: u64,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    checks: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    blocks_remaining: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    blocks_recycled: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    total_kept_blocks: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     repairs: Vec<QuarantineRepairEntry>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     written: Vec<eu4_harmony_remote::memory::Written>,
-    #[serde(default)]
-    province_view_header_controls_verified: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    province_view_header_controls_verified: Option<bool>,
 }
 
 pub struct Quarantine;
@@ -133,14 +133,14 @@ impl TypedScenario for Quarantine {
         let final_report: QuarantineReport = game.ask(&MemoryRequest::Quarantine { on: Some(false) })?;
         let total_kept = final_report.blocks + final_report.freed;
         *record = QuarantineRecord {
-            checks: final_report.checks,
-            blocks_remaining: final_report.blocks,
-            blocks_recycled: final_report.freed,
-            total_kept_blocks: total_kept,
-            bytes: final_report.bytes,
+            checks: Some(final_report.checks),
+            blocks_remaining: Some(final_report.blocks),
+            blocks_recycled: Some(final_report.freed),
+            total_kept_blocks: Some(total_kept),
+            bytes: Some(final_report.bytes),
             repairs: final_report.repairs.iter().map(|r| QuarantineRepairEntry { repair: r.repair.clone(), blocks: r.blocks, bytes: r.bytes }).collect(),
             written: final_report.written.clone(),
-            province_view_header_controls_verified: true,
+            province_view_header_controls_verified: Some(true),
         };
 
         game.check(final_report.checks > 0, "quarantine performed zero pattern scans")?;
@@ -149,16 +149,19 @@ impl TypedScenario for Quarantine {
     }
 
     fn report_record(&self, record: &QuarantineRecord) -> Vec<String> {
+        if record.checks.is_none() && record.total_kept_blocks.is_none() && record.repairs.is_empty() && record.written.is_empty() {
+            return Vec::new();
+        }
         vec![
             "### Repairs UAF quarantine".into(),
             String::new(),
             format!(
                 "Scans: {}. Quarantined blocks: {} across {} repair(s). Post-free writes (UAF): {}. Province-view header controls verified: {}.",
-                record.checks,
-                record.total_kept_blocks,
+                record.checks.unwrap_or_default(),
+                record.total_kept_blocks.unwrap_or_default(),
                 record.repairs.len(),
                 record.written.len(),
-                record.province_view_header_controls_verified,
+                record.province_view_header_controls_verified.unwrap_or(false),
             ),
         ]
     }
@@ -276,4 +279,30 @@ fn verify_province_view_state_tab(game: &mut Game, user: &eu4_harmony_folders::U
     let _ = wait_native_window(game, "provinceview", None, None, Duration::from_secs(5), "provinceview close", |s| !s.open)?;
     let pv_err = mark.since(&user.core_log()).iter().any(|l| l.contains("repair: province view"));
     game.check(!pv_err, "province_view repair logged an error during state-tab toggle")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn default_quarantine_record_serializes_empty_and_produces_no_markdown() {
+        let empty = QuarantineRecord::default();
+        assert_eq!(serde_json::to_value(&empty).unwrap(), json!({}));
+        assert!(Quarantine.report_record(&empty).is_empty());
+
+        let populated = QuarantineRecord {
+            checks: Some(12),
+            blocks_remaining: Some(3),
+            blocks_recycled: Some(9),
+            total_kept_blocks: Some(12),
+            bytes: Some(4096),
+            repairs: vec![QuarantineRepairEntry { repair: "supporters".into(), blocks: 12, bytes: 4096 }],
+            written: Vec::new(),
+            province_view_header_controls_verified: Some(true),
+        };
+        let md = Quarantine.report_record(&populated).join("\n");
+        assert!(md.contains("Scans: 12.") && md.contains("across 1 repair(s)") && md.contains("verified: true."), "{md}");
+    }
 }

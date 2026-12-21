@@ -63,27 +63,20 @@ pub(super) struct MeasurementRecord {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(super) struct CameraRecord {
-    x: f64,
-    y: f64,
-    height: f64,
+    x: u32,
+    y: u32,
+    height: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     province: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    min_height: Option<f64>,
+    min_height: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    max_height: Option<f64>,
+    max_height: Option<u32>,
 }
 
 impl From<Camera> for CameraRecord {
     fn from(cam: Camera) -> Self {
-        Self {
-            x: cam.x as f64,
-            y: cam.y as f64,
-            height: cam.height as f64,
-            province: cam.province.map(|p| p.0),
-            min_height: Some(cam.min_height as f64),
-            max_height: Some(cam.max_height as f64),
-        }
+        Self { x: cam.x, y: cam.y, height: cam.height, province: cam.province.map(|p| p.0), min_height: Some(cam.min_height), max_height: Some(cam.max_height) }
     }
 }
 
@@ -99,6 +92,25 @@ pub(super) struct SampleRecord {
     peak: Option<u64>,
 }
 
+/// Performance report payload that stays strongly typed during `play_record`,
+/// yet tolerates schema drift in historical `report.json` files during
+/// `--from-report` so the top summary table still renders.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(super) enum MetricsPayload {
+    Decoded(Box<Report>),
+    Raw(serde_json::Value),
+}
+
+impl MetricsPayload {
+    fn as_report(&self) -> Option<&Report> {
+        match self {
+            Self::Decoded(report) => Some(report),
+            Self::Raw(_) => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(super) struct WindowMeasure {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -112,7 +124,7 @@ pub(super) struct WindowMeasure {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     peak: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    metrics: Option<Report>,
+    metrics: Option<MetricsPayload>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -422,7 +434,7 @@ impl TypedScenario for PerfRun {
         record.date_days_a_minute = Some(round_f64(days * 60.0 / ran, 1));
         record.date_interval_seconds = Some(round_f64(ran, 3));
         if collect {
-            if let Some(metrics) = record.running.as_ref().and_then(|r| r.metrics.as_ref()) {
+            if let Some(metrics) = record.running.as_ref().and_then(|r| r.metrics.as_ref()).and_then(MetricsPayload::as_report) {
                 let completed: u64 = metrics.segments.iter().map(|s| s.days.completed).sum();
                 if metrics.complete && metrics.elapsed_ms > 0.0 {
                     record.days_a_minute = Some(round_f64(completed as f64 * 60_000.0 / metrics.elapsed_ms, 1));
@@ -444,7 +456,10 @@ impl TypedScenario for PerfRun {
         game.return_to_menu()?;
         if collect {
             for (name, window) in [("paused", record.paused.as_ref()), ("running", record.running.as_ref())] {
-                let metrics = window.and_then(|w| w.metrics.as_ref()).ok_or_else(|| Stop::Failed(format!("{name} performance report missing")))?;
+                let metrics = window
+                    .and_then(|w| w.metrics.as_ref())
+                    .and_then(MetricsPayload::as_report)
+                    .ok_or_else(|| Stop::Failed(format!("{name} performance report missing")))?;
                 game.check(metrics.complete && metrics.reached_deadline, format!("{name} performance collection incomplete: {}", metrics.warnings.join("; ")))?;
             }
         }
@@ -573,8 +588,13 @@ impl TypedScenario for PerfRun {
             "CPU and memory bracket the window from the client; the in-process metrics use their own exact deadline. Submission is the game's Present wrapper returning success, not monitor display. {unmeasured_note}"
         ));
         for (name, window) in [("paused", record.paused.as_ref()), ("running", record.running.as_ref())] {
-            if let Some(metrics) = window.and_then(|w| w.metrics.as_ref()) {
-                md.extend(report::metrics(name, metrics));
+            match window.and_then(|w| w.metrics.as_ref()) {
+                Some(MetricsPayload::Decoded(metrics)) => md.extend(report::metrics(name, metrics)),
+                Some(MetricsPayload::Raw(raw)) => match serde_json::from_value::<Report>(raw.clone()) {
+                    Ok(metrics) => md.extend(report::metrics(name, &metrics)),
+                    Err(e) => md.extend([String::new(), format!("Performance report could not be decoded: {e}")]),
+                },
+                None => {}
             }
         }
         md
@@ -602,7 +622,7 @@ fn measure(game: &mut Game, process: &Process, seconds: u32, collect: bool, inpu
     pause(seconds as u64);
     let b = process.sample()?;
     let elapsed = began.elapsed().as_secs_f64();
-    let metrics = if collect { Some(game.ask::<Report>(&PerformanceRequest::End {})?) } else { None };
+    let metrics = if collect { Some(MetricsPayload::Decoded(Box::new(game.ask::<Report>(&PerformanceRequest::End {})?))) } else { None };
     Ok(WindowMeasure {
         seconds: Some(elapsed),
         cpu_share: Some(round_f64((b.cpu - a.cpu) / elapsed, 3)),
@@ -792,5 +812,26 @@ mod tests {
         assert!(md.contains("| Country in view | TUR (top_great_power) |"), "{md}");
         assert!(md.contains("| Capital province | 151 |"), "{md}");
         assert!(md.contains("| Seconds menu.load took | 5.4 |"), "{md}");
+    }
+
+    #[test]
+    fn malformed_historical_metrics_preserves_summary_table_and_camera_serializes_as_integers() {
+        let legacy = json!({
+            "menu_seconds": 48.5,
+            "running": {
+                "seconds": 60.0,
+                "cpu_share": 1.25,
+                "ws": 1200,
+                "priv": 1500,
+                "metrics": { "unexpected_legacy_schema": true }
+            }
+        });
+        let md = super::super::Scenario::report(&PERF_EARLY, &legacy).join("\n");
+        assert!(md.contains("| Seconds to the main menu | 48.5 |"), "{md}");
+        assert!(md.contains("Performance report could not be decoded:"), "{md}");
+
+        let cam =
+            CameraRecord::from(Camera { x: 3100, y: 1300, height: 300, province: Some(eu4_harmony_remote::ProvinceId(151)), min_height: 50, max_height: 1200 });
+        assert_eq!(serde_json::to_value(&cam).unwrap(), json!({ "x": 3100, "y": 1300, "height": 300, "province": 151, "min_height": 50, "max_height": 1200 }));
     }
 }

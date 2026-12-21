@@ -24,20 +24,20 @@ use std::{
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct CliRecord {
-    #[serde(default)]
-    cli: String,
-    #[serde(default)]
-    wiki_bytes: usize,
-    #[serde(default)]
-    new_mod_test_lines: usize,
-    #[serde(default)]
-    screenshot: String,
-    #[serde(default)]
-    reload: String,
-    #[serde(default)]
-    backup_refused_while_running: bool,
-    #[serde(default)]
-    backup_restore_mode: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cli: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    wiki_bytes: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    new_mod_test_lines: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    screenshot: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reload: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    backup_refused_while_running: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    backup_restore_mode: Option<String>,
 }
 
 pub struct Cli;
@@ -155,26 +155,35 @@ impl TypedScenario for Cli {
         game.check(!backup_dir.exists(), "restore did not clean up backup folder")?;
 
         *record = CliRecord {
-            cli: cli.display().to_string(),
-            wiki_bytes: wiki_out.len(),
-            new_mod_test_lines: test_new.lines().count(),
-            screenshot: format!("{w}x{h}"),
-            reload: reload_out.trim().to_string(),
-            backup_refused_while_running: true,
-            backup_restore_mode: backup_mode.to_string(),
+            cli: Some(cli.display().to_string()),
+            wiki_bytes: Some(wiki_out.len()),
+            new_mod_test_lines: Some(test_new.lines().count()),
+            screenshot: Some(format!("{w}x{h}")),
+            reload: Some(reload_out.trim().to_string()),
+            backup_refused_while_running: Some(true),
+            backup_restore_mode: Some(backup_mode.to_string()),
         };
         Ok(())
     }
 
     fn report_record(&self, record: &CliRecord) -> Vec<String> {
+        let Some(cli) = record.cli.as_deref() else {
+            return Vec::new();
+        };
         vec![
             "### CLI integration".into(),
             String::new(),
             format!(
-                "Binary `{}`: wiki {} bytes, new/check/test/package ok, live screenshot {}, reload `{}`.",
-                record.cli, record.wiki_bytes, record.screenshot, record.reload,
+                "Binary `{cli}`: wiki {} bytes, new/check/test/package ok, live screenshot {}, reload `{}`.",
+                record.wiki_bytes.unwrap_or_default(),
+                record.screenshot.as_deref().unwrap_or_default(),
+                record.reload.as_deref().unwrap_or_default(),
             ),
-            format!("Backup guard while running: {}. Backup/restore round-trip: {}.", record.backup_refused_while_running, record.backup_restore_mode,),
+            format!(
+                "Backup guard while running: {}. Backup/restore round-trip: {}.",
+                record.backup_refused_while_running.unwrap_or(false),
+                record.backup_restore_mode.as_deref().unwrap_or_default(),
+            ),
         ]
     }
 }
@@ -214,4 +223,29 @@ fn run_cli(cli: &Path, args: &[&str]) -> Played<String> {
         return Err(Stop::Failed(format!("eu4-harmony {} failed ({:?}):\nstdout: {stdout}\nstderr: {stderr}", args.join(" "), output.status.code())));
     }
     Ok(stdout)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn default_cli_record_serializes_empty_and_produces_no_markdown() {
+        let empty = CliRecord::default();
+        assert_eq!(serde_json::to_value(&empty).unwrap(), json!({}));
+        assert!(Cli.report_record(&empty).is_empty());
+
+        let populated = CliRecord {
+            cli: Some("eu4-harmony.exe".into()),
+            wiki_bytes: Some(1024),
+            new_mod_test_lines: Some(4),
+            screenshot: Some("480x270".into()),
+            reload: Some("reloaded".into()),
+            backup_refused_while_running: Some(true),
+            backup_restore_mode: Some("cli".into()),
+        };
+        let md = Cli.report_record(&populated).join("\n");
+        assert!(md.contains("eu4-harmony.exe") && md.contains("480x270") && md.contains("round-trip: cli"), "{md}");
+    }
 }
