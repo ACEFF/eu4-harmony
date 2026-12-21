@@ -715,6 +715,7 @@ impl Window {
 
     /// Every top-level widget the window has: the body's, the other pages', the
     /// footer's.
+    #[cfg(test)]
     fn widgets(&self) -> impl Iterator<Item = &Widget> {
         self.body.iter().chain(self.pages.iter().flatten()).chain(&self.footer).map(Widget::kind)
     }
@@ -736,6 +737,12 @@ impl Window {
         } else {
             self.footer[i - n].kind_mut()
         }
+    }
+
+    /// What stands below the body on every page.
+    #[cfg(test)]
+    pub fn footer(&self) -> &[Widget] {
+        &self.footer
     }
 
     /// What stands below the body on every page, to change while the window
@@ -844,6 +851,11 @@ impl Window {
         self.clamp_to_screen(measure);
     }
 
+    fn widgets_mut(&mut self) -> impl Iterator<Item = &mut Widget> {
+        self.body.iter_mut().chain(self.pages.iter_mut().flatten()).chain(&mut self.footer)
+    }
+
+    #[cfg(test)]
     pub fn selected(&self, id: &str) -> Option<usize> {
         self.widgets().find_map(|w| match w {
             Widget::Dropdown { id: i, selected, .. } | Widget::Choice { id: i, selected, .. } if *i == id => Some(*selected),
@@ -864,6 +876,7 @@ impl Window {
         })
     }
 
+    #[cfg(test)]
     pub fn is_on(&self, id: &str) -> Option<bool> {
         self.widgets().find_map(|w| match w {
             Widget::Toggle { id: i, on, .. } if *i == id => Some(*on),
@@ -872,6 +885,7 @@ impl Window {
         })
     }
 
+    #[cfg(test)]
     pub fn value(&self, id: &str) -> Option<u32> {
         self.widgets().find_map(|w| match w {
             Widget::Slider { id: i, value, .. } if *i == id => Some(*value),
@@ -886,7 +900,7 @@ impl Window {
 
     /// Gives the drop-down list `id` new options, with `selected` chosen.
     pub fn set_options(&mut self, id: &str, options: Vec<String>, selected: usize) {
-        for w in self.body.iter_mut().chain(self.pages.iter_mut().flatten()).chain(&mut self.footer) {
+        for w in self.widgets_mut() {
             match w.kind_mut() {
                 Widget::Dropdown { id: i, options: o, selected: s } if *i == id => {
                     (*o, *s) = (options, selected);
@@ -923,7 +937,7 @@ impl Window {
 
     /// Updates a [`Widget::Toggle`] or [`Widget::FontGroup`] outline toggle by id.
     pub fn set_toggle(&mut self, id: &str, on: bool) {
-        for w in self.body.iter_mut().chain(self.pages.iter_mut().flatten()).chain(&mut self.footer) {
+        for w in self.widgets_mut() {
             match w.kind_mut() {
                 Widget::Toggle { id: i, on: slot, .. } if *i == id => {
                     *slot = on;
@@ -940,7 +954,7 @@ impl Window {
 
     /// Updates a [`Widget::FontGroup`] preview by id.
     pub fn set_preview(&mut self, id: &str, text: Option<String>, face: Option<Option<Face>>, size: Option<f32>, outline: Option<bool>) {
-        for w in self.body.iter_mut().chain(self.pages.iter_mut().flatten()).chain(&mut self.footer) {
+        for w in self.widgets_mut() {
             if let Widget::FontGroup { preview_id: i, preview_text: t, preview_face: f, preview_size: s, preview_outline: o, .. } = w.kind_mut() {
                 if *i == id {
                     if let Some(text) = text {
@@ -963,23 +977,25 @@ impl Window {
 
     /// Updates a [`Widget::FontGroup`] size slider's value and enabled state by id.
     pub fn set_font_size(&mut self, id: &str, value: u16, enabled: bool) {
-        for w in self.body.iter_mut().chain(self.pages.iter_mut().flatten()).chain(&mut self.footer) {
+        let mut found = false;
+        for w in self.widgets_mut() {
             if let Widget::FontGroup { size_slider: Some(slider), .. } = w.kind_mut() {
                 if slider.id == id {
                     slider.value = value.clamp(slider.min, slider.max);
                     slider.enabled = enabled;
-                    if !enabled && self.sliding.is_some_and(|(s, ..)| s == id) {
-                        self.sliding = None;
-                    }
-                    return;
+                    found = true;
+                    break;
                 }
             }
+        }
+        if found && !enabled && self.sliding.is_some_and(|(s, ..)| s == id) {
+            self.sliding = None;
         }
     }
 
     /// Enables or disables a button inside any [`Widget::ButtonRow`] by id.
     pub fn set_row_button_enabled(&mut self, id: &str, enabled: bool) {
-        for w in self.body.iter_mut().chain(self.pages.iter_mut().flatten()).chain(&mut self.footer) {
+        for w in self.widgets_mut() {
             if let Widget::ButtonRow(buttons) = w.kind_mut() {
                 for button in buttons {
                     if button.id == id {
@@ -994,36 +1010,38 @@ impl Window {
     /// Enables or disables an interactive widget or [`Widget::FontGroup`]
     /// sub-control (`weight_id` or `outline_toggle`) by id.
     pub fn set_enabled(&mut self, id: &str, enabled: bool) {
-        for w in self.body.iter_mut().chain(self.pages.iter_mut().flatten()).chain(&mut self.footer) {
+        let mut clear_open = false;
+        let mut clear_sliding = false;
+        for w in self.widgets_mut() {
             if w.id() == Some(id) {
                 w.set_enabled(enabled);
-                if !enabled && self.open == Some(id) {
-                    self.open = None;
-                }
-                return;
+                clear_open = !enabled;
+                break;
             }
             if let Widget::FontGroup { weight_id, weight_enabled, size_slider, outline_toggle, outline_enabled, .. } = w.kind_mut() {
                 if *weight_id == id {
                     *weight_enabled = enabled;
-                    if !enabled && self.open == Some(*weight_id) {
-                        self.open = None;
-                    }
-                    return;
+                    clear_open = !enabled;
+                    break;
                 }
                 if let Some(slider) = size_slider {
                     if slider.id == id {
                         slider.enabled = enabled;
-                        if !enabled && self.sliding.is_some_and(|(s, ..)| s == id) {
-                            self.sliding = None;
-                        }
-                        return;
+                        clear_sliding = !enabled;
+                        break;
                     }
                 }
                 if outline_toggle.as_ref().is_some_and(|(oid, ..)| *oid == id) {
                     *outline_enabled = enabled;
-                    return;
+                    break;
                 }
             }
+        }
+        if clear_open && self.open == Some(id) {
+            self.open = None;
+        }
+        if clear_sliding && self.sliding.is_some_and(|(s, ..)| s == id) {
+            self.sliding = None;
         }
     }
 

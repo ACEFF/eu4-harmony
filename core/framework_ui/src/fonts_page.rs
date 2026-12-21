@@ -164,9 +164,6 @@ struct Lists {
     /// The weights offered for the family selected, in their list's order;
     /// empty while the game's original bitmap font is selected.
     weights: Vec<u16>,
-    /// What the role initially showed when the page was made, in its drawn
-    /// weight when a system font draws it.
-    shown: DrawnFont,
     /// Current state shown in the UI (updated on family/weight/language/reset changes).
     current: DrawnFont,
     /// Current custom override (`None` = follows `language` default).
@@ -293,19 +290,7 @@ impl<F: FontSystem> FontsPage<F> {
                     DrawnFont::GameOriginal => DEFAULT_FONT_SIZE,
                     DrawnFont::System(_) => source.font_size(role),
                 };
-                Lists {
-                    families,
-                    names,
-                    top,
-                    weights,
-                    current: shown.clone(),
-                    shown,
-                    custom: source.chosen(role).cloned(),
-                    dirty,
-                    shown_size: size,
-                    size,
-                    size_dirty: dirty,
-                }
+                Lists { families, names, top, weights, current: shown, custom: source.chosen(role).cloned(), dirty, shown_size: size, size, size_dirty: dirty }
             })
             .collect()
     }
@@ -579,10 +564,9 @@ impl<F: FontSystem> FontsPage<F> {
                 DrawnFont::System(cur) => cur.family != family,
                 DrawnFont::GameOriginal => true,
             };
-            let prev_weight = if self.roles[idx].weights.is_empty() {
-                REGULAR
-            } else {
-                window.selected(weight_id).and_then(|i| self.roles[idx].weights.get(i).copied()).unwrap_or(REGULAR)
+            let prev_weight = match &self.roles[idx].current {
+                DrawnFont::System(face) => face.weight,
+                DrawnFont::GameOriginal => REGULAR,
             };
             let (weights, names, selected) = weight_options(&self.fonts, &Face::new(family.clone(), prev_weight), words);
             let drawn_weight = weights.get(selected).copied().unwrap_or(prev_weight);
@@ -614,11 +598,11 @@ impl<F: FontSystem> FontsPage<F> {
             return;
         }
         if let Some(role) = Role::ALL.into_iter().find(|&role| ids(role).1 == id) {
-            let (family_id, _, preview_id) = ids(role);
+            let (_, _, preview_id) = ids(role);
             let idx = at(role);
             let DrawnFont::System(cur_face) = &self.roles[idx].current else { return };
             let Some(&weight) = self.roles[idx].weights.get(index) else { return };
-            let family_idx = window.selected(family_id).unwrap_or(0);
+            let family_idx = self.roles[idx].families.iter().position(|f| *f == cur_face.family).unwrap_or(0);
             let face = Face::new(cur_face.family.clone(), weight);
             let is_bundled_default = self.roles[idx].top == TopOption::BundledDefault && family_idx == 0 && weight == REGULAR;
             self.roles[idx].current = DrawnFont::System(face.clone());
@@ -629,42 +613,18 @@ impl<F: FontSystem> FontsPage<F> {
         }
     }
 
-    /// Takes into `chosen`, the settings the page was made from, the
-    /// language and the fonts `window` shows. A font left untouched stays as
-    /// it was in `chosen`.
-    pub fn read_back(&self, window: &Window, chosen: &mut Settings) {
-        if let Some(&language) = window.selected("language").and_then(|i| Language::ALL.get(i)) {
-            chosen.language = Some(language);
-        }
+    /// Writes the page's authoritative language, font-role selections, and font
+    /// sizes directly into `chosen` without scraping [`Window`] widget state.
+    /// A font left untouched keeps its existing value in `chosen`.
+    pub fn apply_to(&self, chosen: &mut Settings) {
+        chosen.language = Some(self.language);
         for role in Role::ALL {
-            let (family_id, weight_id, _) = ids(role);
             let lists = self.lists(role);
             if lists.size_dirty || lists.size != lists.shown_size {
                 chosen.set_font_size(role, lists.size);
             }
             if lists.dirty {
                 *chosen.chosen_mut(role) = lists.custom.clone();
-                continue;
-            }
-            let selected = window.selected(family_id);
-            if lists.top == TopOption::GameOriginal && selected == Some(0) {
-                if lists.shown != DrawnFont::GameOriginal {
-                    *chosen.chosen_mut(role) = None;
-                }
-                continue;
-            }
-            let fallback_face = match &lists.current {
-                DrawnFont::System(face) => Some(face),
-                DrawnFont::GameOriginal => None,
-            };
-            let Some(family) = selected.and_then(|i| lists.families.get(i)).cloned().or_else(|| fallback_face.map(|f| f.family.clone())) else {
-                continue;
-            };
-            let weight = window.selected(weight_id).and_then(|i| lists.weights.get(i).copied()).unwrap_or_else(|| fallback_face.map_or(REGULAR, |f| f.weight));
-            let face = Face::new(family, weight);
-            let current = DrawnFont::System(face.clone());
-            if current != lists.shown {
-                *chosen.chosen_mut(role) = if lists.top == TopOption::BundledDefault && selected == Some(0) && weight == REGULAR { None } else { Some(face) };
             }
         }
     }
@@ -826,7 +786,7 @@ pub mod tests {
             (vec!["EU4HARMONY_WEIGHT_800".to_string(), "EU4HARMONY_WEIGHT_900".to_string()], Some(0))
         );
         let mut chosen = polish.clone();
-        page.read_back(&window, &mut chosen);
+        page.apply_to(&mut chosen);
         assert_eq!(chosen.body_font, Some(Face::new("Heavy Sans", 800)));
         assert_eq!((chosen.heading_font, chosen.map_font, chosen.console_font), (None, None, None));
         // Selecting the same language leaves the weight list untouched.
@@ -863,7 +823,7 @@ pub mod tests {
         assert_eq!(preview(&window, "preview_heading").1, Some(Face::new("Microsoft YaHei", 700)));
         assert_eq!(preview(&window, "preview_body").0, "simp_chinese:EU4HARMONY_PREVIEW_BODY");
         let mut saved = english.clone();
-        page.read_back(&window, &mut saved);
+        page.apply_to(&mut saved);
         assert_eq!(saved.language, Some(Language::SimpChinese));
         assert_eq!(saved.body_font, None);
         assert_eq!(saved.heading_font, Some(Face::new("Microsoft YaHei", 700)));
@@ -890,7 +850,7 @@ pub mod tests {
         assert!(preview(&window, "preview_map").2);
         assert_eq!(window.is_on("map_outline"), Some(true));
         let mut saved = custom.clone();
-        page.read_back(&window, &mut saved);
+        page.apply_to(&mut saved);
         assert_eq!(saved.language, Some(Language::Japanese));
         assert_eq!(saved.body_font, None);
 
@@ -914,7 +874,7 @@ pub mod tests {
         assert_eq!(window.is_on("map_outline"), Some(true));
         assert_eq!(preview(&window, "preview_map"), (NO_WEIGHT.to_string(), None, false));
         let mut saved = custom_en.clone();
-        page.read_back(&window, &mut saved);
+        page.apply_to(&mut saved);
         assert_eq!(saved.language, Some(Language::English));
         assert_eq!((saved.body_font, saved.map_font), (None, None));
     }
@@ -927,7 +887,7 @@ pub mod tests {
         let (page, window) = opened(&polish);
         assert_eq!(options(&window, "heading_weight")[window.selected("heading_weight").unwrap()], "EU4HARMONY_WEIGHT_400");
         let mut chosen = polish.clone();
-        page.read_back(&window, &mut chosen);
+        page.apply_to(&mut chosen);
         assert_eq!(chosen, polish);
     }
 
@@ -956,7 +916,7 @@ pub mod tests {
             assert_eq!(window.is_enabled("console_size"), Some(true));
             // Saving unchanged keeps all fonts following the language.
             let mut unchanged = settings.clone();
-            page.read_back(&window, &mut unchanged);
+            page.apply_to(&mut unchanged);
             assert_eq!(unchanged, settings);
 
             // Switching map from Game original to a system font enables weight
@@ -973,7 +933,7 @@ pub mod tests {
             );
             assert_eq!(preview(&window, "preview_map"), (format!("{}:EU4HARMONY_PREVIEW_MAP", language.id()), Some(Face::regular("Segoe UI")), true));
             let mut with_system = settings.clone();
-            page.read_back(&window, &mut with_system);
+            page.apply_to(&mut with_system);
             assert_eq!(with_system.map_font, Some(Face::regular("Segoe UI")));
 
             let original = select(&mut window, "map", "EU4HARMONY_SETTINGS_FONT_GAME_ORIGINAL");
@@ -997,7 +957,7 @@ pub mod tests {
             assert_eq!(window_from_system.is_enabled("map_size"), Some(false));
             assert_eq!(window_from_system.value("map_size"), Some(100));
             assert_eq!(window_from_system.is_enabled("map_outline"), Some(false));
-            page_from_system.read_back(&window_from_system, &mut back_to_original);
+            page_from_system.apply_to(&mut back_to_original);
             assert_eq!((back_to_original.map_font, back_to_original.map_size), (None, 100));
         }
 
@@ -1029,7 +989,7 @@ pub mod tests {
         assert_eq!(window.is_enabled("map_weight"), Some(false));
         assert_eq!(window.is_enabled("map_outline"), Some(false));
         let mut kept = gone.clone();
-        page.read_back(&window, &mut kept);
+        page.apply_to(&mut kept);
         assert_eq!(kept, gone);
     }
 
@@ -1080,7 +1040,7 @@ pub mod tests {
         }
         assert!(!options(&window, "console").contains(&"EU4HARMONY_SETTINGS_FONT_DEFAULT".to_string()));
         let mut unchanged = chinese.clone();
-        page.read_back(&window, &mut unchanged);
+        page.apply_to(&mut unchanged);
         assert_eq!(unchanged, chinese);
 
         let custom = Settings { body_font: Some(Face::new("Microsoft YaHei", 700)), ..chinese.clone() };
@@ -1091,7 +1051,7 @@ pub mod tests {
         page.chose(&mut window, "body", default_index, &keys, &keys_in);
         assert_eq!((options(&window, "body_weight"), window.selected("body_weight")), (vec!["EU4HARMONY_WEIGHT_400".to_string()], Some(0)));
         let mut saved = custom.clone();
-        page.read_back(&window, &mut saved);
+        page.apply_to(&mut saved);
         assert_eq!(saved.body_font, None);
 
         for language in [Language::English, Language::TradChinese, Language::Japanese] {
@@ -1133,7 +1093,7 @@ pub mod tests {
         assert!(preview_size(&window, "preview_body") > initial_em);
         assert!(preview_size(&window, "preview_map") < initial_map_em);
         let mut saved = polish.clone();
-        page.read_back(&window, &mut saved);
+        page.apply_to(&mut saved);
         assert_eq!(saved.body_size, 125);
         assert_eq!(saved.map_size, 65);
         assert_eq!(saved.body_font, None);
@@ -1154,7 +1114,7 @@ pub mod tests {
         let georgia = select(&mut window, "body", "Georgia");
         page.chose(&mut window, "body", georgia, &keys, &keys_in);
         assert_eq!(window.value("body_size"), Some(100));
-        page.read_back(&window, &mut saved);
+        page.apply_to(&mut saved);
         assert_eq!(saved.body_size, 100);
         assert_eq!(saved.body_font, Some(Face::new("Georgia", 700)));
 
@@ -1164,7 +1124,7 @@ pub mod tests {
         page.set_size(&mut window, "console_size", 90);
         page.reset_defaults(&mut window, &keys, &keys_in);
         assert_eq!((window.value("body_size"), window.value("map_size"), window.value("console_size")), (Some(100), Some(100), Some(100)));
-        page.read_back(&window, &mut saved);
+        page.apply_to(&mut saved);
         assert_eq!((saved.body_size, saved.map_size, saved.console_size), (100, 100, 100));
     }
 }
