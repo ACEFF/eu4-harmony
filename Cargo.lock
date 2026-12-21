@@ -392,6 +392,7 @@ dependencies = [
  "eu4-harmony-core-base",
  "eu4-harmony-core-native",
  "eu4-harmony-core-world",
+ "eu4-harmony-remote",
 ]
 
 [[package]]

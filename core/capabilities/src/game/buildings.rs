@@ -98,10 +98,20 @@ pub fn points() -> Vec<Point> {
     ]
 }
 
+type Completion = fn(u32, bool, bool);
+static COMPLETION: std::sync::OnceLock<Completion> = std::sync::OnceLock::new();
+static WATCH: std::sync::OnceLock<fn() -> bool> = std::sync::OnceLock::new();
+pub fn on_completion(watch: fn() -> bool, listener: Completion) {
+    let _ = COMPLETION.set(listener);
+    let _ = WATCH.set(watch);
+}
+
 /// A building finished: its province, the building's index, and the
 /// province's owner, heard while the game finishes it, when someone listens.
 fn finished(call: &mut Call) {
-    if !signals::listened(eu4_harmony_remote::signals::Kind::BuildingFinished) {
+    let watch = WATCH.get().is_some_and(|enabled| enabled());
+    let listened = signals::listened(eu4_harmony_remote::signals::Kind::BuildingFinished);
+    if !listened && !watch {
         return;
     }
     let m = &call.memory();
@@ -117,6 +127,20 @@ fn finished(call: &mut Call) {
         let building = constructed_building(m, c)?;
         let owner = province.owner(m)?;
         let index = building.index(m)? as u32;
+        if watch {
+            if let Some(listener) = COMPLETION.get() {
+                let prior = Building::from_addr(m.ptr(building.addr() + OBSOLETES)?);
+                let upgraded = match prior {
+                    Some(b) => stands(m, province, b.index(m)? as u32).map_err(|e| e.message)?,
+                    None => false,
+                };
+                let factory = m.i32(building.addr() + MANUFACTORY_GOODS_COUNT)? > 0 && m.u8(building.addr() + NOT_GENERIC_MANUFACTORY)? == 0;
+                listener(province.id(m)? as u32, upgraded, factory);
+            }
+        }
+        if !listened {
+            return Ok(None);
+        }
         let province = province.id(m)? as u32;
         Ok((index != 0 && owner.valid()).then_some(signals::Change::BuildingFinished { province, building: index, country: owner }))
     };

@@ -64,6 +64,8 @@ static STARTUP: OnceLock<String> = OnceLock::new();
 ///    and sibling domains (invoked outside the caller's internal locks).
 /// 3. Lifecycle broadcasts: `sessions` notifies outside its state lock.
 fn wire_all() {
+    capabilities::game::diplomacy::on_diplomacy(eu4_harmony_core_script::diplomacy);
+    capabilities::game::buildings::on_completion(eu4_harmony_core_script::watches_buildings, eu4_harmony_core_script::building_finished);
     // 1. Diagnostics, logging, report providers, and settings listeners.
     dev::install_probes();
     log::set_maintenance(lua::maintain_logs);
@@ -150,6 +152,9 @@ fn wire_all() {
             }
             Happening::Began(_) => render::input::session_began(),
             Happening::Ended(session, end) => {
+                if end != session::sessions::End::Country {
+                    eu4_harmony_core_script::reset(end == session::sessions::End::Load);
+                }
                 log!("session {session} ending ({end:?})");
                 capabilities::game::signal_costs::log_session();
                 safe_point::session_ended(end);
@@ -159,6 +164,7 @@ fn wire_all() {
                 base::log::checkpoint();
             }
             Happening::CampaignChanges => {
+                eu4_harmony_core_script::reset(true);
                 render::drawing::quiesce_for_transition();
                 speed::on_world_reset();
                 capabilities::game::signals::load_begin();
@@ -178,6 +184,7 @@ fn wire_all() {
                 base::report::write();
             }
             Happening::ResetWithHistory => {
+                eu4_harmony_core_script::reset(false);
                 speed::on_world_reset();
                 capabilities::game::signals::world_reset();
                 capabilities::game::orders::world_replaced();

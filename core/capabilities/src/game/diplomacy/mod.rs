@@ -1102,6 +1102,12 @@ fn ledger<T>(f: impl FnOnce(&mut Ledger) -> T) -> T {
     f(guard.get_or_insert_with(Ledger::default))
 }
 
+type Observer = fn(&Memory, DiplomaticAction);
+static OBSERVER: std::sync::OnceLock<Observer> = std::sync::OnceLock::new();
+pub fn on_diplomacy(observer: Observer) {
+    let _ = OBSERVER.set(observer);
+}
+
 /// Before the game carries out a diplomatic action's command: keeps the
 /// player's actions.
 fn carry_out_before(call: &mut Call) {
@@ -1117,6 +1123,9 @@ fn carry_out_before(call: &mut Call) {
         let Some(a) = cmd.action(m)? else {
             return Ok(None);
         };
+        if let Some(observer) = OBSERVER.get() {
+            observer(m, a);
+        }
         let Ok(ctx) = context_any(m) else { return Ok(None) };
         if a.from(m)?.index() != ctx.player.index() {
             return Ok(None);

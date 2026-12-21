@@ -171,6 +171,36 @@ pub mod checks {
     }
 }
 
+pub const MISSION: usize = 0x10;
+
+pub const MISSION_NODE: usize = 0x80;
+
+pub const ENTRIES: usize = 0x18;
+
+pub const ENTRY_SIZE: usize = 0xc0;
+
+pub const HAS_MERCHANT: usize = 0xae;
+
+/// Active trade nodes, excluding merchants traveling to or from a node.
+pub fn active_merchants(m: &Memory, country: usize, tag: super::Tag) -> GResult<Vec<usize>> {
+    let mut active = Vec::new();
+    for envoy in all(m, country, Kind::Merchant)? {
+        let mission = m.ptr(envoy + MISSION)?;
+        if mission == 0 {
+            continue;
+        }
+        let node = m.ptr(mission + MISSION_NODE)?;
+        if node == 0 {
+            continue;
+        }
+        let entries = m.ptr(node + ENTRIES)?;
+        if entries != 0 && m.u8(entries + tag.index() as usize * ENTRY_SIZE + HAS_MERCHANT)? != 0 {
+            active.push(node);
+        }
+    }
+    Ok(active)
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

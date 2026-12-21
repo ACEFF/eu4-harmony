@@ -32,8 +32,8 @@ const MAY_STEER: GameFunction<3> = GameFunction::at(0xb5b290);
 /// An envoy's ID, i32, and its mission; a mission's trade node, and its
 /// phase, i32, [`RETURNING`] once the merchant is recalled.
 const ENVOY_ID: usize = 0x44;
-const MISSION: usize = 0x10;
-const MISSION_NODE: usize = 0x80;
+const MISSION: usize = eu4_harmony_core_world::envoys::MISSION;
+const MISSION_NODE: usize = eu4_harmony_core_world::envoys::MISSION_NODE;
 const PHASE: usize = 0x98;
 const RETURNING: i32 = 2;
 /// A merchant's mission's kind, u8: 0 collect, 1 steer.

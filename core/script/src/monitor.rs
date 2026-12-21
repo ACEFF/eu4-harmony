@@ -1,0 +1,342 @@
+//! Keep campaign data between frames, never across loads. Collect first and
+//! run script only after releasing all locks and native collection iterators.
+use crate::{
+    catalogue::{
+        Action::{self, *},
+        Source,
+    },
+    on_actions, orders,
+    snapshots::Snapshot,
+};
+use eu4_harmony_core_base::log;
+use eu4_harmony_core_native::{memory::Memory, objects::RouteOptions};
+use eu4_harmony_core_world::{self as world, conditions::Scope, GResult, Tag, World};
+use eu4_harmony_remote::Date;
+use std::{
+    collections::BTreeSet,
+    sync::{Mutex, Once},
+};
+
+#[derive(Default)]
+pub(crate) struct Enabled {
+    actions: BTreeSet<Action>,
+    sources: BTreeSet<Source>,
+}
+impl Enabled {
+    pub fn has(&self, a: Action) -> bool {
+        self.actions.contains(&a)
+    }
+    pub fn reads(&self, s: Source) -> bool {
+        self.sources.contains(&s)
+    }
+    fn read(m: &Memory) -> GResult<Self> {
+        let mut enabled = Self::default();
+        for &a in Action::ALL {
+            if on_actions::find(m, a.name())?.is_some() {
+                enabled.actions.insert(a);
+                enabled.sources.insert(a.source());
+            }
+        }
+        Ok(enabled)
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Root {
+    Country(Tag),
+    Province(u32),
+}
+#[derive(Debug, PartialEq)]
+pub(crate) struct Event {
+    pub action: Action,
+    root: Root,
+    from: Option<Tag>,
+}
+impl Event {
+    pub fn country(action: Action, c: Tag) -> Self {
+        Self { action, root: Root::Country(c), from: None }
+    }
+    pub fn province(action: Action, p: u32) -> Self {
+        Self { action, root: Root::Province(p), from: None }
+    }
+    pub fn from(mut self, t: Tag) -> Self {
+        self.from = t.valid().then_some(t);
+        self
+    }
+    fn run(&self, m: &Memory) -> GResult<()> {
+        let (_from, mut scope) = match (&self.root, self.from) {
+            (Root::Country(c), Some(from)) if c.normal() => {
+                let (f, scope) = Scope::with_country_from(m, *c, from)?;
+                (Some(f), scope)
+            }
+            (Root::Province(id), Some(from)) if *id > 0 => {
+                let (f, scope) = Scope::province_with_country_from(m, *id, from)?;
+                (Some(f), scope)
+            }
+            (Root::Country(c), None) if c.normal() => (None, Scope::new(m, *c, 0)?),
+            (Root::Province(id), None) if *id > 0 => (None, Scope::new(m, Tag(RouteOptions::NO_TAG), *id)?),
+            _ => return Ok(()),
+        };
+        on_actions::perform(m, self.action.name(), &mut scope)
+    }
+}
+
+#[derive(Default)]
+struct Campaign {
+    skip_first_day: bool,
+    enabled: Option<Enabled>,
+    sequence: u64,
+    day: Option<i32>,
+    player: Option<Tag>,
+    previous: Option<Snapshot>,
+    pending: Vec<orders::Order>,
+    diplomatic: Vec<Event>,
+}
+static STATE: Mutex<Option<Campaign>> = Mutex::new(None);
+static REGISTER: Once = Once::new();
+
+pub fn reset(loaded: bool) {
+    *STATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Campaign { skip_first_day: loaded, ..Campaign::default() });
+}
+
+pub fn watches_buildings() -> bool {
+    STATE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|s| s.enabled.as_ref()).is_some_and(|e| e.reads(Source::Building))
+}
+
+pub fn building_finished(province: u32, upgraded: bool, manufactory: bool) {
+    let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(c) = state.as_mut() else { return };
+    let Some(enabled) = &c.enabled else { return };
+    for (a, yes) in [(BuildingCompleted, true), (BuildingUpgraded, upgraded), (ManufactoryCompleted, manufactory)] {
+        if yes && enabled.has(a) {
+            c.pending.push(orders::Order::Province(a, province));
+        }
+    }
+}
+
+fn hear(command: &world::commands::Heard) {
+    if !orders::interested(&command.kind) {
+        return;
+    }
+    let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(c) = state.as_mut() else { return };
+    let Some(enabled) = &c.enabled else { return };
+    if enabled.reads(Source::Orders) || enabled.has(LeaderDied) || enabled.has(AdvisorDied) {
+        if matches!(command.kind.as_str(), "dismiss_leader" | "change_advisor") {
+            if let Some(snapshot) = c.previous.as_mut() {
+                if let Some(cmd) = command.text().and_then(|t| world::commands::Written::parse(t).ok()) {
+                    if let Some(id) = cmd.field(&["leader", "id"]).and_then(|n| n.parse().ok()) {
+                        snapshot.orders.dismissed.insert(id);
+                    }
+                    if let Some(tag) = cmd.field(&["country"]).and_then(|n| n.as_bytes().try_into().ok()) {
+                        snapshot.orders.changed_advisors.insert(tag);
+                    }
+                }
+            }
+            return;
+        }
+        if let Some(order) = command.text().and_then(|text| orders::parse(&command.kind, text)) {
+            c.pending.push(order);
+        }
+    }
+}
+
+pub fn frame(m: &Memory, w: &World) {
+    let batch = {
+        let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        state.get_or_insert_with(Campaign::default).collect(m, w)
+    };
+    match batch {
+        Ok(events) => {
+            for event in events {
+                if let Err(e) = event.run(m) {
+                    log!("{} failed: {}", event.action.name(), e.message);
+                }
+            }
+        }
+        Err(e) => log!("on action collection failed: {}", e.message),
+    }
+}
+
+impl Campaign {
+    fn collect(&mut self, m: &Memory, w: &World) -> GResult<Vec<Event>> {
+        if self.enabled.is_none() {
+            let enabled = Enabled::read(m)?;
+            if enabled.reads(Source::Orders) || enabled.has(LeaderDied) || enabled.has(AdvisorDied) {
+                REGISTER.call_once(|| world::commands::listen(hear));
+            }
+            self.enabled = Some(enabled);
+        }
+        let enabled = self.enabled.as_ref().unwrap();
+        let mut events = std::mem::take(&mut self.diplomatic);
+        if enabled.actions.is_empty() {
+            return Ok(events);
+        }
+        let player = w.player.own();
+        if let Some(old) = self.player.replace(player) {
+            if old.normal() && player.normal() && old != player && enabled.has(PlayerCountryChanged) {
+                events.push(Event::country(PlayerCountryChanged, player).from(old));
+            }
+        }
+        for order in self.pending.drain(..) {
+            if let Some(e) = order.resolve(m, w, self.previous.as_ref()) {
+                events.push(e);
+            }
+        }
+        let day = w.date.div_euclid(24);
+        let sequence = eu4_harmony_core_native::speed_up::world_state_seq();
+        let changed = std::mem::replace(&mut self.sequence, sequence) != sequence;
+        if self.day == Some(day) && changed && enabled.reads(Source::Control) {
+            if let Some(previous) = self.previous.as_mut() {
+                previous.refresh_control(m, w, &mut events)?;
+            }
+        }
+        if self.day != Some(day) {
+            let old_day = self.day.replace(day);
+            let mut living = Vec::new();
+            for tag in world::countries(m, w)? {
+                if tag.normal() && world::country(m, w, tag)?.owned_count(m)? > 0 {
+                    living.push(tag);
+                }
+            }
+            let periods = Periods::between(old_day, day);
+            if let Some(&host) = living.first() {
+                if old_day.is_none() {
+                    events.push(Event::country(if self.skip_first_day { SaveLoaded } else { NewGame }, host));
+                } else {
+                    if !self.skip_first_day {
+                        events.push(Event::country(FirstDay, host));
+                        self.skip_first_day = true;
+                    }
+                    events.push(Event::country(GlobalDailyPulse, host));
+                    if periods.month {
+                        events.push(Event::country(GlobalMonthlyPulse, host));
+                    }
+                    if periods.year {
+                        events.push(Event::country(GlobalYearlyPulse, host));
+                    }
+                    if enabled.reads(Source::Pulse) {
+                        for &c in &living {
+                            events.push(Event::country(DailyPulse, c));
+                            if periods.week {
+                                events.push(Event::country(WeeklyPulse, c));
+                            }
+                            if periods.quarter {
+                                events.push(Event::country(QuarterlyPulse, c));
+                            }
+                        }
+                    }
+                }
+            }
+            match Snapshot::read(m, w, enabled, &living) {
+                Ok(now) => {
+                    if let Some(previous) = self.previous.replace(now) {
+                        previous.compare(self.previous.as_ref().unwrap(), w.date, &mut events);
+                    }
+                }
+                Err(e) => {
+                    self.previous = None;
+                    log!("on action sample failed: {}", e.message);
+                }
+            }
+        }
+        events.retain(|e| enabled.has(e.action));
+        Ok(events)
+    }
+}
+
+#[derive(Default, Debug, PartialEq)]
+struct Periods {
+    week: bool,
+    month: bool,
+    quarter: bool,
+    year: bool,
+}
+impl Periods {
+    fn between(old: Option<i32>, day: i32) -> Self {
+        let Some(old) = old else { return Self::default() };
+        let (y, m, _) = Date(day * 24).ymd();
+        let (oy, om, _) = Date(old * 24).ymd();
+        let year = y != oy;
+        Self { week: old.div_euclid(7) != day.div_euclid(7), month: year || m != om, quarter: year || (m - 1) / 3 != (om - 1) / 3, year }
+    }
+}
+
+pub fn diplomacy(m: &Memory, a: eu4_harmony_core_native::objects::DiplomaticAction) {
+    let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(c) = state.as_mut() else { return };
+    let Some(enabled) = &c.enabled else { return };
+    if !enabled.reads(Source::Diplomacy) && !enabled.has(SeparatePeace) {
+        return;
+    }
+    let (Ok(token), Ok(offer), Ok(state), Ok(from), Ok(to)) = (a.kind_token(m), a.offer(m), a.state(m), a.from(m), a.to(m)) else { return };
+    let Some(kind) = world::commands::type_name(m, token) else { return };
+    if kind == "requestpeace" && state == eu4_harmony_core_native::objects::DiplomaticAction::ACCEPTED {
+        if let Some(s) = c.previous.as_mut() {
+            s.orders.peace.push((from, to));
+        }
+    }
+    if let Some(event) = diplomatic_event(&kind, offer, state, from, to) {
+        if enabled.has(event.action) {
+            c.diplomatic.push(event);
+        }
+    }
+}
+
+fn diplomatic_event(kind: &str, offer: bool, state: i32, from: Tag, to: Tag) -> Option<Event> {
+    use eu4_harmony_core_native::objects::DiplomaticAction as D;
+    let action = match (kind, offer, state) {
+        ("callaction", _, D::ACCEPTED) => return Some(Event::country(CallToArmsAccepted, to).from(from)),
+        ("callaction", _, D::DECLINED) => return Some(Event::country(CallToArmsDeclined, to).from(from)),
+        ("guaranteeaction", true, D::UNANSWERED) => GuaranteeGiven,
+        ("embargoaction", true, D::UNANSWERED) => EmbargoStarted,
+        ("embargoaction", false, D::UNANSWERED) => EmbargoEnded,
+        ("warsubsidy", true, D::UNANSWERED) => SubsidiesStarted,
+        ("warsubsidy", false, D::UNANSWERED) => SubsidiesEnded,
+        ("fabricate_claim", true, D::UNANSWERED) => ClaimFabricated,
+        _ => return None,
+    };
+    Some(Event::country(action, from).from(to))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn calendar_boundaries_are_independent_of_the_start_date() {
+        let day = |year, month, day| Date::from_ymd(year, month, day).unwrap().0 / 24;
+        let jan = day(1445, 1, 1);
+        assert_eq!(Periods::between(None, jan), Periods::default());
+        let p = Periods::between(Some(jan - 1), jan);
+        assert!(p.month && p.quarter && p.year);
+        let feb = day(1445, 2, 1);
+        let p = Periods::between(Some(feb - 1), feb);
+        assert!(p.month && !p.quarter && !p.year);
+        assert!(!Periods::between(Some(5), 6).week);
+        assert!(Periods::between(Some(6), 7).week);
+    }
+
+    #[test]
+    fn a_call_only_fires_when_answered_and_reverses_the_countries() {
+        use eu4_harmony_core_native::objects::DiplomaticAction as D;
+        let caller = Tag(1 << 56);
+        let ally = Tag(2 << 56);
+        assert_eq!(diplomatic_event("callaction", true, D::UNANSWERED, caller, ally), None);
+        for (state, a) in [(D::ACCEPTED, CallToArmsAccepted), (D::DECLINED, CallToArmsDeclined)] {
+            assert_eq!(diplomatic_event("callaction", true, state, caller, ally), Some(Event::country(a, ally).from(caller)));
+        }
+        assert_eq!(diplomatic_event("embargoaction", false, D::UNANSWERED, caller, ally), Some(Event::country(EmbargoEnded, caller).from(ally)));
+    }
+
+    #[test]
+    fn every_subscription_has_a_unique_reference_and_a_test_handler() {
+        let cases = include_str!("../../../xtask/src/scenario/mods/qa-extended/common/on_actions/qa_extended.txt");
+        let names: BTreeSet<_> = Action::ALL.iter().map(|a| a.name()).collect();
+        assert_eq!(names.len(), Action::ALL.len());
+        assert_eq!(names.len() + 1, crate::CATALOGUE[0].entries.len());
+        for name in names {
+            assert_eq!(cases.lines().filter(|line| line.split_once(" = ").is_some_and(|(k, _)| k == name)).count(), 1, "{name}");
+        }
+    }
+}

@@ -7,7 +7,9 @@ mod on_actions;
 /// Collect the dependency points of the script extensions in this build.
 #[cfg(feature = "runtime")]
 pub fn points() -> Vec<eu4_harmony_core_native::points::Point> {
-    on_actions::points()
+    let mut points = on_actions::points();
+    points.extend(snapshots::points());
+    points
 }
 
 /// A family of script entries with the same syntax and file location.
@@ -34,7 +36,7 @@ pub struct Scope {
     pub role: &'static str,
 }
 
-pub const CATALOGUE: &[Category] = &[Category { topic: "on_actions", title: "On actions", files: "common/on_actions/*.txt", entries: &[ON_WAR_DECLARED] }];
+pub const CATALOGUE: &[Category] = &[Category { topic: "on_actions", title: "On actions", files: "common/on_actions/*.txt", entries: catalogue::ENTRIES }];
 
 const ON_WAR_DECLARED: Entry = Entry {
     name: "on_war_declared",
@@ -46,3 +48,13 @@ const ON_WAR_DECLARED: Entry = Entry {
     details: "Both sides have added their initial participants. The scripted diplomatic effect has run. Rejected declarations, joining an existing war and loading a save do not fire this action. Wars created outside the declaration process may bypass it.",
     example_body: "change_variable = { which = my_mod_wars_declared value = 1 }\nFROM = { change_variable = { which = my_mod_wars_received value = 1 } }",
 };
+
+mod catalogue;
+#[cfg(feature = "runtime")]
+mod monitor;
+#[cfg(feature = "runtime")]
+mod orders;
+#[cfg(feature = "runtime")]
+mod snapshots;
+#[cfg(feature = "runtime")]
+pub use monitor::{building_finished, diplomacy, frame, reset, watches_buildings};

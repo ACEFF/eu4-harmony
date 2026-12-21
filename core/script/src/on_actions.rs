@@ -1,5 +1,5 @@
 //! Additional entry points for Paradox scripts in common/on_actions.
-//! Dispatch stays on the game's declaration path, independent of Lua.
+//! War declarations run immediately. Other sources dispatch at a game frame.
 use super::ON_WAR_DECLARED;
 use eu4_harmony_core_base::log;
 use eu4_harmony_core_native::{
@@ -31,19 +31,34 @@ eu4_harmony_core_native::mid_hook! {
 }
 
 fn war_declared(m: &Memory, slot: usize) -> GResult<()> {
-    let manager = m.ptr(m.at(ON_ACTION_MANAGER))?;
-    if manager == 0 {
-        return Ok(());
-    }
-    // The raw lookup returns null on a miss. The C-string wrapper would
-    // substitute the game's fallback object. Keep no pointers across loads.
-    let action = game_string::with_string(m, ON_WAR_DECLARED.name.as_bytes(), |name| FIND_ACTION.call(m, [manager, name]))?;
-    if action == 0 {
-        return Ok(());
-    }
+    let Some(Binding { manager, action }) = find(m, ON_WAR_DECLARED.name)? else { return Ok(()) };
     let Some(declaration) = DiplomaticAction::from_addr(m.ptr(slot)?) else { return Ok(()) };
     let (_from, mut scope) = conditions::Scope::with_country_from(m, declaration.from(m)?, declaration.to(m)?)?;
     PERFORM_ACTION.call(m, [manager, action, scope.address()])?;
+    Ok(())
+}
+
+/// Both addresses belong to the current manager and are valid only for
+/// synchronous dispatch. Keep the keyword alone between calls.
+pub(super) struct Binding {
+    manager: usize,
+    action: usize,
+}
+
+pub(super) fn find(m: &Memory, key: &str) -> GResult<Option<Binding>> {
+    let manager = m.ptr(m.at(ON_ACTION_MANAGER))?;
+    if manager == 0 {
+        return Ok(None);
+    }
+    // A miss returns null, unlike the C-string wrapper with its fallback object.
+    let action = game_string::with_string(m, key.as_bytes(), |name| FIND_ACTION.call(m, [manager, name]))?;
+    Ok((action != 0).then_some(Binding { manager, action }))
+}
+
+pub(super) fn perform(m: &Memory, key: &str, scope: &mut conditions::Scope<'_>) -> GResult<()> {
+    if let Some(Binding { manager, action }) = find(m, key)? {
+        PERFORM_ACTION.call(m, [manager, action, scope.address()])?;
+    }
     Ok(())
 }
 

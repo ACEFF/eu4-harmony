@@ -8,9 +8,10 @@ description = "Additional on actions for EU4 Paradox scripts"
 
 [features]
 default = ["runtime"]
-runtime = ["dep:eu4-harmony-core-base", "dep:eu4-harmony-core-native", "dep:eu4-harmony-core-world"]
+runtime = ["dep:eu4-harmony-core-base", "dep:eu4-harmony-core-native", "dep:eu4-harmony-core-world", "dep:eu4-harmony-remote"]
 
 [dependencies]
+eu4-harmony-remote = { path = "../../remote", optional = true }
 eu4-harmony-core-base = { path = "../base", optional = true }
 eu4-harmony-core-native = { path = "../native", optional = true }
 eu4-harmony-core-world = { path = "../world", optional = true }

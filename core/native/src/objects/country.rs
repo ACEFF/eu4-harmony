@@ -132,6 +132,10 @@ native_object! {
         token: u32 @ 0x56c,
     }
 }
+impl IdeaGroup {
+    /// Vector of idea definition pointers.
+    pub const IDEAS: usize = 0x30;
+}
 
 native_object! {
     /// A military leader: general, admiral, conquistador, or explorer (`CLeader`).
@@ -877,6 +881,10 @@ native_object! {
 impl Country {
     pub const HOSTILE_SIZE: usize = 16;
     pub const UNIT_KINDS: usize = UNIT_KINDS;
+    pub const ADVISOR_SEATS: usize = 0x14e0;
+    pub const ADVISOR_REAL: usize = 0x50;
+    pub const ACTIVE_AGENDA: usize = 0x21c8;
+    pub const AGENDA_EXPIRES: usize = 8;
     pub const RIVAL_TAG: usize = 0x10;
     pub const RIVAL_NEXT: usize = 0x28;
     pub const IDEA_GROUP_SIZE: usize = IdeaGroupEntry::SIZE;
