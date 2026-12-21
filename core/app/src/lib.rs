@@ -151,6 +151,7 @@ fn wire_all() {
                 log!("session {session} ending ({end:?})");
                 capabilities::game::signal_costs::log_session();
                 safe_point::session_ended(end);
+                capabilities::game::clear_lookup_caches();
                 session::saves::clear_session();
                 base::report::write();
                 base::log::checkpoint();
@@ -163,6 +164,7 @@ fn wire_all() {
                 remote::campaign_changes();
             }
             Happening::WorldReset(world_ptr) => {
+                capabilities::game::clear_lookup_caches();
                 session::saves::clear_session();
                 render::drawing::quiesce_for_transition();
                 speed::on_world_reset();
