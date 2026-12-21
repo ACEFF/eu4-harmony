@@ -19,16 +19,13 @@ struct UnitState {
     owner: Tag,
     land: bool,
     location: u32,
-    leader: Option<u32>,
     aboard: bool,
     retreat: bool,
-    exiled: bool,
     phase: i32,
     breached: bool,
     assault: bool,
     battle: usize,
     siege: usize,
-    route: bool,
 }
 impl Forces {
     pub fn regiment_owner(&self, id: u64) -> Option<Tag> {
@@ -68,25 +65,13 @@ impl Forces {
                     }
                 }
             }
-            if e.has(LeaderAssigned) || e.has(LeaderUnassigned) {
-                // An unled unit can point at the game's shared null leader.
-                if let Some(leader) = u.leader(m)? {
-                    if leader.unit(m)? == Some(u) {
-                        s.leader = Some(leader.number(m)?);
-                    }
-                }
-            }
             if land && e.reads(Source::Units) {
                 s.aboard = u.fleet(m)?.is_some();
                 s.retreat = u.retreating().read_array(m)?.into_iter().any(|r| r);
-                s.exiled = u.exiled(m)?;
             }
             if land && e.reads(Source::Locations) {
                 if let Some(p) = u.location(m)? {
                     s.location = p.id(m)?.max(0) as u32;
-                }
-                if e.has(ArmyArrived) {
-                    s.route = !u.path().read(m, MOST)?.is_empty();
                 }
                 s.battle = u.battle(m)?.map_or(0, |b| b.addr());
                 s.siege = u.siege(m)?;
@@ -181,14 +166,6 @@ impl Forces {
                 out.push(local(SiegeStarted));
             }
             let old = self.units.get(id);
-            if old.and_then(|u| u.leader) != now.leader {
-                if old.is_some_and(|u| u.leader.is_some()) {
-                    out.push(country(LeaderUnassigned));
-                }
-                if now.leader.is_some() {
-                    out.push(country(LeaderAssigned));
-                }
-            }
             if !now.land {
                 continue;
             }
@@ -213,18 +190,9 @@ impl Forces {
             if old.battle != 0 && old.battle != now.battle {
                 out.push(Event::province(ArmyLeftBattle, old.location).from(old.owner));
             }
-            if old.location != now.location {
-                out.push(Event::province(ArmyLeaveProvince, old.location).from(old.owner));
-                out.push(local(ArmyEnterProvince));
-                if !now.route {
-                    out.push(local(ArmyArrived));
-                }
-            }
-            for (a, b, start, end) in [
-                (old.aboard, now.aboard, ArmyEmbarked, ArmyDisembarked),
-                (old.exiled, now.exiled, ArmyExiled, ArmyReturnedFromExile),
-                (old.retreat, now.retreat, ArmyRetreatStarted, ArmyRetreatEnded),
-            ] {
+            for (a, b, start, end) in
+                [(old.aboard, now.aboard, ArmyEmbarked, ArmyDisembarked), (old.retreat, now.retreat, ArmyRetreatStarted, ArmyRetreatEnded)]
+            {
                 if a != b {
                     out.push(country(if b { start } else { end }));
                 }
@@ -253,20 +221,6 @@ mod tests {
         now.compare(&now, &land, &land, &mut events);
         assert!(events.is_empty());
     }
-    #[test]
-    fn an_unled_army_only_reports_real_leader_transitions() {
-        let mut old = Forces::default();
-        let mut events = Vec::new();
-        let land = BTreeMap::new();
-        for leader in [None, Some(17), None] {
-            let mut now = Forces::default();
-            now.units.insert(1, UnitState { land: true, leader, ..UnitState::default() });
-            old.compare(&now, &land, &land, &mut events);
-            old = now;
-        }
-        assert_eq!(events.iter().map(|e| e.action).collect::<Vec<_>>(), [ArmyCreated, LeaderAssigned, LeaderUnassigned]);
-    }
-
     #[test]
     fn only_an_army_lost_in_combat_or_retreat_counts_as_defeated() {
         let mut old = Forces::default();

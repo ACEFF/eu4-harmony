@@ -8,17 +8,9 @@ pub(super) struct Nation {
     truces: Vec<Tag>,
     ruler: Traits,
     heir: Traits,
-    agenda: Option<Agenda>,
-    active: Vec<usize>,
     leaders: Vec<u32>,
     advisors: Vec<usize>,
-    stability: i32,
-    school: usize,
     loans: Vec<Debt>,
-    ideas: BTreeMap<u32, Ideas>,
-    rivals: Vec<Tag>,
-    coalition_target: Option<Tag>,
-    modifiers: Modifiers,
     opinions: BTreeMap<u64, Vec<String>>,
 }
 #[derive(PartialEq, Eq)]
@@ -26,10 +18,6 @@ struct Debt {
     lender: Tag,
     amount: i32,
     due: i32,
-}
-struct Ideas {
-    count: i32,
-    total: i32,
 }
 #[derive(Default)]
 struct Traits {
@@ -42,12 +30,6 @@ impl Traits {
         Ok(Self { identity: p.addr(), values: containers::pointers(m, p.addr() + PERSONALITIES, 1024)? })
     }
 }
-#[derive(PartialEq, Eq)]
-struct Agenda {
-    id: usize,
-    expires: i32,
-}
-
 impl Nation {
     pub fn read(m: &Memory, c: Country, tag: Tag, e: &Enabled, living: &[Tag]) -> GResult<Self> {
         let mut s = Self { tag, ..Self::default() };
@@ -57,15 +39,6 @@ impl Nation {
             }
             if e.has(HeirTraitGained) {
                 s.heir = Traits::read(m, c.heir(m)?)?;
-            }
-            if e.has(DisasterStarted) || e.has(DisasterEnded) {
-                s.active = containers::pointers(m, c.addr() + ACTIVE_DISASTERS, MOST)?;
-            }
-            if e.has(EstateAgendaStarted) || e.has(EstateAgendaCompleted) || e.has(EstateAgendaFailed) {
-                let agenda = m.ptr(c.addr() + Country::ACTIVE_AGENDA)?;
-                if agenda != 0 {
-                    s.agenda = Some(Agenda { id: m.ptr(agenda)?, expires: m.i32(agenda + Country::AGENDA_EXPIRES)? });
-                }
             }
             if e.has(LeaderDied) {
                 for leader in c.leaders().read(m, MOST)? {
@@ -80,38 +53,11 @@ impl Nation {
                     }
                 }
             }
-            s.stability = c.stability(m)?;
-            s.school = c.school(m)?;
             if e.has(LoanTaken) || e.has(LoanExtended) {
                 for l in c.loans().read(m, MOST)? {
                     s.loans.push(Debt { lender: l.lender(m)?, amount: l.amount(m)?, due: l.due(m)? });
                 }
             }
-            if [IdeaTaken, IdeaGroupSelected, IdeaGroupCompleted, IdeaGroupAbandoned].into_iter().any(|a| e.has(a)) {
-                for entry in c.idea_groups().read(m, MOST)? {
-                    let Some(g) = entry.group(m)? else { continue };
-                    if g.free(m)? {
-                        continue;
-                    }
-                    let total = containers::pointers(m, g.addr() + IdeaGroup::IDEAS, containers::MOST)?.len() as i32;
-                    s.ideas.insert(g.token(m)?, Ideas { count: entry.count(m)?, total });
-                }
-            }
-        }
-        if e.reads(Source::Relations) {
-            for node in containers::chain(m, c.rivals(m)?, Country::RIVAL_NEXT, MOST)? {
-                let t = Tag(m.u64(node + Country::RIVAL_TAG)?);
-                if t.normal() {
-                    s.rivals.push(t);
-                }
-            }
-            // Read the member's coalition_target. The nearby preferred target and
-            // its reverse list track AI preferences even after a member leaves.
-            let target = Tag(m.u64(c.addr() + COALITION_TARGET)?);
-            s.coalition_target = target.normal().then_some(target);
-        }
-        if e.reads(Source::CountryModifiers) {
-            s.modifiers = Modifiers::read(m, c.named_modifiers().read(m, MOST)?)?;
         }
         if e.has(MerchantArrived) {
             s.merchants = world::envoys::active_merchants(m, c.addr(), tag)?;
@@ -184,27 +130,12 @@ impl Nation {
             }
         }
         let mut emit = |a| out.push(Event::country(a, t));
-        if self.agenda != n.agenda {
-            if let Some(old) = &self.agenda {
-                emit(if old.expires <= date { EstateAgendaFailed } else { EstateAgendaCompleted });
-            }
-            if n.agenda.is_some() {
-                emit(EstateAgendaStarted);
-            }
-        }
         for (before, after, a) in [(&self.ruler, &n.ruler, RulerTraitGained), (&self.heir, &n.heir, HeirTraitGained)] {
             if before.identity == after.identity {
                 for item in &after.values {
                     if !before.values.contains(item) {
                         emit(a);
                     }
-                }
-            }
-        }
-        for (before, after, a) in [(&self.active, &n.active, DisasterStarted), (&n.active, &self.active, DisasterEnded)] {
-            for item in after {
-                if !before.contains(item) {
-                    emit(a);
                 }
             }
         }
@@ -219,12 +150,6 @@ impl Nation {
                     emit(AdvisorDied);
                 }
             }
-        }
-        if self.stability != n.stability {
-            emit(if n.stability > self.stability { StabilityIncreased } else { StabilityDecreased });
-        }
-        if self.school != n.school {
-            emit(ReligiousSchoolChanged);
         }
         let mut gone: Vec<_> = self.loans.iter().collect();
         let mut added = Vec::new();
@@ -241,40 +166,6 @@ impl Nation {
                 emit(LoanExtended);
             } else {
                 emit(LoanTaken);
-            }
-        }
-        for (id, group) in &n.ideas {
-            let old = self.ideas.get(id);
-            if old.is_none() {
-                emit(IdeaGroupSelected);
-            }
-            let before = old.map_or(0, |g| g.count);
-            for _ in before.max(0)..group.count.min(group.total) {
-                emit(IdeaTaken);
-            }
-            if before < group.total && group.count == group.total {
-                emit(IdeaGroupCompleted);
-            }
-        }
-        for id in self.ideas.keys() {
-            if !n.ideas.contains_key(id) {
-                emit(IdeaGroupAbandoned);
-            }
-        }
-        self.modifiers.compare(&n.modifiers, date, &mut emit, false);
-        for (before, after, action) in [(&self.rivals, &n.rivals, RivalSet), (&n.rivals, &self.rivals, RivalRemoved)] {
-            for &other in after {
-                if !before.contains(&other) {
-                    out.push(Event::country(action, t).from(other));
-                }
-            }
-        }
-        if self.coalition_target != n.coalition_target {
-            if let Some(target) = self.coalition_target {
-                out.push(Event::country(CoalitionLeft, t).from(target));
-            }
-            if let Some(target) = n.coalition_target {
-                out.push(Event::country(CoalitionJoined, t).from(target));
             }
         }
         for (old, new, action) in [(&self.opinions, &n.opinions, OpinionModifierAdded), (&n.opinions, &self.opinions, OpinionModifierRemoved)] {
@@ -360,27 +251,6 @@ impl Conflict {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn coalition_changes_keep_the_member_as_root() {
-        let member = Tag(1);
-        let first = Tag(2);
-        let second = Tag(3);
-        let nation = |coalition_target| Nation { tag: member, coalition_target, ..Nation::default() };
-        let mut events = Vec::new();
-        for (before, after) in [(None, Some(first)), (Some(first), Some(first)), (Some(first), Some(second)), (Some(second), None)] {
-            nation(before).compare(&nation(after), 0, &OrderHistory::default(), &mut events);
-        }
-        assert_eq!(
-            events,
-            [
-                Event::country(CoalitionJoined, member).from(first),
-                Event::country(CoalitionLeft, member).from(first),
-                Event::country(CoalitionJoined, member).from(second),
-                Event::country(CoalitionLeft, member).from(second),
-            ]
-        );
-    }
-
     #[test]
     fn separate_peace_requires_an_answer_and_a_continuing_war() {
         let leader = Tag(1 << 56);

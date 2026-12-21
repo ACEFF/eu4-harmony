@@ -5,6 +5,7 @@ use crate::{
         Action::{self, *},
         Source,
     },
+    changes::modifiers::{Change, Changes},
     on_actions, orders,
     snapshots::Snapshot,
 };
@@ -14,7 +15,10 @@ use eu4_harmony_core_world::{self as world, conditions::Scope, GResult, Tag, Wor
 use eu4_harmony_remote::Date;
 use std::{
     collections::BTreeSet,
-    sync::{Mutex, Once},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Mutex, Once,
+    },
 };
 
 #[derive(Default)]
@@ -28,6 +32,13 @@ impl Enabled {
     }
     pub fn reads(&self, s: Source) -> bool {
         self.sources.contains(&s)
+    }
+    fn needs_day(&self) -> bool {
+        use Source::*;
+        self.sources
+            .iter()
+            .any(|s| matches!(s, Session | Pulse | Politics | Truces | Spies | Trade | Opinions | Units | Locations | Land | Cores | Discovery | Wars))
+            || [ArmySplit, ArmyMerged, ArmyDisbanded, RegimentDisbanded].into_iter().any(|a| self.has(a))
     }
     fn read(m: &Memory) -> GResult<Self> {
         let mut enabled = Self::default();
@@ -51,17 +62,28 @@ pub(crate) struct Event {
     pub action: Action,
     root: Root,
     from: Option<Tag>,
+    expected_owner: Option<Tag>,
 }
 impl Event {
     pub fn country(action: Action, c: Tag) -> Self {
-        Self { action, root: Root::Country(c), from: None }
+        Self { action, root: Root::Country(c), from: None, expected_owner: None }
     }
     pub fn province(action: Action, p: u32) -> Self {
-        Self { action, root: Root::Province(p), from: None }
+        Self { action, root: Root::Province(p), from: None, expected_owner: None }
     }
     pub fn from(mut self, t: Tag) -> Self {
         self.from = t.valid().then_some(t);
         self
+    }
+    pub fn while_owned_by(mut self, tag: Tag) -> Self {
+        self.expected_owner = Some(tag);
+        self
+    }
+    // A transfer of ownership may set control before or after assigning
+    // the new owner. Check only the affected province, before any script runs.
+    fn applies(&self, m: &Memory, w: &World) -> bool {
+        let (Root::Province(id), Some(owner)) = (&self.root, self.expected_owner) else { return true };
+        world::province_array(m, w.world).ok().and_then(|a| a.get(*id as usize)).and_then(|p| p.owner(m).ok()) == Some(owner)
     }
     fn run(&self, m: &Memory) -> GResult<()> {
         let (_from, mut scope) = match (&self.root, self.from) {
@@ -85,22 +107,30 @@ impl Event {
 struct Campaign {
     skip_first_day: bool,
     enabled: Option<Enabled>,
-    sequence: u64,
     day: Option<i32>,
     player: Option<Tag>,
     previous: Option<Snapshot>,
     pending: Vec<orders::Order>,
     observed: Vec<Event>,
+    modifiers: Changes,
 }
 static STATE: Mutex<Option<Campaign>> = Mutex::new(None);
 static REGISTER: Once = Once::new();
+// Native setters also run on paths that have no script subscribers. Avoid
+// taking the campaign lock or allocating a before-image on those paths.
+static WATCHED: AtomicU64 = AtomicU64::new(0);
 
 pub fn reset(loaded: bool) {
-    *STATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Campaign { skip_first_day: loaded, ..Campaign::default() });
+    let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    WATCHED.store(0, Ordering::Release);
+    *state = Some(Campaign { skip_first_day: loaded, ..Campaign::default() });
 }
 
 pub fn watches_buildings() -> bool {
-    STATE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|s| s.enabled.as_ref()).is_some_and(|e| e.reads(Source::Building))
+    watches(Source::Building)
+}
+pub(super) fn watches(source: Source) -> bool {
+    WATCHED.load(Ordering::Acquire) & (1 << source as u32) != 0
 }
 
 pub fn building_finished(province: u32, upgraded: bool, manufactory: bool) {
@@ -158,6 +188,12 @@ pub fn frame(m: &Memory, w: &World) {
     }
 }
 
+pub(super) fn modifier(change: Change) {
+    if let Some(c) = STATE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        c.modifiers.push(change);
+    }
+}
+
 pub(super) fn observe(event: Event) {
     if let Some(c) = STATE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
         c.observe(event);
@@ -165,7 +201,7 @@ pub(super) fn observe(event: Event) {
 }
 
 impl Campaign {
-    // A single script can change the same claim more than once before a frame.
+    // A single script can change the same object more than once before a frame.
     fn observe(&mut self, event: Event) {
         if self.enabled.as_ref().is_some_and(|enabled| enabled.has(event.action)) {
             self.observed.push(event);
@@ -178,10 +214,14 @@ impl Campaign {
             if enabled.reads(Source::Orders) || enabled.has(LeaderDied) || enabled.has(AdvisorDied) {
                 REGISTER.call_once(|| world::commands::listen(hear));
             }
+            let mask = enabled.sources.iter().fold(0u64, |bits, &s| bits | (1 << s as u32));
             self.enabled = Some(enabled);
+            WATCHED.store(mask, Ordering::Release);
         }
         let enabled = self.enabled.as_ref().unwrap();
         let mut events = std::mem::take(&mut self.observed);
+        self.modifiers.drain(&mut events);
+        events.retain(|e| e.applies(m, w));
         if enabled.actions.is_empty() {
             return Ok(events);
         }
@@ -197,14 +237,7 @@ impl Campaign {
             }
         }
         let day = w.date.div_euclid(24);
-        let sequence = eu4_harmony_core_native::speed_up::world_state_seq();
-        let changed = std::mem::replace(&mut self.sequence, sequence) != sequence;
-        if self.day == Some(day) && changed && enabled.reads(Source::Control) {
-            if let Some(previous) = self.previous.as_mut() {
-                previous.refresh_control(m, w, &mut events)?;
-            }
-        }
-        if self.day != Some(day) {
+        if self.day != Some(day) && enabled.needs_day() {
             let old_day = self.day.replace(day);
             let mut living = Vec::new();
             for tag in world::countries(m, w)? {
@@ -313,6 +346,28 @@ fn diplomatic_event(kind: &str, offer: bool, state: i32, from: Tag, to: Tag) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_subscriptions_do_not_require_world_scans() {
+        let mut enabled = Enabled::default();
+        for a in [
+            DisasterProgressStarted,
+            RebelFactionCreated,
+            RebelFactionRemoved,
+            ProvinceOccupied,
+            CountryModifierExpired,
+            ArmyEnterProvince,
+            IdeaTaken,
+            StabilityIncreased,
+        ] {
+            enabled.sources.insert(a.source());
+            enabled.actions.insert(a);
+        }
+        assert!(!enabled.needs_day());
+        enabled.actions.insert(ArmySplit);
+        assert!(enabled.needs_day());
+        assert!(Action::ALL.iter().all(|a| (a.source() as u32) < u64::BITS));
+    }
 
     #[test]
     fn calendar_boundaries_are_independent_of_the_start_date() {

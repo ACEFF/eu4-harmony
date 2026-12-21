@@ -180,3 +180,9 @@ Read 2026-11-11 from `eu4.exe` with `cargo xtask disasm` and capstone scripts in
 ## Seen in the running game on 2026-10-26
 
 Before the framework existed, the same reading was done over a whole map for an ordinary land army in Edirne (149), recorded outside this repository and not in [research evidence](../../research/README.md): 4942 province records, 4027 of them passable land; 23,136 connection records; the access query (armies.md) asked 4027 times, 467 provinces allowed; the blockade query asked 24 times; 2072 connections kept; 456 ms in all. The provinces within 3, 5 and 7 steps of 149, each connection one step, were 28, 66 and 107, and showed so on the map.
+
+## Control and looting
+
+The controller setters `0xa015c0` and `0xa24110` both write the province tag at `+0x470`. A change of ownership can assign control within the same operation. In particular, `0xa00270` writes the owner before calling the controller setter. Controller changes alone do not establish an occupation. The fort setter `0xa0fcc0` and its three states are described in [Sieges](../military/sieges.md).
+
+The loot operation `0x9fce10` writes the last loot date at `+0x8cc`. The recovery update also touches this field. Multiple raids on the same date cannot be distinguished by a date advance.

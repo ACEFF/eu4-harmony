@@ -1202,6 +1202,10 @@
 "0x319324" = { kind = "code", name = "heir name and dynasty for regency", notes = ["game/countries/names.md"] }
 "0x327dc0" = { kind = "function", notes = ["game/countries/country-knowledge.md", "game/day/country-daily-update.md", "game/day/monthly-update.md", "game/diplomacy/diplomacy.md", "game/interface/main-menu.md", "game/military/army-checks-in-searches.md", "game/program/saves.md", "game/provinces/tolerance-in-a-province.md", "game/provinces/trade-range-and-naval-supply.md"] }
 "0x327f7f" = { kind = "code", notes = ["game/day/monthly-update.md"] }
+"0x3283c0" = { kind = "function", name = "insert a named country modifier", notes = ["game/countries/modifiers.md"] }
+"0x3286e0" = { kind = "function", name = "unlink a named country modifier", notes = ["game/countries/modifiers.md"] }
+"0x328b40" = { kind = "function", name = "apply or extend a country modifier", notes = ["game/countries/modifiers.md"] }
+"0x328c21" = { kind = "code", name = "advance a country modifier end date", notes = ["game/countries/modifiers.md"] }
 "0x328c70" = { kind = "function", name = "add temporary country modifier", notes = ["game/diplomacy/diplomacy.md"] }
 "0x329140" = { kind = "function", notes = ["game/day/monthly-update.md", "game/provinces/trade-range-and-naval-supply.md"] }
 "0x329230" = { kind = "function", notes = ["game/interface/main-menu.md"] }
@@ -1216,11 +1220,16 @@
 "0x32e2d0" = { kind = "leaf", name = "idea group slot free", notes = ["game/countries/countries.md", "game/countries/government.md"] }
 "0x32e2ec" = { kind = "leaf", notes = ["game/countries/countries.md"] }
 "0x32e2f7" = { kind = "leaf", notes = ["game/countries/countries.md"] }
-"0x331b90" = { kind = "function", notes = ["game/provinces/religion.md"] }
+"0x32e6a0" = { kind = "function", name = "take an idea group", notes = ["game/countries/government.md"] }
+"0x32f060" = { kind = "function", name = "abandon an idea group", notes = ["game/countries/government.md"] }
+"0x331b90" = { kind = "function", name = "take an idea", notes = ["game/countries/government.md", "game/provinces/religion.md"] }
 "0x3321aa" = { kind = "code", notes = ["game/provinces/religion.md"] }
+"0x332370" = { kind = "function", name = "remove an idea", notes = ["game/countries/government.md"] }
 "0x3326e0" = { kind = "function", notes = ["game/countries/government.md"] }
 "0x332723" = { kind = "code", name = "ideas of a group", notes = ["game/countries/government.md"] }
 "0x335360" = { kind = "function", notes = ["game/day/monthly-update.md"] }
+"0x337a40" = { kind = "function", name = "change stability", notes = ["game/countries/countries.md"] }
+"0x337b80" = { kind = "function", name = "set stability", notes = ["game/countries/countries.md"] }
 "0x338540" = { kind = "function", notes = ["game/countries/power-spending.md", "game/diplomacy/peace.md"] }
 "0x3387f0" = { kind = "function", notes = ["game/diplomacy/peace.md"] }
 "0x338bd0" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
@@ -1310,8 +1319,12 @@
 "0x368560" = { kind = "function", notes = ["game/military/army-checks-in-searches.md", "game/military/units.md"] }
 "0x36a540" = { kind = "function", notes = ["game/day/monthly-update.md", "game/interface/alerts.md", "game/interface/frame-lifecycle.md"] }
 "0x36a6ae" = { kind = "code", notes = ["game/diplomacy/envoys.md"] }
+"0x36ca20" = { kind = "code", name = "read rival tag during pruning", notes = ["game/countries/countries.md"] }
+"0x36ca87" = { kind = "code", name = "delete a pruned rival node", notes = ["game/countries/countries.md"] }
 "0x36dfa0" = { kind = "function", name = "secondary religion candidates", notes = ["game/provinces/religion.md"] }
 "0x36e300" = { kind = "function", notes = ["game/provinces/tolerance-in-a-province.md"] }
+"0x36e3d0" = { kind = "function", name = "set religious school", notes = ["game/countries/countries.md"] }
+"0x373880" = { kind = "function", name = "set coalition target", notes = ["game/countries/countries.md"] }
 "0x374a70" = { kind = "function", notes = ["game/provinces/provinces.md"] }
 "0x374c50" = { kind = "function", notes = ["game/ai/ai.md", "game/military/armies.md", "game/provinces/provinces.md"] }
 "0x374c91" = { kind = "code", notes = ["game/provinces/provinces.md"] }
@@ -1324,6 +1337,7 @@
 "0x37adeb" = { kind = "code", name = "religion's blessings", notes = ["game/provinces/religion.md"] }
 "0x37aea0" = { kind = "function", notes = ["game/provinces/religion.md"] }
 "0x37aef6" = { kind = "code", name = "country's blessings", notes = ["game/provinces/religion.md"] }
+"0x37bf90" = { kind = "function", name = "clear an estate agenda on estate removal", notes = ["game/countries/government.md"] }
 "0x37c730" = { kind = "function", notes = ["game/day/country-daily-update.md", "game/interface/main-menu.md"] }
 "0x37ef40" = { kind = "function", notes = ["game/scripts/scripts.md"] }
 "0x37f490" = { kind = "function", notes = ["game/provinces/religion.md"] }
@@ -1387,6 +1401,8 @@
 "0x3cd790" = { kind = "leaf", name = "liberty desire influence clamp", notes = ["game/countries/subjects.md"] }
 "0x3cd850" = { kind = "function", name = "religious reform sponsor", notes = ["game/provinces/religion.md"] }
 "0x3ce0b0" = { kind = "function", name = "may release a colony", notes = ["game/countries/power-spending.md"] }
+"0x3d2320" = { kind = "function", name = "add a rival", notes = ["game/countries/countries.md"] }
+"0x3d25a0" = { kind = "function", name = "remove a rival", notes = ["game/countries/countries.md"] }
 "0x3d32b0" = { kind = "function", name = "opinion parts", notes = ["game/diplomacy/diplomacy.md", "game/provinces/tolerance-in-a-province.md"] }
 "0x3d341c" = { kind = "code", notes = ["game/provinces/tolerance-in-a-province.md"] }
 "0x3d6bf0" = { kind = "function", notes = ["game/provinces/religion.md"] }
@@ -1412,9 +1428,12 @@
 "0x3dd1b2" = { kind = "code", name = "rebel faction added", notes = ["game/countries/countries.md"] }
 "0x3dd200" = { kind = "function", name = "remove a rebel faction by pointer", notes = ["game/countries/countries.md"] }
 "0x3dd222" = { kind = "code", name = "rebel faction removed", notes = ["game/countries/countries.md"] }
+"0x3e0ab0" = { kind = "function", name = "start a disaster", notes = ["game/countries/countries.md"] }
 "0x3e0c30" = { kind = "function", name = "update country disasters", notes = ["game/countries/countries.md"] }
 "0x3e10d4" = { kind = "code", name = "apply monthly disaster delta", notes = ["game/countries/countries.md"] }
 "0x3e127e" = { kind = "code", name = "disaster recovery delta", notes = ["game/countries/countries.md"] }
+"0x3e1510" = { kind = "function", name = "remove an active disaster", notes = ["game/countries/countries.md"] }
+"0x3e15d0" = { kind = "function", name = "clear active disasters", notes = ["game/countries/countries.md"] }
 "0x3e3940" = { kind = "function", name = "joining a coalition", notes = ["game/countries/countries.md"] }
 "0x3e5030" = { kind = "function", name = "may enforce faithful adherence", notes = ["game/provinces/religion.md"] }
 "0x3e5560" = { kind = "function", name = "may call on religious followers", notes = ["game/provinces/religion.md"] }
@@ -1474,6 +1493,7 @@
 "0x40e770" = { kind = "function", notes = ["game/diplomacy/dependency-teardown.md"] }
 "0x40ea05" = { kind = "code", notes = ["game/diplomacy/dependency-teardown.md"] }
 "0x40ea5f" = { kind = "code", notes = ["game/diplomacy/dependency-teardown.md"] }
+"0x40ec70" = { kind = "function", name = "create an estate agenda", notes = ["game/countries/government.md"] }
 "0x4109f0" = { kind = "function", notes = ["game/day/monthly-update.md"] }
 "0x411270" = { kind = "function", notes = ["game/day/monthly-update.md", "game/military/leaders.md"] }
 "0x4112d0" = { kind = "code", notes = ["game/day/monthly-update.md"] }
@@ -1485,6 +1505,8 @@
 "0x411d37" = { kind = "code", notes = ["game/military/mercenary-names.md"] }
 "0x4128b0" = { kind = "function", name = "crown land interaction check", notes = ["game/countries/government.md"] }
 "0x415b00" = { kind = "function", notes = ["game/ai/ai.md"] }
+"0x416a30" = { kind = "function", name = "replace or clear an agenda", notes = ["game/countries/government.md"] }
+"0x416a90" = { kind = "function", name = "assign the active agenda", notes = ["game/countries/government.md"] }
 "0x416b30" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x416ef0" = { kind = "function", notes = ["game/interface/drawing-boundaries.md", "game/interface/gui-loading.md", "game/program/save-transfer-copy.md"] }
 "0x416f90" = { kind = "leaf", notes = ["game/countries/subjects.md"] }
@@ -1494,6 +1516,7 @@
 "0x4187b0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x418880" = { kind = "leaf", name = "estate entry size", notes = ["game/countries/countries.md"] }
 "0x419210" = { kind = "function", notes = ["game/program/saves.md"] }
+"0x419970" = { kind = "function", name = "unlink a rival node", notes = ["game/countries/countries.md"] }
 "0x4205e0" = { kind = "function", notes = ["game/countries/government.md"] }
 "0x4209fb" = { kind = "code", name = "active policies", notes = ["game/countries/countries.md"] }
 "0x420fc0" = { kind = "function", notes = ["game/countries/countries.md", "game/provinces/provinces.md"] }
@@ -1525,6 +1548,7 @@
 "0x448000" = { kind = "function", name = "update conversion by a reformation center", notes = ["game/provinces/reformation-centers.md"] }
 "0x449990" = { kind = "function", name = "choose the next target of a reformation center", notes = ["game/provinces/reformation-centers.md"] }
 "0x449f10" = { kind = "function", name = "detach a reformation center before removal", notes = ["game/provinces/reformation-centers.md"] }
+"0x449f38" = { kind = "code", name = "clear the local center", notes = ["game/provinces/reformation-centers.md"] }
 "0x44a7b0" = { kind = "function", name = "reformation center field reader", notes = ["game/provinces/reformation-centers.md"] }
 "0x44aae0" = { kind = "function", name = "reformation center field writer", notes = ["game/provinces/reformation-centers.md"] }
 "0x44ac30" = { kind = "function", name = "restore province references after reading a reformation center", notes = ["game/provinces/reformation-centers.md"] }
@@ -3298,6 +3322,7 @@
 "0x9f51e8" = { kind = "code", notes = ["game/day/random.md"] }
 "0x9f52e0" = { kind = "function", notes = ["game/day/time-architecture.md", "game/interface/map-drawing-reads.md", "game/provinces/trade-range-and-naval-supply.md"] }
 "0x9f5ee7" = { kind = "code", notes = ["game/interface/map-drawing-reads.md"] }
+"0x9f76af" = { kind = "code", name = "destroy expired province modifier", notes = ["game/countries/modifiers.md"] }
 "0x9f7a12" = { kind = "code", notes = ["game/interface/map-drawing-reads.md"] }
 "0x9f7a34" = { kind = "code", notes = ["game/interface/map-drawing-reads.md"] }
 "0x9f7a4d" = { kind = "code", notes = ["game/interface/map-drawing-reads.md"] }
@@ -3306,16 +3331,19 @@
 "0x9f9500" = { kind = "function", name = "rebuild province modifiers", notes = ["game/day/monthly-update.md", "game/interface/main-menu.md", "game/military/sieges.md", "game/program/saves.md", "game/provinces/area-governing-cost.md", "game/provinces/institutions-ages-monuments.md"] }
 "0x9f95d0" = { kind = "function", notes = ["game/day/monthly-update.md"] }
 "0x9f9ae0" = { kind = "leaf", notes = ["game/provinces/provinces.md"] }
-"0x9f9de0" = { kind = "function", notes = ["game/provinces/provinces.md"] }
+"0x9f9cc0" = { kind = "function", name = "remove named province modifiers", notes = ["game/countries/modifiers.md"] }
+"0x9f9de0" = { kind = "function", notes = ["game/countries/modifiers.md", "game/provinces/provinces.md"] }
 "0x9fa090" = { kind = "function", notes = ["game/interface/alerts.md", "game/provinces/provinces.md"] }
 "0x9fa230" = { kind = "function", notes = ["game/day/monthly-update.md"] }
 "0x9fabe0" = { kind = "function", notes = ["game/countries/country-knowledge.md", "game/program/saves.md"] }
 "0x9fbce0" = { kind = "function", name = "province supply limit getter", notes = ["game/provinces/provinces.md"] }
+"0x9fce10" = { kind = "function", name = "loot a province", notes = ["game/provinces/provinces.md"] }
 "0x9fcf90" = { kind = "function", name = "may raze", notes = ["game/countries/power-spending.md"] }
 "0x9fd630" = { kind = "function", notes = ["game/countries/power-spending.md"] }
-"0xa00270" = { kind = "function", notes = ["game/countries/country-knowledge.md", "game/day/monthly-update.md", "game/interface/frame-lifecycle.md", "game/program/saves.md"] }
+"0xa00270" = { kind = "function", notes = ["game/countries/country-knowledge.md", "game/day/monthly-update.md", "game/interface/frame-lifecycle.md", "game/program/saves.md", "game/provinces/provinces.md"] }
 "0xa00598" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
-"0xa015c0" = { kind = "function", notes = ["game/countries/country-knowledge.md", "game/diplomacy/peace.md", "game/program/saves.md"] }
+"0xa009e6" = { kind = "code", name = "destroy province modifier on ownership transfer", notes = ["game/countries/modifiers.md"] }
+"0xa015c0" = { kind = "function", notes = ["game/countries/country-knowledge.md", "game/diplomacy/peace.md", "game/program/saves.md", "game/provinces/provinces.md"] }
 "0xa020f0" = { kind = "function", notes = ["game/diplomacy/dependency-teardown.md"] }
 "0xa069c0" = { kind = "function", name = "add a province claim", notes = ["game/provinces/provinces.md"] }
 "0xa06d9a" = { kind = "code", name = "skip the claim append for existing claims", notes = ["game/provinces/provinces.md"] }
@@ -3343,7 +3371,7 @@
 "0xa0e755" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0xa0e860" = { kind = "function", notes = ["game/military/sieges.md", "game/provinces/provinces.md"] }
 "0xa0e890" = { kind = "code", name = "province fort level", notes = ["game/provinces/provinces.md"] }
-"0xa0fcc0" = { kind = "function", notes = ["game/military/sieges.md"] }
+"0xa0fcc0" = { kind = "function", notes = ["game/military/sieges.md", "game/provinces/provinces.md"] }
 "0xa0fda0" = { kind = "function", notes = ["game/military/sieges.md"] }
 "0xa1091c" = { kind = "code", name = "province modifiers", notes = ["game/countries/modifiers.md"] }
 "0xa12460" = { kind = "function", notes = ["game/day/monthly-update.md"] }
@@ -3374,6 +3402,7 @@
 "0xa1ea80" = { kind = "function", notes = ["game/military/sieges.md"] }
 "0xa1fe50" = { kind = "function", name = "recruit place check", notes = ["game/provinces/provinces.md"] }
 "0xa228a0" = { kind = "function", notes = ["game/diplomacy/diplomacy.md"] }
+"0xa24110" = { kind = "function", name = "assign province controller", notes = ["game/provinces/provinces.md"] }
 "0xa255d0" = { kind = "function", notes = ["game/day/monthly-update.md"] }
 "0xa263d0" = { kind = "function", notes = ["game/interface/search.md"] }
 "0xa26f20" = { kind = "function", notes = ["game/military/sieges.md"] }
@@ -3989,6 +4018,7 @@
 "0xd36b80" = { kind = "function", notes = ["game/diplomacy/envoys.md"] }
 "0xd37940" = { kind = "function", name = "create a center for propagate religion policy", notes = ["game/provinces/reformation-centers.md"] }
 "0xd37b17" = { kind = "code", name = "policy center creation forgets the source's old converting center", notes = ["game/provinces/reformation-centers.md"] }
+"0xd37b5c" = { kind = "code", name = "install a religious propagation center", notes = ["game/provinces/reformation-centers.md"] }
 "0xd37c7f" = { kind = "code", name = "trading policy key", notes = ["game/diplomacy/envoys.md"] }
 "0xd38b60" = { kind = "function", name = "trading policies", notes = ["game/diplomacy/envoys.md"] }
 "0xd39730" = { kind = "function", notes = ["game/diplomacy/envoys.md"] }
@@ -4009,14 +4039,14 @@
 "0xd3c560" = { kind = "function", notes = ["game/military/armies.md"] }
 "0xd3c640" = { kind = "function", notes = ["game/military/armies.md"] }
 "0xd3d2f0" = { kind = "function", notes = ["game/military/armies.md"] }
-"0xd3e110" = { kind = "function", notes = ["game/day/country-daily-update.md", "game/day/time-architecture.md", "game/day/time.md", "game/military/army-orders.md"] }
+"0xd3e110" = { kind = "function", notes = ["game/day/country-daily-update.md", "game/day/time-architecture.md", "game/day/time.md", "game/military/armies.md", "game/military/army-orders.md"] }
 "0xd3e5f0" = { kind = "code", notes = ["game/military/army-orders.md"] }
 "0xd3e5fa" = { kind = "code", notes = ["game/military/army-orders.md"] }
 "0xd3efd0" = { kind = "function", notes = ["game/day/monthly-update.md", "game/military/army-checks-in-searches.md"] }
 "0xd3f490" = { kind = "function", notes = ["game/military/armies.md"] }
 "0xd3fd30" = { kind = "function", notes = ["game/day/country-daily-update.md", "game/day/monthly-update.md", "game/military/armies.md", "game/military/army-checks-in-searches.md"] }
 "0xd404bf" = { kind = "code", notes = ["game/day/monthly-update.md"] }
-"0xd405b0" = { kind = "function", notes = ["game/military/army-checks-in-searches.md", "game/military/leaders.md"] }
+"0xd405b0" = { kind = "function", notes = ["game/military/armies.md", "game/military/army-checks-in-searches.md", "game/military/leaders.md"] }
 "0xd406ef" = { kind = "code", name = "unit's leader", notes = ["game/military/leaders.md"] }
 "0xd40710" = { kind = "function", notes = ["game/military/army-checks-in-searches.md"] }
 "0xd40790" = { kind = "function", notes = ["game/military/army-checks-in-searches.md"] }
@@ -4060,6 +4090,8 @@
 "0xd47780" = { kind = "function", notes = ["game/provinces/fog-of-war.md"] }
 "0xd4a9e0" = { kind = "function", notes = ["game/countries/defeat.md", "game/military/army-checks-in-searches.md"] }
 "0xd4b270" = { kind = "function", notes = ["game/countries/defeat.md", "game/military/army-checks-in-searches.md"] }
+"0xd4bab0" = { kind = "function", name = "set army exile", notes = ["game/military/armies.md"] }
+"0xd4bbf0" = { kind = "function", name = "clear army exile after movement", notes = ["game/military/armies.md"] }
 "0xd4c060" = { kind = "function", name = "unit morale", notes = ["game/ai/ai.md", "game/military/units.md"] }
 "0xd4c390" = { kind = "function", notes = ["game/military/army-checks-in-searches.md"] }
 "0xd4c6e0" = { kind = "function", notes = ["game/military/army-checks-in-searches.md"] }
@@ -4098,7 +4130,7 @@
 "0xd511a0" = { kind = "leaf", name = "unit's destination", notes = ["game/military/units.md"] }
 "0xd511f0" = { kind = "function", notes = ["game/military/army-checks-in-searches.md"] }
 "0xd51320" = { kind = "function", notes = ["game/military/army-checks-in-searches.md"] }
-"0xd51520" = { kind = "function", notes = ["game/day/country-daily-update.md"] }
+"0xd51520" = { kind = "function", notes = ["game/day/country-daily-update.md", "game/military/armies.md"] }
 "0xd54572" = { kind = "code", notes = ["game/interface/font-textures.md"] }
 "0xd54600" = { kind = "function", notes = ["game/countries/modifiers.md", "game/day/monthly-update.md", "game/military/sieges.md"] }
 "0xd546f7" = { kind = "code", notes = ["game/countries/modifiers.md"] }
@@ -4276,6 +4308,7 @@
 "0xdadad0" = { kind = "function", name = "per-religion manager field writer", notes = ["game/provinces/reformation-centers.md"] }
 "0xdae300" = { kind = "function", name = "create a reformation center in a province", notes = ["game/provinces/reformation-centers.md"] }
 "0xdae38f" = { kind = "code", name = "center creation forgets the source's old converting center", notes = ["game/provinces/reformation-centers.md"] }
+"0xdae3d4" = { kind = "code", name = "install a reformation center", notes = ["game/provinces/reformation-centers.md"] }
 "0xdae450" = { kind = "function", name = "remove a reformation center by source province", notes = ["game/provinces/reformation-centers.md"] }
 "0xdae5a0" = { kind = "function", name = "remove a reformation center by array index", notes = ["game/provinces/reformation-centers.md"] }
 "0xdb03f0" = { kind = "function", notes = ["game/program/loading.md"] }

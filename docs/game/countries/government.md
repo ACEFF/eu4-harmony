@@ -106,3 +106,8 @@ Read on 2026-11-11, from the code and from a new game as the Mamluks in memory, 
 - Where the game completes and fails an agenda, and in which scope it asks `task_requirements` there; the framework asks them in the agenda's own scope.
 - Whether the parliament view refuses a bribe whose `trigger` does not hold, and its texts for a seat that asks none or backs the issue already; the framework says those in its own words.
 - Which of a mechanic's powers and interactions the government view shows, beyond the interactions' `potential`; the framework lists every power.
+
+## Idea and agenda changes
+
+- Selecting a group (`0x32e6a0`) appends a slot to the country's vector at `+0x1438`. Abandoning one (`0x32f060`) compacts it. The spending and script paths reach `0x331b90` to add an idea. The reverse operation at `0x332370` can also shorten the vector. Free groups belong to national ideas. The number of entries in a group's own idea vector gives the completion threshold.
+- The estate agenda command and script reach `0x40ec70`, which installs the active agenda at country `+0x21c8`. The diet event installs an agenda with `0x416a90` and daily resolution can clear its slot with `0x416a30`. The estate removal path at `0x37bf90` destroys the previous scope and clears the pointer. Losing the agenda before its stored deadline does not by itself distinguish success from cancellation.

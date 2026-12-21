@@ -41,3 +41,7 @@ Baseline 1.37.5. All addresses are RVAs. Read from `eu4.exe` on 2026-11-11 with 
 - Which kind of country the other sets from `+0x3088` on are for.
 - What the transform at a record's `+0x40` does for each kind it is set for; the framework reads totals through the getter, which applies it, and raw values from the sets.
 - Whether `0x7ac600` and `0x7ac7f0` can both say yes for one government, where `0x92e420` would take devotion and strengthening the government horde unity.
+
+## Named modifier mutations
+
+Country insertion goes through `0x3283c0`, which updates the list at `+0x1f0`. The extension path at `0x328b40` updates an existing end date at `0x328c21` only when the new date is later. Explicit removal and expiration both reach `0x3286e0`. The province paths append through `0x9f9de0` and remove matching entries through `0x9f9cc0`. Two other paths erase province entries directly. The expiry loop at `0x9f76af` and ownership transfer at `0xa009e6` have already shortened the vector. R14 holds the province and R15 still holds the removed modifier just before its destructor.

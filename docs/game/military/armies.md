@@ -80,3 +80,9 @@ None of these alone is the game's own test for accepting an order: the move `0xd
 - **A province's units** are a list at `+0x350` (`objects::list`: nodes with the unit at `+0`, the next node at `+0x10`). The framework reads it only for a province not hidden, and never reads anything of a unit in a hidden one: not its ID, owner, size or location. It skips fleets (`0x1cca7e0`), refuses anything else that is not an army or not located there (`+0xe8`), stops at a loop, and reads the head and the fog bits again at the end: a change fails the read.
 - **What the army snapshot takes from these notes**: retreating, either byte `+0x203` or `+0x204` (`0xd4fd28`); its regiments, a vector of pointers at `+0x30` (`0xd3ace9`), counted, not weighed; exiled, as `0x99ca0` answers it: for an army (method `+0x80`) whose owner tag is valid, not kind 7 and not a special country, the byte at `+0x207`, otherwise false (`0x99cb6`; `0x1a2280` takes its exile branch on it, with the key `EXILED_ACCESS` at `0x1c41d98`).
 - **Not which armies the player sees**: which provinces have been discovered (the bit array at `+0x5e0`, above), the battle sides of `0xd41870`, and the map's coloring. The world's armies as a whole are not the visible ones either.
+
+## Location and exile changes
+
+The location setter `0xd3fd30` removes the unit from its former province and writes the destination at `+0xe8` before registering it there. It can also move other units through the virtual location setter. A remaining route at return distinguishes an intermediate move from arrival. The shared leader setter `0xd405b0` maintains the back-reference used to distinguish a real assignment from the null leader.
+
+The exile setter `0xd4bab0` changes the army flag at `+0x207`. Movement can bypass it. Both `0xd3e110` and `0xd51520` call `0xd4bbf0`, which tests that flag and writes a word of 1 at `+0x206` when set. This clears the high byte and resets two movement fields before refreshing the army.
