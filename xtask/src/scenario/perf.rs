@@ -13,7 +13,7 @@
 //! - bounded paused (30 s) and speed-5 (120 s) windows: completed days/min,
 //!   daily/month-start/year-start durations, submission intervals, update-ready
 //!   intervals, interface age, CPU (in cores) and memory.
-use super::{text, Build, Game, Parameter, Parameters, Played, Scenario, Stop};
+use super::{Build, Game, Parameter, Parameters, Played, Stop, TypedScenario};
 use eu4_harmony_remote::{
     camera::{Camera, CameraRequest},
     countries::{Budget, Country, CountryRequest},
@@ -25,9 +25,151 @@ use eu4_harmony_remote::{
     time::{Time, TimeRequest},
     CountryTag, ProvinceId, Words,
 };
-use serde_json::{json, Value};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub(super) struct MeasurementRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scenario: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    build: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    collection: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    input_probe: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    visibility: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    save: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    country: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    country_source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    capital: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    game_paths: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    paused_seconds: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    running_seconds: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    unmeasured: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub(super) struct CameraRecord {
+    x: f64,
+    y: f64,
+    height: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    province: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    min_height: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    max_height: Option<f64>,
+}
+
+impl From<Camera> for CameraRecord {
+    fn from(cam: Camera) -> Self {
+        Self {
+            x: cam.x as f64,
+            y: cam.y as f64,
+            height: cam.height as f64,
+            province: cam.province.map(|p| p.0),
+            min_height: Some(cam.min_height as f64),
+            max_height: Some(cam.max_height as f64),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub(super) struct SampleRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cpu: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ws: Option<u64>,
+    #[serde(default, rename = "priv", skip_serializing_if = "Option::is_none")]
+    private: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    peak: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub(super) struct WindowMeasure {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    seconds: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cpu_share: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ws: Option<u64>,
+    #[serde(default, rename = "priv", skip_serializing_if = "Option::is_none")]
+    private: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    peak: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    metrics: Option<Report>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub(super) struct ReadTiming {
+    count: usize,
+    ms_each: f64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub(super) struct ReadsRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    country_get: Option<ReadTiming>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    country_budget: Option<ReadTiming>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    province_get: Option<ReadTiming>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub(crate) struct PerfRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    measurement: Option<MeasurementRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    menu_seconds: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    menu: Option<SampleRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    menu_idle_cpu_share: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    start_seconds: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    load_seconds: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    camera: Option<CameraRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    paused: Option<WindowMeasure>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    running: Option<WindowMeasure>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    date0: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    date1: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    date_days_a_minute: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    date_interval_seconds: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    days_a_minute: Option<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    signals: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    heard: BTreeMap<String, u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    heard_missed: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reads: Option<ReadsRecord>,
+}
 
 /// Fixed early-game country in view (1444.11.11 Ming).
 const EARLY_COUNTRY: CountryTag = CountryTag(*b"MNG");
@@ -50,7 +192,9 @@ fn left_to_the_game(parameters: &Parameters) -> Vec<String> {
     parameters.text("game_paths").split(',').map(str::trim).filter(|n| !n.is_empty()).map(String::from).collect()
 }
 
-impl Scenario for PerfRun {
+impl TypedScenario for PerfRun {
+    type Record = PerfRecord;
+
     fn name(&self) -> &'static str {
         if self.late {
             "perf-late"
@@ -151,7 +295,7 @@ impl Scenario for PerfRun {
         }
     }
 
-    fn play(&self, game: &mut Game, parameters: &Parameters, record: &mut Value) -> Played<()> {
+    fn play_record(&self, game: &mut Game, parameters: &Parameters, record: &mut PerfRecord) -> Played<()> {
         let collect = parameters.flag("collect")?;
         let input_probe = parameters.flag("input_probe")?;
         let paused_seconds = window_seconds(parameters, "paused_seconds")?;
@@ -183,37 +327,37 @@ impl Scenario for PerfRun {
             (None, EARLY_COUNTRY, "fixed", Some(EARLY_CAPITAL))
         };
 
-        record["measurement"] = json!({
-            "scenario": self.name(),
-            "build": self.build(parameters).name(),
-            "collection": collect,
-            "input_probe": input_probe,
-            "visibility": "hidden",
-            "mode": "observe",
-            "save": save_spec,
-            "country": tag.to_string(),
-            "country_source": country_source,
-            "capital": capital.map(|p| p.0),
-            "game_paths": left_to_the_game(parameters),
-            "paused_seconds": paused_seconds,
-            "running_seconds": running_seconds,
-            "unmeasured": if input_probe {
-                vec!["physical display latency", "pure interface work duration", "GPU time"]
+        record.measurement = Some(MeasurementRecord {
+            scenario: Some(self.name().into()),
+            build: Some(self.build(parameters).name().into()),
+            collection: Some(collect),
+            input_probe: Some(input_probe),
+            visibility: Some("hidden".into()),
+            mode: Some("observe".into()),
+            save: save_spec.clone(),
+            country: Some(tag.to_string()),
+            country_source: Some(country_source.into()),
+            capital: capital.map(|p| p.0),
+            game_paths: left_to_the_game(parameters),
+            paused_seconds: Some(paused_seconds),
+            running_seconds: Some(running_seconds),
+            unmeasured: if input_probe {
+                vec!["physical display latency".into(), "pure interface work duration".into(), "GPU time".into()]
             } else {
-                vec!["physical display latency", "action response", "pure interface work duration", "GPU time"]
-            }
+                vec!["physical display latency".into(), "action response".into(), "pure interface work duration".into(), "GPU time".into()]
+            },
         });
 
-        record["menu_seconds"] = rounded(game.restart()?, 1);
+        record.menu_seconds = Some(round_f64(game.restart()?, 1));
         let process = Process::find(game)?;
         pause(20);
-        record["menu"] = process.sample()?.json();
+        record.menu = Some(process.sample()?.to_record());
         if menu_only {
             let a = process.sample()?;
             let began = Instant::now();
             pause(paused_seconds as u64);
             let b = process.sample()?;
-            record["menu_idle_cpu_share"] = rounded((b.cpu - a.cpu) / began.elapsed().as_secs_f64(), 3);
+            record.menu_idle_cpu_share = Some(round_f64((b.cpu - a.cpu) / began.elapsed().as_secs_f64(), 3));
             return Ok(());
         }
 
@@ -221,7 +365,7 @@ impl Scenario for PerfRun {
             let save_name = crate::saves::save_name(save_spec);
             let loading = Instant::now();
             let _: Session = game.ask(&MenuRequest::Load { save: save_name })?;
-            record["load_seconds"] = rounded(loading.elapsed().as_secs_f64(), 1);
+            record.load_seconds = Some(round_f64(loading.elapsed().as_secs_f64(), 1));
             let session = game.observe_with_no_country()?;
             game.check(
                 session.observing && session.player.is_none(),
@@ -230,7 +374,7 @@ impl Scenario for PerfRun {
         } else {
             let starting = Instant::now();
             let session: Session = game.ask(&MenuRequest::Start { country: None })?;
-            record["start_seconds"] = rounded(starting.elapsed().as_secs_f64(), 1);
+            record.start_seconds = Some(round_f64(starting.elapsed().as_secs_f64(), 1));
             game.check(
                 session.observing && session.player.is_none(),
                 format!("early perf began in observe mode with no country in view, answered {session:?}"),
@@ -244,134 +388,183 @@ impl Scenario for PerfRun {
         if capital.is_none() {
             let provinces: Vec<Province> = game.ask(&ProvinceRequest::List { provinces: None })?;
             capital = provinces.iter().find(|p| p.kind == ProvinceKind::Land && p.owner == Some(tag)).map(|p| p.id);
-            record["measurement"]["capital"] = json!(capital.map(|p| p.0));
+            if let Some(m) = record.measurement.as_mut() {
+                m.capital = capital.map(|p| p.0);
+            }
         }
         if let Some(province) = capital {
             let _: Camera = game.ask(&CameraRequest::LookAt { province: Some(province), x: None, y: None, glide: Some(false) })?;
         }
 
         pause(10);
-        record["camera"] = json!(game.ask::<Camera>(&CameraRequest::Get {})?);
-        record["paused"] = measure(game, &process, paused_seconds, collect, input_probe)?;
+        record.camera = Some(game.ask::<Camera>(&CameraRequest::Get {})?.into());
+        record.paused = Some(measure(game, &process, paused_seconds, collect, input_probe)?);
         let kinds: Vec<String> = parameters.text("signals").split(',').map(str::trim).filter(|k| !k.is_empty()).map(String::from).collect();
         let since = if kinds.is_empty() {
             None
         } else {
             let read: Signals = game.ask(&listen(&kinds, None))?;
-            record["signals"] = json!(kinds);
+            record.signals = kinds.clone();
             Some(read.last)
         };
         let before: Time = game.ask(&TimeRequest::Get {})?;
         let () = game.ask(&TimeRequest::SetSpeed { speed: 5 })?;
         let running = Instant::now();
         let () = game.ask(&TimeRequest::Resume {})?;
-        record["running"] = measure(game, &process, running_seconds, collect, input_probe)?;
+        record.running = Some(measure(game, &process, running_seconds, collect, input_probe)?);
         let () = game.ask(&TimeRequest::Pause {})?;
         let ran = running.elapsed().as_secs_f64();
         let after: Time = game.ask(&TimeRequest::Get {})?;
-        record["date0"] = json!(before.date.to_string());
-        record["date1"] = json!(after.date.to_string());
+        record.date0 = Some(before.date.to_string());
+        record.date1 = Some(after.date.to_string());
         // A date counts hours.
         let days = (after.date.0 - before.date.0) as f64 / 24.0;
-        record["date_days_a_minute"] = rounded(days * 60.0 / ran, 1);
-        record["date_interval_seconds"] = rounded(ran, 3);
+        record.date_days_a_minute = Some(round_f64(days * 60.0 / ran, 1));
+        record.date_interval_seconds = Some(round_f64(ran, 3));
         if collect {
-            let metrics: Report = serde_json::from_value(record["running"]["metrics"].clone()).map_err(|e| Stop::Failed(e.to_string()))?;
-            let completed: u64 = metrics.segments.iter().map(|s| s.days.completed).sum();
-            if metrics.complete && metrics.elapsed_ms > 0.0 {
-                record["days_a_minute"] = rounded(completed as f64 * 60_000.0 / metrics.elapsed_ms, 1);
+            if let Some(metrics) = record.running.as_ref().and_then(|r| r.metrics.as_ref()) {
+                let completed: u64 = metrics.segments.iter().map(|s| s.days.completed).sum();
+                if metrics.complete && metrics.elapsed_ms > 0.0 {
+                    record.days_a_minute = Some(round_f64(completed as f64 * 60_000.0 / metrics.elapsed_ms, 1));
+                }
             }
         }
         if let Some(since) = since {
             let read: Signals = game.ask(&listen(&kinds, Some(since)))?;
             let mut heard = BTreeMap::new();
             for numbered in &read.signals {
-                *heard.entry(numbered.signal.kind()).or_insert(0u32) += 1;
+                *heard.entry(numbered.signal.kind().to_string()).or_insert(0u32) += 1;
             }
-            record["heard"] = json!(heard);
-            record["heard_missed"] = json!(read.missed);
+            record.heard = heard;
+            record.heard_missed = Some(read.missed);
         }
         if parameters.flag("reads")? {
-            record["reads"] = reads(game)?;
+            record.reads = Some(reads(game)?);
         }
         game.return_to_menu()?;
         if collect {
-            for name in ["paused", "running"] {
-                let metrics: Report = serde_json::from_value(record[name]["metrics"].clone()).map_err(|e| Stop::Failed(e.to_string()))?;
+            for (name, window) in [("paused", record.paused.as_ref()), ("running", record.running.as_ref())] {
+                let metrics = window.and_then(|w| w.metrics.as_ref()).ok_or_else(|| Stop::Failed(format!("{name} performance report missing")))?;
                 game.check(metrics.complete && metrics.reached_deadline, format!("{name} performance collection incomplete: {}", metrics.warnings.join("; ")))?;
             }
         }
         game.check(days > 0.0, format!("no day passed in {ran:.0} s at speed 5"))
     }
 
-    fn report(&self, record: &Value) -> Vec<String> {
+    fn report_record(&self, record: &PerfRecord) -> Vec<String> {
         let mut md = vec!["| Figure | Value |".to_string(), "| --- | --- |".into()];
         let mut row = |what: &str, value: String| {
             if !value.is_empty() {
                 md.push(format!("| {what} | {value} |"));
             }
         };
-        row("Build", text(&record["measurement"]["build"]));
-        row("In-process collection", text(&record["measurement"]["collection"]));
-        if record["measurement"]["input_probe"].is_boolean() {
-            row("Input probe", if record["measurement"]["input_probe"].as_bool() == Some(true) { "on" } else { "off" }.into());
-        }
-        row("Visibility", text(&record["measurement"]["visibility"]));
-        row("Mode", text(&record["measurement"]["mode"]));
-        row("Save", text(&record["measurement"]["save"]));
-        let country = text(&record["measurement"]["country"]);
-        let source = text(&record["measurement"]["country_source"]);
-        if !country.is_empty() {
-            let label = if source.is_empty() { country } else { format!("{country} ({source})") };
-            row("Country in view", label);
-        }
-        row("Capital province", text(&record["measurement"]["capital"]));
-        if record["camera"].is_object() {
-            let cam = &record["camera"];
-            let prov = text(&cam["province"]);
-            let suffix = if prov.is_empty() { String::new() } else { format!(" (province {prov})") };
-            row("Camera", format!("{}, {}, height {}{suffix}", text(&cam["x"]), text(&cam["y"]), text(&cam["height"])));
-        }
-        row("Seconds to the main menu", text(&record["menu_seconds"]));
-        row("At the main menu: working set, private MB", pair(&record["menu"], "ws", "priv"));
-        row("CPU at the idle main menu (cores)", text(&record["menu_idle_cpu_share"]));
-        row("Seconds menu.start took", text(&record["start_seconds"]));
-        row("Seconds menu.load took", text(&record["load_seconds"]));
-        row("Paused: CPU (cores)", text(&record["paused"]["cpu_share"]));
-        row("Paused: working set, private MB", pair(&record["paused"], "ws", "priv"));
-        row("At speed 5: CPU (cores)", text(&record["running"]["cpu_share"]));
-        row("At speed 5: working set, private, peak MB", {
-            let r = &record["running"];
-            if r.is_null() {
-                String::new()
-            } else {
-                format!("{}, {}, {}", text(&r["ws"]), text(&r["priv"]), text(&r["peak"]))
+        if let Some(m) = &record.measurement {
+            if let Some(build) = &m.build {
+                row("Build", build.clone());
             }
-        });
-        let legacy = record["measurement"].is_null();
-        if !record["date0"].is_null() {
-            let seconds = if legacy { &record["running"]["seconds"] } else { &record["date_interval_seconds"] };
-            row("Dates (external observation)", format!("{} to {} in {} s", text(&record["date0"]), text(&record["date1"]), text(seconds)));
+            if let Some(collection) = m.collection {
+                row("In-process collection", collection.to_string());
+            }
+            if let Some(input_probe) = m.input_probe {
+                row("Input probe", if input_probe { "on" } else { "off" }.into());
+            }
+            if let Some(visibility) = &m.visibility {
+                row("Visibility", visibility.clone());
+            }
+            if let Some(mode) = &m.mode {
+                row("Mode", mode.clone());
+            }
+            if let Some(save) = &m.save {
+                row("Save", save.clone());
+            }
+            if let Some(country) = &m.country {
+                let label = match m.country_source.as_deref().filter(|s| !s.is_empty()) {
+                    Some(source) => format!("{country} ({source})"),
+                    None => country.clone(),
+                };
+                row("Country in view", label);
+            }
+            if let Some(capital) = m.capital {
+                row("Capital province", capital.to_string());
+            }
+        }
+        if let Some(cam) = &record.camera {
+            let suffix = cam.province.map_or_else(String::new, |prov| format!(" (province {prov})"));
+            row("Camera", format!("{}, {}, height {}{suffix}", cam.x, cam.y, cam.height));
+        }
+        if let Some(v) = record.menu_seconds {
+            row("Seconds to the main menu", v.to_string());
+        }
+        if let Some(menu) = &record.menu {
+            row("At the main menu: working set, private MB", opt_pair(menu.ws, menu.private));
+        }
+        if let Some(v) = record.menu_idle_cpu_share {
+            row("CPU at the idle main menu (cores)", v.to_string());
+        }
+        if let Some(v) = record.start_seconds {
+            row("Seconds menu.start took", v.to_string());
+        }
+        if let Some(v) = record.load_seconds {
+            row("Seconds menu.load took", v.to_string());
+        }
+        if let Some(paused) = &record.paused {
+            if let Some(cpu) = paused.cpu_share {
+                row("Paused: CPU (cores)", cpu.to_string());
+            }
+            row("Paused: working set, private MB", opt_pair(paused.ws, paused.private));
+        }
+        if let Some(running) = &record.running {
+            if let Some(cpu) = running.cpu_share {
+                row("At speed 5: CPU (cores)", cpu.to_string());
+            }
+            if running.ws.is_some() || running.private.is_some() || running.peak.is_some() {
+                row(
+                    "At speed 5: working set, private, peak MB",
+                    format!(
+                        "{}, {}, {}",
+                        running.ws.map_or_else(String::new, |v| v.to_string()),
+                        running.private.map_or_else(String::new, |v| v.to_string()),
+                        running.peak.map_or_else(String::new, |v| v.to_string()),
+                    ),
+                );
+            }
+        }
+        let legacy = record.measurement.is_none();
+        if let Some(date0) = &record.date0 {
+            let seconds = if legacy { record.running.as_ref().and_then(|r| r.seconds) } else { record.date_interval_seconds };
+            let date1 = record.date1.as_deref().unwrap_or("");
+            let secs = seconds.map_or_else(String::new, |s| s.to_string());
+            row("Dates (external observation)", format!("{date0} to {date1} in {secs} s"));
         }
         if legacy {
-            row("Game days a minute at speed 5 (legacy date-based measurement)", text(&record["days_a_minute"]));
+            if let Some(v) = record.days_a_minute {
+                row("Game days a minute at speed 5 (legacy date-based measurement)", v.to_string());
+            }
         } else {
-            row("Completed game days a minute in the speed-5 window", text(&record["days_a_minute"]));
-            row("Date-based game days a minute (external observation)", text(&record["date_days_a_minute"]));
+            if let Some(v) = record.days_a_minute {
+                row("Completed game days a minute in the speed-5 window", v.to_string());
+            }
+            if let Some(v) = record.date_days_a_minute {
+                row("Date-based game days a minute (external observation)", v.to_string());
+            }
         }
-        row("Signals listened to", record["signals"].as_array().map(|k| k.iter().map(text).collect::<Vec<_>>().join(", ")).unwrap_or_default());
-        row(
-            "Signals heard at speed 5",
-            record["heard"].as_object().map(|h| h.iter().map(|(k, n)| format!("{k} {}", text(n))).collect::<Vec<_>>().join(", ")).unwrap_or_default(),
-        );
-        for (read, what) in [("country_get", "country.get"), ("country_budget", "country.budget"), ("province_get", "province.get")] {
-            let r = &record["reads"][read];
-            if !r.is_null() {
-                row(&format!("{what}: reads, ms each from the client"), format!("{}, {}", text(&r["count"]), text(&r["ms_each"])));
+        if !record.signals.is_empty() {
+            row("Signals listened to", record.signals.join(", "));
+        }
+        if !record.heard.is_empty() {
+            row("Signals heard at speed 5", record.heard.iter().map(|(k, n)| format!("{k} {n}")).collect::<Vec<_>>().join(", "));
+        }
+        if let Some(reads) = &record.reads {
+            for (what, timing) in
+                [("country.get", reads.country_get.as_ref()), ("country.budget", reads.country_budget.as_ref()), ("province.get", reads.province_get.as_ref())]
+            {
+                if let Some(r) = timing {
+                    row(&format!("{what}: reads, ms each from the client"), format!("{}, {}", r.count, r.ms_each));
+                }
             }
         }
         md.push(String::new());
-        let unmeasured_note = if record["measurement"]["input_probe"].as_bool() == Some(true) {
+        let unmeasured_note = if record.measurement.as_ref().and_then(|m| m.input_probe) == Some(true) {
             "Pure interface work and GPU time are unmeasured."
         } else {
             "Pure interface work, action response and GPU time are unmeasured."
@@ -379,12 +572,9 @@ impl Scenario for PerfRun {
         md.push(format!(
             "CPU and memory bracket the window from the client; the in-process metrics use their own exact deadline. Submission is the game's Present wrapper returning success, not monitor display. {unmeasured_note}"
         ));
-        for name in ["paused", "running"] {
-            if !record[name]["metrics"].is_null() {
-                match serde_json::from_value::<Report>(record[name]["metrics"].clone()) {
-                    Ok(metrics) => md.extend(report::metrics(name, &metrics)),
-                    Err(e) => md.push(format!("Performance report could not be decoded: {e}")),
-                }
+        for (name, window) in [("paused", record.paused.as_ref()), ("running", record.running.as_ref())] {
+            if let Some(metrics) = window.and_then(|w| w.metrics.as_ref()) {
+                md.extend(report::metrics(name, metrics));
             }
         }
         md
@@ -403,7 +593,7 @@ fn window_seconds(parameters: &Parameters, name: &str) -> Played<u32> {
 
 /// No polling during collection: its in-process deadline is independent of
 /// the time the pipe takes to answer the final request.
-fn measure(game: &mut Game, process: &Process, seconds: u32, collect: bool, input_probe: bool) -> Played<Value> {
+fn measure(game: &mut Game, process: &Process, seconds: u32, collect: bool, input_probe: bool) -> Played<WindowMeasure> {
     let a = process.sample()?;
     let began = Instant::now();
     if collect {
@@ -413,10 +603,14 @@ fn measure(game: &mut Game, process: &Process, seconds: u32, collect: bool, inpu
     let b = process.sample()?;
     let elapsed = began.elapsed().as_secs_f64();
     let metrics = if collect { Some(game.ask::<Report>(&PerformanceRequest::End {})?) } else { None };
-    Ok(json!({
-        "seconds": elapsed, "cpu_share": rounded((b.cpu - a.cpu) / elapsed, 3),
-        "ws": b.ws, "priv": b.private, "peak": b.peak, "metrics": metrics
-    }))
+    Ok(WindowMeasure {
+        seconds: Some(elapsed),
+        cpu_share: Some(round_f64((b.cpu - a.cpu) / elapsed, 3)),
+        ws: Some(b.ws),
+        private: Some(b.private),
+        peak: Some(b.peak),
+        metrics,
+    })
 }
 
 /// A read of the signals of `kinds` after `since`, which has them worked out
@@ -428,7 +622,7 @@ fn listen(kinds: &[String], since: Option<u64>) -> SignalsRequest {
 /// `country.get` and `country.budget` of every country that owns a
 /// province, and `province.get` of every owned land province, timed from the
 /// client, one read at a time.
-fn reads(game: &mut Game) -> Played<Value> {
+fn reads(game: &mut Game) -> Played<ReadsRecord> {
     let provinces: Vec<Province> = game.ask(&ProvinceRequest::List { provinces: None })?;
     let mut owners: Vec<CountryTag> = provinces.iter().filter_map(|p| p.owner).collect();
     owners.sort();
@@ -450,19 +644,18 @@ fn reads(game: &mut Game) -> Played<Value> {
     for &province in &land {
         let _: Box<ProvinceSnapshot> = game.ask(&ProvinceRequest::Get { province })?;
     }
-    Ok(json!({ "country_get": country_get, "country_budget": country_budget, "province_get": each(land.len(), started) }))
+    Ok(ReadsRecord { country_get: Some(country_get), country_budget: Some(country_budget), province_get: Some(each(land.len(), started)) })
 }
 
 /// `count` reads since `started`, and the milliseconds each took.
-fn each(count: usize, started: Instant) -> Value {
-    json!({ "count": count, "ms_each": rounded(started.elapsed().as_secs_f64() * 1000.0 / count.max(1) as f64, 2) })
+fn each(count: usize, started: Instant) -> ReadTiming {
+    ReadTiming { count, ms_each: round_f64(started.elapsed().as_secs_f64() * 1000.0 / count.max(1) as f64, 2) }
 }
 
-fn pair(v: &Value, a: &str, b: &str) -> String {
-    if v.is_null() {
-        String::new()
-    } else {
-        format!("{}, {}", text(&v[a]), text(&v[b]))
+fn opt_pair(a: Option<u64>, b: Option<u64>) -> String {
+    match (a, b) {
+        (None, None) => String::new(),
+        _ => format!("{}, {}", a.map_or_else(String::new, |v| v.to_string()), b.map_or_else(String::new, |v| v.to_string())),
     }
 }
 
@@ -470,9 +663,9 @@ fn pause(seconds: u64) {
     std::thread::sleep(Duration::from_secs(seconds));
 }
 
-fn rounded(value: f64, decimals: i32) -> Value {
+fn round_f64(value: f64, decimals: i32) -> f64 {
     let scale = 10f64.powi(decimals);
-    json!((value * scale).round() / scale)
+    (value * scale).round() / scale
 }
 
 /// The game's process.
@@ -490,8 +683,8 @@ pub(super) struct Sample {
 }
 
 impl Sample {
-    fn json(&self) -> Value {
-        json!({ "cpu": self.cpu, "ws": self.ws, "priv": self.private, "peak": self.peak })
+    fn to_record(&self) -> SampleRecord {
+        SampleRecord { cpu: Some(self.cpu), ws: Some(self.ws), private: Some(self.private), peak: Some(self.peak) }
     }
 }
 
@@ -546,6 +739,7 @@ impl Drop for Process {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn perf_early_and_perf_late_defaults_match_the_standard_protocol() {
@@ -572,7 +766,7 @@ mod tests {
     #[test]
     fn historical_date_rates_are_not_relabelled_as_completed_days() {
         let record = json!({ "days_a_minute": 900, "date0": "1444.11.11", "date1": "1449.11.11", "running": { "seconds": 120 } });
-        let md = PERF_EARLY.report(&record).join("\n");
+        let md = super::super::Scenario::report(&PERF_EARLY, &record).join("\n");
         assert!(md.contains("legacy date-based measurement") && md.contains("in 120 s"), "{md}");
         assert!(!md.contains("Completed game days a minute"), "{md}");
     }
@@ -580,7 +774,7 @@ mod tests {
     #[test]
     fn the_report_shows_observe_view_metadata_and_leaves_out_unmeasured_rows() {
         let menu = json!({ "menu_seconds": 51.2, "menu": { "ws": 900, "priv": 1200 }, "menu_idle_cpu_share": 0.04 });
-        let md = PERF_EARLY.report(&menu).join("\n");
+        let md = super::super::Scenario::report(&PERF_EARLY, &menu).join("\n");
         assert!(md.contains("| Seconds to the main menu | 51.2 |") && md.contains("| At the main menu: working set, private MB | 900, 1200 |"), "{md}");
         assert!(md.contains("| CPU at the idle main menu (cores) | 0.04 |") && !md.contains("speed 5"), "{md}");
 
@@ -592,7 +786,7 @@ mod tests {
             "camera": { "x": 3100, "y": 1300, "height": 300, "province": 151 },
             "load_seconds": 5.4
         });
-        let md = PERF_LATE.report(&late).join("\n");
+        let md = super::super::Scenario::report(&PERF_LATE, &late).join("\n");
         assert!(md.contains("| Mode | observe |"), "{md}");
         assert!(md.contains("| Save | observer-1780.7.1 |"), "{md}");
         assert!(md.contains("| Country in view | TUR (top_great_power) |"), "{md}");

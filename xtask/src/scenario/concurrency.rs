@@ -11,7 +11,7 @@
 //!    return to main menu immediately after `autosave` while speed-5
 //!    simulation and background saving (both compressed and uncompressed) are
 //!    actively in flight, then confirming the saved file reloads cleanly.
-use super::{game::set_setting, logs::Mark, text, visual, Build, Game, Parameter, Parameters, Played, Scenario};
+use super::{logs::Mark, text, visual, Build, Game, Parameter, Parameters, Played, Scenario};
 use eu4_harmony_remote::{
     camera::{Camera, CameraRequest},
     input::{Button, Direction, InputRequest, Keys},
@@ -53,13 +53,11 @@ impl Scenario for Concurrency {
     fn play(&self, game: &mut Game, parameters: &Parameters, record: &mut Value) -> Played<()> {
         let save = crate::saves::save_name(&parameters.text("save"));
         let user = game.user()?;
-        let game_settings = user.path().join("settings.txt");
-        let harmony_settings = user.path().join("eu4-harmony").join("settings.txt");
         *record = json!({});
 
         // Phase 1: default compressed autosaves + high-load speed-5 interaction burst.
         game.end();
-        set_setting(&game_settings, "compress_autosave", "yes")?;
+        game.set_game_setting("compress_autosave", "yes")?;
         game.restart()?;
 
         game.ask::<Session>(&MenuRequest::Load { save: save.clone() })?;
@@ -142,10 +140,10 @@ impl Scenario for Concurrency {
                 // `display_mode="borderless_fullscreen"` does not override
                 // windowed `settings.txt` on restart (`0x1573c10`).
                 let _ = std::fs::remove_file(user.path().join("pdx_settings.txt"));
-                set_setting(&game_settings, "compress_autosave", "no")?;
-                set_setting(&game_settings, "fullScreen", "no")?;
-                set_setting(&game_settings, "borderless", "no")?;
-                set_setting(&harmony_settings, "frame_rate_limit", "unlimited")?;
+                game.set_game_setting("compress_autosave", "no")?;
+                game.set_game_setting("fullScreen", "no")?;
+                game.set_game_setting("borderless", "no")?;
+                game.set_harmony_setting("frame_rate_limit", "unlimited")?;
                 let restart_mark = Mark::of(&user);
                 game.restart()?;
 

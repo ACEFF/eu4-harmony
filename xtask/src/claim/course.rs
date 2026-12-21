@@ -47,6 +47,10 @@ pub struct Starting {
     /// Leave the test game's `dlc_load.json` untouched on launch (for testing
     /// missing or corrupt playset recovery).
     pub preserve_dlc_load: bool,
+    /// Leave the test game's synthetic `settings.txt` and
+    /// `eu4-harmony/settings.txt` untouched on launch (for multi-phase
+    /// scenarios that edit settings before restarting).
+    pub preserve_settings: bool,
     /// Point `-harmony_core` at a non-PE dummy DLL containing only client
     /// launch marker strings so `version.dll` exercises its live load-failure
     /// path.

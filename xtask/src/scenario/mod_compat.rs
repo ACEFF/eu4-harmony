@@ -23,7 +23,7 @@
 //! 4. Corrupt `dlc_load.json` startup recovery: confirms the framework still
 //!    reaches the main menu and mounts Unicode system font pages when the
 //!    launcher's playset file is unreadable.
-use super::{game::set_setting, logs::Mark, text, visual, Build, Game, Parameter, Parameters, Played, Scenario, Stop};
+use super::{logs::Mark, text, visual, Build, Game, Parameter, Parameters, Played, Scenario, Stop};
 use eu4_harmony_remote::{
     countries::{Country, CountryRequest, Modifiers},
     decisions::{Decision, DecisionRequest},
@@ -112,8 +112,8 @@ impl Scenario for ModCompat {
         // Phase 1: Legacy CJK mod (52 three-byte escapes, ¿ surnames, Spanish ¿, DXT3 Mapfont.dds).
         game.end();
         let _ = fs::remove_file(&harmony_settings);
-        set_setting(&harmony_settings, "language", "\"simp_chinese\"")?;
-        set_setting(&harmony_settings, "map_outline", "yes")?;
+        game.set_harmony_setting("language", "\"simp_chinese\"")?;
+        game.set_harmony_setting("map_outline", "yes")?;
         game.preserve_dlc_load(false);
         game.mods(vec![mod_path(LEGACY_MOD)]);
         let mark_legacy = Mark::of(&user);
@@ -196,7 +196,7 @@ impl Scenario for ModCompat {
         // Phase 2: Modern UTF-8 CJK mod (UTF-8 BOM scripts, BOM-less UTF-8 YAML,
         // UTF-8 token normalization, unmarked East Asian / Manchu culture names).
         let _ = fs::remove_file(&harmony_settings);
-        set_setting(&harmony_settings, "language", "\"simp_chinese\"")?;
+        game.set_harmony_setting("language", "\"simp_chinese\"")?;
         game.mods(vec![mod_path(UTF8_MOD)]);
         let mark_utf8 = Mark::of(&user);
         game.restart()?;
@@ -283,7 +283,7 @@ impl Scenario for ModCompat {
         let extreme_mod_path = extreme_dir.path.join(EXTREME_MOD);
         build_extreme_scripts_mod(&extreme_mod_path)?;
         let _ = fs::remove_file(&harmony_settings);
-        set_setting(&harmony_settings, "language", "\"simp_chinese\"")?;
+        game.set_harmony_setting("language", "\"simp_chinese\"")?;
         game.mods(vec![extreme_mod_path]);
         let mark_extreme = Mark::of(&user);
         game.restart()?;
@@ -386,7 +386,7 @@ impl Scenario for ModCompat {
         // Phase 4: Corrupt `dlc_load.json` must fall back cleanly without
         // skipping `unicode::plan` or crashing startup.
         let _ = fs::remove_file(&harmony_settings);
-        set_setting(&harmony_settings, "language", "\"simp_chinese\"")?;
+        game.set_harmony_setting("language", "\"simp_chinese\"")?;
         let dlc_load = user.path().join("dlc_load.json");
         let _restore_dlc_load = RestoreFileOnDrop { path: dlc_load.clone(), original: fs::read(&dlc_load).ok() };
         fs::write(&dlc_load, "{not valid json").map_err(|e| Stop::Failed(format!("write corrupt {}: {e}", dlc_load.display())))?;

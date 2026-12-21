@@ -9,7 +9,7 @@
 //!    long-string horizontal scrolling and unfocused ellipsizing;
 //! 4. Custom system fonts (`body_font`, `heading_font`, `map_font`,
 //!    `console_font`), `map_outline = no` vs `yes`, and `map_size` scaling.
-use super::{game::set_setting, logs::Mark, text, visual, Build, Game, Parameter, Parameters, Played, Scenario, Stop};
+use super::{logs::Mark, text, visual, Build, Game, Parameter, Parameters, Played, Scenario, Stop};
 use eu4_harmony_remote::{
     input::{InputRequest, Keys},
     menu::MenuRequest,
@@ -52,8 +52,8 @@ impl Scenario for Text {
         // Phase 1: English default (no custom font overrides) keeps original bitmap fonts.
         game.end();
         let _ = std::fs::remove_file(&harmony_settings);
-        set_setting(&user.path().join("settings.txt"), "language", "\"l_english\"")?;
-        set_setting(&harmony_settings, "language", "\"english\"")?;
+        game.set_game_setting("language", "\"l_english\"")?;
+        game.set_harmony_setting("language", "\"english\"")?;
         let mark_en = Mark::of(&user);
         game.restart()?;
         let _: Session = game.ask(&MenuRequest::Start { country: Some(fra) })?;
@@ -69,7 +69,7 @@ impl Scenario for Text {
         // Phase 2: Simplified Chinese default bundled fonts + UTF-8 edit-box torture.
         game.end();
         let _ = std::fs::remove_file(&harmony_settings);
-        set_setting(&harmony_settings, "language", "\"simp_chinese\"")?;
+        game.set_harmony_setting("language", "\"simp_chinese\"")?;
         let mark_zh = Mark::of(&user);
         game.restart()?;
         let _: Session = game.ask(&MenuRequest::Start { country: Some(fra) })?;
@@ -100,7 +100,7 @@ impl Scenario for Text {
         for lang_id in ["japanese", "korean"] {
             game.end();
             let _ = std::fs::remove_file(&harmony_settings);
-            set_setting(&harmony_settings, "language", &format!("\"{lang_id}\""))?;
+            game.set_harmony_setting("language", &format!("\"{lang_id}\""))?;
             let mark_lang = Mark::of(&user);
             game.restart()?;
             // Wait briefly for the main menu fade-in animation to finish before
@@ -118,16 +118,16 @@ impl Scenario for Text {
         for (outline, map_size) in [(false, 100u16), (true, 70u16)] {
             game.end();
             let _ = std::fs::remove_file(&harmony_settings);
-            set_setting(&harmony_settings, "body_font", "\"Segoe UI\"")?;
-            set_setting(&harmony_settings, "heading_font", "\"Segoe UI\"")?;
-            set_setting(&harmony_settings, "map_font", "\"Georgia\"")?;
-            set_setting(&harmony_settings, "console_font", "\"Consolas\"")?;
-            set_setting(&harmony_settings, "map_outline", if outline { "yes" } else { "no" })?;
+            game.set_harmony_setting("body_font", "\"Segoe UI\"")?;
+            game.set_harmony_setting("heading_font", "\"Segoe UI\"")?;
+            game.set_harmony_setting("map_font", "\"Georgia\"")?;
+            game.set_harmony_setting("console_font", "\"Consolas\"")?;
+            game.set_harmony_setting("map_outline", if outline { "yes" } else { "no" })?;
             if map_size != 100 {
-                set_setting(&harmony_settings, "body_size", "115")?;
-                set_setting(&harmony_settings, "heading_size", "90")?;
-                set_setting(&harmony_settings, "console_size", "110")?;
-                set_setting(&harmony_settings, "map_size", &map_size.to_string())?;
+                game.set_harmony_setting("body_size", "115")?;
+                game.set_harmony_setting("heading_size", "90")?;
+                game.set_harmony_setting("console_size", "110")?;
+                game.set_harmony_setting("map_size", &map_size.to_string())?;
             }
             let mark_out = Mark::of(&user);
             game.restart()?;

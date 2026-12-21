@@ -20,11 +20,7 @@
 //!    `GameSpeed`, `Display`, `Sound` editable);
 //! 7. HiDPI / scaled layout (`game_ui_scale = 1.5`) verifying corner bar and
 //!    settings windows stay inside the viewport.
-use super::{
-    game::{read_setting, set_setting},
-    logs::Mark,
-    text, Build, Game, Parameter, Parameters, Played, Scenario, Stop,
-};
+use super::{game::read_setting, logs::Mark, text, Build, Game, Parameter, Parameters, Played, Scenario, Stop};
 use eu4_harmony_remote::{
     framework_ui::{Control, FrameworkUiRequest, UiState},
     input::{Button, InputRequest, Keys},
@@ -71,13 +67,13 @@ impl Scenario for FrameworkUi {
         let pdx_settings = user.path().join("pdx_settings.txt");
         let harmony_settings = user.harmony().join("settings.txt");
         game.end();
-        set_graphics_game_ui_scale(&game_settings, "1.000")?;
+        game.set_graphics_setting("game_ui_scale", "1.000")?;
         // Start without `pdx_settings.txt` so step 3c verifies that saving
         // `vsync` creates `"Graphics" -> "vsync"` in `pdx_settings.txt` via
         // `0x1574960` + `CSystemSettings::Save` even when the launcher never ran.
         let _ = fs::remove_file(&pdx_settings);
-        set_setting(&harmony_settings, "save_ironman_before_load", "no")?;
-        set_setting(&harmony_settings, "remote_control", "no")?;
+        game.set_harmony_setting("save_ironman_before_load", "no")?;
+        game.set_harmony_setting("remote_control", "no")?;
         game.restart()?;
 
         // 1. Main-menu corner bar and Mods window.
@@ -320,7 +316,7 @@ impl Scenario for FrameworkUi {
 
         // 7. HiDPI / scaled layout (`graphics { game_ui_scale = 1.500 }`).
         game.end();
-        set_graphics_game_ui_scale(&game_settings, "1.500")?;
+        game.set_graphics_setting("game_ui_scale", "1.500")?;
         game.restart()?;
         let scaled_main =
             wait_state(game, Duration::from_secs(20), "main menu corner bar (1.5x)", |s| s.corner_context == "main_menu" && s.corner_items.len() == 3)?;
@@ -358,6 +354,7 @@ impl Scenario for FrameworkUi {
         // `settings.txt` on restart (`0x1573c10`).
         let _ = fs::remove_file(user.path().join("pdx_settings.txt"));
         set_graphics_window_and_scale(&game_settings, 1280, 720, "1.000")?;
+        game.mark_settings_dirty();
         game.restart()?;
         let compact_main = wait_state(game, Duration::from_secs(20), "main menu corner bar (compact 1280x720)", |s| {
             s.corner_context == "main_menu" && s.corner_items.len() == 3
@@ -528,12 +525,6 @@ fn with_graphics_window_and_scale(text: &str, width: u32, height: u32, scale: &s
     let mut joined = out.join("\n");
     joined.push('\n');
     joined
-}
-
-/// Sets `game_ui_scale=<value>` inside EU4's `graphics={ ... }` block in
-/// `settings.txt` (token `0x3e3`; legacy `gui_scale` is ignored by EU4 1.37.5).
-fn set_graphics_game_ui_scale(path: &Path, value: &str) -> Played<()> {
-    super::game::set_graphics_setting(path, "game_ui_scale", value)
 }
 
 fn with_graphics_game_ui_scale(text: &str, value: &str) -> String {
