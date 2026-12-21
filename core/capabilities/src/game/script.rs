@@ -12,7 +12,7 @@
 use super::{conditions, countries, country, with_state, Country, GResult, Status, Tag, World, WorldSession};
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
-use eu4_harmony_core_native::layout::NativeObject;
+use eu4_harmony_core_native::layout::{NativeObject, SizedNativeObject};
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{
     campaign::{
@@ -27,6 +27,40 @@ use eu4_harmony_remote::{
     script::{args, FlagState, Scope, VariableState},
     Date, ProvinceId,
 };
+use std::collections::HashMap;
+
+/// Session-scoped lookup caches for global flag names (`FLAG_NAMES`) and the
+/// static event registry (`EVENTS`). Every hit and incremental scan is
+/// validated against live game memory; [`Cache::clear`] releases all buffers on
+/// session end, world reset, and session forget.
+#[derive(Default)]
+pub(super) struct Cache {
+    flag_begin: usize,
+    flag_scanned: usize,
+    flag_first: Option<Box<[u8]>>,
+    flag_last: Option<Box<[u8]>>,
+    flag_ids: HashMap<Box<[u8]>, u16>,
+    events_map: usize,
+    events_head: usize,
+    events_first: usize,
+    events: HashMap<Box<[u8]>, Event>,
+}
+
+impl Cache {
+    pub fn clear(&mut self) {
+        self.flag_begin = 0;
+        self.flag_scanned = 0;
+        self.flag_first = None;
+        self.flag_last = None;
+        self.flag_ids.clear();
+        self.flag_ids.shrink_to_fit();
+        self.events_map = 0;
+        self.events_head = 0;
+        self.events_first = 0;
+        self.events.clear();
+        self.events.shrink_to_fit();
+    }
+}
 
 /// The flag names the game has met, a `std::vector` of `std::string`s: a
 /// flag's id is its name's place here.
@@ -307,12 +341,117 @@ fn province(m: &Memory, world: &World, number: u32) -> GResult<Province> {
 /// the game's names as they are.
 fn flag_id(m: &Memory, name: &[u8]) -> GResult<Option<u16>> {
     let names = StructVec::<NativeString>::from_addr(m.at(FLAG_NAMES)).ok_or_else(|| "null flag names".to_string())?;
-    for (id, entry) in names.read(m, MOST)?.into_iter().enumerate() {
-        if entry.read(m)? == name {
-            return Ok(u16::try_from(id).ok());
+    let (begin, end) = names.bounds(m)?;
+    let count = containers::span(begin, end, NativeString::SIZE, MOST)?;
+    enum Probe {
+        Hit(u16),
+        ScanFrom { scanned: usize, first: Option<Box<[u8]>>, last: Option<Box<[u8]>> },
+        Rebuild,
+    }
+    let probe = with_state(|s| {
+        let c = &s.scripts;
+        if c.flag_begin == begin && c.flag_scanned <= count && (count == 0 || begin != 0) {
+            if let Some(&id) = c.flag_ids.get(name) {
+                Probe::Hit(id)
+            } else {
+                Probe::ScanFrom { scanned: c.flag_scanned, first: c.flag_first.clone(), last: c.flag_last.clone() }
+            }
+        } else {
+            Probe::Rebuild
+        }
+    });
+    match probe {
+        Probe::Hit(id) => {
+            if let Some(entry) = names.get(m, id as usize, MOST)? {
+                if entry.read(m)? == name {
+                    return Ok(Some(id));
+                }
+            }
+        }
+        Probe::ScanFrom { scanned, first, last } => {
+            // Verify boundary canary entries before trusting that `0..scanned`
+            // was not cleared and repopulated in place at the same `_Myfirst`.
+            let intact = if scanned == 0 {
+                true
+            } else {
+                let first_ok = first.as_deref().is_some_and(|expected| {
+                    names.get(m, 0, MOST).ok().flatten().and_then(|e| e.read(m).ok()).is_some_and(|live| live.as_slice() == expected)
+                });
+                let last_ok = last.as_deref().is_some_and(|expected| {
+                    names.get(m, scanned - 1, MOST).ok().flatten().and_then(|e| e.read(m).ok()).is_some_and(|live| live.as_slice() == expected)
+                });
+                first_ok && last_ok
+            };
+            if intact {
+                if scanned == count {
+                    return Ok(None);
+                }
+                let mut added = Vec::with_capacity(count - scanned);
+                let mut found = None;
+                let mut new_first = first;
+                let mut new_last = last;
+                for idx in scanned..count {
+                    let Some(entry) = names.get(m, idx, MOST)? else { continue };
+                    let bytes = entry.read(m)?;
+                    let boxed = bytes.into_boxed_slice();
+                    if idx == 0 {
+                        new_first = Some(boxed.clone());
+                    }
+                    if idx + 1 == count {
+                        new_last = Some(boxed.clone());
+                    }
+                    if let Ok(id) = u16::try_from(idx) {
+                        if found.is_none() && boxed.as_ref() == name {
+                            found = Some(id);
+                        }
+                        added.push((boxed, id));
+                    }
+                }
+                with_state(|s| {
+                    let c = &mut s.scripts;
+                    if c.flag_begin == begin && c.flag_scanned == scanned {
+                        for (k, id) in added {
+                            c.flag_ids.entry(k).or_insert(id);
+                        }
+                        c.flag_scanned = count;
+                        c.flag_first = new_first;
+                        c.flag_last = new_last;
+                    }
+                });
+                return Ok(found);
+            }
+        }
+        Probe::Rebuild => {}
+    }
+    // Full rebuild (first lookup, vector reallocated/shrunk, or validation failed).
+    let mut rebuilt = HashMap::with_capacity(count);
+    let mut found = None;
+    let mut first = None;
+    let mut last = None;
+    for (idx, entry) in names.read(m, MOST)?.into_iter().enumerate() {
+        let boxed = entry.read(m)?.into_boxed_slice();
+        if idx == 0 {
+            first = Some(boxed.clone());
+        }
+        if idx + 1 == count {
+            last = Some(boxed.clone());
+        }
+        if let Ok(id) = u16::try_from(idx) {
+            if found.is_none() && boxed.as_ref() == name {
+                found = Some(id);
+            }
+            rebuilt.entry(boxed).or_insert(id);
         }
     }
-    Ok(None)
+    with_state(|s| {
+        let c = &mut s.scripts;
+        c.flag_begin = begin;
+        c.flag_scanned = count;
+        c.flag_first = first;
+        c.flag_last = last;
+        c.flag_ids = rebuilt;
+    });
+    Ok(found)
 }
 
 /// The day the flag `id` was set in the flag set at `set`, or none.
@@ -334,15 +473,39 @@ pub(super) fn find_event(m: &Memory, id: &[u8]) -> GResult<Option<Event>> {
     if map == 0 {
         return Ok(None);
     }
-    for item in containers::linked(m, m.ptr(map + events::HEAD)?, MOST)? {
-        let Some(found) = Event::from_addr(m.ptr(item + events::EVENT)?) else {
-            continue;
-        };
+    let head = m.ptr(map + events::HEAD)?;
+    let first = m.ptr(head)?;
+    let cached = with_state(|s| {
+        let c = &s.scripts;
+        (c.events_map == map && c.events_head == head && c.events_first == first).then(|| c.events.get(id).copied()).flatten()
+    });
+    if let Some(found) = cached {
         if found.name().read(m)? == id {
             return Ok(Some(found));
         }
     }
-    Ok(None)
+    // Never negative-cache unknown event IDs: rescan live memory on miss or
+    // when the map/head/first node changed.
+    let mut rebuilt = HashMap::new();
+    let mut found = None;
+    for item in containers::linked(m, head, MOST)? {
+        let Some(event) = Event::from_addr(m.ptr(item + events::EVENT)?) else {
+            continue;
+        };
+        let bytes = event.name().read(m)?;
+        if found.is_none() && bytes == id {
+            found = Some(event);
+        }
+        rebuilt.entry(bytes.into_boxed_slice()).or_insert(event);
+    }
+    with_state(|s| {
+        let c = &mut s.scripts;
+        c.events_map = map;
+        c.events_head = head;
+        c.events_first = first;
+        c.events = rebuilt;
+    });
+    Ok(found)
 }
 
 /// Calls `call` with the address of a `std::string` of the framework's
@@ -363,4 +526,96 @@ crate::catalogue::bind! {
     Variable => variable;
     SetVariable => set_variable;
     FireEvent => fire_event;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fake_game::buffers::{Image, Object};
+    use std::sync::Mutex;
+
+    static SCRIPT_CACHE_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    fn clear_script_cache() {
+        with_state(|s| s.scripts.clear());
+    }
+
+    #[test]
+    fn flag_id_cache_hits_increments_on_append_and_rebuilds_on_overwrite_or_reallocation() {
+        let _guard = SCRIPT_CACHE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_script_cache();
+        let image = Image::new();
+        let m = image.memory();
+        let names = Object::new(NativeString::SIZE * 3).string(0, "alpha").string(NativeString::SIZE, "beta");
+        image.u64(FLAG_NAMES, names.at() as u64);
+        image.u64(FLAG_NAMES + 8, (names.at() + NativeString::SIZE * 2) as u64);
+
+        assert_eq!(flag_id(m, b"alpha").unwrap(), Some(0));
+        assert_eq!(flag_id(m, b"beta").unwrap(), Some(1));
+        assert_eq!(flag_id(m, b"gamma").unwrap(), None);
+
+        // Appending a third flag in place is picked up incrementally.
+        let gamma = Object::new(NativeString::SIZE).string(0, "gamma");
+        let gamma_bytes = unsafe { std::slice::from_raw_parts(gamma.at() as *const u8, NativeString::SIZE) };
+        names.set(NativeString::SIZE * 2, gamma_bytes);
+        image.u64(FLAG_NAMES + 8, (names.at() + NativeString::SIZE * 3) as u64);
+        assert_eq!(flag_id(m, b"gamma").unwrap(), Some(2));
+        assert_eq!(flag_id(m, b"alpha").unwrap(), Some(0));
+
+        // Clearing and repopulating in place at the same `begin` trips the canary check and rebuilds.
+        let omega = Object::new(NativeString::SIZE).string(0, "omega");
+        let omega_bytes = unsafe { std::slice::from_raw_parts(omega.at() as *const u8, NativeString::SIZE) };
+        names.set(0, omega_bytes);
+        assert_eq!(flag_id(m, b"omega").unwrap(), Some(0));
+        assert_eq!(flag_id(m, b"alpha").unwrap(), None);
+
+        // Shrinking the vector triggers a rebuild.
+        image.u64(FLAG_NAMES + 8, (names.at() + NativeString::SIZE) as u64);
+        assert_eq!(flag_id(m, b"omega").unwrap(), Some(0));
+        assert_eq!(flag_id(m, b"beta").unwrap(), None);
+
+        // Relocating the backing vector triggers a clean rebuild.
+        let moved = Object::new(NativeString::SIZE * 2).string(0, "delta").string(NativeString::SIZE, "epsilon");
+        image.u64(FLAG_NAMES, moved.at() as u64);
+        image.u64(FLAG_NAMES + 8, (moved.at() + NativeString::SIZE * 2) as u64);
+        assert_eq!(flag_id(m, b"omega").unwrap(), None);
+        assert_eq!(flag_id(m, b"epsilon").unwrap(), Some(1));
+        clear_script_cache();
+    }
+
+    #[test]
+    fn find_event_cache_hits_and_rebuilds_when_head_or_first_node_changes() {
+        let _guard = SCRIPT_CACHE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_script_cache();
+        let image = Image::new();
+        let m = image.memory();
+        let ev1 = Object::new(Event::NAME + game_string::OBJECT).string(Event::NAME, "flavor_mng.1");
+        let ev2 = Object::new(Event::NAME + game_string::OBJECT).string(Event::NAME, "flavor_fra.2");
+        let head = Object::new(16);
+        let node2 = Object::new(events::EVENT + 8).u64(0, head.at() as u64).u64(events::EVENT, ev2.at() as u64);
+        let node1 = Object::new(events::EVENT + 8).u64(0, node2.at() as u64).u64(events::EVENT, ev1.at() as u64);
+        head.set(0, &(node1.at() as u64).to_le_bytes());
+        let map = Object::new(events::HEAD + 8).u64(events::HEAD, head.at() as u64);
+        image.u64(EVENTS, map.at() as u64);
+
+        assert_eq!(find_event(m, b"flavor_mng.1").unwrap().map(Event::addr), Some(ev1.at()));
+        assert_eq!(find_event(m, b"flavor_fra.2").unwrap().map(Event::addr), Some(ev2.at()));
+        assert_eq!(find_event(m, b"missing.99").unwrap(), None);
+
+        // Mutating `head->next` in place (same sentinel address) invalidates stale cache entries.
+        let ev3 = Object::new(Event::NAME + game_string::OBJECT).string(Event::NAME, "flavor_eng.3");
+        let node3 = Object::new(events::EVENT + 8).u64(0, node2.at() as u64).u64(events::EVENT, ev3.at() as u64);
+        head.set(0, &(node3.at() as u64).to_le_bytes());
+        assert_eq!(find_event(m, b"flavor_mng.1").unwrap(), None);
+        assert_eq!(find_event(m, b"flavor_eng.3").unwrap().map(Event::addr), Some(ev3.at()));
+
+        // Replacing the list head also rebuilds the cache.
+        let head2 = Object::new(16);
+        let node4 = Object::new(events::EVENT + 8).u64(0, head2.at() as u64).u64(events::EVENT, ev1.at() as u64);
+        head2.set(0, &(node4.at() as u64).to_le_bytes());
+        map.set(events::HEAD, &(head2.at() as u64).to_le_bytes());
+        assert_eq!(find_event(m, b"flavor_eng.3").unwrap(), None);
+        assert_eq!(find_event(m, b"flavor_mng.1").unwrap().map(Event::addr), Some(ev1.at()));
+        clear_script_cache();
+    }
 }

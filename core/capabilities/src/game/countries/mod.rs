@@ -869,4 +869,41 @@ mod tests {
         relation.set(0, &(m.at(classes::WAR) as u64).to_le_bytes());
         assert!(subject_of(&m, NativeCountry::from_addr(subject.at()).unwrap()).is_err());
     }
+
+    #[test]
+    fn country_named_caches_hits_validates_live_tags_and_finds_newly_added_countries() {
+        use crate::fake_game::buffers::{Image, Object};
+        use eu4_harmony_core_world::{clear_country_cache, CountryTable, Ctx, NativeWorld};
+        clear_country_cache();
+        let mng_tag = game_tag(b"MNG", 1);
+        let fra_tag = game_tag(b"FRA", 2);
+        let eng_tag = game_tag(b"ENG", 3);
+        let mng = Object::country(mng_tag, 0);
+        let fra = Object::country(fra_tag, 0);
+        let eng = Object::country(eng_tag, 0);
+        let list = Object::countries(&[&mng, &fra]);
+        let image = Image::new();
+        let _manager = image.country_manager(&list);
+        let m = image.memory();
+        let ctx = Ctx {
+            world: NativeWorld::from_addr(1).unwrap(),
+            date: 0,
+            player: mng_tag,
+            country: NativeCountry::from_addr(mng.at()).unwrap(),
+            countries: CountryTable::from_addr(list.at()).unwrap(),
+        };
+        // First lookup builds the cache; repeated lookup hits it and validates.
+        assert_eq!(named(m, &ctx, CountryTag(*b"FRA")).unwrap(), fra_tag);
+        assert_eq!(named(m, &ctx, CountryTag(*b"MNG")).unwrap(), mng_tag);
+        assert!(named(m, &ctx, CountryTag(*b"ENG")).is_err());
+        // Adding a dynamic country into a previously empty slot is picked up on miss.
+        list.set(eng_tag.index() as usize * 8, &(eng.at() as u64).to_le_bytes());
+        assert_eq!(named(m, &ctx, CountryTag(*b"ENG")).unwrap(), eng_tag);
+        // Relocating/overwriting a cached slot invalidates the stale hit and rescans.
+        let tur_tag = game_tag(b"TUR", 2);
+        fra.set(NativeCountry::TAG, &tur_tag.0.to_le_bytes());
+        assert!(named(m, &ctx, CountryTag(*b"FRA")).is_err());
+        assert_eq!(named(m, &ctx, CountryTag(*b"TUR")).unwrap(), tur_tag);
+        clear_country_cache();
+    }
 }
