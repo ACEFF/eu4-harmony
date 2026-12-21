@@ -1231,13 +1231,11 @@ impl FrameHost for LiveHost<'_> {
             coordinator::DeferredCleanup::Keep => {}
             coordinator::DeferredCleanup::Drain => {
                 let _pres = GATE.acquire_presentation();
-                deferred::done(self.m);
-                deferred::free_meshes();
+                deferred::drain_and_free_meshes(self.m);
             }
             coordinator::DeferredCleanup::Discard => {
                 let _pres = GATE.acquire_presentation();
-                deferred::discard();
-                deferred::free_meshes();
+                deferred::discard_and_free_meshes(self.m);
             }
         }
     }
