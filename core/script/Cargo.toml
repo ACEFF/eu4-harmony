@@ -6,10 +6,14 @@ publish.workspace = true
 license.workspace = true
 description = "Additional on actions for EU4 Paradox scripts"
 
+[features]
+default = ["runtime"]
+runtime = ["dep:eu4-harmony-core-base", "dep:eu4-harmony-core-native", "dep:eu4-harmony-core-world"]
+
 [dependencies]
-eu4-harmony-core-base = { path = "../base" }
-eu4-harmony-core-native = { path = "../native" }
-eu4-harmony-core-world = { path = "../world" }
+eu4-harmony-core-base = { path = "../base", optional = true }
+eu4-harmony-core-native = { path = "../native", optional = true }
+eu4-harmony-core-world = { path = "../world", optional = true }
 
 [lints]
 workspace = true
