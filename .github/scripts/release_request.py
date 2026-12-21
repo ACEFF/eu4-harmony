@@ -9,6 +9,14 @@ import tomllib
 
 VERSION_RE = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
 LEGACY_PRERELEASE_RE = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-[A-Za-z0-9.-]+$")
+RELEASE_BRANCH_RE = re.compile(r"^refs/heads/release/(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.x$")
+
+
+def release_branch_minor(ref):
+    match = RELEASE_BRANCH_RE.fullmatch(ref or "")
+    if not match:
+        return None
+    return int(match.group(1)), int(match.group(2))
 
 
 def workspace_version(text):
@@ -22,7 +30,7 @@ def version_increased(before_text, after_text):
     after_str = workspace_version(after_text)
     before_raw = tomllib.loads(before_text)["workspace"]["package"]["version"]
     if isinstance(before_raw, str) and LEGACY_PRERELEASE_RE.fullmatch(before_raw):
-        # One-time transition returning master from a legacy prerelease to a
+        # One-time transition returning a branch from a legacy prerelease to a
         # canonical X.Y.Z baseline must not request a release or fail the check.
         return False
     before = tuple(map(int, workspace_version(before_text).split(".")))
@@ -33,19 +41,29 @@ def version_increased(before_text, after_text):
 
 
 def release_request(event_name, ref, event, commit, current_text, read_before):
-    if ref != "refs/heads/master":
-        raise ValueError("Release preparation and publication must select master")
+    branch_minor = release_branch_minor(ref)
     version = workspace_version(current_text)
     if event_name == "workflow_dispatch":
+        if ref != "refs/heads/master" and branch_minor is None:
+            raise ValueError("Release preparation must select master or a release/X.Y.x branch")
         return False, version
-    if event_name != "push":
-        raise ValueError("Only a version increase merged into master requests publication")
-    before = event.get("before", "")
-    if not re.fullmatch(r"[a-f0-9]{40}", before) or before == "0" * 40:
-        raise ValueError("A version PR requires existing master history")
+    if event_name != "push" or branch_minor is None:
+        raise ValueError("Only a version increase merged into release/X.Y.x requests publication")
     if event.get("after") != commit or not re.fullmatch(r"[a-f0-9]{40}", commit):
         raise ValueError("The push event does not select the checked-out source")
-    return version_increased(read_before(before), current_text), version
+    before = event.get("before", "")
+    if before == "0" * 40:
+        # Creating a new release/X.Y.x branch from master never publishes on its own.
+        return False, version
+    if not re.fullmatch(r"[a-f0-9]{40}", before):
+        raise ValueError("A version PR requires existing release branch history")
+    increased = version_increased(read_before(before), current_text)
+    if not increased:
+        return False, version
+    major, minor, _ = map(int, version.split("."))
+    if (major, minor) != branch_minor:
+        raise ValueError(f"Version {version} does not match release branch {ref}")
+    return True, version
 
 
 def main():

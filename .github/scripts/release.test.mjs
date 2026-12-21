@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
-import { GitHub, ensureTag, publishRelease, readArtifacts, releaseTitle, resolveTag, validateMetadata } from "./release.mjs";
+import { GitHub, ensureTag, expectedReleaseRef, publishRelease, readArtifacts, releaseTitle, resolveTag, validateMetadata } from "./release.mjs";
 
 const commit = "a".repeat(40);
 const metadata = {
@@ -327,19 +327,22 @@ test("only the two declared ZIP archives are loaded and manual dispatch cannot p
     await writeFile(path.join(directory, "release.json"), JSON.stringify(metadata));
     for (const artifact of artifacts) await writeFile(path.join(directory, artifact.name), artifact.data);
     assert.deepEqual((await readArtifacts(metadata, directory)).map((value) => value.name), names);
+    assert.equal(expectedReleaseRef(metadata.version), "refs/heads/release/0.2.x");
     const invoke = (change) => spawnSync(process.execPath, [path.resolve(".github/scripts/release.mjs"), directory], {
       encoding: "utf8",
-      env: { ...process.env, GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/master", GITHUB_SHA: commit, GITHUB_REPOSITORY: "owner/repo", RELEASE_REQUESTED: "true", GH_TOKEN: "", ...change },
+      env: { ...process.env, GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/release/0.2.x", GITHUB_SHA: commit, GITHUB_REPOSITORY: "owner/repo", RELEASE_REQUESTED: "true", GH_TOKEN: "", ...change },
     });
     for (const change of [
       { GITHUB_EVENT_NAME: "workflow_dispatch" },
       { RELEASE_REQUESTED: "false" },
+      { GITHUB_REF: "refs/heads/master" },
+      { GITHUB_REF: "refs/heads/release/0.3.x" },
       { GITHUB_REF: `refs/tags/${metadata.tag}` },
       { GITHUB_SHA: "b".repeat(40) },
     ]) {
       const result = invoke(change);
       assert.equal(result.status, 1);
-      assert.match(result.stderr, /Only a version increase merged into master/);
+      assert.match(result.stderr, /Only a version increase merged into refs\/heads\/release\/0\.2\.x/);
     }
     const allowed = invoke({});
     assert.equal(allowed.status, 1);
