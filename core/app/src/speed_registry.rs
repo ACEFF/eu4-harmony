@@ -128,7 +128,7 @@ mod tests {
     fn a_comparison_is_counted_and_a_difference_too() {
         use eu4_harmony_core_native::speed_up::{compared, differences};
         let _ = speed_up::init(GROUPS, &[], &[]);
-        let speed_up = &eu4_harmony_core_speed::saving::sum::SPEED_UP;
+        let speed_up = eu4_harmony_core_speed::ALL.iter().copied().find(|s| s.checkable).unwrap();
         let (checked, differed) = differences(speed_up);
         compared(speed_up, true, || unreachable!("an agreement says nothing"));
         compared(speed_up, false, || "the sum".into());

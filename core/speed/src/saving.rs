@@ -9,11 +9,11 @@
 //! - `sum`: the save checksum's sum taken on the pool.
 //! - `update_thread`: the thread the game updates during a save woken when the
 //!   save is written.
-pub mod background;
-pub mod parallel;
-pub mod stored;
-pub mod sum;
-pub mod update_thread;
+pub(crate) mod background;
+pub(crate) mod parallel;
+pub(crate) mod stored;
+pub(crate) mod sum;
+pub(crate) mod update_thread;
 
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{

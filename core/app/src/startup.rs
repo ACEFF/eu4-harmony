@@ -19,8 +19,7 @@ use eu4_harmony_core_native::physfs;
 use eu4_harmony_core_native::splice::{Element, Plan};
 use eu4_harmony_core_remote::pipe;
 use eu4_harmony_core_session::saves;
-use eu4_harmony_core_speed::loading;
-use eu4_harmony_core_speed::saving;
+use eu4_harmony_core_speed as speed;
 use eu4_harmony_core_text::unicode;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -144,10 +143,8 @@ pub(crate) fn run(game_dir: PathBuf, installed: &str) {
     update_notes::load(&user_dir, had_prior_install);
     let language = lang::decide(&user_dir, chosen.language);
     log!("settings: {chosen:?}");
-    saving::background::set_folder(&user_dir);
-    loading::set_folders(&game_dir, &user_dir);
+    speed::configure_folders(&game_dir, &user_dir);
     eu4_harmony_core_tweaks::sound::set_folder(&user_dir);
-    saving::parallel::start();
     tell_missing_fonts(&chosen);
     let found = Found { user_dir: &user_dir, test_game: pipe::test_game().map(|game| (game.to_string(), pipe::name())), language, installed };
     for line in found.lines() {

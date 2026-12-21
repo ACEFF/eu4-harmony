@@ -10,10 +10,10 @@
 //!   block on demand around its scoped callers.
 //! - `lazy_meshes`: defers `CPdxMeshType::Load` (`0x1589060`) at startup
 //!   (`0x14dc390`) until first instantiation or direct mesh-type access.
-pub mod lazy_meshes;
-pub mod scope_names;
-pub mod scratch_buffer;
-pub mod trigger_switch;
+pub(crate) mod lazy_meshes;
+pub(crate) mod scope_names;
+pub(crate) mod scratch_buffer;
+pub(crate) mod trigger_switch;
 
 /// Offset of the NUL-terminated raw token text (`char[512]`) inside `CToken` (`0x208` B).
 pub(crate) const TOKEN_TEXT_OFFSET: usize = 0x04;
