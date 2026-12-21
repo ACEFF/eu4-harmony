@@ -569,6 +569,15 @@ pub fn is_prepared_draw() -> bool {
     tid != 0 && tid == eu4_harmony_core_base::thread_id()
 }
 
+/// Whether the OS main thread may safely grow a committed font page texture
+/// inline (`CreateTexture` / `ColorFill` / `StretchRect` + `font.page_size` /
+/// `text_keys` update): requires being outside any active D3D9
+/// `BeginScene..EndScene` pair and outside a prepared/L1 draw pass (where
+/// `SimJob` may run concurrently without `WorldGate`).
+pub fn can_grow_font_page_inline() -> bool {
+    !is_prepared_draw() && !crossings::in_main_scene()
+}
+
 /// Whether the current OS main thread is inside a concurrent presentation
 /// section holding `PresentationLock` whose acquired game locks must be
 /// recorded in `LOCK_ORDER`.

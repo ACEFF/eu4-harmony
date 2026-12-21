@@ -3,9 +3,10 @@
 //! room, when it grows and what follows, and which fonts draw from it. A
 //! glyph is drawn the first time it is asked for; one that finds no room
 //! waits, asked for again only once the page has grown, which committed pages
-//! always do at the next frame the main thread presents ([`present_with`]),
-//! while freshly created uncommitted pages may grow immediately during font
-//! loading ([`Pages::grow_uncommitted`]). A page grown in a map font leaves
+//! do at the next frame the main thread presents ([`present_with`]) or
+//! synchronously on the main thread during button/tooltip layout
+//! ([`Pages::glyph_or_grow`]), while freshly created uncommitted pages may
+//! grow immediately during font loading ([`Pages::grow_uncommitted`]). A page grown in a map font leaves
 //! the names on the map to be built again, as soon as the main menu / lobby
 //! or a game owns the map.
 //!
@@ -574,6 +575,37 @@ impl<T: Texture, L> Pages<T, L> {
         self.glyph_in(wrapper, scalar, tone, draw).ok().flatten()
     }
 
+    /// Like [`Self::glyph`], but when `font`'s page has no room (and is not in
+    /// transient growth cooldown), synchronously grows that committed page
+    /// before retrying. Used by button and tooltip layout (`0x1596660`), which
+    /// bakes glyphs into a cached render-target texture before `BeginScene`
+    /// and would otherwise retain temporary `?` fallbacks after the next
+    /// `Present` grows the page.
+    pub fn glyph_or_grow(&mut self, font: usize, scalar: u32, game: &mut impl Game<T>, draw: impl Fn(&L, u32, Tone) -> Option<Drawn>) -> Option<Glyph> {
+        const MAX_GROW_STEPS: usize = 4;
+        let (wrapper, tone) = self.owner(font)?;
+        for step in 0..=MAX_GROW_STEPS {
+            match self.glyph_in_strict(wrapper, scalar, tone, &draw) {
+                Ok(glyph) => return glyph,
+                Err(DrawError::Upload) => return None,
+                Err(DrawError::NoRoom) => {
+                    if step == MAX_GROW_STEPS {
+                        return None;
+                    }
+                    let ready = self.pages.get(&wrapper).is_some_and(|(page, _)| page.grow_cooldown == 0 && page.next_size().is_some());
+                    if !ready {
+                        return None;
+                    }
+                    match self.try_grow_committed(wrapper, game) {
+                        Ok(true) => continue,
+                        Ok(false) | Err(()) => return None,
+                    }
+                }
+            }
+        }
+        None
+    }
+
     /// The glyph the page at `wrapper` holds for `scalar` in `tone`, drawn
     /// with `draw` the first time.
     fn glyph_in(&mut self, wrapper: usize, scalar: u32, tone: Tone, draw: impl FnOnce(&L, u32, Tone) -> Option<Drawn>) -> Result<Option<Glyph>, NoRoom> {
@@ -643,11 +675,11 @@ impl<T: Texture, L> Pages<T, L> {
         }
     }
 
-    fn grow_classified(&mut self, wrapper: usize, game: &mut impl Game<T>) -> Result<(), GrowError> {
+    fn grow_classified(&mut self, wrapper: usize, game: &mut impl Game<T>) -> Result<bool, GrowError> {
         let fonts: Vec<usize> = self.owners.iter().filter(|(_, (w, _))| *w == wrapper).map(|(&font, _)| font).collect();
-        let Some((page, _)) = self.pages.get_mut(&wrapper) else { return Ok(()) };
+        let Some((page, _)) = self.pages.get_mut(&wrapper) else { return Ok(false) };
         page.wants_room = false;
-        let Some(size) = page.next_size() else { return Ok(()) };
+        let Some(size) = page.next_size() else { return Ok(false) };
         let from = page.size();
         if fonts.is_empty() {
             return Err(GrowError::Permanent("no font draws from the page".into()));
@@ -664,7 +696,41 @@ impl<T: Texture, L> Pages<T, L> {
         self.due |= if page.map { GROW | NAMES } else { GROW };
         let ((old_width, old_height), (width, height)) = (from, size);
         log!("fill: the page of font {:?} grew from {old_width}x{old_height} to {width}x{height}, for {} fonts: {}", page.name, fonts.len(), growing.end());
-        Ok(())
+        Ok(true)
+    }
+
+    /// Grows committed page `wrapper` by one step and updates its permanent or
+    /// transient failure state. Returns `Ok(true)` if the page grew,
+    /// `Ok(false)` if it cannot grow further, or `Err(())` after arming
+    /// backoff on a transient D3D9 failure.
+    fn try_grow_committed(&mut self, wrapper: usize, game: &mut impl Game<T>) -> Result<bool, ()> {
+        match costs::GROWN.time(|| self.grow_classified(wrapper, game)) {
+            Ok(grew) => Ok(grew),
+            Err(GrowError::Permanent(e)) => {
+                let (page, _) = self.pages.get_mut(&wrapper).expect("growing");
+                log!("fill: the page of font {:?} keeps its size: {e}", page.name);
+                page.max = None;
+                page.waiting.clear();
+                page.pending_own.clear();
+                Ok(false)
+            }
+            Err(GrowError::Transient(e)) => {
+                let (page, _) = self.pages.get_mut(&wrapper).expect("growing");
+                let first = page.grow_backoff == 0;
+                page.grow_backoff = if first { 1 } else { page.grow_backoff.saturating_mul(2).min(MAX_GROW_BACKOFF_FRAMES) };
+                page.grow_cooldown = page.grow_backoff;
+                // Keep `wants_room` armed so recovery retries automatically
+                // without requiring a brand-new uncached character, and
+                // clear `waiting` so glyphs are not trapped behind `NoRoom`.
+                page.wants_room = true;
+                page.waiting.clear();
+                self.due |= GROW;
+                if first {
+                    log!("fill: the page of font {:?} could not grow (will retry): {e}", page.name);
+                }
+                Err(())
+            }
+        }
     }
 
     /// Every page asks for room (the test switch `grow-pages`).
@@ -695,30 +761,8 @@ impl<T: Texture, L> Pages<T, L> {
             }
         }
         for wrapper in growing {
-            match costs::GROWN.time(|| self.grow_classified(wrapper, game)) {
-                Ok(()) => {}
-                Err(GrowError::Permanent(e)) => {
-                    let (page, _) = self.pages.get_mut(&wrapper).expect("growing");
-                    log!("fill: the page of font {:?} keeps its size: {e}", page.name);
-                    page.max = None;
-                    page.waiting.clear();
-                    page.pending_own.clear();
-                }
-                Err(GrowError::Transient(e)) => {
-                    let (page, _) = self.pages.get_mut(&wrapper).expect("growing");
-                    let first = page.grow_backoff == 0;
-                    page.grow_backoff = if first { 1 } else { page.grow_backoff.saturating_mul(2).min(MAX_GROW_BACKOFF_FRAMES) };
-                    page.grow_cooldown = page.grow_backoff;
-                    // Keep `wants_room` armed so recovery retries automatically
-                    // without requiring a brand-new uncached character, and
-                    // clear `waiting` so glyphs are not trapped behind `NoRoom`.
-                    page.wants_room = true;
-                    page.waiting.clear();
-                    any_deferred = true;
-                    if first {
-                        log!("fill: the page of font {:?} could not grow (will retry): {e}", page.name);
-                    }
-                }
+            if self.try_grow_committed(wrapper, game).is_err() {
+                any_deferred = true;
             }
         }
         let refill_wrappers: Vec<usize> = self
@@ -1763,5 +1807,151 @@ mod tests {
         assert!(pages.lock().glyph(FONT, 'E' as u32, &draw_glyph).is_some());
         assert!(pages.lock().glyph(FONT, 'F' as u32, &draw_glyph).is_some());
         assert_eq!(drawn_calls.get(), 7);
+    }
+
+    #[test]
+    fn glyph_or_grow_grows_overflowed_page_inline_including_waiting_glyphs() {
+        let pages = pages((32, 32), Some((64, 64)), false);
+        let mut world = World::default();
+        let draws = Cell::new(0);
+        // Fill all 4 16x16 slots on the 32x32 page (e.g. from main text in the same frame).
+        for c in ['a', 'b', 'c', 'd'] {
+            assert!(glyph(&pages, c as u32, &draws).is_some());
+        }
+        // Main text asks for 'e' before Present: hits NoRoom and records 'e' in `waiting`.
+        assert_eq!(glyph(&pages, 'e' as u32, &draws), None);
+        // Button text now asks for 'e' and a brand-new 'f' in the same frame before Present:
+        // `glyph_or_grow` synchronously grows 32x32 -> 32x64, clears `waiting`, and returns real glyphs.
+        let e = pages.lock().glyph_or_grow(FONT, 'e' as u32, &mut world, square(&draws)).unwrap();
+        let f = pages.lock().glyph_or_grow(FONT, 'f' as u32, &mut world, square(&draws)).unwrap();
+        assert_eq!((e.x, e.y), (0, 32));
+        assert_eq!((f.x, f.y), (16, 32));
+        assert_eq!(world.taken, vec![(WRAPPER, vec![FONT], (32, 64))]);
+        assert_eq!(pages.lock().size(WRAPPER), Some((32, 64)));
+        // Preserved earlier glyphs and pixels.
+        assert_eq!(pages.lock().texture(WRAPPER).unwrap().at(16, 16), b'd');
+        // Subsequent Present must NOT double-grow the page, only finalize mips cleanly.
+        present(&pages, &mut world);
+        assert_eq!(world.taken.len(), 1);
+        assert_eq!(pages.lock().texture(WRAPPER).unwrap().mips.get(), 1);
+    }
+
+    #[test]
+    fn glyph_or_grow_handles_transient_permanent_upload_and_missing_failures() {
+        // 1. Transient growth failure arms cooldown and avoids spinning until recovery.
+        let pages = pages((32, 32), Some((64, 64)), false);
+        let mut world = World::default();
+        let draws = Cell::new(0);
+        for c in 0..4u32 {
+            assert!(glyph(&pages, 'a' as u32 + c, &draws).is_some());
+        }
+        pages.lock().pages.pages.get_mut(&WRAPPER).unwrap().0.texture.fail_grow = true;
+        assert_eq!(pages.lock().glyph_or_grow(FONT, 'e' as u32, &mut world, square(&draws)), None);
+        assert_eq!(pages.lock().size(WRAPPER), Some((32, 32)));
+        assert_eq!(pages.lock().pages.pages[&WRAPPER].0.grow_cooldown, 1);
+        // Calling again while in cooldown returns None without escalating backoff.
+        assert_eq!(pages.lock().glyph_or_grow(FONT, 'e' as u32, &mut world, square(&draws)), None);
+        assert_eq!(pages.lock().pages.pages[&WRAPPER].0.grow_backoff, 1);
+
+        // Recover and tick down cooldown via Present; next Present grows and 'e' succeeds.
+        pages.lock().pages.pages.get_mut(&WRAPPER).unwrap().0.texture.fail_grow = false;
+        present(&pages, &mut world);
+        present(&pages, &mut world);
+        assert_eq!(pages.lock().size(WRAPPER), Some((32, 64)));
+        assert!(pages.lock().glyph_or_grow(FONT, 'e' as u32, &mut world, square(&draws)).is_some());
+
+        // 2. Permanent growth failure clears `max` and stops growing.
+        let pages = self::pages((32, 32), Some((64, 64)), false);
+        let mut world = World { refuse: true, ..World::default() };
+        for c in 0..4u32 {
+            assert!(glyph(&pages, 'a' as u32 + c, &draws).is_some());
+        }
+        assert_eq!(pages.lock().glyph_or_grow(FONT, 'e' as u32, &mut world, square(&draws)), None);
+        assert_eq!(pages.lock().pages.pages[&WRAPPER].0.max, None);
+
+        // 3. Upload failure and missing glyph return None without growing.
+        let pages = self::pages((32, 32), Some((64, 64)), false);
+        let mut world = World::default();
+        pages.lock().pages.pages.get_mut(&WRAPPER).unwrap().0.texture.fail_put = true;
+        assert_eq!(pages.lock().glyph_or_grow(FONT, 'a' as u32, &mut world, square(&draws)), None);
+        assert!(world.taken.is_empty());
+        pages.lock().pages.pages.get_mut(&WRAPPER).unwrap().0.texture.fail_put = false;
+        assert_eq!(pages.lock().glyph_or_grow(FONT, 'a' as u32, &mut world, |_, _, _| None), None);
+        assert!(world.taken.is_empty());
+    }
+
+    #[test]
+    fn glyph_or_grow_performs_multi_step_growth_for_oversized_glyph_and_defers_map_names() {
+        let pages = pages((16, 16), Some((64, 64)), true);
+        let mut world = World { in_game: true, ..World::default() };
+        // A 31x31 glyph (32x32 with 1px padding) needs two doublings: 16x16 -> 16x32 -> 32x32.
+        let big = |_: &(), scalar: u32, _| {
+            Some(Drawn { glyph: Glyph { width: 31, height: 31, advance: 32, ..Glyph::default() }, pixels: vec![scalar as u8; 31 * 31 * 4] })
+        };
+        let g = pages.lock().glyph_or_grow(FONT, 'X' as u32, &mut world, big).unwrap();
+        assert_eq!((g.x, g.y, g.width, g.height), (0, 0, 31, 31));
+        assert_eq!(pages.lock().size(WRAPPER), Some((32, 32)));
+        assert_eq!(world.taken.len(), 2);
+        // Map-name rebuild stays deferred until Present rather than running inline during layout.
+        assert_eq!(world.names_built, 0);
+        present(&pages, &mut world);
+        assert_eq!(world.names_built, 1);
+    }
+
+    #[test]
+    fn glyph_or_grow_respects_max_grow_steps_without_wasted_extra_growth() {
+        // 4 doublings from 16x16 reach 64x64 (16x32 -> 32x32 -> 32x64 -> 64x64).
+        // A 63x63 glyph (64x64 with 1px padding) fits after exactly 4 doublings.
+        let pages = pages((16, 16), Some((256, 256)), false);
+        let mut world = World::default();
+        let fits_at_4 = |_: &(), scalar: u32, _| {
+            Some(Drawn { glyph: Glyph { width: 63, height: 63, advance: 64, ..Glyph::default() }, pixels: vec![scalar as u8; 63 * 63 * 4] })
+        };
+        let g = pages.lock().glyph_or_grow(FONT, 'A' as u32, &mut world, fits_at_4).unwrap();
+        assert_eq!((g.width, g.height), (63, 63));
+        assert_eq!(world.taken.len(), 4);
+        assert_eq!(pages.lock().size(WRAPPER), Some((64, 64)));
+
+        // A 127x127 glyph (128x128 with 1px padding) needs 6 doublings (> MAX_GROW_STEPS=4):
+        // must stop after exactly 4 growths (never perform a wasted 5th unretried growth).
+        let pages = self::pages((16, 16), Some((256, 256)), false);
+        let mut world = World::default();
+        let too_big = |_: &(), scalar: u32, _| {
+            Some(Drawn { glyph: Glyph { width: 127, height: 127, advance: 128, ..Glyph::default() }, pixels: vec![scalar as u8; 127 * 127 * 4] })
+        };
+        assert_eq!(pages.lock().glyph_or_grow(FONT, 'B' as u32, &mut world, too_big), None);
+        assert_eq!(world.taken.len(), 4);
+        assert_eq!(pages.lock().size(WRAPPER), Some((64, 64)));
+    }
+
+    #[test]
+    fn glyph_or_grow_preserves_pending_own_backfill_and_ignores_unknown_fonts() {
+        let pages = pages((32, 32), Some((64, 64)), false);
+        let mut world = World::default();
+        let draws = Cell::new(0);
+        let second = FONT + 8;
+        {
+            let mut guard = pages.lock();
+            for c in 0..4u32 {
+                assert!(guard.glyph_in(WRAPPER, 'a' as u32 + c, Tone::Light, square(&draws)).unwrap().is_some());
+            }
+            guard.draws_from(second, WRAPPER, Tone::Dark);
+            guard.defer_own_glyphs(WRAPPER, second, Tone::Dark, vec![(b'z', 'z' as u32)]);
+            // Unknown / non-filled font returns None without invoking draw or game.take.
+            let before_draws = draws.get();
+            assert_eq!(guard.glyph_or_grow(FONT + 0x100, 'q' as u32, &mut world, square(&draws)), None);
+            assert_eq!(draws.get(), before_draws);
+            assert!(world.taken.is_empty());
+        }
+        // Inline growth expands 32x32 -> 32x64 for the button glyph, while leaving
+        // GROW armed so the next Present backfills `pending_own` without double-growing.
+        assert!(pages.lock().glyph_or_grow(FONT, 'e' as u32, &mut world, square(&draws)).is_some());
+        assert_eq!(world.taken.len(), 1);
+        assert!(world.updated_own.is_empty());
+        present_with(&pages, &mut world, square(&draws));
+        assert_eq!(world.taken.len(), 1, "Present must not double-grow after inline growth");
+        assert_eq!(world.updated_own.len(), 1);
+        assert_eq!(world.updated_own[0].0, second);
+        assert_eq!(world.updated_own[0].1[0].0, b'z');
     }
 }

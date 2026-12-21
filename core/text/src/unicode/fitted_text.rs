@@ -70,8 +70,15 @@ thread_local! {
 
 /// The glyph for the character at `text[index]`, from the font whose own
 /// table is at `table`.
-fn glyph(table: usize, text: *const u8, index: usize) -> *const Glyph {
-    let (glyph, len) = unsafe { text_loops::glyph_at(table - BitmapFont::OWN_GLYPHS, text.add(index)) };
+fn glyph(table: usize, text: *const u8, index: usize, growing: bool) -> *const Glyph {
+    let font = table - BitmapFont::OWN_GLYPHS;
+    let (glyph, len) = unsafe {
+        if growing {
+            text_loops::glyph_at_growing(font, text.add(index))
+        } else {
+            text_loops::glyph_at(font, text.add(index))
+        }
+    };
     LOOKED_UP.set(LookedUp { text: text as usize, index, rest: len - 1 });
     glyph
 }
@@ -85,8 +92,11 @@ fn rest(string: *const u8, index: u32) -> u32 {
 
 mid_hook! {
     /// Replaces `movzx eax, byte [rdx+rax]; mov r15, [r14+rax*8]`.
+    /// `0x1550e90` calls `0x159ec30` immediately before `0x1596660`, so
+    /// growing inline on overflow avoids under-measuring CJK truncation width
+    /// with `?` fallbacks before baking the button texture.
     FIT_GLYPH_HOOK(ctx) -> Found = FIT_FOUND => {
-        ctx.r15 = glyph(ctx.r14, ctx.rax as *const u8, ctx.rdx) as usize;
+        ctx.r15 = glyph(ctx.r14, ctx.rax as *const u8, ctx.rdx, true) as usize;
         Exit::Found
     }
 }
@@ -105,7 +115,7 @@ mid_hook! {
 mid_hook! {
     /// Replaces `movzx eax, byte [rax+rdx]; mov r12, [r8+rax*8]`.
     WRAP_GLYPH_HOOK(ctx) -> Found = WRAP_FOUND => {
-        ctx.r12 = glyph(ctx.r8, ctx.rax as *const u8, ctx.rdx) as usize;
+        ctx.r12 = glyph(ctx.r8, ctx.rax as *const u8, ctx.rdx, false) as usize;
         Exit::Found
     }
 }
