@@ -2,6 +2,16 @@
 
 What changed in each version of Harmony that players and mod authors notice. Merging a version PR automatically publishes its section as the GitHub Release notes; a local Steam Workshop upload uses the same section as its change note (`cargo xtask workshop-upload`).
 
+## 1.4.1
+
+**New features & improvements**
+
+- **Smoother outliner updates during bulk actions**: Reduced refresh overhead when the outliner rapidly adds or removes many entries, keeping the interface smoother during large bursts of building construction or recruitment.
+
+**Harmony fixes**
+
+- **Severe frame drops during bulk actions with an extension window open**: Fixed an issue where frequent outliner updates while an extension window was open could cause severe frame drops and stuttering (for example during batch construction).
+
 ## 1.4.0
 
 **New features & improvements**
