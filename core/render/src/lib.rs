@@ -57,6 +57,25 @@ pub fn points() -> Vec<Point> {
 mod tests {
     use super::*;
 
+    #[cfg(not(miri))]
+    fn declared_for_tests() -> Vec<Point> {
+        let mut all = points();
+        all.extend((drawing::SPEED_UP.points)());
+        all.extend(eu4_harmony_core_native::game_string::points());
+        all.extend(eu4_harmony_core_native::objects::points());
+        all
+    }
+
+    #[cfg(not(miri))]
+    extern "C" fn register_test_points_provider() {
+        eu4_harmony_core_native::points::set_fallback_declared(declared_for_tests);
+    }
+
+    #[cfg(not(miri))]
+    #[used]
+    #[unsafe(link_section = ".CRT$XCU")]
+    static REGISTER_TEST_POINTS: extern "C" fn() = register_test_points_provider;
+
     #[test]
     fn wire_populates_every_render_hook_slot() {
         wire(RenderHooks {

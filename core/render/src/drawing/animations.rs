@@ -26,6 +26,7 @@
 //! previous L1/L2/full step so animations and particles progress at uniform
 //! 1.0x wall-clock time without altering `0x14f8180` (`CPdxEntitySystem::Update`),
 //! which still observes the full elapsed range for animation events.
+use super::staged::WallClockDt;
 use super::{on_main, APP};
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::memory::Memory;
@@ -109,36 +110,6 @@ const PARTICLE_GUARD_OVERRIDE_DT: u32 = 2;
 static PARTICLE_FRAME_STATE: AtomicU32 = AtomicU32::new(PARTICLE_GUARD_OFF);
 static PARTICLE_DT_VALUE: AtomicU64 = AtomicU64::new(0);
 
-/// Double-precision wall-clock delta tracker for 3D animation and particle
-/// updates, keeping L1 and full/L2 frames aligned to 1.0x wall time.
-struct WallClockDt64 {
-    last_step: Option<Instant>,
-    min_full_dt: f64,
-    max_dt: f64,
-}
-
-impl WallClockDt64 {
-    const fn new(min_full_dt: f64, max_dt: f64) -> Self {
-        Self { last_step: None, min_full_dt, max_dt }
-    }
-
-    fn take_l1(&mut self, now: Instant) -> Option<f64> {
-        let dt = self.last_step.map(|prev| now.saturating_duration_since(prev).as_secs_f64().min(self.max_dt));
-        self.last_step = Some(now);
-        dt
-    }
-
-    fn take_full(&mut self, now: Instant) -> Option<f64> {
-        let dt = self.last_step.map(|prev| now.saturating_duration_since(prev).as_secs_f64().clamp(self.min_full_dt, self.max_dt));
-        self.last_step = Some(now);
-        dt
-    }
-
-    fn reset(&mut self) {
-        self.last_step = None;
-    }
-}
-
 /// Visible particle instances captured right before the full frame's
 /// `0x16b57b0` clears their `+0x55` visibility latch.
 #[derive(Default)]
@@ -189,8 +160,8 @@ struct ParticleSortCtx {
 }
 
 thread_local! {
-    static ANIM_CLOCK: RefCell<WallClockDt64> = const { RefCell::new(WallClockDt64::new(0.0, MAX_ANIM_DT)) };
-    static PARTICLE_CLOCK: RefCell<WallClockDt64> = const { RefCell::new(WallClockDt64::new(FULL_FRAME_MIN_PARTICLE_DT, MAX_ANIM_DT)) };
+    static ANIM_CLOCK: RefCell<WallClockDt> = const { RefCell::new(WallClockDt::new_f64(0.0, MAX_ANIM_DT)) };
+    static PARTICLE_CLOCK: RefCell<WallClockDt> = const { RefCell::new(WallClockDt::new_f64(FULL_FRAME_MIN_PARTICLE_DT, MAX_ANIM_DT)) };
     static VISIBLE_PARTICLES: RefCell<VisibleParticlesSnapshot> = const { RefCell::new(VisibleParticlesSnapshot { part_mgr: 0, count: 0, entries: Vec::new() }) };
 }
 
@@ -289,7 +260,7 @@ pub(super) fn enter_dt_guard(now: Instant, capture_for_l1: bool) -> AnimDtGuard 
         VISIBLE_PARTICLES.with(|v| v.borrow_mut().clear());
         return AnimDtGuard;
     }
-    let anim_dt = ANIM_CLOCK.with(|c| c.borrow_mut().take_full(now));
+    let anim_dt = ANIM_CLOCK.with(|c| c.borrow_mut().take_full_f64(now));
     if let Some(dt) = anim_dt {
         ANIM_DT_VALUE.store(dt.to_bits(), Ordering::Relaxed);
         ANIM_DT_OVERRIDE.store(1, Ordering::Release);
@@ -297,7 +268,7 @@ pub(super) fn enter_dt_guard(now: Instant, capture_for_l1: bool) -> AnimDtGuard 
         ANIM_DT_OVERRIDE.store(0, Ordering::Release);
     }
 
-    let part_dt = PARTICLE_CLOCK.with(|c| c.borrow_mut().take_full(now));
+    let part_dt = PARTICLE_CLOCK.with(|c| c.borrow_mut().take_full_f64(now));
     if let Some(dt) = part_dt {
         PARTICLE_DT_VALUE.store(dt.to_bits(), Ordering::Relaxed);
         PARTICLE_FRAME_STATE.store(PARTICLE_GUARD_OVERRIDE_DT, Ordering::Release);
@@ -412,7 +383,7 @@ pub(super) fn advance_l1(m: &Memory, idler: usize) -> eu4_harmony_core_base::Res
 }
 
 fn advance_skeletal_l1(m: &Memory, services: usize, now: Instant) -> eu4_harmony_core_base::Result<()> {
-    let Some(dt) = ANIM_CLOCK.with(|c| c.borrow_mut().take_l1(now)) else {
+    let Some(dt) = ANIM_CLOCK.with(|c| c.borrow_mut().take_l1_f64(now)) else {
         return Ok(());
     };
     if !dt.is_finite() || dt <= 0.0 {
@@ -448,7 +419,7 @@ fn advance_skeletal_l1(m: &Memory, services: usize, now: Instant) -> eu4_harmony
 }
 
 fn advance_particles_l1(m: &Memory, idler: usize, services: usize, now: Instant) -> eu4_harmony_core_base::Result<()> {
-    let Some(dt) = PARTICLE_CLOCK.with(|c| c.borrow_mut().take_l1(now)) else {
+    let Some(dt) = PARTICLE_CLOCK.with(|c| c.borrow_mut().take_l1_f64(now)) else {
         return Ok(());
     };
     if !dt.is_finite() || dt <= 0.0 {
@@ -540,34 +511,34 @@ mod tests {
     }
 
     #[test]
-    fn wall_clock_dt64_accumulates_uniform_wall_time_enforces_full_floor_and_clamps_spikes() {
+    fn wall_clock_dt_f64_accumulates_uniform_wall_time_enforces_full_floor_and_clamps_spikes() {
         let t0 = Instant::now();
-        let mut anim = WallClockDt64::new(0.0, MAX_ANIM_DT);
-        assert_eq!(anim.take_l1(t0), None);
+        let mut anim = WallClockDt::new_f64(0.0, MAX_ANIM_DT);
+        assert_eq!(anim.take_l1_f64(t0), None);
 
         let mut total = 0.0_f64;
         for ms in [7u64, 14, 21, 28, 35, 42] {
-            total += anim.take_l1(t0 + Duration::from_millis(ms)).expect("delta after seed");
+            total += anim.take_l1_f64(t0 + Duration::from_millis(ms)).expect("delta after seed");
         }
         assert!((total - 0.042).abs() < 1e-9, "expected 0.042 s wall time, got {total}");
 
         // Large stall (e.g. month-start or alt-tab) is capped at MAX_ANIM_DT.
-        assert_eq!(anim.take_full(t0 + Duration::from_millis(542)), Some(MAX_ANIM_DT));
+        assert_eq!(anim.take_full_f64(t0 + Duration::from_millis(542)), Some(MAX_ANIM_DT));
 
         // Reset discards anchor so the next frame falls back to native dt.
         anim.reset();
-        assert_eq!(anim.take_l1(t0 + Duration::from_millis(550)), None);
+        assert_eq!(anim.take_l1_f64(t0 + Duration::from_millis(550)), None);
 
         // Particle clock floors immediate full frames to a strictly positive f32-surviving step
         // so `0x16b57b0` always executes `0x16b1570` and clears `+0x55`.
-        let mut part = WallClockDt64::new(FULL_FRAME_MIN_PARTICLE_DT, MAX_ANIM_DT);
-        assert_eq!(part.take_l1(t0), None);
+        let mut part = WallClockDt::new_f64(FULL_FRAME_MIN_PARTICLE_DT, MAX_ANIM_DT);
+        assert_eq!(part.take_l1_f64(t0), None);
         let t1 = t0 + Duration::from_millis(7);
-        assert!((part.take_l1(t1).unwrap() - 0.007).abs() < 1e-6);
-        let full_dt = part.take_full(t1).expect("immediate full delta");
+        assert!((part.take_l1_f64(t1).unwrap() - 0.007).abs() < 1e-6);
+        let full_dt = part.take_full_f64(t1).expect("immediate full delta");
         assert_eq!(full_dt, FULL_FRAME_MIN_PARTICLE_DT);
         assert!((full_dt as f32) > 0.0);
-        assert_eq!(part.take_full(t1 + Duration::from_millis(500)), Some(MAX_ANIM_DT));
+        assert_eq!(part.take_full_f64(t1 + Duration::from_millis(500)), Some(MAX_ANIM_DT));
     }
 
     #[test]

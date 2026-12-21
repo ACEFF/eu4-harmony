@@ -18,29 +18,42 @@ use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::time::Instant;
 
-/// Shared wall-clock delta tracker used by UI window slide animations so L1
-/// and full/L2 frames advance at uniform 1.0x wall time.
+/// Shared wall-clock delta tracker used by UI window slide animations and 3D
+/// skeletal/particle animations so L1 and full/L2 frames advance at uniform
+/// 1.0x wall time.
 pub(super) struct WallClockDt {
     last_step: Option<Instant>,
-    min_full_dt: f32,
-    max_dt: f32,
+    min_full_dt: f64,
+    max_dt: f64,
 }
 
 impl WallClockDt {
     pub(super) const fn new(min_full_dt: f32, max_dt: f32) -> Self {
+        Self { last_step: None, min_full_dt: min_full_dt as f64, max_dt: max_dt as f64 }
+    }
+
+    pub(super) const fn new_f64(min_full_dt: f64, max_dt: f64) -> Self {
         Self { last_step: None, min_full_dt, max_dt }
     }
 
-    pub(super) fn take_l1(&mut self, now: Instant) -> Option<f32> {
-        let dt = self.last_step.map(|prev| now.saturating_duration_since(prev).as_secs_f32().min(self.max_dt));
+    pub(super) fn take_l1_f64(&mut self, now: Instant) -> Option<f64> {
+        let dt = self.last_step.map(|prev| now.saturating_duration_since(prev).as_secs_f64().min(self.max_dt));
         self.last_step = Some(now);
         dt
     }
 
-    pub(super) fn take_full(&mut self, now: Instant) -> Option<f32> {
-        let dt = self.last_step.map(|prev| now.saturating_duration_since(prev).as_secs_f32().clamp(self.min_full_dt, self.max_dt));
+    pub(super) fn take_full_f64(&mut self, now: Instant) -> Option<f64> {
+        let dt = self.last_step.map(|prev| now.saturating_duration_since(prev).as_secs_f64().clamp(self.min_full_dt, self.max_dt));
         self.last_step = Some(now);
         dt
+    }
+
+    pub(super) fn take_l1(&mut self, now: Instant) -> Option<f32> {
+        self.take_l1_f64(now).map(|dt| dt as f32)
+    }
+
+    pub(super) fn take_full(&mut self, now: Instant) -> Option<f32> {
+        self.take_full_f64(now).map(|dt| dt as f32)
     }
 
     pub(super) fn reset(&mut self) {
