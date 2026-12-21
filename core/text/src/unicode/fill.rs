@@ -17,9 +17,12 @@
 //! ([`PageTexture`]) and the game's fonts ([`InGame`]). The game keeps what
 //! it lays out with glyphs' places in fractions of the page's size, so every
 //! font drawing from the page lays its text out again: its cached text is
-//! dropped. A glyph without room until then shows as '?' for that frame. The
-//! names on the map keep their glyphs' places too: when a map font's page
-//! grows, the map builds them again in a game.
+//! dropped. A glyph without room until then shows as '?' for that frame in
+//! main text, whereas button and tooltip layout (`0x1596660` / `0x159ec30`)
+//! grows the page synchronously on the OS main thread (outside an active scene
+//! or prepared draw) so cached button textures do not retain '?'. The names on
+//! the map keep their glyphs' places too: when a map font's page grows, the
+//! map builds them again in a game.
 //!
 //! The game stretches a font's glyphs by the interface scale, with a linear
 //! filter, so an interface font's glyphs are drawn that many times larger and
@@ -57,7 +60,7 @@ use eu4_harmony_core_native::objects::{BitmapFont, TextureEntry, TextureManager}
 use eu4_harmony_core_native::points::Point;
 use std::collections::HashMap;
 use std::ffi::c_void;
-use std::sync::{LazyLock, RwLock};
+use std::sync::{LazyLock, OnceLock, RwLock};
 use windows::core::Interface;
 use windows::Win32::Foundation::{POINT, RECT};
 use windows::Win32::Graphics::Direct3D9::*;
@@ -156,6 +159,17 @@ unsafe impl Send for FilledState {}
 unsafe impl Sync for FilledState {}
 
 static FILLED_STATE: LazyLock<RwLock<FilledState>> = LazyLock::new(Default::default);
+static CAN_GROW_INLINE: OnceLock<fn() -> bool> = OnceLock::new();
+
+/// Wires the predicate checked before button/tooltip layout grows a committed
+/// system font page inline on the OS main thread.
+pub fn set_can_grow_inline(f: fn() -> bool) {
+    let _ = CAN_GROW_INLINE.set(f);
+}
+
+fn can_grow_inline() -> bool {
+    CAN_GROW_INLINE.get().is_some_and(|f| f())
+}
 
 /// The largest page: glyphs' places are read as signed 16-bit numbers.
 const LARGEST: u32 = 16384;
@@ -371,6 +385,28 @@ pub fn glyph(font: usize, scalar: u32) -> *const Glyph {
         // The page keeps what it drew for every font that draws from it; the
         // font gets the record the game reads in its glyph table, where the
         // next lookup finds it first.
+        Some(g) => {
+            glyphs::insert(font, scalar, g);
+            glyphs::get(font, scalar)
+        }
+        None => std::ptr::null(),
+    }
+}
+
+/// Like [`glyph`], but when called on the OS main thread outside an active
+/// D3D9 scene or prepared/L1 draw pass during button/tooltip layout
+/// (`0x1596660` / `0x159ec30`), grows `font`'s page synchronously on overflow
+/// instead of deferring growth to the next `Present` and baking `?` into the
+/// cached button texture. Off-main-thread callers (such as any un-deferred
+/// simulation call) and nested-scene callers fall back to non-growing
+/// [`glyph`].
+pub fn glyph_growing(font: usize, scalar: u32) -> *const Glyph {
+    if eu4_harmony_core_base::thread_id() != eu4_harmony_core_base::main_thread() || !can_grow_inline() {
+        return glyph(font, scalar);
+    }
+    let m = eu4_harmony_core_native::hooked_memory();
+    let found = PAGES.lock().glyph_or_grow(font, scalar, &mut InGame { m: &m }, draw);
+    match found {
         Some(g) => {
             glyphs::insert(font, scalar, g);
             glyphs::get(font, scalar)

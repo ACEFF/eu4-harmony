@@ -6341,6 +6341,7 @@
 "0x159618c" = { kind = "code", notes = ["game/interface/unicode-text.md", "game/program/loading.md"] }
 "0x1596193" = { kind = "code", notes = ["game/interface/unicode-text.md"] }
 "0x1596660" = { kind = "function", name = "generate a composed text texture", notes = ["game/day/monthly-update.md", "game/interface/gui-drawing.md", "game/interface/message-button-drawing.md", "game/interface/unicode-text.md"] }
+"0x1597074" = { kind = "code", name = "button text measuring glyph", notes = ["game/interface/font-textures.md"] }
 "0x15978d4" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x1597909" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x1597977" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
@@ -6366,7 +6367,7 @@
 "0x159dc08" = { kind = "code", notes = ["game/interface/unicode-text.md"] }
 "0x159e510" = { kind = "function", notes = ["game/interface/unicode-text.md"] }
 "0x159e761" = { kind = "code", notes = ["game/interface/unicode-text.md"] }
-"0x159ec30" = { kind = "function", notes = ["game/interface/unicode-text.md"] }
+"0x159ec30" = { kind = "function", notes = ["game/interface/font-textures.md", "game/interface/unicode-text.md"] }
 "0x159f510" = { kind = "function", name = "wrap and ellipsize text into a box", notes = ["game/interface/panel-entry-text.md", "game/interface/unicode-text.md"] }
 "0x15a0390" = { kind = "function", notes = ["game/interface/unicode-text.md"] }
 "0x15a0410" = { kind = "function", notes = ["game/interface/unicode-text.md"] }

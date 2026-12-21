@@ -106,6 +106,7 @@ fn wire_all() {
     framework_ui::set_hooks(framework_ui::FrameworkUiHooks { request_restart: session::transition::request_restart });
     speed::loading::font_parse::set_high_glyph_hooks(text::unicode::install_preparsed_font_glyphs, text::unicode::verify_preparsed_font_glyphs);
     speed::loading_times::set_before_main_menu(|| base::guarded("font pages", text::unicode::drain_pending_own_pages));
+    text::unicode::set_can_grow_inline(render::drawing::can_grow_font_page_inline);
     interface::set_hooks(interface::InterfaceHooks {
         mod_id: lua::mod_id,
         on_main_menu_frame: |frontend, show_corner| {

@@ -19,6 +19,8 @@ native_object! {
 impl Renderer {
     /// Begins a scene on the renderer (`rcx` renderer).
     pub const SCENE_BEGINS: usize = 0x16d4e00;
+    /// Ends a scene on the renderer (`rcx` renderer).
+    pub const SCENE_ENDS: usize = 0x16d4e50;
 }
 
 native_object! {

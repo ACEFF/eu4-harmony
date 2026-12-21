@@ -12,8 +12,12 @@
 //! `[rbp+0x58]`).
 //!
 //! Both lookups take a whole character and move the index over it; the
-//! measuring pass also appends the rest of its bytes to the word, and the word
-//! ends after a non-ASCII character a line may break after.
+//! measuring pass also appends the rest of its bytes to the word, ends the
+//! word after a non-ASCII character a line may break after, and on the OS main
+//! thread (outside an active D3D9 scene or prepared/L1 draw pass) grows an
+//! overflowed system font page immediately before `SetRenderTarget`,
+//! `BeginScene`, and UV reads so buttons and tooltips never bake temporary `?`
+//! fallbacks into their cached textures.
 //!
 //! Between the passes the texture is made, as many pixels across and down as
 //! the text takes GUI units, and the window shows it stretched by the
@@ -126,7 +130,7 @@ mid_hook! {
     /// the loop keeps in `rbx`.
     MEASURE_HOOK(ctx) -> Done = MEASURE_FOUND => {
         let mut len = 0usize;
-        let glyph = unsafe { text_loops::layout_char(ctx.rdi, (ctx.rax + ctx.r9) as *const u8, ctx.stack_addr(0x78), &mut len) } as usize;
+        let glyph = unsafe { text_loops::layout_char_growing(ctx.rdi, (ctx.rax + ctx.r9) as *const u8, ctx.stack_addr(0x78), &mut len) } as usize;
         ctx.r11 = glyph;
         let next = ctx.r14d().wrapping_add(len as u32).wrapping_sub(1);
         ctx.set_r14d(next);
