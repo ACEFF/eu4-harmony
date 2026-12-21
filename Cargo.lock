@@ -200,6 +200,7 @@ dependencies = [
  "eu4-harmony-core-remote",
  "eu4-harmony-core-render",
  "eu4-harmony-core-repairs",
+ "eu4-harmony-core-script",
  "eu4-harmony-core-session",
  "eu4-harmony-core-speed",
  "eu4-harmony-core-text",
@@ -381,6 +382,15 @@ dependencies = [
  "eu4-harmony-core-base",
  "eu4-harmony-core-native",
  "windows-sys",
+]
+
+[[package]]
+name = "eu4-harmony-core-script"
+version = "1.4.1"
+dependencies = [
+ "eu4-harmony-core-base",
+ "eu4-harmony-core-native",
+ "eu4-harmony-core-world",
 ]
 
 [[package]]

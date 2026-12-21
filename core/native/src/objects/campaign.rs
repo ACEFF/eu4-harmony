@@ -69,6 +69,10 @@ pub mod classes {
 /// The game's functions whose code the points here keep, which other parts
 /// call or put in a vtable's slot.
 pub mod functions {
+    /// Run the named action's events and effects (manager, action, scope).
+    pub const PERFORM_ACTION: crate::points::GameFunction<3> = crate::points::GameFunction::at(0x943d00);
+    pub const PERFORM_ACTION_BYTES: &str = "48 85 d2 0f 84 70 01 00 00 48 89 5c 24 18 48 89 4c 24 08 55";
+
     /// The subject type a country is to its overlord: `(country)`, null for
     /// none.
     pub const SUBJECT_TYPE: crate::points::GameFunction<1> = crate::points::GameFunction::at(0x3d79f0);
