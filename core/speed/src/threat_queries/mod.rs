@@ -604,15 +604,15 @@ unsafe extern "C" fn hostile_tag_at_hook(out_tag: *mut u64, army: usize, country
             ((snap.prov_unit_flags[idx] & (PROV_HAS_STANDING_LAND | PROV_HAS_INCOMING_LAND)) == 0).then_some(idx)
         }) {
             if !out_tag.is_null() {
-                let orig = unsafe { *out_tag };
                 check_with_original(
                     || {
+                        let orig = unsafe { *out_tag };
                         let mut game = orig;
                         unsafe { ORIGINAL_HOSTILE_TAG_AT.get()(&mut game, army, country_tag, province) };
-                        game
+                        (orig, game)
                     },
-                    |&game| game == orig,
-                    |&game| format!("hostile tag at prov {idx}: snapshot skipped ({orig:#x}), game wrote {game:#x}"),
+                    |&(orig, game)| game == orig,
+                    |&(orig, game)| format!("hostile tag at prov {idx}: snapshot skipped ({orig:#x}), game wrote {game:#x}"),
                 );
             }
             return;
@@ -853,8 +853,8 @@ mod tests {
     use super::access_zoc::{resolve_route_r13, summarize_route_walk};
     use super::snapshot::{compact_buckets_into, CompactEntry, LiveUnit, FORT_ZOC_UNSET, MORALE_UNSET};
     use super::tables::{
-        build_pow_table, game_pow_weight, in_checked_compare, round_threat_ratio, round_threat_sum, schedule_priority, CachedBucketRatio, LiveIdTable,
-        PtrIndexTable, SharedBoolCache, SharedI32Cache,
+        build_pow_table, game_pow_weight, hash_u64, in_checked_compare, round_threat_ratio, round_threat_sum, schedule_priority, CachedBucketRatio,
+        LiveIdTable, PtrIndexTable, SharedBoolCache, SharedI32Cache,
     };
     use super::*;
     use eu4_harmony_core_native::objects::CountryManager;
@@ -1042,17 +1042,40 @@ mod tests {
     fn shared_lockfree_caches_store_lookup_handle_collisions_and_reset() {
         let mut bools = SharedBoolCache::default();
         bools.reset(16);
+        assert_eq!(bools.get(0), None);
         assert_eq!(bools.get(0x1234), None);
+        // Key 0 must round-trip both false and true without colliding with the empty slot sentinel (0).
+        bools.insert(0, false);
+        assert_eq!(bools.get(0), Some(false));
+        bools.insert(0, true);
+        assert_eq!(bools.get(0), Some(true));
         bools.insert(0x1234, true);
         bools.insert(0x5678, false);
         assert_eq!(bools.get(0x1234), Some(true));
         assert_eq!(bools.get(0x5678), Some(false));
         assert_eq!(bools.get(0x9abc), None);
+        // Two distinct keys sharing primary bucket `h0` must both fit in the 2-way probe pair.
+        let h0 = hash_u64(1) & 15;
+        let colliding = (2u64..).find(|&k| (hash_u64(k) & 15) == h0).unwrap();
+        bools.reset(16);
+        bools.insert(1, true);
+        bools.insert(colliding, false);
+        assert_eq!(bools.get(1), Some(true));
+        assert_eq!(bools.get(colliding), Some(false));
         bools.reset(16);
         assert_eq!(bools.get(0x1234), None);
+        assert_eq!(bools.get(1), None);
 
         let mut ints = SharedI32Cache::default();
         ints.reset(16);
+        // Key 0 with 0, -1, and i32::MIN must not alias the empty slot sentinel (0).
+        assert_eq!(ints.get(0), None);
+        ints.insert(0, 0);
+        assert_eq!(ints.get(0), Some(0));
+        ints.insert(0, -1);
+        assert_eq!(ints.get(0), Some(-1));
+        ints.insert(0, i32::MIN);
+        assert_eq!(ints.get(0), Some(i32::MIN));
         let k1 = pack_supply_limit_key(12, 151, false).unwrap();
         let k2 = pack_supply_limit_key(12, 151, true).unwrap();
         assert_ne!(k1, k2);
@@ -1063,6 +1086,14 @@ mod tests {
         ints.insert(k2, -1_250);
         assert_eq!(ints.get(k1), Some(42_500));
         assert_eq!(ints.get(k2), Some(-1_250));
+        // Guaranteed 2-way collision on a 2-slot cache.
+        let h0_int = hash_u64(7) & 1;
+        let colliding_int = (8u32..).find(|&k| (hash_u64(k as u64) & 1) == h0_int).unwrap();
+        ints.reset(2);
+        ints.insert(7, 111);
+        ints.insert(colliding_int, -222);
+        assert_eq!(ints.get(7), Some(111));
+        assert_eq!(ints.get(colliding_int), Some(-222));
         ints.reset(16);
         assert_eq!(ints.get(k1), None);
     }

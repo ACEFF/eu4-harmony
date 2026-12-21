@@ -299,6 +299,7 @@ impl CacheCodec for BoolCodec {
 
     #[inline]
     fn tag(key: u64) -> u64 {
+        debug_assert!(key < (1u64 << 62));
         (key << 2) | 1
     }
 
@@ -330,6 +331,7 @@ impl CacheCodec for I32Codec {
 
     #[inline]
     fn tag(key: u32) -> u64 {
+        debug_assert!(key < (1u32 << 31));
         ((key as u64) << 33) | (1u64 << 32)
     }
 
@@ -458,7 +460,9 @@ pub(super) struct WorkerCache {
 impl WorkerCache {
     #[inline]
     pub(super) fn sync_generation(&mut self, generation: u64) {
-        self.sync_generation_with_world(generation, crate::world_generation());
+        if self.generation != generation {
+            self.sync_generation_with_world(generation, crate::world_generation());
+        }
     }
 
     #[inline]
