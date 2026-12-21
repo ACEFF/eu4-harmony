@@ -8,6 +8,7 @@
 //! highlights so hovered highlights stay visible.
 use super::{drawing_on, on_main, IDLER_MAP, OTHER_CAMERA};
 use crate::input::{GameCursor, GuiPos};
+use eu4_harmony_core_native::hooks::Call;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::gui::element;
 use eu4_harmony_core_native::points::Point;
@@ -15,6 +16,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 const WINDOW_DEAD: usize = 0xc4;
+const INVALIDATE: usize = 0x1414e50;
+const DELETE_OWNER: usize = 0x1414b60;
+const DELETE_HOLDER: usize = 0x15a1240;
 
 pub(super) fn points() -> Vec<Point> {
     vec![
@@ -64,6 +68,9 @@ pub(super) fn points() -> Vec<Point> {
         // lea rdx, [rbp + 0xa8]; call [rax + 0x180]: the tooltip's size.
         Point::keep(0x14157cb, "48 8b 46 08 48 8b 88 d0 00 00 00 48 8b 01 48 8d 95 a8 00 00 00 ff 90 80 01 00 00", "the tooltip's size")
             .uses(&[TOOLTIPS_WINDOW, GUI_SIZE]),
+        Point::observe(INVALIDATE, "48 89 5c 24 08 57 48 83 ec 20 48 8b 79 08", "native tooltip holder invalidation", 1, Some(observe_owner_invalidated), None),
+        Point::observe(DELETE_OWNER, "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 20", "native tooltip owner deletion", 2, Some(observe_owner_invalidated), None),
+        Point::observe(DELETE_HOLDER, "48 89 5c 24 08 57 48 83 ec 20 8b da 48 8b f9", "native tooltip holder deletion", 2, Some(observe_holder_deleted), None),
     ]
 }
 
@@ -214,11 +221,19 @@ fn placed(tooltips: usize, cursor: usize, place_at: usize) {
 /// whether the tooltip changed position.
 /// Clears the cached tooltip when its owner is invalidated or destroyed
 /// (`0` clears unconditionally).
-pub(super) fn owner_invalidated(owner: usize) {
+fn owner_invalidated(owner: usize) {
     let mut placing = PLACING.lock().unwrap_or_else(|e| e.into_inner());
     if owner == 0 || placing.as_ref().is_some_and(|(p, _)| p.tooltips == owner) {
         *placing = None;
     }
+}
+
+fn observe_owner_invalidated(call: &mut Call) {
+    owner_invalidated(call.arg(0));
+}
+
+fn observe_holder_deleted(_: &mut Call) {
+    owner_invalidated(0);
 }
 
 pub(super) fn follow_cursor(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<bool> {

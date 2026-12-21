@@ -1,12 +1,11 @@
 //! Native game `.gui` interface integration: host-window element binding,
-//! extension windows and pop-ups, window ordering, and late native tooltips.
+//! extension windows and pop-ups, window ordering, and native tooltips.
 
 #[macro_use]
 extern crate eu4_harmony_core_base;
 
 pub(crate) mod bound_element;
 mod native_gui;
-mod tooltip_state;
 pub mod tooltips;
 mod truncated_text;
 pub mod ui;
@@ -45,7 +44,7 @@ pub type EditBoxTooltip = fn(&Memory, usize, &mut dyn FnMut() -> Option<Vec<u8>>
 pub struct InterfaceHooks {
     pub mod_id: fn(usize) -> Option<String>,
     pub on_main_menu_frame: fn(usize, bool),
-    pub framework_tooltip_at: fn() -> Option<Vec<u8>>,
+    pub pointer_over_framework_ui: fn() -> bool,
     pub edit_box_tooltip: EditBoxTooltip,
 }
 
@@ -85,8 +84,8 @@ fn on_main_menu_frame(frontend: usize, show_corner: bool) {
     }
 }
 
-pub(crate) fn framework_tooltip_at() -> Option<Vec<u8>> {
-    HOOKS.get().and_then(|h| (h.framework_tooltip_at)())
+pub(crate) fn pointer_over_framework_ui() -> bool {
+    HOOKS.get().is_some_and(|h| (h.pointer_over_framework_ui)())
 }
 
 pub(crate) fn edit_box_tooltip(m: &Memory, target: usize, existing: &mut dyn FnMut() -> Option<Vec<u8>>) -> Option<Vec<u8>> {

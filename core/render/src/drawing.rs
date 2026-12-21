@@ -327,6 +327,7 @@ fn points() -> Vec<Point> {
         Point::keep(IDLER_SWITCH_GOES_ON, "74 19 48 8b 06", "the idler switch goes on"),
         Point::mid_hook(GUI_WALK_GATE, "49 8b ce e8 3f ff ff ff", "the first GUI scene's list walk gate", &GUI_WALK_GATE_HOOK),
         Point::keep(GUI_DRAW_LIST_CALL, "48 8b d7 49 8b ce", "the first GUI scene's prepared list drawn"),
+        Point::keep(SETUP_RENDER_STATE, "48 89 5c 24 08 57 48 83 ec 20 48 8b f9 48 8d 91 bc 25 03 00", "GUI render state setup"),
     ]
     .into_iter()
     .chain(prepare::points())
@@ -1558,10 +1559,6 @@ pub fn quiesce_for_transition() {
 /// Quiesces simulation before a Direct3D 9 device reset on the OS main thread.
 pub(super) fn device_reset() {
     quiesce_simulation(false);
-}
-
-pub fn tooltip_invalidated(owner: usize) {
-    tooltip::owner_invalidated(owner);
 }
 
 /// Every function RVA guarded by crossing observers or deferred hooks in `drawing`.

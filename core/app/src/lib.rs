@@ -90,7 +90,6 @@ fn wire_all() {
                 base::guarded("text costs", text::unicode::log_costs_when_due);
             },
             overlay_before_present: before_any_present,
-            discard_late: interface::tooltips::discard_late,
             before_reset: shutdown::release_d3d9_overlays_and_caches,
         },
         drawing: render::DrawingHooks {
@@ -118,7 +117,7 @@ fn wire_all() {
                 framework_ui::main_menu_frame();
             }
         },
-        framework_tooltip_at: framework_ui::tooltip_at,
+        pointer_over_framework_ui: framework_ui::pointer_over_ui,
         edit_box_tooltip: text::unicode::edit_box_view::merged_tooltip,
     });
     capabilities::set_hooks(capabilities::CapabilityHooks {
@@ -223,7 +222,7 @@ fn wire_all() {
     debug_assert!(render::is_wired(), "render hooks must be wired during bootstrap");
 }
 
-unsafe fn before_any_present(renderer: usize, device: Option<*mut std::ffi::c_void>, frame: Option<render::input::FrameSize>) {
+unsafe fn before_any_present(device: Option<*mut std::ffi::c_void>, frame: Option<render::input::FrameSize>) {
     base::guarded("framework UI frame", || {
         if let Some(device) = device {
             // The framework UI is as large as the game's own, whatever its scale.
@@ -233,7 +232,6 @@ unsafe fn before_any_present(renderer: usize, device: Option<*mut std::ffi::c_vo
             unsafe { framework_ui::frame(device, scale, in_game_menu, frame) }
         }
     });
-    base::guarded("native tooltip over framework UI", || interface::tooltips::draw_late(renderer));
 }
 
 fn start(m: memory::Memory) -> std::result::Result<String, Failure> {

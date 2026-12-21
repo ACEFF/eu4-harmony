@@ -1261,16 +1261,16 @@ impl FrameworkUi {
     }
 }
 
-/// Suppresses the game's native tooltip whenever the pointer is over any
-/// framework UI surface; framework UI draws its own Scheme A tooltips directly
-/// in [`Shell::commands`].
-pub fn tooltip_at() -> Option<Vec<u8>> {
+/// Whether the pointer is currently over any framework UI surface, so the
+/// game's native tooltip stays suppressed while framework UI draws its own
+/// tooltips directly in [`Shell::commands`].
+pub fn pointer_over_ui() -> bool {
     if FAILED.load(Ordering::Relaxed) || eu4_harmony_core_render::present::holding() {
-        return None;
+        return false;
     }
-    let guard = UI.try_lock().ok()?;
-    let ui = guard.as_ref()?;
-    ui.shell.tooltip_content(&ui.font).map(|_| Vec::new())
+    let Ok(guard) = UI.try_lock() else { return false };
+    let Some(ui) = guard.as_ref() else { return false };
+    ui.shell.tooltip_content(&ui.font).is_some()
 }
 
 pub fn handle_input(event: input::Event) -> bool {
