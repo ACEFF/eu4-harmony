@@ -24,7 +24,6 @@ struct UnitState {
     retreat: bool,
     exiled: bool,
     phase: i32,
-    siege_phase: i32,
     breached: bool,
     assault: bool,
     battle: usize,
@@ -99,9 +98,6 @@ impl Forces {
                 }
                 if s.siege != 0 {
                     self.sieges.insert(s.siege);
-                    if e.has(SiegePhase) {
-                        s.siege_phase = m.i32(s.siege + PHASE)?;
-                    }
                     if e.has(FortBreached) {
                         s.breached = m.i32(s.siege + BREACH)? > 0;
                     }
@@ -207,9 +203,6 @@ impl Forces {
                 out.push(local(BattlePhaseChanged));
             }
             if now.siege != 0 && old.siege == now.siege && besieged.insert(now.siege) {
-                if old.siege_phase != now.siege_phase {
-                    out.push(local(SiegePhase));
-                }
                 if !old.breached && now.breached {
                     out.push(local(FortBreached));
                 }

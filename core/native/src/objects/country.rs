@@ -248,12 +248,22 @@ native_object! {
 }
 
 native_object! {
+    /// One participating country on a battle or siege side.
+    pub struct BattleCountry (size = 0x20) {
+        /// Participant tag, including rebel factions.
+        tag: Tag @ 0x10,
+    }
+}
+
+native_object! {
     /// One side in an active battle.
     pub struct BattleSide {
         /// Participating units (`list` of `CUnit*`).
         sub units: PtrList<Unit> @ 0xe8,
         /// Unit count (`i32`).
         count: i32 @ 0xf8,
+        /// Participating countries in game order.
+        sub countries: StructVec<BattleCountry> @ 0x100,
     }
 }
 
@@ -262,6 +272,8 @@ native_object! {
     pub struct Battle {
         /// The two participating sides (`[Option<BattleSide>; 2]`, winner first once settled).
         sub sides: InlineArray<Option<BattleSide>, 2> @ 0x20,
+        /// Province where the battle or siege takes place.
+        province: Option<Province> @ 0x30,
         /// Nonzero once the battle result is settled.
         settled: bool @ 0x44,
     }
@@ -902,6 +914,14 @@ impl Country {
 
 pub(super) fn points() -> Vec<Point> {
     vec![
+        Point::keep(0x22a449usize, "48 8b 47 30 ba 70 28 00 00 48 8b ce 8b 58 20", "combat province").uses(&[Battle::PROVINCE]),
+        Point::keep(0x23a0abusize, "4c 8b 92 08 01 00 00 48 8b 92 00 01 00 00", "battle side countries").uses(&[BattleSide::COUNTRIES]),
+        Point::keep(
+            0x403224usize,
+            "48 8b 42 20 4c 8b 88 08 01 00 00 4c 8b 80 00 01 00 00 49 8b c1 49 2b c0 48 83 f8 20 0f 82 f7 fe ff ff 4d 8b 50 10 49 c1 ea 20",
+            "leading besieger for artillery barrage",
+        )
+        .uses(&[Battle::SIDES, BattleSide::COUNTRIES, BattleCountry::SIZE, BattleCountry::TAG]),
         Point::keep(0x13c2b80usize, "49 8b 80 e8 1c 00 00 48 8b 14 d8 4c 8d 82 c8 11 00 00 48 8b 52 20", "country history list and final tag").uses(&[
             World::ALL_COUNTRIES_BEGIN,
             Country::HISTORY_HEAD,

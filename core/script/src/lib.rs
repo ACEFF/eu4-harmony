@@ -2,12 +2,15 @@
 //! Only the game needs the native dispatch code.
 
 #[cfg(feature = "runtime")]
+mod observations;
+#[cfg(feature = "runtime")]
 mod on_actions;
 
 /// Collect the dependency points of the script extensions in this build.
 #[cfg(feature = "runtime")]
 pub fn points() -> Vec<eu4_harmony_core_native::points::Point> {
     let mut points = on_actions::points();
+    points.extend(observations::points());
     points.extend(snapshots::points());
     points
 }

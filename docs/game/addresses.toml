@@ -298,7 +298,8 @@
 "0xdb950" = { kind = "function", notes = ["game/ai/ai.md"] }
 "0xdc8a0" = { kind = "function", notes = ["game/ai/ai.md"] }
 "0xdd8f0" = { kind = "function", notes = ["game/military/army-checks-in-searches.md"] }
-"0xdf120" = { kind = "function", notes = ["game/diplomacy/dependency-teardown.md", "game/interface/window-placement.md"] }
+"0xdf120" = { kind = "function", notes = ["game/diplomacy/dependency-teardown.md", "game/interface/window-placement.md", "game/provinces/provinces.md"] }
+"0xdf1a0" = { kind = "function", name = "unlink a tag list node", notes = ["game/provinces/provinces.md"] }
 "0xdf320" = { kind = "function", name = "thread's factors", notes = ["game/diplomacy/diplomacy.md", "game/interface/frame-lifecycle.md"] }
 "0xdfde0" = { kind = "function", name = "tags grown", notes = ["game/diplomacy/diplomacy.md"] }
 "0xe4050" = { kind = "function", notes = ["game/ai/ai.md", "game/ai/work-scheduling.md", "game/day/random.md"] }
@@ -785,6 +786,7 @@
 "0x23a066" = { kind = "code", name = "battle result", notes = ["game/countries/defeat.md", "game/military/sieges.md"] }
 "0x23a0ab" = { kind = "code", name = "battle side countries", notes = ["game/military/battles.md"] }
 "0x23a0e3" = { kind = "code", name = "battle loser", notes = ["game/countries/defeat.md"] }
+"0x23a54c" = { kind = "code", name = "siege resolver during combat cleanup", notes = ["game/military/sieges.md"] }
 "0x23a900" = { kind = "function", name = "battle name", notes = ["game/countries/names.md"] }
 "0x23a940" = { kind = "code", notes = ["game/provinces/provinces.md"] }
 "0x23b1d0" = { kind = "function", notes = ["game/countries/defeat.md"] }
@@ -793,10 +795,15 @@
 "0x23c470" = { kind = "function", notes = ["game/military/sieges.md"] }
 "0x23c960" = { kind = "function", notes = ["game/military/sieges.md"] }
 "0x23c9c8" = { kind = "code", notes = ["game/military/sieges.md"] }
-"0x23ce40" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
+"0x23ce40" = { kind = "function", name = "daily siege update", notes = ["game/interface/frame-lifecycle.md", "game/military/sieges.md"] }
+"0x23e572" = { kind = "code", name = "advance an active siege", notes = ["game/military/sieges.md"] }
+"0x23e58e" = { kind = "code", name = "reset the siege day counter", notes = ["game/military/sieges.md"] }
+"0x23e599" = { kind = "code", name = "resolve a scheduled siege roll", notes = ["game/military/sieges.md"] }
+"0x23e59e" = { kind = "code", name = "scheduled siege roll resolved", notes = ["game/military/sieges.md"] }
 "0x23e620" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
-"0x23fce0" = { kind = "function", notes = ["game/countries/defeat.md"] }
+"0x23fce0" = { kind = "function", name = "siege roll resolution", notes = ["game/countries/defeat.md", "game/military/sieges.md"] }
 "0x24036e" = { kind = "code", notes = ["game/countries/defeat.md"] }
+"0x242340" = { kind = "function", name = "days per siege roll", notes = ["game/military/sieges.md"] }
 "0x246bc0" = { kind = "function", notes = ["game/military/sieges.md", "game/provinces/trade.md"] }
 "0x246c36" = { kind = "code", notes = ["game/program/saves.md"] }
 "0x247380" = { kind = "function", notes = ["game/diplomacy/diplomacy.md"] }
@@ -3301,6 +3308,11 @@
 "0xa00598" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0xa015c0" = { kind = "function", notes = ["game/countries/country-knowledge.md", "game/diplomacy/peace.md", "game/program/saves.md"] }
 "0xa020f0" = { kind = "function", notes = ["game/diplomacy/dependency-teardown.md"] }
+"0xa069c0" = { kind = "function", name = "add a province claim", notes = ["game/provinces/provinces.md"] }
+"0xa06d9a" = { kind = "code", name = "skip the claim append for existing claims", notes = ["game/provinces/provinces.md"] }
+"0xa06da6" = { kind = "code", name = "new province claim", notes = ["game/provinces/provinces.md"] }
+"0xa06e50" = { kind = "function", name = "remove a province claim", notes = ["game/provinces/provinces.md"] }
+"0xa071d6" = { kind = "code", name = "matched province claim", notes = ["game/provinces/provinces.md"] }
 "0xa07290" = { kind = "function", notes = ["game/interface/alerts.md", "game/provinces/provinces.md"] }
 "0xa07294" = { kind = "code", name = "province claims", notes = ["game/provinces/provinces.md"] }
 "0xa07320" = { kind = "function", notes = ["game/provinces/provinces.md"] }

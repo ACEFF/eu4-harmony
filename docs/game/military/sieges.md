@@ -52,6 +52,12 @@ The siege's own fields (writer `0x23c470`, besides the combat's): `morale` `+0x5
 - Breach "full": the breach the barrage gives and the barrage refuses at is the define at `0x233e51c` (i32): `0x4031d9` `8b 05 3d b3 f3 01 39 42 60 7c 40` (`cmp [siege+0x60], define`); both barrages' execute store it (`0x951015`, `0x9511f6`).
 - Fort level: province `+0x2de0`, or `+0x2ddc` while mothballed (`+0x8f4` = 2): `0x40337e` `49 8b 47 30 80 b8 f4 08 00 00 02 75 08 8b 98 dc 2d 00`.
 
+### Scheduled siege rolls
+
+In the daily update (`0x23ce40`), R13 holds the siege. At `0x23e572` the active path advances the day counter at `+0x38`. If it reaches the interval returned by `0x242340`, the game clears the counter at `0x23e58e` and calls `0x23fce0` at `0x23e599`. At the return site `0x23e59e` the game still has the province and attacking side, even on surrender. The first participating country is the leader used by the barrage check at `0x403224`. Combat cleanup also calls the resolver at `0x23a54c`, outside this daily path.
+
+The serialized `phase` at `+0x40` stayed zero through successive rolls at Constantinople. Consecutive rolls can leave `siege_status` unchanged, and the last roll can remove the siege before the next observation.
+
 ## A. Artillery barrage, naval barrage, assault
 
 ### They are not `perform_action`

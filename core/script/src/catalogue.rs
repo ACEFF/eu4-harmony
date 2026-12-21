@@ -51,7 +51,9 @@ pub(crate) enum Source {
     Control,
     Land,
     Discovery,
+    Cores,
     Claims,
+    SiegeRoll,
     CountryModifiers,
     ProvinceModifiers,
     Orders,
@@ -60,6 +62,8 @@ pub(crate) enum Source {
 impl Source {
     const fn details(self) -> &'static str {
         match self {
+            Self::Claims => "Runs at the next game frame in change order. ROOT is the province and FROM the claimant. Adding and removing a claim within one day fires both actions. Renewing a claim or making it permanent does not change membership.",
+            Self::SiegeRoll => "Runs at the next game frame with the besieged province as ROOT and the leading besieger as FROM. A roll counts even if siege progress stays the same. Starting a siege, bombarding, ordering an assault and abandoning a siege do not count as rolls.",
             Self::Control => "Checks each observed day and after world input or commands, including while paused. FROM is the former controller. Use controller = { ... } in the province to reach its current controller. Changes between observations can be missed.",
             Self::Session => "Runs at a playable frame. World events use the first living country in game order as ROOT. The player change action uses the actual player countries.",
             Self::Pulse => "Runs once per landowning country on the first observed frame of the period. Weeks follow the absolute game day divided by seven. Skipped periods are not replayed.",
@@ -161,7 +165,7 @@ actions! {
     ArmyJoinedBattle => ("on_army_joined_battle", Locations, ProvinceCountry, "An army enters a land battle."),
     ArmyLeftBattle => ("on_army_left_battle", Locations, ProvinceCountry, "A surviving army leaves a land battle."),
     BattlePhaseChanged => ("on_battle_phase_changed", Locations, ProvinceCountry, "The phase of a continuing land battle changes."),
-    SiegePhase => ("on_siege_phase", Locations, ProvinceCountry, "The phase field of a continuing siege changes."),
+    SiegePhase => ("on_siege_phase", SiegeRoll, ProvinceCountry, "A siege resolves a scheduled dice roll, including the final roll."),
     FortBreached => ("on_fort_breached", Locations, ProvinceCountry, "A siege gains its first breach."),
     AssaultFailed => ("on_assault_failed", Locations, ProvinceCountry, "An assault stops while the same siege continues."),
     SiegeStarted => ("on_siege_started", Locations, ProvinceCountry, "A siege appears here, once per siege."),
@@ -182,7 +186,7 @@ actions! {
     FortActivated => ("on_fort_activated", Land, Province, "The province's fort becomes active again."),
     InstitutionPresent => ("on_institution_present", Land, Province, "An institution reaches full progress here."),
     ProvinceDiscovered => ("on_province_discovered", Discovery, ProvinceCountry, "A country discovers the province."),
-    CoreLost => ("on_core_lost", Claims, ProvinceCountry, "A country loses its core on the province."),
+    CoreLost => ("on_core_lost", Cores, ProvinceCountry, "A country loses its core on the province."),
     ClaimGained => ("on_claim_gained", Claims, ProvinceCountry, "A country gains a claim on the province."),
     ClaimLost => ("on_claim_lost", Claims, ProvinceCountry, "A country loses a claim on the province."),
     CountryModifierAdded => ("on_country_modifier_added", CountryModifiers, Country, "A named country modifier appears."),

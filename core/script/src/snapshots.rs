@@ -94,7 +94,7 @@ impl Snapshot {
                 }
             }
         }
-        if [Source::Land, Source::Control, Source::Claims, Source::ProvinceModifiers, Source::Discovery].into_iter().any(|a| e.reads(a))
+        if [Source::Land, Source::Control, Source::Cores, Source::ProvinceModifiers, Source::Discovery].into_iter().any(|a| e.reads(a))
             || e.has(SiegeAbandoned)
             || e.has(ShipCompleted)
         {
@@ -189,8 +189,7 @@ impl Modifiers {
     }
 }
 
-// The combat writers serialize the phase under the same token on land and
-// in sieges. The latter also records breach strength and assault status.
+// Only field battles advance the serialized phase. Siege rolls are observed directly.
 const PHASE: usize = 0x40;
 const BREACH: usize = 0x60;
 const ASSAULT: usize = 0x74;
@@ -224,7 +223,6 @@ pub(super) fn points() -> Vec<eu4_harmony_core_native::points::Point> {
         Point::keep(0x132f335usize, "4c 8b be 40 08 00 00", "local reformation center").uses(&[CENTER]),
         Point::keep(0xa66d35usize, "41 0f b6 46 45 a8 01 74 4c ba 8c 32 00 00", "relation truce flag").uses(&[TRUCE]),
         Point::keep(0x22a496usize, "8b 5f 40 ba 1b 29 00 00", "battle phase").uses(&[PHASE]),
-        Point::keep(0x23c4f2usize, "8b 5e 40 ba 1b 29 00 00", "siege phase").uses(&[PHASE]),
         Point::keep(0x23c659usize, "8b 5e 60 ba 2a 29 00 00", "siege breach").uses(&[BREACH]),
         Point::keep(0x23c79fusize, "80 7e 74 00 74 75 ba 2c 29 00 00", "siege assault underway").uses(&[ASSAULT]),
         Point::keep(0xa66bcausize, "41 81 7e 40 f8 77 9c 02 49 8d 4e 40", "last spy discovery date").uses(&[SPY_DATE]),

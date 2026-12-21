@@ -13,7 +13,6 @@ pub(super) struct Land {
     mothballed: bool,
     institutions: Vec<i32>,
     cores: Vec<Tag>,
-    claims: Vec<Tag>,
     discovery: Vec<u32>,
     modifiers: Modifiers,
 }
@@ -54,9 +53,6 @@ impl Land {
         }
         if e.has(CoreLost) {
             s.cores = p.cores().read(m, MOST)?;
-        }
-        if e.has(ClaimGained) || e.has(ClaimLost) {
-            s.claims = p.claims().read(m, MOST)?;
         }
         if e.has(ProvinceDiscovered) {
             let bits = p.discovered_by(m)?;
@@ -126,11 +122,9 @@ impl Land {
                 out.push(province(InstitutionPresent));
             }
         }
-        for (before, after, a) in [(&self.cores, &n.cores, CoreLost), (&self.claims, &n.claims, ClaimLost), (&n.claims, &self.claims, ClaimGained)] {
-            for &t in before {
-                if t.normal() && !after.contains(&t) {
-                    out.push(province(a).from(t));
-                }
+        for &t in &self.cores {
+            if t.normal() && !n.cores.contains(&t) {
+                out.push(province(CoreLost).from(t));
             }
         }
         if self.discovery != n.discovery {

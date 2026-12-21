@@ -90,7 +90,7 @@ struct Campaign {
     player: Option<Tag>,
     previous: Option<Snapshot>,
     pending: Vec<orders::Order>,
-    diplomatic: Vec<Event>,
+    observed: Vec<Event>,
 }
 static STATE: Mutex<Option<Campaign>> = Mutex::new(None);
 static REGISTER: Once = Once::new();
@@ -158,7 +158,20 @@ pub fn frame(m: &Memory, w: &World) {
     }
 }
 
+pub(super) fn observe(event: Event) {
+    if let Some(c) = STATE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        c.observe(event);
+    }
+}
+
 impl Campaign {
+    // A single script can change the same claim more than once before a frame.
+    fn observe(&mut self, event: Event) {
+        if self.enabled.as_ref().is_some_and(|enabled| enabled.has(event.action)) {
+            self.observed.push(event);
+        }
+    }
+
     fn collect(&mut self, m: &Memory, w: &World) -> GResult<Vec<Event>> {
         if self.enabled.is_none() {
             let enabled = Enabled::read(m)?;
@@ -168,7 +181,7 @@ impl Campaign {
             self.enabled = Some(enabled);
         }
         let enabled = self.enabled.as_ref().unwrap();
-        let mut events = std::mem::take(&mut self.diplomatic);
+        let mut events = std::mem::take(&mut self.observed);
         if enabled.actions.is_empty() {
             return Ok(events);
         }
@@ -277,9 +290,7 @@ pub fn diplomacy(m: &Memory, a: eu4_harmony_core_native::objects::DiplomaticActi
         }
     }
     if let Some(event) = diplomatic_event(&kind, offer, state, from, to) {
-        if enabled.has(event.action) {
-            c.diplomatic.push(event);
-        }
+        c.observe(event);
     }
 }
 
@@ -315,6 +326,19 @@ mod tests {
         assert!(p.month && !p.quarter && !p.year);
         assert!(!Periods::between(Some(5), 6).week);
         assert!(Periods::between(Some(6), 7).week);
+    }
+
+    #[test]
+    fn observations_keep_same_frame_changes_in_order_only_for_active_subscriptions() {
+        let mut c = Campaign::default();
+        let tag = Tag(1 << 56);
+        let event = |action| Event::province(action, 149).from(tag);
+        c.observe(event(ClaimLost));
+        c.enabled = Some(Enabled { actions: [ClaimGained, ClaimLost].into(), ..Default::default() });
+        for action in [ClaimGained, SiegePhase, ClaimLost, ClaimGained] {
+            c.observe(event(action));
+        }
+        assert_eq!(c.observed, [event(ClaimGained), event(ClaimLost), event(ClaimGained)]);
     }
 
     #[test]
