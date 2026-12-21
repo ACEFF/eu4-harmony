@@ -426,11 +426,12 @@ pub fn status(args: &Args) -> Result<()> {
     Ok(())
 }
 
-/// Checks that the packed public item matches this clean tagged release;
+/// Checks that the packed public item matches this clean tagged release
+/// (merged into `origin/release/X.Y.x`, or `origin/master` for retired lines);
 /// returns its change note from `CHANGELOG.md`.
 fn ready_to_update_public(item: &Path, id: u64) -> Result<String> {
     let version = version();
-    let release = crate::release::check(&repo(), Some(&format!("v{version}")))?;
+    let release = crate::release::check(&repo(), Some(&format!("v{version}")), None)?;
     let packed_from = fs::read_to_string(packed().join(Channel::Public.stamp_name())).unwrap_or_default();
     validate_packed(item, &packed_from, version, &release.commit, id, Channel::Public)?;
     Ok(change_note(&release.notes))

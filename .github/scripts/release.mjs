@@ -15,6 +15,12 @@ export function releaseTitle(metadata) {
   return metadata.codename ? `Harmony ${metadata.version} "${metadata.codename}"` : `Harmony ${metadata.version}`;
 }
 
+export function expectedReleaseRef(version) {
+  requireThat(typeof version === "string" && VERSION.test(version), "Invalid release version");
+  const [major, minor] = version.split(".");
+  return `refs/heads/release/${major}.${minor}.x`;
+}
+
 export function validateMetadata(metadata) {
   requireThat(metadata && VERSION.test(metadata.version), "Invalid release version");
   if (metadata.codename !== undefined) {
@@ -236,9 +242,10 @@ async function main() {
   const directory = process.argv[2];
   requireThat(directory, "Usage: node release.mjs <package directory>");
   const metadata = validateMetadata(JSON.parse(await readFile(path.join(directory, "release.json"), "utf8")));
-  requireThat(process.env.GITHUB_EVENT_NAME === "push" && process.env.GITHUB_REF === "refs/heads/master"
+  const expectedRef = expectedReleaseRef(metadata.version);
+  requireThat(process.env.GITHUB_EVENT_NAME === "push" && process.env.GITHUB_REF === expectedRef
     && process.env.RELEASE_REQUESTED === "true" && process.env.GITHUB_SHA === metadata.commit,
-  "Only a version increase merged into master may publish a release");
+  `Only a version increase merged into ${expectedRef} may publish a release`);
   const artifacts = await readArtifacts(metadata, directory);
   const api = new GitHub(process.env.GITHUB_REPOSITORY, process.env.GH_TOKEN);
   const { release, alreadyPublished } = await publishRelease({ api, metadata, artifacts, createTag: true });

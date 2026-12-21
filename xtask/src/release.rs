@@ -1,6 +1,8 @@
 //! A release's source, version and change note, checked before packaging or
-//! publishing. Tags select an immutable source already merged into master;
-//! master's tip may advance without changing that selection.
+//! publishing. Stable versions publish from `release/X.Y.x`; tags select an
+//! immutable source already merged into that release branch (or `master` for
+//! retired historical lines), so branch tips may advance without changing that
+//! selection.
 use crate::{repo, Args, Result};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fs, path::Path, process::Command};
@@ -50,22 +52,37 @@ pub fn artifact_names(version: &str) -> (String, String) {
     (format!("eu4-harmony-{version}-windows-x64.zip"), format!("eu4-harmony-cli-{version}-windows-x64.zip"))
 }
 
+/// Parses a canonical decimal version/branch component without leading zeros.
+fn parse_decimal_part(part: &str) -> Option<u64> {
+    if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) || (part.len() > 1 && part.starts_with('0')) {
+        return None;
+    }
+    part.parse::<u64>().ok()
+}
+
 /// Parses a canonical three-part `X.Y.Z` release version without prefix or prerelease.
 fn parse_version(version: &str) -> Option<(u64, u64, u64)> {
     let mut parts = version.split('.');
-    let parse_part = |part: &str| {
-        if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) || (part.len() > 1 && part.starts_with('0')) {
-            return None;
-        }
-        part.parse::<u64>().ok()
-    };
-    let major = parse_part(parts.next()?)?;
-    let minor = parse_part(parts.next()?)?;
-    let patch = parse_part(parts.next()?)?;
+    let major = parse_decimal_part(parts.next()?)?;
+    let minor = parse_decimal_part(parts.next()?)?;
+    let patch = parse_decimal_part(parts.next()?)?;
     if parts.next().is_some() {
         return None;
     }
     Some((major, minor, patch))
+}
+
+/// The release branch that publishes `version` (`X.Y.Z` -> `release/X.Y.x`).
+pub fn release_branch(version: &str) -> Result<String> {
+    let (major, minor, _) = parse_version(version).ok_or_else(|| format!("{version:?} is not a canonical X.Y.Z release version"))?;
+    Ok(format!("release/{major}.{minor}.x"))
+}
+
+/// Parses a canonical `release/<major>.<minor>.x` branch name.
+fn parse_release_branch(branch: &str) -> Option<(u64, u64)> {
+    let body = branch.strip_prefix("release/")?.strip_suffix(".x")?;
+    let (major, minor) = body.split_once('.')?;
+    Some((parse_decimal_part(major)?, parse_decimal_part(minor)?))
 }
 
 /// Three canonical decimal components, without a prefix or a prerelease.
@@ -188,9 +205,50 @@ pub fn git(root: &Path, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().into())
 }
 
+/// Resolves which remote branch `HEAD` must belong to.
+///
+/// When `--branch` is given explicitly (for example from `release.yml`), only
+/// `master` (preparation without `--tag`) or `release/X.Y.x` is accepted, and
+/// a tagged check must match the version's `release/X.Y.x` branch. When omitted
+/// (local `release-check` or `workshop-upload`), prefers `origin/release/X.Y.x`
+/// when that branch exists and falls back to `origin/master` for retired or
+/// historical release lines.
+fn resolve_target_branch(root: &Path, version: &str, tag: Option<&str>, branch: Option<&str>) -> Result<String> {
+    let expected = release_branch(version)?;
+    match branch {
+        Some("master") => {
+            if let Some(tag) = tag {
+                return Err(format!("tagged release {tag} must be checked against {expected}, not master"));
+            }
+            Ok("master".to_string())
+        }
+        Some(name) if parse_release_branch(name).is_some() => {
+            if let Some(tag) = tag {
+                if name != expected {
+                    return Err(format!("tagged release {tag} belongs on {expected}, not {name}"));
+                }
+            }
+            Ok(name.to_string())
+        }
+        Some(other) => Err(format!("release branch {other:?} must be \"master\" or \"release/X.Y.x\"")),
+        None => {
+            let remote_head = git(root, &["ls-remote", "--heads", "origin", &format!("refs/heads/{expected}")])?;
+            if remote_head.is_empty() {
+                Ok("master".to_string())
+            } else {
+                Ok(expected)
+            }
+        }
+    }
+}
+
 /// The exact source a release may use. Without a tag, checks before the
 /// publication job creates it; preparation also needs clean, merged source.
-pub fn check(root: &Path, tag: Option<&str>) -> Result<Release> {
+pub fn check(root: &Path, tag: Option<&str>, branch: Option<&str>) -> Result<Release> {
+    check_with_branch(root, tag, branch).map(|(release, _)| release)
+}
+
+fn check_with_branch(root: &Path, tag: Option<&str>, branch: Option<&str>) -> Result<(Release, String)> {
     let mut release = metadata(root)?;
     if tag.is_some_and(|tag| tag != release.tag) {
         return Err(format!("tag {:?} does not match workspace version {} (expected {})", tag.unwrap(), release.version, release.tag));
@@ -198,15 +256,18 @@ pub fn check(root: &Path, tag: Option<&str>) -> Result<Release> {
     if !git(root, &["status", "--porcelain"])?.is_empty() {
         return Err("release source has uncommitted or untracked changes".into());
     }
-    git(root, &["fetch", "--quiet", "origin", "master"])?;
+    let target_branch = resolve_target_branch(root, &release.version, tag, branch)?;
+    let remote_ref = format!("refs/remotes/origin/{target_branch}");
+    let refspec = format!("+refs/heads/{target_branch}:{remote_ref}");
+    git(root, &["fetch", "--quiet", "origin", &refspec])?;
     release.commit = git(root, &["rev-parse", "HEAD"])?;
     let status = Command::new("git")
         .current_dir(root)
-        .args(["merge-base", "--is-ancestor", &release.commit, "refs/remotes/origin/master"])
+        .args(["merge-base", "--is-ancestor", &release.commit, &remote_ref])
         .status()
-        .map_err(|e| format!("cannot check master ancestry: {e}"))?;
+        .map_err(|e| format!("cannot check {target_branch} ancestry: {e}"))?;
     if !status.success() {
-        return Err("release source is not a commit merged into origin/master".into());
+        return Err(format!("release source is not a commit merged into origin/{target_branch}"));
     }
     if let Some(tag) = tag {
         let local = git(root, &["rev-parse", "--verify", &format!("refs/tags/{tag}^{{commit}}")])?;
@@ -222,17 +283,17 @@ pub fn check(root: &Path, tag: Option<&str>) -> Result<Release> {
             return Err(format!("origin's {tag} is missing or does not point to the checked-out source"));
         }
     }
-    Ok(release)
+    Ok((release, target_branch))
 }
 
 pub fn run(args: &Args) -> Result<()> {
     let root = repo();
-    let release = check(&root, args.value("tag"))?;
+    let (release, branch) = check_with_branch(&root, args.value("tag"), args.value("branch"))?;
     let out = args.value("out").map_or_else(|| root.join("target").join("dist"), Into::into);
     fs::create_dir_all(&out).map_err(|e| format!("cannot make {}: {e}", out.display()))?;
     let json = serde_json::to_string_pretty(&release).map_err(|e| format!("release metadata: {e}"))?;
     fs::write(out.join("release.json"), format!("{json}\n")).map_err(|e| format!("cannot write release.json: {e}"))?;
-    println!("checked {} from {} (merged into master)", release.tag, release.commit);
+    println!("checked {} from {} (merged into {branch})", release.tag, release.commit);
     Ok(())
 }
 
@@ -338,32 +399,70 @@ mod tests {
     #[test]
     fn preparation_needs_merged_clean_source_but_not_a_tag() {
         let f = Fixture::new();
-        assert!(check(&f.root, None).is_ok());
-        assert!(check(&f.root, Some("v0.1.5")).unwrap_err().contains("does not match workspace"));
-        assert!(check(&f.root, Some("v0.2.0")).is_err());
+        assert_eq!(release_branch("0.2.0").unwrap(), "release/0.2.x");
+        assert_eq!(parse_release_branch("release/1.4.x"), Some((1, 4)));
+        assert_eq!(parse_release_branch("release/1.4.0"), None);
+        assert_eq!(parse_release_branch("release/01.4.x"), None);
+        assert!(check(&f.root, None, None).is_ok());
+        assert!(check(&f.root, None, Some("master")).is_ok());
+        assert!(check(&f.root, Some("v0.1.5"), None).unwrap_err().contains("does not match workspace"));
+        assert!(check(&f.root, Some("v0.2.0"), None).is_err());
+        assert!(check(&f.root, None, Some("feature/foo")).unwrap_err().contains("must be \"master\" or \"release/X.Y.x\""));
+        assert!(check(&f.root, Some("v0.2.0"), Some("master")).unwrap_err().contains("must be checked against release/0.2.x"));
         fs::write(f.root.join("untracked.txt"), "pending").unwrap();
-        assert!(check(&f.root, None).unwrap_err().contains("uncommitted or untracked"));
+        assert!(check(&f.root, None, None).unwrap_err().contains("uncommitted or untracked"));
         fs::remove_file(f.root.join("untracked.txt")).unwrap();
         git(&f.root, &["checkout", "-b", "pending"]).unwrap();
         fs::write(f.root.join("pending.txt"), "pending").unwrap();
         git(&f.root, &["add", "."]).unwrap();
         git(&f.root, &["commit", "-m", "Not merged"]).unwrap();
-        assert!(check(&f.root, None).unwrap_err().contains("not a commit merged"));
+        assert!(check(&f.root, None, None).unwrap_err().contains("not a commit merged"));
     }
 
     #[test]
-    fn an_annotated_tag_in_a_detached_checkout_survives_master_advancing() {
+    fn release_branch_is_preferred_when_present_and_survives_advancing() {
+        let f = Fixture::new();
+        git(&f.root, &["checkout", "-b", "release/0.2.x"]).unwrap();
+        fs::write(f.root.join("backport.txt"), "fix").unwrap();
+        git(&f.root, &["add", "."]).unwrap();
+        git(&f.root, &["commit", "-m", "Backport patch on release branch"]).unwrap();
+        git(&f.root, &["push", "-u", "origin", "release/0.2.x"]).unwrap();
+        f.tag();
+
+        // Automatically resolves origin/release/0.2.x even though this commit is not on master.
+        let (before, branch) = check_with_branch(&f.root, Some("v0.2.0"), None).unwrap();
+        assert_eq!(branch, "release/0.2.x");
+        assert!(check(&f.root, Some("v0.2.0"), Some("release/0.2.x")).is_ok());
+        assert!(check(&f.root, Some("v0.2.0"), Some("release/0.3.x")).unwrap_err().contains("belongs on release/0.2.x"));
+        assert!(check(&f.root, None, Some("master")).unwrap_err().contains("origin/master"));
+
+        // Advancing release/0.2.x does not invalidate the tagged commit.
+        fs::write(f.root.join("later.txt"), "later").unwrap();
+        git(&f.root, &["add", "."]).unwrap();
+        git(&f.root, &["commit", "-m", "Continue release line"]).unwrap();
+        git(&f.root, &["push", "origin", "release/0.2.x"]).unwrap();
+        git(&f.root, &["checkout", "--detach", "v0.2.0"]).unwrap();
+        assert_eq!(check(&f.root, Some("v0.2.0"), None).unwrap().commit, before.commit);
+
+        // Removing the remote tag is rejected.
+        git(&f.root, &["push", "origin", ":refs/tags/v0.2.0"]).unwrap();
+        assert!(check(&f.root, Some("v0.2.0"), None).unwrap_err().contains("origin's v0.2.0 is missing"));
+    }
+
+    #[test]
+    fn an_annotated_tag_in_a_detached_checkout_falls_back_to_master_when_release_branch_is_retired() {
         let f = Fixture::new();
         f.tag();
-        let before = check(&f.root, Some("v0.2.0")).unwrap();
+        let (before, branch) = check_with_branch(&f.root, Some("v0.2.0"), None).unwrap();
+        assert_eq!(branch, "master");
         fs::write(f.root.join("later.txt"), "later").unwrap();
         git(&f.root, &["add", "."]).unwrap();
         git(&f.root, &["commit", "-m", "Continue development"]).unwrap();
         git(&f.root, &["push", "origin", "master"]).unwrap();
         git(&f.root, &["checkout", "--detach", "v0.2.0"]).unwrap();
-        assert_eq!(check(&f.root, Some("v0.2.0")).unwrap().commit, before.commit);
+        assert_eq!(check(&f.root, Some("v0.2.0"), None).unwrap().commit, before.commit);
         git(&f.root, &["push", "origin", ":refs/tags/v0.2.0"]).unwrap();
-        assert!(check(&f.root, Some("v0.2.0")).unwrap_err().contains("origin's v0.2.0 is missing"));
+        assert!(check(&f.root, Some("v0.2.0"), None).unwrap_err().contains("origin's v0.2.0 is missing"));
     }
 
     #[test]

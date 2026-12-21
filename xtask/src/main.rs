@@ -69,8 +69,10 @@ usage:
       dev.toml goes into eu4-harmony\\ too, and one installed before is
       removed when the repository has none. --uninstall removes them all and
       puts a moved version.dll back.
-  cargo xtask release-check [--tag vX.Y.Z] [--out <dir>]
-      Checks clean source merged into master, matching workspace and lockfile
+  cargo xtask release-check [--tag vX.Y.Z] [--branch <name>] [--out <dir>]
+      Checks clean source merged into its release branch (origin/release/X.Y.x
+      when present, or origin/master for retired lines / preparation; --branch
+      fixes master or release/X.Y.x explicitly), matching workspace and lockfile
       versions, and the version's change note. --tag also requires that local
       and remote tag to name HEAD. Writes release.json under <dir>
       (target\\dist by default); without --tag checks before tag creation.
@@ -89,13 +91,14 @@ usage:
       default updates leave localized page titles, descriptions, showcase
       slides, tags and visibility untouched; pass --sync-page to sync page
       metadata alongside the upload, or --visibility to change visibility.
-      Public updates need clean source merged into master, the existing local
-      and remote vX.Y.Z tag at HEAD, a CHANGELOG.md section and the matching
-      packed item. Beta updates accept any clean commit merged into master (or
-      any clean branch with --allow-branch) without requiring a version tag,
-      using --note or the commit subject as the change note. --create makes the
-      channel's item (private unless --visibility is given) and records its id
-      in workshop\\item.toml (docs/dev-tools.md).
+      Public updates need clean source merged into origin/release/X.Y.x (or
+      origin/master for retired lines), the existing local and remote vX.Y.Z
+      tag at HEAD, a CHANGELOG.md section and the matching packed item. Beta
+      updates accept any clean commit merged into origin/master (or any clean
+      branch with --allow-branch) without requiring a version tag, using --note
+      or the commit subject as the change note. --create makes the channel's
+      item (private unless --visibility is given) and records its id in
+      workshop\\item.toml (docs/dev-tools.md).
   cargo xtask workshop-sync-page [--channel public|beta] [--visibility public|friends|private|unlisted] [--game-dir <dir>]
       Syncs the 5 localized titles (workshop\\item.toml [titles]), BBCode
       descriptions (workshop\\description.<lang>.bbcode), tags
@@ -543,7 +546,7 @@ fn main() {
         Some("install") => Args::parse(rest, &["uninstall"], &["game-dir"]).and_then(|a| files::install(&a)),
         Some("game") => claim::run(rest),
         Some("release") => Args::parse(rest, &["no-workshop"], &["out", "channel"]).and_then(|a| files::release(&a)),
-        Some("release-check") => Args::parse(rest, &[], &["tag", "out"]).and_then(|a| release::run(&a)),
+        Some("release-check") => Args::parse(rest, &[], &["tag", "out", "branch"]).and_then(|a| release::run(&a)),
         Some("workshop-upload") => {
             Args::parse(rest, &["create", "sync-page", "allow-branch"], &["channel", "note", "visibility", "game-dir"]).and_then(|a| workshop::upload(&a))
         }
