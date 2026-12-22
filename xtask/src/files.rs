@@ -57,17 +57,14 @@ const PLAYER_PACKAGES: [&str; 4] = ["eu4-harmony-proxy", "eu4-harmony-core", "eu
 /// one unit, which the release build is not (Cargo.toml).
 pub const PACKAGE_PROFILE: &str = "player";
 
-/// Whether `path` is our proxy: it names the core's bootstrap export, which
-/// a foreign DLL does not.
+/// Whether `path` is our proxy (matching Harmony's `ProductName` or legacy
+/// bootstrap export).
 fn ours(path: &Path) -> bool {
-    fs::read(path).is_ok_and(|bytes| eu4_harmony_folders::is_harmony_proxy(&bytes))
+    eu4_harmony_folders::peer_loaders::is_harmony_proxy_file(path)
 }
 
 pub fn install(args: &Args) -> Result<()> {
     let root = args.game_dir()?;
-    let harmony = root.join("eu4-harmony");
-    let proxy = root.join("version.dll");
-    let backup = root.join(KEPT_PROXY);
     if !root.join("eu4.exe").is_file() {
         return Err(format!("no eu4.exe in {}", root.display()));
     }
@@ -78,32 +75,51 @@ pub fn install(args: &Args) -> Result<()> {
     remove_old_proxies(&root);
 
     if args.flag("uninstall") {
+        let harmony = root.join("eu4-harmony");
         eu4_harmony_folders::windows_crash_callback::forget(&harmony)?;
-        if ours(&proxy) {
-            retire(&proxy, &root)?;
-            println!("removed {}", proxy.display());
-        } else if proxy.exists() {
-            println!("left {} alone: not ours", proxy.display());
-        }
-        if backup.exists() {
-            if proxy.exists() {
-                return Err(format!("cannot restore {}: {} still exists", backup.display(), proxy.display()));
-            }
-            rename(&backup, &proxy)?;
-            println!("restored the backed-up version.dll to {}", proxy.display());
-        }
-        // Everything else under eu4-harmony\ is ours: the core, dev.toml, a
-        // command line tool installed before, and the logs the proxy, and the core when it
-        // cannot find the user folder, write there.
-        if harmony.exists() {
-            fs::remove_dir_all(&harmony).map_err(|e| format!("cannot remove {}: {e}", harmony.display()))?;
-            println!("removed {}", harmony.display());
-        }
+        uninstall_in(&root)?;
         println!("logs, reports and extension save data stay in the user folder's eu4-harmony\\");
         return Ok(());
     }
 
     install_built(&root)
+}
+
+/// Removes Harmony's installed files from `root` (`version.dll` if ours, any
+/// `version.dll.harmony` backup if ours, and `eu4-harmony\`), leaving any other
+/// loader's active or backed-up files untouched.
+fn uninstall_in(root: &Path) -> Result<()> {
+    let harmony = root.join("eu4-harmony");
+    let proxy = root.join("version.dll");
+    let harmony_backup = root.join(eu4_harmony_folders::peer_loaders::HARMONY_BACKUP_NAME);
+    let legacy_backup = root.join(KEPT_PROXY);
+    if ours(&proxy) {
+        retire(&proxy, root)?;
+        println!("removed {}", proxy.display());
+    } else if proxy.exists() {
+        println!("left {} alone: not ours", proxy.display());
+    }
+    if ours(&harmony_backup) {
+        retire(&harmony_backup, root)?;
+        println!("removed {}", harmony_backup.display());
+    } else if harmony_backup.exists() {
+        println!("left {} alone: not ours", harmony_backup.display());
+    }
+    if legacy_backup.exists() {
+        if proxy.exists() {
+            return Err(format!("cannot restore {}: {} still exists", legacy_backup.display(), proxy.display()));
+        }
+        rename(&legacy_backup, &proxy)?;
+        println!("restored the backed-up version.dll to {}", proxy.display());
+    }
+    // Everything else under eu4-harmony\ is ours: the core, dev.toml, a
+    // command line tool installed before, and the logs the proxy, and the core when it
+    // cannot find the user folder, write there.
+    if harmony.exists() {
+        fs::remove_dir_all(&harmony).map_err(|e| format!("cannot remove {}: {e}", harmony.display()))?;
+        println!("removed {}", harmony.display());
+    }
+    Ok(())
 }
 
 /// Builds the player's packages, with the core's `feature` for a developer
@@ -158,12 +174,27 @@ pub fn install_from(out: &Path, fonts: &Path, options: &Path, root: &Path) -> Re
     }
     create_dir(&root.join("eu4-harmony").join("fonts"))?;
     if proxy.exists() && !ours(&proxy) {
-        if backup.exists() {
-            return Err(format!("both {} and {} exist and neither is ours", proxy.display(), backup.display()));
+        if let Some((product_name, peer_backup_name)) = eu4_harmony_folders::peer_loaders::backup_target_for_foreign(&proxy) {
+            let peer_backup = root.join(&peer_backup_name);
+            if peer_backup.exists() {
+                let same_loader = eu4_harmony_folders::peer_loaders::read_product_name(&peer_backup)
+                    .and_then(|n| eu4_harmony_folders::peer_loaders::peer_id(&n))
+                    == eu4_harmony_folders::peer_loaders::peer_id(&product_name);
+                if !same_loader {
+                    return Err(format!("{} already exists with a different ProductName; refusing to overwrite it", peer_backup.display()));
+                }
+                remove_file(&peer_backup)?;
+            }
+            rename(&proxy, &peer_backup)?;
+            println!("moved existing {product_name} version.dll to {}", peer_backup.display());
+        } else {
+            if backup.exists() {
+                return Err(format!("both {} and {} exist and neither is ours", proxy.display(), backup.display()));
+            }
+            create_dir(backup.parent().expect("a file's folder"))?;
+            rename(&proxy, &backup)?;
+            println!("moved the existing version.dll to {} (kept, never loaded)", backup.display());
         }
-        create_dir(backup.parent().expect("a file's folder"))?;
-        rename(&proxy, &backup)?;
-        println!("moved the existing version.dll to {} (kept, never loaded)", backup.display());
     }
     let mut installed = Vec::new();
     for (name, to) in GAME_FILES {
@@ -468,6 +499,59 @@ mod tests {
         assert_eq!(old(), 0, "a later install removes it");
         assert!(!root.join(KEPT_PROXY).exists(), "our own proxy is not kept as a foreign one");
         assert!(!root.join(TOOL.1).exists(), "the command line tool is not installed");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// Patches the UTF-16LE `ProductName` inside a copy of System32's
+    /// `version.dll` for testing peer-loader coexistence during install/uninstall.
+    fn peer_dll(product_name: &str, tag: &[u8]) -> Vec<u8> {
+        let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32").join("version.dll");
+        let mut bytes = fs::read(&system).unwrap();
+        let original = eu4_harmony_folders::peer_loaders::read_product_name(&system).unwrap();
+        let orig_u16: Vec<u16> = original.encode_utf16().collect();
+        let orig_bytes: Vec<u8> = orig_u16.iter().flat_map(|u| u.to_le_bytes()).collect();
+        let new_u16: Vec<u16> = product_name.encode_utf16().collect();
+        let pos = bytes.windows(orig_bytes.len()).position(|w| w == orig_bytes.as_slice()).unwrap();
+        for i in 0..orig_u16.len() {
+            let unit = new_u16.get(i).copied().unwrap_or(0);
+            bytes[pos + i * 2..pos + i * 2 + 2].copy_from_slice(&unit.to_le_bytes());
+        }
+        bytes.extend_from_slice(tag);
+        bytes
+    }
+
+    #[test]
+    fn install_renames_peer_loader_by_product_name_and_uninstall_cleans_only_harmony() {
+        let dir = scratch("peer-coexist");
+        let (out, fonts, root) = (dir.join("out"), dir.join("fonts"), dir.join("game"));
+        build_output(&out, b"harmony");
+        bundled_fonts(&fonts, b"ttf:");
+        fs::create_dir_all(&root).unwrap();
+        let options = dir.join("no-dev.toml");
+
+        // Pre-existing peer loader with ProductName "Alpha" is renamed to version.dll.alpha.
+        let alpha_v1 = peer_dll("Alpha", b"v1");
+        fs::write(root.join("version.dll"), &alpha_v1).unwrap();
+        install_from(&out, &fonts, &options, &root).unwrap();
+        assert_eq!(fs::read(root.join("version.dll.alpha")).unwrap(), alpha_v1);
+        assert!(ours(&root.join("version.dll")));
+        assert!(!root.join(KEPT_PROXY).exists());
+
+        // Switching back to Alpha v2 and re-installing replaces the older version.dll.alpha.
+        let alpha_v2 = peer_dll("Alpha", b"v2");
+        fs::write(root.join("version.dll"), &alpha_v2).unwrap();
+        install_from(&out, &fonts, &options, &root).unwrap();
+        assert_eq!(fs::read(root.join("version.dll.alpha")).unwrap(), alpha_v2);
+
+        // When Alpha is active and Harmony is renamed to version.dll.harmony,
+        // uninstall removes Harmony's backup and folder while leaving Alpha intact.
+        let peer = eu4_harmony_folders::peer_loaders::discover(&root).pop().unwrap();
+        eu4_harmony_folders::peer_loaders::swap_to_peer(&root, &peer).unwrap();
+        assert!(root.join("version.dll.harmony").is_file());
+        uninstall_in(&root).unwrap();
+        assert!(!root.join("version.dll.harmony").exists());
+        assert!(!root.join("eu4-harmony").exists());
+        assert_eq!(fs::read(root.join("version.dll")).unwrap(), alpha_v2);
         let _ = fs::remove_dir_all(dir);
     }
 }
