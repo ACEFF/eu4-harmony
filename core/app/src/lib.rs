@@ -102,7 +102,23 @@ fn wire_all() {
         input: render::InputHooks { is_modal: framework_ui::modal, on_event: framework_ui::handle_input, on_wheel: tweaks::camera_zoom::before_sdl_wheel },
         early_sync: proxy::sync_once,
     });
-    framework_ui::set_hooks(framework_ui::FrameworkUiHooks { request_restart: session::transition::request_restart });
+    framework_ui::set_hooks(framework_ui::FrameworkUiHooks {
+        request_restart: session::transition::request_restart,
+        switch_peer_loader: |peer| {
+            let outcome = proxy::switch_to_peer(peer)?;
+            framework_ui::peer_loaders::clear_pending_prompt();
+            if outcome == proxy::SwitchOutcome::ShutdownPending {
+                log!("peer loaders: switched to {}; skipping restart because shutdown is in progress", peer.product_name);
+                return Ok(());
+            }
+            let manual_notice = || base::notice::Message::new("EU4HARMONY_PEER_LOADER_RESTART_MANUAL").arg("LOADER", &peer.product_name);
+            if let Err(e) = session::transition::request_restart_with_failure_notice("peer loader restart manual", manual_notice()) {
+                log!("peer loaders: switched to {} but automatic restart failed: {e}", peer.product_name);
+                base::notice::post("peer loader restart manual", base::notice::Repeat::Always, manual_notice());
+            }
+            Ok(())
+        },
+    });
     speed::set_hooks(speed::SpeedHooks {
         install_high_glyphs: text::unicode::install_preparsed_font_glyphs,
         verify_high_glyphs: text::unicode::verify_preparsed_font_glyphs,

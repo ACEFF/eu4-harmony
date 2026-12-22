@@ -48,7 +48,8 @@ pub struct UiState {
     pub scale: f32,
     /// `"none"`, `"main_menu"`, or `"in_game_menu"`.
     pub corner_context: String,
-    /// `"none"`, `"settings"`, `"mods"`, `"restart_prompt"`, or `"discard_prompt"`.
+    /// `"none"`, `"settings"`, `"mods"`, `"update_notes"`, `"peer_loader_prompt"`,
+    /// `"switch_loader_confirm"`, `"restart_prompt"`, or `"discard_prompt"`.
     pub active_modal: String,
     /// Active settings page key when `active_modal == "settings"`.
     pub settings_page: Option<String>,

@@ -82,6 +82,25 @@ pub(crate) enum Outcome {
     Failed,
 }
 
+/// Outcome of [`switch_to_peer`] after `version.dll` has been swapped on disk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SwitchOutcome {
+    /// Ready to schedule a graceful restart of `eu4.exe`.
+    ReadyToRestart,
+    /// An OS or console shutdown signal arrived during the swap; do not relaunch.
+    ShutdownPending,
+}
+
+/// Swaps `<game_dir>\version.dll` from Harmony to `peer` under the shutdown
+/// swap guard so the folder is never left without a proxy DLL.
+pub(crate) fn switch_to_peer(peer: &eu4_harmony_folders::peer_loaders::PeerLoader) -> Result<SwitchOutcome, String> {
+    let dir = eu4_harmony_core_base::game_dir().ok_or_else(|| "the game folder is not known".to_string())?;
+    let (result, shutdown_requested) = updating::guard_swap(|| eu4_harmony_folders::peer_loaders::swap_to_peer(dir, peer));
+    result?;
+    log!("proxy: switched version.dll to {} (Harmony moved to {})", peer.product_name, eu4_harmony_folders::peer_loaders::HARMONY_BACKUP_NAME);
+    Ok(if shutdown_requested { SwitchOutcome::ShutdownPending } else { SwitchOutcome::ReadyToRestart })
+}
+
 /// Runs the early proxy check at most once, from `main` step 3 (`hidden::suppress`)
 /// before Steam, worker pools or the game window are created.
 pub(crate) fn sync_once() {

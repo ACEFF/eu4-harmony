@@ -7,6 +7,7 @@ use crate::mods_window;
 use crate::widgets::{ButtonStyle, Measure, RowButton, Side, SliderFormat, Widget, Window};
 use eu4_harmony_core_base::settings::{self, FrameRateLimit, GameSpeed, Page, Settings, Shows, ZoomCenter};
 use eu4_harmony_core_base::troubleshooting::{self, local_dumps};
+use eu4_harmony_folders::peer_loaders::PeerLoader;
 use eu4_harmony_loc::Language;
 
 /// Where problems with the framework are reported, as the About page names it.
@@ -19,6 +20,8 @@ pub(crate) const OPEN_LOGS: &str = "open_logs";
 pub(crate) const TROUBLESHOOTING: &str = "troubleshooting";
 pub(crate) const ENABLE_DUMPS: &str = "enable_windows_dumps";
 pub(crate) const DISABLE_DUMPS: &str = "disable_windows_dumps";
+pub(crate) const ADV_PEER_LOADER_SELECT: &str = "advanced_peer_loader_select";
+pub(crate) const ADV_PEER_LOADER_SWITCH: &str = "advanced_peer_loader_switch";
 pub(crate) const RESET_PAGE: &str = "reset_page";
 pub(crate) const SAVE: &str = "save";
 pub(crate) const CANCEL: &str = "cancel";
@@ -96,6 +99,7 @@ pub(crate) struct OpenSettings<F: FontSystem> {
     pub(crate) fonts: FontsPage<F>,
     pub(crate) display_hz: u32,
     pub(crate) dumps: DumpStatus,
+    pub(crate) peer_loaders: Vec<PeerLoader>,
     pub(crate) in_game: bool,
     pub(crate) initial_page: Option<Page>,
     pub(crate) screen: (f32, f32),
@@ -113,6 +117,8 @@ pub(crate) struct SettingsSession<F: FontSystem> {
     preview_language: Option<Language>,
     display_hz: u32,
     dumps_status: DumpStatus,
+    peer_loaders: Vec<PeerLoader>,
+    selected_peer_loader: usize,
     in_game: bool,
 }
 
@@ -131,12 +137,18 @@ impl<F: FontSystem> SettingsSession<F> {
             preview_language: None,
             display_hz: params.display_hz,
             dumps_status: params.dumps,
+            peer_loaders: params.peer_loaders,
+            selected_peer_loader: 0,
             in_game: params.in_game,
         };
         let mut window = session.build_window(params.initial_page, snapshot, words);
         window.center(measure, params.screen.0, params.screen.1);
         session.window = window;
         session
+    }
+
+    pub(crate) fn selected_peer_loader(&self) -> Option<&PeerLoader> {
+        self.peer_loaders.get(self.selected_peer_loader)
     }
 
     pub(crate) fn window(&self) -> &Window {
@@ -190,7 +202,9 @@ impl<F: FontSystem> SettingsSession<F> {
                         widgets
                     }
                 }
-                Page::Advanced => advanced_page(&self.draft, self.display_hz, &self.dumps_status, self.in_game, &w, &ww),
+                Page::Advanced => {
+                    advanced_page(&self.draft, self.display_hz, &self.dumps_status, &self.peer_loaders, self.selected_peer_loader, self.in_game, &w, &ww)
+                }
                 Page::About => {
                     let about_version = crate::about_version_badge(snapshot.channel, snapshot.build_commit, &ww);
                     about_page(snapshot.troubleshooting, snapshot.has_update_notes, &about_version, &w, &ww)
@@ -282,6 +296,12 @@ impl<F: FontSystem> SettingsSession<F> {
     /// Handles a choice bar or drop-down selection (including live language
     /// preview rebuilds and font page cascades), then refreshes the footer.
     pub(crate) fn chose(&mut self, id: &str, index: usize, snapshot: &SettingsSnapshot<'_>, words: &SettingsWords<'_>, measure: &dyn Measure) {
+        if id == ADV_PEER_LOADER_SELECT {
+            if !self.in_game && index < self.peer_loaders.len() {
+                self.selected_peer_loader = index;
+            }
+            return;
+        }
         if !self.in_game && id == "language" {
             if let Some(&new_lang) = Language::ALL.get(index) {
                 if new_lang != self.fonts.language() {
@@ -357,7 +377,8 @@ impl<F: FontSystem> SettingsSession<F> {
                 self.fonts.apply_to(&mut self.draft);
             }
             Page::Advanced => {
-                let widgets = advanced_page(&self.draft, self.display_hz, &self.dumps_status, self.in_game, &w, &ww);
+                let widgets =
+                    advanced_page(&self.draft, self.display_hz, &self.dumps_status, &self.peer_loaders, self.selected_peer_loader, self.in_game, &w, &ww);
                 replace_page(&mut self.window, index, widgets);
             }
             Page::About => {}
@@ -375,7 +396,7 @@ impl<F: FontSystem> SettingsSession<F> {
         let preview = self.preview_language;
         let w = |key: &str| (words.words_with)(preview, key, &[]);
         let ww = |key: &str, args: &[(&str, &str)]| (words.words_with)(preview, key, args);
-        let widgets = advanced_page(&self.draft, self.display_hz, &self.dumps_status, self.in_game, &w, &ww);
+        let widgets = advanced_page(&self.draft, self.display_hz, &self.dumps_status, &self.peer_loaders, self.selected_peer_loader, self.in_game, &w, &ww);
         replace_page(&mut self.window, index, widgets);
     }
 
@@ -532,11 +553,15 @@ pub(crate) fn settings_page(
 }
 
 /// The Advanced page: opt-in remote control toggle (main-menu only), log
-/// folder shortcut, and Windows crash dump management.
+/// folder shortcut, Windows crash dump management, and (only when backed-up
+/// peer loaders exist beside `eu4.exe`) a loader switcher.
+#[expect(clippy::too_many_arguments, reason = "pure page builder assembling independent sections of the Advanced tab")]
 pub(crate) fn advanced_page(
     shown: &Settings,
     display_hz: u32,
     dumps: &DumpStatus,
+    peer_loaders: &[PeerLoader],
+    selected_peer: usize,
     in_game: bool,
     words: &dyn Fn(&str) -> String,
     words_with: mods_window::Words,
@@ -583,6 +608,26 @@ pub(crate) fn advanced_page(
             page.push(Widget::Label(words("EU4HARMONY_DUMPS_CONFIGURED")));
             page.push(disable_button());
             page.push(Widget::Label(words_with("EU4HARMONY_DUMPS_DISABLE_FAILED", &[("ERROR", e)])));
+        }
+    }
+    if !peer_loaders.is_empty() {
+        let options: Vec<String> = peer_loaders.iter().map(|p| p.product_name.clone()).collect();
+        let selected = selected_peer.min(options.len().saturating_sub(1));
+        page.push(Widget::Gap);
+        page.push(Widget::Divider);
+        page.push(Widget::Gap);
+        let selector = Widget::Labeled {
+            label: words("EU4HARMONY_PEER_LOADER_SELECT"),
+            status: None,
+            control: Box::new(Widget::Dropdown { id: ADV_PEER_LOADER_SELECT, options, selected }),
+        };
+        let button = Widget::Button { id: ADV_PEER_LOADER_SWITCH, label: words("EU4HARMONY_PEER_LOADER_SWITCH"), style: ButtonStyle::Normal };
+        if in_game {
+            page.push(disable_widget(selector));
+            page.push(disable_widget(button));
+        } else {
+            page.push(selector);
+            page.push(button);
         }
     }
     page
