@@ -54,20 +54,12 @@
 //! Calls into game code from a stub (`call qword ptr [...]`) do not go through
 //! here: they run where the game's own code would, on the game's stack.
 
-use eu4_harmony_core_base::called_by_game;
-
 unsafe extern "C" {
     fn eu4h_clear_stub_cache();
 }
 
 pub fn clear_unwind_cache() {
     unsafe { eu4h_clear_stub_cache() };
-}
-
-#[called_by_game]
-#[unsafe(no_mangle)]
-pub extern "C" fn eu4h_resolve_stub(return_address: usize) -> u32 {
-    crate::points::jump_stub_index(return_address).unwrap_or(u32::MAX)
 }
 
 #[macro_export]

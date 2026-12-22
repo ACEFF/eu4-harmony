@@ -191,20 +191,24 @@ fn write_res(meta: &VersionInfo<'_>, file_type: FileType) -> PathBuf {
     res_path
 }
 
-/// Writes `OUT_DIR/version_info.res` and links it into the crate's `cdylib`.
+/// Writes `OUT_DIR/version_info.res` and links it into the crate's `cdylib`,
+/// and strips the build-machine directory from the PE RSDS PDB path.
 pub fn emit_cdylib(meta: &VersionInfo<'_>) {
     assert_eq!(env::var("CARGO_CFG_TARGET_OS").unwrap(), "windows");
     let res_path = write_res(meta, FileType::Dll);
     let path = res_path.to_str().expect("OUT_DIR must be valid UTF-8");
     println!("cargo:rustc-cdylib-link-arg={path}");
+    println!("cargo:rustc-cdylib-link-arg=/PDBALTPATH:%_PDB%");
 }
 
-/// Writes `OUT_DIR/version_info.res` and links it into the named `bin` target.
+/// Writes `OUT_DIR/version_info.res` and links it into the named `bin` target,
+/// and strips the build-machine directory from the PE RSDS PDB path.
 pub fn emit_bin(bin_name: &str, meta: &VersionInfo<'_>) {
     assert_eq!(env::var("CARGO_CFG_TARGET_OS").unwrap(), "windows");
     let res_path = write_res(meta, FileType::App);
     let path = res_path.to_str().expect("OUT_DIR must be valid UTF-8");
     println!("cargo:rustc-link-arg-bin={bin_name}={path}");
+    println!("cargo:rustc-link-arg-bin={bin_name}=/PDBALTPATH:%_PDB%");
 }
 
 #[cfg(test)]

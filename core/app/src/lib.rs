@@ -509,7 +509,14 @@ fn deferred_init() {
 }
 
 /// Called by the proxy from its DllMain (or deferred host IAT entry). Returns 0 on success.
-#[no_mangle]
+///
+/// Placed at the end of `.text` (`.text$zzz`) so every runtime code address in
+/// `eu4_harmony_core.dll` precedes the sole exported code symbol: without a PDB
+/// on player machines, `dbghelp.dll` (`SymFromAddr`) then reports
+/// `(function-name not available)` rather than attributing unrelated frames to
+/// an exported symbol plus a multi-megabyte offset.
+#[unsafe(no_mangle)]
+#[unsafe(link_section = ".text$zzz")]
 pub extern "system" fn eu4_harmony_bootstrap() -> u32 {
     bootstrap_entry()
 }
