@@ -190,6 +190,8 @@ pub(super) struct TwoThreadGate {
     sim_pres: Mutex<SimPresentation>,
     main_pres: Mutex<MainPresentation>,
     sim_holds: AtomicBool,
+    /// Lock-free mirror of `matches!(world.phase, Running | Yielded) || world.pending_job.is_some()`.
+    sim_busy: AtomicBool,
     sim_running: AtomicBool,
     /// Whether the currently dispatched `SimJob` executes `CSession::Update`
     /// (`0x769ea0` cooperative yield points) rather than a non-yielding
@@ -213,6 +215,7 @@ impl TwoThreadGate {
             sim_pres: Mutex::new(SimPresentation::new()),
             main_pres: Mutex::new(MainPresentation::new()),
             sim_holds: AtomicBool::new(false),
+            sim_busy: AtomicBool::new(false),
             sim_running: AtomicBool::new(false),
             sim_can_yield: AtomicBool::new(false),
             main_holds: AtomicBool::new(false),
@@ -284,8 +287,7 @@ impl TwoThreadGate {
     /// Whether the simulation thread is currently executing or parked mid-day
     /// (i.e. `0x14ca360` / `0x758430` / `0x5cbb00` is live on its stack).
     pub(super) fn is_sim_busy(&self) -> bool {
-        let g = self.world.lock().unwrap_or_else(|e| e.into_inner());
-        matches!(g.phase, SimPhase::Running | SimPhase::Yielded) || g.pending_job.is_some()
+        self.sim_busy.load(Ordering::Acquire)
     }
 
     /// Lock-free check for whether the simulation thread is actively executing
@@ -323,6 +325,9 @@ impl TwoThreadGate {
             return MainWorldTurn::BusySkip;
         }
         if g.phase == SimPhase::Running && need_world {
+            if !relatch_on_timeout && !self.sim_can_yield.load(Ordering::Acquire) {
+                return MainWorldTurn::BusySkip;
+            }
             let began = Instant::now();
             self.yield_requested.store(true, Ordering::Release);
             while g.phase == SimPhase::Running {
@@ -392,6 +397,7 @@ impl TwoThreadGate {
                     if g.phase == SimPhase::Idle && !g.quiescing {
                         g.pending_job = Some(job);
                         g.phase = SimPhase::Running;
+                        self.sim_busy.store(true, Ordering::Release);
                         self.sim_can_yield.store(job.run_session_update && !job.run_autosave, Ordering::Release);
                         self.set_idle_event(false);
                     }
@@ -426,6 +432,7 @@ impl TwoThreadGate {
             }
             g.pending_job = None;
             g.quiescing = false;
+            self.sim_busy.store(false, Ordering::Release);
             self.sim_can_yield.store(false, Ordering::Release);
         });
     }
@@ -450,6 +457,7 @@ impl TwoThreadGate {
             }
             g.pending_job = None;
             g.phase = SimPhase::Stopped;
+            self.sim_busy.store(false, Ordering::Release);
             self.sim_can_yield.store(false, Ordering::Release);
             self.set_idle_event(true);
             self.world_cv.notify_all();
@@ -495,6 +503,7 @@ impl TwoThreadGate {
         if g.phase != SimPhase::Stopped {
             g.phase = SimPhase::Idle;
         }
+        self.sim_busy.store(false, Ordering::Release);
         self.sim_can_yield.store(false, Ordering::Release);
         self.set_idle_event(true);
         self.world_cv.notify_all();
@@ -1146,6 +1155,7 @@ mod tests {
             gate_sim.sim_frame_check();
         });
         assert_eq!(gate.begin_main_turn(true, None), MainWorldTurn::YieldedInDay);
+        assert!(gate.is_sim_busy(), "is_sim_busy must stay true while simulation is parked in Yielded");
         assert!(!gate.sim_can_yield(), "sim_can_yield must be false while parked in Yielded");
         gate.end_main_turn(MainWorldTurn::YieldedInDay, None);
         parked.join().unwrap();
@@ -1153,12 +1163,21 @@ mod tests {
 
         gate.sim_finish_job();
         assert!(!gate.sim_can_yield());
+        assert!(!gate.is_sim_busy());
 
         assert_eq!(gate.begin_main_turn(true, None), MainWorldTurn::Idle);
         gate.end_main_turn(MainWorldTurn::Idle, Some(SimJob { app: 1, session: 1, run_autosave: true, run_session_update: false }));
         let _ = gate.sim_take_job().expect("autosave job");
+        assert!(gate.is_sim_busy());
         assert!(!gate.sim_can_yield(), "offloaded local autosaves cannot yield at 0x769ea0");
+        // Non-yielding jobs must short-circuit `begin_hover_turn` immediately
+        // instead of sleeping for the timeout budget.
+        let started = Instant::now();
+        assert_eq!(gate.begin_hover_turn(Duration::from_secs(5)), MainWorldTurn::BusySkip);
+        assert!(started.elapsed() < Duration::from_millis(100), "non-yielding hover turn must return immediately without waiting");
+        assert!(!gate.has_l2_pending());
         gate.sim_finish_job();
         assert!(!gate.sim_can_yield());
+        assert!(!gate.is_sim_busy());
     }
 }

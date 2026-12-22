@@ -366,7 +366,6 @@ const MESH_SUBMIT_SLOT: usize = 0x78;
 const MESH_OPAQUE_LISTS: usize = 0x2358840;
 const MESH_TRANSPARENT_LISTS: usize = 0x23588d0;
 const MESH_VIEW_STRIDE: usize = 0x18;
-const MESH_VIEW_COUNT: usize = 3;
 const MESH_DRAW_ITEM_MESH: usize = 0x08;
 const MESH_DRAW_ITEM_SIZE: usize = 0x50;
 /// `CAmbientObjectInstance(mem, obj, bucket) -> inst`.
@@ -452,10 +451,12 @@ fn submit_always_visible_ambient_meshes(m: &Memory, map: usize, camera: Camera) 
     if begin == 0 || end <= begin || !(end - begin).is_multiple_of(8) {
         return Ok(());
     }
-    let camera_views = camera.views(m)?.mesh_submission_views();
-    let mut submitted = [collect_view_meshes(m, 0)?, collect_view_meshes(m, 1)?, collect_view_meshes(m, 2)?];
     let submit_addr = m.at(MESH_SUBMIT.rva());
     let count = (end - begin) / 8;
+    // Collect the small set (~22) of eligible `always_visible` border meshes
+    // first so view-list checks avoid allocating and hashing full scene-wide
+    // `HashSet`s (hundreds to thousands of unrelated 3D meshes) every frame.
+    let mut candidates = Vec::with_capacity(32);
     for i in 0..count {
         let inst = m.ptr(begin + i * 8)?;
         if inst == 0 {
@@ -481,32 +482,52 @@ fn submit_always_visible_ambient_meshes(m: &Memory, map: usize, camera: Camera) 
         if vtable == 0 || m.ptr(vtable + MESH_SUBMIT_SLOT)? != submit_addr {
             continue;
         }
-        for view_idx in 0..MESH_VIEW_COUNT {
-            if submitted[view_idx].insert(mesh) {
-                unsafe { direct3(m, MESH_SUBMIT)(mesh, view_idx, camera_views[view_idx]) };
+        candidates.push(mesh);
+    }
+    if candidates.is_empty() {
+        return Ok(());
+    }
+    candidates.sort_unstable();
+    candidates.dedup();
+
+    let camera_views = camera.views(m)?.mesh_submission_views();
+    let mut seen = vec![false; candidates.len()];
+    for (view_idx, &camera_view) in camera_views.iter().enumerate() {
+        seen.fill(false);
+        let mut remaining = candidates.len();
+        let offset = view_idx * MESH_VIEW_STRIDE;
+        mark_submitted_candidates(m, m.at(MESH_OPAQUE_LISTS) + offset, &candidates, &mut seen, &mut remaining)?;
+        if remaining > 0 {
+            mark_submitted_candidates(m, m.at(MESH_TRANSPARENT_LISTS) + offset, &candidates, &mut seen, &mut remaining)?;
+        }
+        if remaining > 0 {
+            for (&mesh, &already) in candidates.iter().zip(&seen) {
+                if !already {
+                    unsafe { direct3(m, MESH_SUBMIT)(mesh, view_idx, camera_view) };
+                }
             }
         }
     }
     Ok(())
 }
 
-fn collect_view_meshes(m: &Memory, view_idx: usize) -> eu4_harmony_core_base::Result<std::collections::HashSet<usize>> {
-    let offset = view_idx * MESH_VIEW_STRIDE;
-    let mut meshes = std::collections::HashSet::new();
-    collect_mesh_list(m, m.at(MESH_OPAQUE_LISTS) + offset, &mut meshes)?;
-    collect_mesh_list(m, m.at(MESH_TRANSPARENT_LISTS) + offset, &mut meshes)?;
-    Ok(meshes)
-}
-
-fn collect_mesh_list(m: &Memory, vec_addr: usize, out: &mut std::collections::HashSet<usize>) -> eu4_harmony_core_base::Result<()> {
+fn mark_submitted_candidates(m: &Memory, vec_addr: usize, candidates: &[usize], seen: &mut [bool], remaining: &mut usize) -> eu4_harmony_core_base::Result<()> {
     let begin = m.ptr(vec_addr)?;
     let end = m.ptr(vec_addr + 8)?;
     let Some(count) = mesh_list_item_count(begin, end) else {
         return Ok(());
     };
-    out.reserve(count);
     for i in 0..count {
-        out.insert(m.ptr(begin + i * MESH_DRAW_ITEM_SIZE + MESH_DRAW_ITEM_MESH)?);
+        if *remaining == 0 {
+            break;
+        }
+        let mesh = m.ptr(begin + i * MESH_DRAW_ITEM_SIZE + MESH_DRAW_ITEM_MESH)?;
+        if let Ok(idx) = candidates.binary_search(&mesh) {
+            if !seen[idx] {
+                seen[idx] = true;
+                *remaining -= 1;
+            }
+        }
     }
     Ok(())
 }
@@ -560,5 +581,53 @@ mod tests {
         assert_eq!(mesh_list_item_count(0x1000, 0x0ff0), None);
         assert_eq!(mesh_list_item_count(0x1000, 0x1000 + 8), None);
         assert_eq!(mesh_list_item_count(0x1000, 0x1000 + 3 * MESH_DRAW_ITEM_SIZE), Some(3));
+    }
+
+    #[test]
+    fn mark_submitted_candidates_tracks_subset_duplicates_and_early_exit() {
+        let m = Memory { base: 0 };
+        let make_items = |meshes: &[usize]| -> Vec<u8> {
+            let mut buf = vec![0u8; meshes.len() * MESH_DRAW_ITEM_SIZE];
+            for (i, &mesh) in meshes.iter().enumerate() {
+                let off = i * MESH_DRAW_ITEM_SIZE + MESH_DRAW_ITEM_MESH;
+                buf[off..off + 8].copy_from_slice(&mesh.to_le_bytes());
+            }
+            buf
+        };
+        let make_vec_hdr = |begin: usize, end: usize| -> [usize; 2] { [begin, end] };
+
+        // Sorted, deduplicated candidate meshes.
+        let candidates = [0x100usize, 0x200, 0x300];
+
+        // Partial match with duplicates and unrelated meshes updates only the
+        // matched subset and decrements `remaining` once per candidate.
+        let partial_buf = make_items(&[0x999, 0x200, 0x200, 0x555, 0x100]);
+        let begin = partial_buf.as_ptr() as usize;
+        let end = begin + partial_buf.len();
+        let hdr = make_vec_hdr(begin, end);
+        let mut seen = [false; 3];
+        let mut remaining = candidates.len();
+        mark_submitted_candidates(&m, hdr.as_ptr() as usize, &candidates, &mut seen, &mut remaining).unwrap();
+        assert_eq!(seen, [true, true, false]);
+        assert_eq!(remaining, 1);
+
+        // Second list (e.g. transparent pass) supplies the final candidate early
+        // and exits before reaching trailing entries.
+        let rest_buf = make_items(&[0x300, 0x777, 0x888]);
+        let rest_begin = rest_buf.as_ptr() as usize;
+        let rest_hdr = make_vec_hdr(rest_begin, rest_begin + rest_buf.len());
+        mark_submitted_candidates(&m, rest_hdr.as_ptr() as usize, &candidates, &mut seen, &mut remaining).unwrap();
+        assert_eq!(seen, [true, true, true]);
+        assert_eq!(remaining, 0);
+
+        // Invalid / empty vector ranges leave `seen` and `remaining` untouched.
+        let mut untouched = [false; 3];
+        let mut untouched_rem = 3;
+        for (b, e) in [(0usize, 0usize), (begin, begin), (begin, begin + 8)] {
+            let bad_hdr = make_vec_hdr(b, e);
+            mark_submitted_candidates(&m, bad_hdr.as_ptr() as usize, &candidates, &mut untouched, &mut untouched_rem).unwrap();
+        }
+        assert_eq!(untouched, [false; 3]);
+        assert_eq!(untouched_rem, 3);
     }
 }

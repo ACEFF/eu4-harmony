@@ -312,6 +312,37 @@ static FAILED: AtomicBool = AtomicBool::new(false);
 static FRAME: AtomicU64 = AtomicU64::new(0);
 static MAIN_MENU_FRAME: AtomicU64 = AtomicU64::new(u64::MAX);
 static MODAL: AtomicBool = AtomicBool::new(false);
+/// Lock-free mirror of whether `Event::Move` must run interactively under `UI`
+/// (a modal window or draggable notice is currently open). When false, bare
+/// `WM_MOUSEMOVE` messages record their latest client coordinates atomically
+/// without locking `UI` or cloning `Settings`.
+static INTERACTIVE_MOVE: AtomicBool = AtomicBool::new(false);
+static PENDING_MOUSE_DIRTY: AtomicBool = AtomicBool::new(false);
+static PENDING_MOUSE_XY: AtomicU64 = AtomicU64::new(0);
+
+#[inline]
+fn pack_f32_pair(x: f32, y: f32) -> u64 {
+    u64::from(x.to_bits()) | (u64::from(y.to_bits()) << 32)
+}
+
+#[inline]
+fn unpack_f32_pair(packed: u64) -> (f32, f32) {
+    (f32::from_bits(packed as u32), f32::from_bits((packed >> 32) as u32))
+}
+
+#[inline]
+fn record_pending_mouse(x: f32, y: f32) {
+    PENDING_MOUSE_XY.store(pack_f32_pair(x, y), Ordering::Relaxed);
+    PENDING_MOUSE_DIRTY.store(true, Ordering::Release);
+}
+
+#[inline]
+fn flush_pending_mouse<H: UiHost>(shell: &mut Shell<H>) {
+    if PENDING_MOUSE_DIRTY.swap(false, Ordering::AcqRel) {
+        let (x, y) = unpack_f32_pair(PENDING_MOUSE_XY.load(Ordering::Relaxed));
+        shell.set_client_mouse(x, y);
+    }
+}
 
 /// The main menu drew this frame; its corner card shows while it does.
 pub fn main_menu_frame() {
@@ -659,6 +690,14 @@ impl<H: UiHost> Shell<H> {
 
     fn modal(&self) -> bool {
         !self.modals.is_empty()
+    }
+
+    fn interactive_move(&self) -> bool {
+        self.modal() || self.notice.is_some()
+    }
+
+    fn set_client_mouse(&mut self, x: f32, y: f32) {
+        self.mouse = (x / self.scale, y / self.scale);
     }
 
     /// Single source of truth for the topmost modal window, shared by drawing,
@@ -1281,7 +1320,11 @@ impl FrameworkUi {
     }
 
     fn sync_font_language(&self) {
-        self.font.set_language(self.shell.display_language(), settings::current().body_font.as_ref());
+        let wanted = self.shell.display_language();
+        if self.font.language() == wanted {
+            return;
+        }
+        self.font.set_language(wanted, settings::current().body_font.as_ref());
     }
 }
 
@@ -1292,18 +1335,31 @@ pub fn pointer_over_ui() -> bool {
     if FAILED.load(Ordering::Relaxed) || eu4_harmony_core_render::present::holding() {
         return false;
     }
-    let Ok(guard) = UI.try_lock() else { return false };
-    let Some(ui) = guard.as_ref() else { return false };
+    let Ok(mut guard) = UI.try_lock() else { return false };
+    let Some(ui) = guard.as_mut() else { return false };
+    flush_pending_mouse(&mut ui.shell);
     ui.shell.tooltip_content(&ui.font).is_some()
 }
 
 pub fn handle_input(event: input::Event) -> bool {
+    if let input::Event::Move(x, y) = event {
+        if !INTERACTIVE_MOVE.load(Ordering::Acquire) {
+            record_pending_mouse(x, y);
+            return false;
+        }
+    }
     let mut guard = UI.lock().unwrap_or_else(|e| e.into_inner());
     let Some(ui) = guard.as_mut() else { return false };
+    if matches!(event, input::Event::Move(..)) {
+        PENDING_MOUSE_DIRTY.store(false, Ordering::Relaxed);
+    } else {
+        flush_pending_mouse(&mut ui.shell);
+    }
     ui.sync_font_language();
     let taken = ui.shell.event(&ui.font, event);
     ui.sync_font_language();
     MODAL.store(ui.shell.modal(), Ordering::Relaxed);
+    INTERACTIVE_MOVE.store(ui.shell.interactive_move(), Ordering::Release);
     taken
 }
 
@@ -1343,9 +1399,11 @@ pub unsafe fn frame(device: *mut c_void, scale: f32, in_game_menu: bool, frame: 
     if ui.shell.sync_frame(frame_number, (menu != u64::MAX).then_some(menu), in_game_menu, pixels, scale) {
         ui.shell.clamp_open_windows(&ui.font);
     }
+    flush_pending_mouse(&mut ui.shell);
     ui.shell.tick(&ui.font);
     ui.sync_font_language();
     MODAL.store(ui.shell.modal(), Ordering::Relaxed);
+    INTERACTIVE_MOVE.store(ui.shell.interactive_move(), Ordering::Release);
     let commands = ui.shell.commands(&ui.font);
     if let Err(e) = unsafe { ui.backend.draw(device, &ui.font, &commands, scale) } {
         log!("framework UI draw failed: {e}");
@@ -1372,8 +1430,9 @@ pub fn answer_debug(
     };
 
     let FrameworkUiRequest::State {} = request;
-    let guard = UI.lock().unwrap_or_else(|e| e.into_inner());
-    let ui = guard.as_ref().ok_or_else(|| Error::new(Code::NotReady, "framework UI has not rendered a frame yet"))?;
+    let mut guard = UI.lock().unwrap_or_else(|e| e.into_inner());
+    let ui = guard.as_mut().ok_or_else(|| Error::new(Code::NotReady, "framework UI has not rendered a frame yet"))?;
+    flush_pending_mouse(&mut ui.shell);
     Ok(FrameworkUiAnswer::State(ui.shell.debug_state(&ui.font)))
 }
 
@@ -2661,6 +2720,63 @@ mod tests {
         assert!(shell.event(&FixedMeasure, input::Event::Escape));
         assert_eq!(shell.modals.top_kind(), Some(ModalKind::Settings));
         assert_eq!(shell.display_language(), Language::SimpChinese);
+    }
+
+    #[test]
+    fn pending_mouse_fast_path_packs_coords_flushes_with_current_scale_and_tracks_interactive_move() {
+        for (x, y) in [(0.0f32, 0.0), (123.5, 456.25), (-42.75, -0.5), (3840.0, 2160.0)] {
+            assert_eq!(unpack_f32_pair(pack_f32_pair(x, y)), (x, y));
+        }
+
+        let mut shell = Shell::new(FakeHost::default());
+        shell.sync_frame(1, Some(1), false, (1920.0, 1080.0), 1.0);
+        assert!(!shell.interactive_move());
+
+        // Fast-path move records raw client pixels; flushing after a GUI scale
+        // change converts using the live scale and clears the dirty flag.
+        record_pending_mouse(300.0, 150.0);
+        assert!(PENDING_MOUSE_DIRTY.load(Ordering::Acquire));
+        shell.sync_frame(2, Some(2), false, (1920.0, 1080.0), 1.5);
+        flush_pending_mouse(&mut shell);
+        assert!(!PENDING_MOUSE_DIRTY.load(Ordering::Acquire));
+        assert_eq!(shell.mouse, (200.0, 100.0));
+
+        // A second flush when clean must not overwrite a direct move.
+        shell.set_client_mouse(90.0, 45.0);
+        flush_pending_mouse(&mut shell);
+        assert_eq!(shell.mouse, (60.0, 30.0));
+
+        // Moving onto the main-menu corner card through the pending fast path
+        // makes `tooltip_content` suppress native tooltips once flushed, and a
+        // subsequent click opens Settings and enables `interactive_move`.
+        let w = |key: &str, args: &[(&str, &str)]| shell.host.words(key, args);
+        let settings_item = corner(CornerContext::MainMenu, shell.screen, shell.host.install_channel(), &FixedMeasure, &w)
+            .into_iter()
+            .find(|item| item.opens == Opens::Settings)
+            .expect("settings corner item");
+        let cx = (settings_item.rect.x + settings_item.rect.w * 0.5) * shell.scale;
+        let cy = (settings_item.rect.y + settings_item.rect.h * 0.5) * shell.scale;
+        record_pending_mouse(cx, cy);
+        flush_pending_mouse(&mut shell);
+        assert!(shell.tooltip_content(&FixedMeasure).is_some());
+        assert!(shell.event(&FixedMeasure, input::Event::Down(cx, cy)));
+        assert!(shell.modal());
+        assert!(shell.interactive_move());
+
+        // Closing the modal returns `interactive_move` to false; a visible
+        // notice sets it back to true until dismissed.
+        assert!(shell.event(&FixedMeasure, input::Event::Escape));
+        assert!(!shell.modal());
+        assert!(!shell.interactive_move());
+
+        shell.host.notice = Some(eu4_harmony_core_base::notice::Showing { number: 1, title: "Notice".into(), text: "Body".into() });
+        shell.tick(&FixedMeasure);
+        assert!(!shell.modal());
+        assert!(shell.interactive_move());
+
+        shell.host.notice = None;
+        shell.tick(&FixedMeasure);
+        assert!(!shell.interactive_move());
     }
 
     #[cfg(feature = "dev")]
