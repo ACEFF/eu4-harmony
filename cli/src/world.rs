@@ -16,7 +16,7 @@
 //! the game would not let the framework order, a target the player does not
 //! see. The game is never paused in the world.
 use eu4_harmony_remote::{
-    armies::{ArmyRequest, Blocked},
+    armies::{ArmyRequest, Blocked, UnitMission},
     checks::{
         armies as army_checks, countries as country_checks, provinces as province_checks,
         script::{self as script_checks, Use},
@@ -135,9 +135,23 @@ struct Army {
     #[serde(default)]
     regiments: u32,
     #[serde(default)]
-    exiled: bool,
+    in_battle: bool,
     #[serde(default)]
     sieging: bool,
+    #[serde(default)]
+    assaulting: bool,
+    #[serde(default)]
+    retreating: bool,
+    #[serde(default)]
+    exiled: bool,
+    #[serde(default)]
+    movement_locked: bool,
+    #[serde(default)]
+    attached_to: Option<u64>,
+    #[serde(default)]
+    mission: Option<UnitMission>,
+    #[serde(default)]
+    mothballed: bool,
     #[serde(default)]
     blocked: Vec<Blocked>,
     #[serde(default)]
@@ -159,16 +173,16 @@ fn army() -> String {
 }
 
 impl Army {
-    /// What of its state stops an order, as the core reads it.
+    /// What of its state gates routing, moving, or stopping, honoring both the
+    /// dedicated fields and legacy `blocked` entries in api 0.3 fixtures.
     fn condition(&self) -> army_checks::Condition {
         let is = |why| self.blocked.contains(&why);
         army_checks::Condition {
-            in_battle: is(Blocked::InBattle),
-            assaulting: is(Blocked::Assaulting),
-            retreating: is(Blocked::Retreating),
-            movement_locked: is(Blocked::MovementLocked),
-            attached: is(Blocked::Attached),
-            busy: is(Blocked::Busy),
+            in_battle: self.in_battle || is(Blocked::InBattle),
+            assaulting: self.assaulting || is(Blocked::Assaulting),
+            retreating: self.retreating || is(Blocked::Retreating),
+            movement_locked: self.movement_locked || is(Blocked::MovementLocked),
+            attached: self.attached_to.is_some() || is(Blocked::Attached),
             regiments: self.regiments,
         }
     }
@@ -231,10 +245,24 @@ impl World {
         Ok(army)
     }
 
-    /// `actor`'s land army `id`, which the game lets the framework order.
-    fn orderable(&self, actor: &str, id: u64) -> Result<&Army, Error> {
+    /// `actor`'s land army `id`, checked for routing (`army.route_to`).
+    fn routable(&self, actor: &str, id: u64) -> Result<&Army, Error> {
         let army = self.own_land(actor, id)?;
-        army_checks::orderable(&army.condition())?;
+        army_checks::routable(&army.condition())?;
+        Ok(army)
+    }
+
+    /// `actor`'s land army `id`, checked for moving (`army.move`).
+    fn movable(&self, actor: &str, id: u64) -> Result<&Army, Error> {
+        let army = self.own_land(actor, id)?;
+        army_checks::movable(&army.condition())?;
+        Ok(army)
+    }
+
+    /// `actor`'s land army `id`, checked for stopping (`army.stop`).
+    fn stoppable(&self, actor: &str, id: u64) -> Result<&Army, Error> {
+        let army = self.own_land(actor, id)?;
+        army_checks::stoppable(&army.condition())?;
         Ok(army)
     }
 
@@ -307,9 +335,27 @@ impl World {
         found.into_iter().collect()
     }
 
-    /// The route an army would take to `to`, as `army.route_to` answers it.
-    fn route_from(&self, army: &Army, to: u32) -> Result<Vec<u32>, Error> {
-        army.province.and_then(|from| self.route(from, to)).ok_or_else(|| army_checks::no_route(to))
+    /// The route an army would take to `to`, as `army.route_to` answers it
+    /// (requiring a province, and keeping the locked first step when `movement_locked`).
+    fn route_from(&self, army: &Army, to: u32, for_move: bool) -> Result<Vec<u32>, Error> {
+        let from = army.province.ok_or_else(|| army_checks::no_route(to))?;
+        if army.condition().movement_locked {
+            match army.route.first().copied() {
+                Some(next) => {
+                    if to == next {
+                        return Ok(vec![next]);
+                    }
+                    let suffix = self.route(next, to).ok_or_else(|| army_checks::no_route(to))?;
+                    let mut full = Vec::with_capacity(1 + suffix.len());
+                    full.push(next);
+                    full.extend(suffix);
+                    return Ok(full);
+                }
+                None if for_move => return Err(army_checks::locked_without_route()),
+                None => {}
+            }
+        }
+        self.route(from, to).ok_or_else(|| army_checks::no_route(to))
     }
 
     /// The shortest route over land from `from` to `to`, `to` last; none
@@ -348,12 +394,38 @@ impl World {
 
     fn army_json(&self, a: &Army, actor: &str) -> Value {
         let own = a.owner == actor;
+        let land = a.kind == "army";
         let full = f64::from(a.regiments);
+        let cond = a.condition();
+        let is = |why| a.blocked.contains(&why);
+        let exiled = land && (a.exiled || is(Blocked::Exiled));
+        let sieging = land && (a.sieging || is(Blocked::Sieging));
+        let movement_locked = own && cond.movement_locked;
+        let attached_to = if own { a.attached_to } else { None };
+        let mission = if own { a.mission } else { None };
+        let mothballed = own && !land && a.mothballed;
+        let blocked: Vec<Blocked> = if land {
+            [
+                (cond.in_battle, Blocked::InBattle),
+                (cond.assaulting, Blocked::Assaulting),
+                (cond.retreating, Blocked::Retreating),
+                (movement_locked, Blocked::MovementLocked),
+                (own && cond.attached, Blocked::Attached),
+            ]
+            .into_iter()
+            .filter_map(|(set, why)| set.then_some(why))
+            .collect()
+        } else {
+            Vec::new()
+        };
         let mut units = json!({"infantry": 0, "cavalry": 0, "artillery": 0, "heavy_ship": 0, "light_ship": 0, "galley": 0, "transport": 0});
         units[if a.kind == "navy" { "heavy_ship" } else { "infantry" }] = json!(a.regiments);
         json!({
             "id": a.id, "owner": a.owner, "kind": a.kind, "province": a.province, "regiments": a.regiments,
-            "exiled": a.exiled, "sieging": a.sieging, "blocked": a.blocked, "route": if own { a.route.clone() } else { Vec::new() }, "route_by": a.route_by,
+            "in_battle": cond.in_battle, "sieging": sieging, "assaulting": cond.assaulting,
+            "retreating": cond.retreating, "exiled": exiled, "movement_locked": movement_locked,
+            "attached_to": attached_to, "mission": mission, "mothballed": mothballed,
+            "blocked": blocked, "route": if own { a.route.clone() } else { Vec::new() }, "route_by": if own { a.route_by.clone() } else { None },
             "aboard": null, "carrying": 0, "units": units, "strength": a.strength.unwrap_or(full), "max_strength": full,
             "morale": a.morale.unwrap_or(3.0), "max_morale": 3.0, "leader": a.leader,
             "maintenance": if own { json!(0.25 * full) } else { Value::Null },
@@ -494,7 +566,7 @@ impl World {
                 }
             }
             Request::Army(ArmyRequest::RouteTo { army: ArmyId(id), province: ProvinceId(to) }) => {
-                self.actor_for(as_country).and_then(|actor| self.own_land(&actor, *id).and_then(|a| self.route_from(a, *to).map(|r| json!(r))))
+                self.actor_for(as_country).and_then(|actor| self.routable(&actor, *id).and_then(|a| self.route_from(a, *to, false).map(|r| json!(r))))
             }
             Request::Army(ArmyRequest::CanStep { army: ArmyId(id), from: ProvinceId(from), to: ProvinceId(to) }) => self
                 .actor_for(as_country)
@@ -508,7 +580,7 @@ impl World {
             }
             Request::Army(ArmyRequest::Move { army: ArmyId(id), province: ProvinceId(to), transports: _ }) => {
                 let (id, to) = (*id, *to);
-                let route = self.actor_for(as_country).and_then(|actor| self.orderable(&actor, id).and_then(|a| self.route_from(a, to)));
+                let route = self.actor_for(as_country).and_then(|actor| self.movable(&actor, id).and_then(|a| self.route_from(a, to, true)));
                 route.map(|route| {
                     if let Some(a) = self.armies.iter_mut().find(|a| a.id == id) {
                         a.route_by = (!route.is_empty()).then(|| "this_mod".into());
@@ -519,7 +591,7 @@ impl World {
             }
             Request::Army(ArmyRequest::Stop { army: ArmyId(id) }) => {
                 let id = *id;
-                self.actor_for(as_country).and_then(|actor| self.orderable(&actor, id).map(|_| ())).map(|()| {
+                self.actor_for(as_country).and_then(|actor| self.stoppable(&actor, id).map(|_| ())).map(|()| {
                     if let Some(a) = self.armies.iter_mut().find(|a| a.id == id) {
                         a.route.clear();
                         a.route_by = None;
@@ -753,6 +825,9 @@ mod tests {
                 {"id": 10, "owner": "CAS", "province": 217, "regiments": 4, "blocked": ["exiled"]},
                 {"id": 11, "owner": "CAS", "province": 217, "regiments": 4, "sieging": true},
                 {"id": 12, "owner": "CAS", "province": 217, "regiments": 4, "blocked": ["sieging"]},
+                {"id": 13, "owner": "CAS", "province": 217, "regiments": 4, "mission": "drill"},
+                {"id": 14, "owner": "CAS", "province": 217, "regiments": 4, "movement_locked": true, "route": [219, 300]},
+                {"id": 15, "owner": "CAS", "province": 217, "regiments": 4, "attached_to": 1},
             ],
         }))
         .unwrap();
@@ -783,6 +858,8 @@ mod tests {
         assert_eq!(ask(&mut w, "army.get", json!({"army": 9})).unwrap()["route"], json!([219]));
         ask(&mut w, "army.stop", json!({"army": 9})).unwrap();
         assert_eq!(ask(&mut w, "army.get", json!({"army": 9})).unwrap()["route"], json!([]));
+        assert_eq!(ask(&mut w, "army.get", json!({"army": 10})).unwrap()["exiled"], json!(true));
+        assert_eq!(ask(&mut w, "army.get", json!({"army": 10})).unwrap()["blocked"], json!([]));
         ask(&mut w, "army.move", json!({"army": 10, "province": 219})).unwrap();
         assert_eq!(ask(&mut w, "army.get", json!({"army": 10})).unwrap()["route"], json!([219]));
         // Non-assaulting besieging armies expose sieging=true and remain orderable (including legacy blocked=["sieging"]).
@@ -791,8 +868,27 @@ mod tests {
         assert_eq!(ask(&mut w, "army.get", json!({"army": 11})).unwrap()["route"], json!([219]));
         ask(&mut w, "army.stop", json!({"army": 11})).unwrap();
         assert_eq!(ask(&mut w, "army.get", json!({"army": 11})).unwrap()["route"], json!([]));
+        assert_eq!(ask(&mut w, "army.get", json!({"army": 12})).unwrap()["sieging"], json!(true));
+        assert_eq!(ask(&mut w, "army.get", json!({"army": 12})).unwrap()["blocked"], json!([]));
         ask(&mut w, "army.move", json!({"army": 12, "province": 219})).unwrap();
         assert_eq!(ask(&mut w, "army.get", json!({"army": 12})).unwrap()["route"], json!([219]));
+        // Native missions expose `mission` and do not block move/stop/route_to.
+        assert_eq!(ask(&mut w, "army.get", json!({"army": 13})).unwrap()["mission"], json!("drill"));
+        ask(&mut w, "army.move", json!({"army": 13, "province": 219})).unwrap();
+        ask(&mut w, "army.stop", json!({"army": 13})).unwrap();
+        // Movement-locked armies refuse stop, derive deprecated blocked=["movement_locked"], and route/move after the locked first step.
+        assert_eq!(ask(&mut w, "army.get", json!({"army": 14})).unwrap()["blocked"], json!(["movement_locked"]));
+        assert_eq!(ask(&mut w, "army.stop", json!({"army": 14})).unwrap_err().message, "army movement is locked");
+        assert_eq!(ask(&mut w, "army.route_to", json!({"army": 14, "province": 217})).unwrap(), json!([219, 217]));
+        ask(&mut w, "army.move", json!({"army": 14, "province": 217})).unwrap();
+        assert_eq!(ask(&mut w, "army.get", json!({"army": 14})).unwrap()["route"], json!([219, 217]));
+        ask(&mut w, "army.move", json!({"army": 14, "province": 219})).unwrap();
+        assert_eq!(ask(&mut w, "army.get", json!({"army": 14})).unwrap()["route"], json!([219]));
+        // Dedicated `attached_to` derives deprecated blocked=["attached"], blocks move/stop, while read-only route_to still succeeds.
+        assert_eq!(ask(&mut w, "army.get", json!({"army": 15})).unwrap()["attached_to"], json!(1));
+        assert_eq!(ask(&mut w, "army.get", json!({"army": 15})).unwrap()["blocked"], json!(["attached"]));
+        assert_eq!(ask(&mut w, "army.move", json!({"army": 15, "province": 219})).unwrap_err().message, "army is attached to another army");
+        assert_eq!(ask(&mut w, "army.route_to", json!({"army": 15, "province": 219})).unwrap(), json!([219]));
         // Under fog the player sees no army there.
         assert_eq!(ask(&mut w, "army.at", json!({"province": 300})).unwrap(), json!([]));
         assert_eq!(ask(&mut w, "army.can_attack", json!({"army": 1, "target": 2})).unwrap(), json!(true));

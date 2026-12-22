@@ -2970,6 +2970,7 @@
 "0x90e410" = { kind = "function", notes = ["game/day/country-daily-update.md"] }
 "0x90e6e0" = { kind = "function", notes = ["game/provinces/trade-range-and-naval-supply.md"] }
 "0x90eca0" = { kind = "function", notes = ["game/military/army-checks-in-searches.md"] }
+"0x90f210" = { kind = "function", name = "fleet movement lock", notes = ["game/military/routes.md"] }
 "0x90f740" = { kind = "function", notes = ["game/day/country-daily-update.md"] }
 "0x90f7e0" = { kind = "function", name = "fleet maintenance", notes = ["game/military/units.md"] }
 "0x910550" = { kind = "function", notes = ["game/military/units.md"] }
@@ -4000,7 +4001,7 @@
 "0xd44322" = { kind = "code", notes = ["game/military/units.md"] }
 "0xd44342" = { kind = "code", notes = ["game/military/units.md"] }
 "0xd44362" = { kind = "code", notes = ["game/military/units.md"] }
-"0xd446c0" = { kind = "function", name = "unit can move", notes = ["game/military/routes.md", "game/military/sieges.md"] }
+"0xd446c0" = { kind = "function", name = "unit can move", notes = ["game/military/sieges.md"] }
 "0xd447d0" = { kind = "function", notes = ["game/military/armies.md", "game/provinces/provinces.md"] }
 "0xd44928" = { kind = "code", notes = ["game/provinces/provinces.md"] }
 "0xd44e00" = { kind = "function", notes = ["game/military/armies.md"] }
@@ -4063,6 +4064,7 @@
 "0xd546f7" = { kind = "code", notes = ["game/countries/modifiers.md"] }
 "0xd54747" = { kind = "code", notes = ["game/countries/modifiers.md"] }
 "0xd54757" = { kind = "code", notes = ["game/countries/modifiers.md"] }
+"0xd54940" = { kind = "function", name = "cancel all of path but next", notes = ["game/military/routes.md"] }
 "0xd54a60" = { kind = "function", name = "attack permission query", notes = ["game/military/armies.md"] }
 "0xd55c20" = { kind = "function", notes = ["game/military/army-checks-in-searches.md"] }
 "0xd55e70" = { kind = "function", name = "may attach to transport", notes = ["game/military/armies.md", "game/military/units.md"] }
@@ -4076,7 +4078,7 @@
 "0xd5cd20" = { kind = "function", notes = ["game/military/army-orders.md", "game/military/units.md"] }
 "0xd5ce40" = { kind = "function", notes = ["game/military/army-checks-in-searches.md", "game/military/army-orders.md"] }
 "0xd5cf10" = { kind = "function", notes = ["game/military/army-orders.md"] }
-"0xd5cf90" = { kind = "function", notes = ["game/military/army-orders.md", "game/military/units.md"] }
+"0xd5cf90" = { kind = "function", notes = ["game/military/army-orders.md", "game/military/routes.md", "game/military/units.md"] }
 "0xd5d490" = { kind = "code", notes = ["game/military/units.md"] }
 "0xd5d512" = { kind = "code", notes = ["game/military/units.md"] }
 "0xd5d680" = { kind = "function", notes = ["game/military/army-orders.md", "game/military/routes.md", "game/military/units.md"] }
@@ -7290,7 +7292,7 @@
 "0x1cc8e98" = { kind = "data", notes = ["game/program/loading.md"] }
 "0x1cc8f50" = { kind = "data", notes = ["game/interface/main-menu.md"] }
 "0x1cc9af8" = { kind = "data", notes = ["game/interface/main-menu.md", "game/military/leaders.md"] }
-"0x1cca7e0" = { kind = "data", notes = ["game/military/armies.md", "game/military/units.md"] }
+"0x1cca7e0" = { kind = "data", notes = ["game/military/armies.md", "game/military/routes.md", "game/military/units.md"] }
 "0x1ccb568" = { kind = "data", notes = ["game/military/units.md"] }
 "0x1ccb658" = { kind = "data", notes = ["game/military/units.md"] }
 "0x1ccb748" = { kind = "data", notes = ["game/military/units.md"] }

@@ -764,6 +764,15 @@ pub fn points() -> Vec<Point> {
         Point::keep(PROVINCE_FORT_ZOC, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 48", "province fort zone of control"),
         Point::keep(UNIT_HAS_MODIFIER, "48 89 5c 24 08 48 89 74 24 10 4c 89 4c 24 20 55", "unit boolean modifier check"),
         Point::keep(0xd4535busize, "ff 90 18 01 00 00 84 c0", "unit locked-in-movement vtable slot").uses(&[Unit::LOCKED_IN_MOVE_SLOT]),
+        Point::method(classes::ARMY, Unit::LOCKED_IN_MOVE_SLOT, 0xd4f2a0, "army movement lock method"),
+        Point::keep(0xd4f2a0usize, "0f b6 81 02 02 00 00 c3", "army movement lock getter").uses(&[Unit::MOVEMENT_LOCKED]),
+        Point::method(classes::FLEET, Unit::LOCKED_IN_MOVE_SLOT, 0x90f210, "fleet movement lock method"),
+        Point::keep(
+            0x90f210usize,
+            "40 53 48 83 ec 20 80 b9 02 02 00 00 00 75 32 48 8b 99 18 02 00 00 48 85 db 74 1e 0f 1f 44 00 00 48 8b 0b 48 8b 01 ff 90 18 01 00 00",
+            "fleet movement lock getter",
+        )
+        .uses(&[Unit::MOVEMENT_LOCKED, Unit::ABOARD, Unit::LOCKED_IN_MOVE_SLOT]),
         Point::keep(SCOPE_DESTROY, "48 89 5c 24 08 57 48 83 ec 20 48 8b 99 c0 00 00 00 48 8b f9 48 85 db", "scope destructor"),
         Point::keep(SCOPE_COPY, "48 89 5c 24 18 48 89 4c 24 08 55 56 57 41 54 41 55 41 56 41 57 48 83 ec 20 48 8b ea 48 8b f1 c7 41 08 65 01", "scope copy"),
     ]

@@ -34,10 +34,11 @@ use serde_json::{Map, Value};
 use shape::{Shape, Shaped};
 use std::fmt;
 
-/// The version of the capability catalogue (ADR one-capability-catalogue),
-/// which `describe` answers: it changes when a capability that exists changes
-/// what it means or how it is shaped, not when one is added.
-pub const API_VERSION: &str = "0.3";
+/// The version of the capability catalogue (ADR one-capability-catalogue,
+/// ADR minor-api-versions-stay-backward-compatible), which `describe` answers:
+/// minor increments stay backward compatible within the same major version;
+/// breaking removals or shape changes raise the major version.
+pub const API_VERSION: &str = "0.4";
 
 /// The named pipe the game serves remote control on
 /// (ADR remote-control-engine-and-transports), one JSON request per line in and

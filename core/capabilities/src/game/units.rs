@@ -42,8 +42,7 @@ const TROOP_SHIPS: GameFunction<1> = GameFunction::at(0xd45d70);
 /// A unit's method `(unit, leave empty ones, text or null)`: whether it may
 /// consolidate its regiments.
 const MAY_CONSOLIDATE: usize = 0x148;
-/// A unit mission's method that answers its kind; a unit's mercenary company.
-const MISSION_KIND: usize = 0x50;
+/// A unit's mercenary company pointer offset.
 const COMPANY: usize = 0x48;
 /// The mission kinds of drilling and of evading.
 const DRILLING: u32 = 15;
@@ -79,7 +78,7 @@ pub fn points() -> Vec<Point> {
         // The drill button's state: the mission's kind.
         Point::keep(0x147f7b1usize, "48 8b 88 f8 01 00 00 48 85 c9 74 13 48 8b 01 ff 50 50 83 f8 0f", "drilling").uses(&[
             Unit::TASK,
-            MISSION_KIND,
+            Unit::MISSION_KIND_SLOT,
             DRILLING as usize,
         ]),
         Point::keep(0x147fabeusize, "48 8b 4f 38 4c 8b c8 48 2b 4f 30", "split in half").uses(&[Unit::REGIMENTS, Unit::REGIMENTS + 8]),
@@ -187,14 +186,6 @@ fn mission_text(mission: &str, id: u64, location: u32, target: Option<u32>) -> R
 fn answered(m: &Memory, ask: impl FnOnce(usize) -> eu4_harmony_core_base::Result<usize>) -> GResult<Choice> {
     let (yes, text) = game_string::written(m, ask)?;
     Ok(if yes as u8 != 0 { Choice::can(Vec::new()) } else { Choice::cannot(super::reasons(&text), Vec::new()) })
-}
-
-fn mission_kind(m: &Memory, unit: Unit) -> GResult<u32> {
-    let mission = unit.task(m)?;
-    if mission == 0 {
-        return Ok(0);
-    }
-    Ok(m.call(m.vslot(mission, MISSION_KIND)?, &[mission])? as u32)
 }
 
 /// The player's units of the same kind as `unit` in its province, it first:
@@ -339,7 +330,7 @@ pub fn options(Session { m, ctx, .. }: Session, args::Options { army: ArmyId(id)
     }
     if army::is_army(m, unit)? {
         out.push(entry("consolidate", may_consolidate(m, unit)?));
-        let drilling = mission_kind(m, unit)? == DRILLING;
+        let drilling = army::mission_kind(m, unit)? == DRILLING;
         out.push(entry(if drilling { "stop_drill" } else { "drill" }, if drilling { Choice::can(Vec::new()) } else { may_drill(m, unit)? }));
         let to_transport = unit.to_transport(m)?;
         out.push(entry(if to_transport { "detach_from_transport" } else { "attach_to_transport" }, may_to_transport(m, unit)?));
@@ -485,7 +476,7 @@ pub fn consolidate(Session { m, ctx, commands, .. }: Session, args::Consolidate 
 
 pub fn drill(Session { m, ctx, commands, .. }: Session, args::Drill { army: ArmyId(id) }: args::Drill) -> GResult<()> {
     let unit = army::own_land(m, &ctx, id)?;
-    if mission_kind(m, unit)? == DRILLING {
+    if army::mission_kind(m, unit)? == DRILLING {
         return Err(checks::state("the army drills already"));
     }
     action::allowed(&may_drill(m, unit)?, "drill this army")?;
@@ -494,7 +485,7 @@ pub fn drill(Session { m, ctx, commands, .. }: Session, args::Drill { army: Army
 
 pub fn stop_drill(Session { m, ctx, commands, .. }: Session, args::StopDrill { army: ArmyId(id) }: args::StopDrill) -> GResult<()> {
     let unit = army::own_land(m, &ctx, id)?;
-    if mission_kind(m, unit)? != DRILLING {
+    if army::mission_kind(m, unit)? != DRILLING {
         return Err(checks::state("the army does not drill"));
     }
     action::post(commands, &drill_text(id), "stop drilling this army")
@@ -516,7 +507,7 @@ pub fn mission(Session { m, ctx, commands, .. }: Session, args::Mission { army: 
     }
     let text = mission_text(&mission, id, army::location(m, fleet)?, target).map_err(|needs| checks::needs_target(&mission, needs))?;
     // The evade button stops evading instead, when the fleet evades.
-    if mission == "evade" && mission_kind(m, fleet)? == EVADING {
+    if mission == "evade" && army::mission_kind(m, fleet)? == EVADING {
         return Err(checks::state("the fleet evades already"));
     }
     action::post(commands, &text, &format!("give this fleet the mission {mission}"))?;
@@ -709,7 +700,7 @@ mod tests {
         image.strings().function(army::FIND_ID.rva(), find as *const ()).function(MAY_DISBAND.rva(), may_disband as *const ());
         image.function(MAY_DRILL.rva(), may_drill as *const ());
         let (tur, byz) = (Tag(u64::from_le_bytes(*b"TUR\0\0\0\0\0")), Tag(u64::from_le_bytes(*b"BYZ\0\0\0\0\0")));
-        let kinds = Object::new(MISSION_KIND + 8).u64(MISSION_KIND, mission_kind as *const () as u64);
+        let kinds = Object::new(Unit::MISSION_KIND_SLOT + 8).u64(Unit::MISSION_KIND_SLOT, mission_kind as *const () as u64);
         let mission = |kind: u32| match kind {
             0 => None,
             kind => Some(Object::new(0x10).u64(0, kinds.at() as u64).u64(8, kind.into())),

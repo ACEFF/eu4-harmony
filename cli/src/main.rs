@@ -59,7 +59,7 @@ usage:
       mod has none.
   eu4-harmony check [<mod dir>]
       Reads the mod as the framework does, without the game: the manifest
-      (and that its api_version is this tool's), every Lua file compiling,
+      (and that its api_version is supported by this tool), every Lua file compiling,
       every localisation file, and no file under ui/ where the layout puts
       nothing. Lists each problem, and fails when there is one.
   eu4-harmony package [<mod dir>] [--out <dir>]
@@ -499,10 +499,12 @@ fn cmd_check(args: &Args) -> Result<()> {
     let root = mod_root(&start_dir(args)?)?;
     let checked = check::check(&root);
     if checked.problems.is_empty() {
+        let api_version = checked.manifest.as_ref().map_or(eu4_harmony_remote::API_VERSION, |m| m.api_version.as_str());
         println!(
-            "ok: {} Lua file(s) compile, {} localisation file(s) read, the manifest is for api_version {}",
+            "ok: {} Lua file(s) compile, {} localisation file(s) read, the manifest is for api_version {} (supported by {})",
             checked.scripts.len(),
             checked.texts.len(),
+            api_version,
             eu4_harmony_remote::API_VERSION
         );
         return Ok(());
