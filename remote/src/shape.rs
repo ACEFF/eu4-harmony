@@ -267,6 +267,7 @@ impl Shaped for crate::Capability {
                 field("about", Shape::Text),
                 field("in_game", Shape::Boolean),
                 field("country", Shape::Boolean),
+                field("as_country", Shape::Boolean),
                 field("extensions", Shape::Boolean),
                 field("as_game", Shape::Boolean),
                 field("args", Shape::List(Box::new(parameter))),

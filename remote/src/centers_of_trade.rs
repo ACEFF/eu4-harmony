@@ -10,7 +10,7 @@ group! {
     /// The center of trade in a province, and what the province view offers
     /// for it now: upgrading it a level, and downgrading it a level, each
     /// with whether the player can, why not, and the cost.
-    game Options "options" {
+    country Options "options" {
         /// The province.
         province: ProvinceId,
     } -> CenterOfTradeOptions, "province; level: 0 for none, else 1 to 3; upgrade and downgrade, each can, reasons, cost";
@@ -18,7 +18,7 @@ group! {
     /// as clicking the province view's button and confirming does, at the
     /// game's cost. Refused with the game's reasons when the game would not
     /// let the player now.
-    game Upgrade "upgrade" {
+    country Upgrade "upgrade" {
         /// The province.
         province: ProvinceId,
     } -> (), "null once it is upgraded";
@@ -26,7 +26,7 @@ group! {
     /// as right-clicking the province view's button and confirming does, at
     /// the game's cost. Refused with the game's reasons when the game would
     /// not let the player now.
-    game Downgrade "downgrade" {
+    country Downgrade "downgrade" {
         /// The province.
         province: ProvinceId,
     } -> (), "null once it is downgraded";

@@ -11,12 +11,12 @@ group! {
     /// offer now: choosing each kind of power, and cancelling the focus
     /// set. The game lets the focus change only once in a while; until then
     /// every one is refused with the game's line saying when.
-    game Options "options" {} -> Focus, "focus (adm, dip, mil or null), choose (one for each of adm, dip, mil: focus, can, reasons, cost), cancel (can, reasons, cost)";
+    country Options "options" {} -> Focus, "focus (adm, dip, mil or null), choose (one for each of adm, dip, mil: focus, can, reasons, cost), cancel (can, reasons, cost)";
 
     /// Sets the national focus on a kind of monarch power, as its button in
     /// the court view does. Refused with the game's reasons when the focus
     /// cannot change yet, and when it is already on that kind.
-    game Choose "choose" {
+    country Choose "choose" {
         /// The kind of power: adm, dip or mil.
         focus: PowerKind,
     } -> (), "null once the focus is set";
@@ -24,7 +24,7 @@ group! {
     /// Removes the national focus, as pressing the button of the focus set
     /// does. Refused with the game's reasons when the focus cannot change
     /// yet, and when none is set.
-    game Cancel "cancel" {} -> (), "null once the focus is removed";
+    country Cancel "cancel" {} -> (), "null once the focus is removed";
 }
 
 /// The national focus and what the focus buttons offer.

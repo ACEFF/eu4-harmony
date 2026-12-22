@@ -843,9 +843,17 @@ impl Fake {
 }
 
 impl Host for Fake {
-    fn run(&self, _: usize, request: Request) -> Called {
+    fn run(&self, _: usize, request: Request, as_country: Option<eu4_harmony_remote::CountryTag>) -> Called {
+        if as_country.is_some() && !request.as_country() {
+            return Called::Done(Err(Error::new(Code::InvalidArgument, format!("{} does not support acting as a specific country", request.name()))));
+        }
         let name = request.name();
-        let json = eu4_harmony_remote::form::as_lua(|| serde_json::to_value(&request)).unwrap_or(Value::Null);
+        let mut json = eu4_harmony_remote::form::as_lua(|| serde_json::to_value(&request)).unwrap_or(Value::Null);
+        if let Some(country) = as_country {
+            if let Value::Object(map) = &mut json {
+                map.insert("as_country".into(), Value::String(country.to_string()));
+            }
+        }
         let mut store = self.store();
         store.calls.push(json.clone());
         let answered = match store.answers.get(&name) {
@@ -854,7 +862,7 @@ impl Host for Fake {
                     return self.wait(days, &store);
                 }
                 let calendar = self.calendar();
-                if let Some(result) = store.world.as_mut().and_then(|w| w.answer(&request, calendar)) {
+                if let Some(result) = store.world.as_mut().and_then(|w| w.answer(&request, as_country, calendar)) {
                     result.map(Output::Json)
                 } else {
                     store.unanswered.push(name.clone());

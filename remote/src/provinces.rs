@@ -46,7 +46,7 @@ group! {
     /// country.governing_capacity separately before and after a command.
     /// Refused for another country's province. A state projection is absent
     /// when its costs cannot be determined without changing the world.
-    game Area "area" {
+    country Area "area" {
         /// An owned province of the area.
         province: ProvinceId,
     } -> AreaSnapshot, "area (content key), owner, provinces (owned province numbers), development (their total), trade_company (any owned member belongs to one), state, governing_cost, make_state_cost (additional cost of statehood without coring, null when unavailable), unavailable_reason; all costs in integer thousandths";
@@ -69,116 +69,116 @@ group! {
     /// reasons why not, as the button's tooltip gives them, and its cost.
     /// Setting a state edict is one entry for each edict. Its buildings are
     /// building.options'.
-    game Options "options" {
+    country Options "options" {
         /// The province.
         province: ProvinceId,
     } -> Vec<ProvinceOption>, "one for each action: action (the capability's own name, such as develop_tax), edict (the edict's content key, for set_edict), can, reasons, cost";
     /// Raises the province's base tax by one, for administrative points, as
     /// the province view's develop button does. Refused with the game's
     /// reasons, one a line, as province.options gives them.
-    game DevelopTax "develop_tax" {
+    country DevelopTax "develop_tax" {
         /// The province.
         province: ProvinceId,
     } -> (), "null once done";
     /// Raises the province's base production by one, for diplomatic points.
-    game DevelopProduction "develop_production" {
+    country DevelopProduction "develop_production" {
         /// The province.
         province: ProvinceId,
     } -> (), "null once done";
     /// Raises the province's base manpower by one, for military points.
-    game DevelopManpower "develop_manpower" {
+    country DevelopManpower "develop_manpower" {
         /// The province.
         province: ProvinceId,
     } -> (), "null once done";
     /// Exploits the province's base tax for ducats, as the province view's
     /// exploit button does once the player confirms: the province loses
     /// development and the button waits for years.
-    game ExploitTax "exploit_tax" {
+    country ExploitTax "exploit_tax" {
         /// The province.
         province: ProvinceId,
     } -> (), "null once done";
     /// Exploits the province's base production for sailors.
-    game ExploitProduction "exploit_production" {
+    country ExploitProduction "exploit_production" {
         /// The province.
         province: ProvinceId,
     } -> (), "null once done";
     /// Exploits the province's base manpower for manpower.
-    game ExploitManpower "exploit_manpower" {
+    country ExploitManpower "exploit_manpower" {
         /// The province.
         province: ProvinceId,
     } -> (), "null once done";
     /// Raises the province's local autonomy for a while, as the province
     /// view's button does.
-    game RaiseAutonomy "raise_autonomy" {
+    country RaiseAutonomy "raise_autonomy" {
         /// The province.
         province: ProvinceId,
     } -> (), "null once done";
     /// Lowers the province's local autonomy for a while, as the province
     /// view's button does.
-    game LowerAutonomy "lower_autonomy" {
+    country LowerAutonomy "lower_autonomy" {
         /// The province.
         province: ProvinceId,
     } -> (), "null once done";
     /// Makes the province's area a state of the player's, as the province
     /// view's button does.
-    game MakeState "make_state" {
+    country MakeState "make_state" {
         /// The province.
         province: ProvinceId,
     } -> (), "null once done";
     /// Makes the player's state in the province's area a territory again, as
     /// the province view's button does.
-    game MakeTerritory "make_territory" {
+    country MakeTerritory "make_territory" {
         /// The province.
         province: ProvinceId,
     } -> (), "null once done";
     /// Sets an edict in the player's state the province is in, replacing the
     /// one set there, as the state's edict picker does.
-    game SetEdict "set_edict" {
+    country SetEdict "set_edict" {
         /// A province of the state.
         province: ProvinceId,
         /// The edict's content key, such as `edict_advancement_effort`.
         edict: String,
     } -> (), "null once done";
     /// Cancels the edict set in the player's state the province is in.
-    game CancelEdict "cancel_edict" {
+    country CancelEdict "cancel_edict" {
         /// A province of the state.
         province: ProvinceId,
     } -> (), "null once done";
     /// Starts making the province a core of the player's, for administrative
     /// points, as the province view's core button does.
-    game Core "core" {
+    country Core "core" {
         /// The province.
         province: ProvinceId,
     } -> (), "null once done";
     /// Stops the player making the province a core, as the province view's
     /// cancel button does; the points spent are not given back.
-    game CancelCore "cancel_core" {
+    country CancelCore "cancel_core" {
         /// The province.
         province: ProvinceId,
     } -> (), "null once done";
     /// Starts changing the province's culture to the player's primary
     /// culture, for diplomatic points, as the province view's button does
     /// once the player confirms.
-    game ChangeCulture "change_culture" {
+    country ChangeCulture "change_culture" {
         /// The province.
         province: ProvinceId,
     } -> (), "null once done";
     /// Stops changing the province's culture, as the province view's cancel
     /// button does; the points spent are not given back.
-    game CancelCulture "cancel_culture" {
+    country CancelCulture "cancel_culture" {
         /// The province.
         province: ProvinceId,
     } -> (), "null once done";
     /// Moves the player's capital to the province, for administrative
     /// points, as the province view's button does once the player confirms.
-    game MoveCapital "move_capital" {
+    country MoveCapital "move_capital" {
         /// The province.
         province: ProvinceId,
     } -> (), "null once done";
     /// Moves the player's trade port to the coastal province, and with it
     /// the home trade node, for diplomatic points, as the province view's
     /// button does once the player confirms.
-    game MoveTradePort "move_trade_port" {
+    country MoveTradePort "move_trade_port" {
         /// The province.
         province: ProvinceId,
     } -> (), "null once done";
@@ -186,21 +186,21 @@ group! {
     /// diplomatic points, as the province view's button does once the
     /// player confirms: it grows into the player's province by itself, with
     /// no colonist.
-    game EstablishSiberianFrontier "establish_siberian_frontier" {
+    country EstablishSiberianFrontier "establish_siberian_frontier" {
         /// The province.
         province: ProvinceId,
     } -> (), "null once done";
     /// Makes an uncolonized province tribal land of the player's native
     /// country, for administrative points, as the province view's button
     /// does.
-    game AddTribalLand "add_tribal_land" {
+    country AddTribalLand "add_tribal_land" {
         /// The province.
         province: ProvinceId,
     } -> (), "null once done";
     /// Razes a province of the player's horde, as the province view's
     /// button does once the player confirms: the province loses
     /// development, and the horde gains reform progress.
-    game Raze "raze" {
+    country Raze "raze" {
         /// The province.
         province: ProvinceId,
     } -> (), "null once done";

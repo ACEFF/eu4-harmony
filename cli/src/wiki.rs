@@ -85,6 +85,13 @@ pub fn capability_page(c: &Capability) -> String {
             "It acts as a country: the one the player plays, or in observe mode the country in view; with none in view it fails with no_country."
         );
     }
+    if c.as_country {
+        let _ = writeln!(
+            text,
+            "Supports acting as a specific country: in Lua via game.as(\"TAG\").{}, or on the command line with --as-game --as-country TAG (\"as\": \"game\", \"as_country\": \"TAG\" on the pipe).",
+            c.name()
+        );
+    }
     if c.as_game {
         let _ = writeln!(
             text,
@@ -149,10 +156,12 @@ main.lua runs once, at startup, and returns a table of handlers, one for
 each signal the mod hears. Each handler call runs as a task, which may wait
 for an answer (a function marked \"waits\") while the game goes on; game, the
 same table every time, reaches the capabilities as game.<group>.<name>(...)
-(eu4-harmony wiki <group>) only while a handler or a task runs. A
-capability or function that fails as the game or the system may make it
-fail returns nil, err; one called wrongly raises an error, which ends the
-handler's call, is logged, and the mod is called again with the next signal.
+(eu4-harmony wiki <group>) only while a handler or a task runs, and
+game.as(\"TAG\").<group>.<name>(...) runs supported country capabilities as
+that country instead of the player's. A capability or function that fails as
+the game or the system may make it fail returns nil, err; one called wrongly
+raises an error, which ends the handler's call, is logged, and the mod is
+called again with the next signal.
 
 handlers (each gets game first):
 ",
@@ -226,8 +235,12 @@ as the player or as the game:
   capability on the pipe) reads everything the game keeps, and may also do
   what the game's and the mods' scripts do, which no player could; a
   capability that does so says it, and a request as the player asking for it
-  fails with as_the_game. A program that should know only what the player
-  knows, such as an AI judged on its play, sends requests as the player.
+  fails with as_the_game. For capabilities that support acting as a specific
+  country, --as-game --as-country <tag> (\"as_country\": \"<tag>\" on the pipe)
+  runs the capability as that country instead of the player's; a request as
+  the player supplying --as-country fails with as_the_game. A program that
+  should know only what the player knows, such as an AI judged on its play,
+  sends requests as the player.
 
 how a game goes:
   menu says where the game is and which process answers. From the main

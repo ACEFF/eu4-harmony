@@ -32,7 +32,7 @@ group! {
     /// view sets with its buttons rather than lists, with the most ducats
     /// the view lets the player ask (or give), the whole that the receiving
     /// side shares.
-    game TermOptions "terms" {
+    country TermOptions "terms" {
         /// The country the player is at war with.
         country: CountryTag,
         /// The offer tab's terms, instead of the demand tab's.
@@ -45,7 +45,7 @@ group! {
     /// `peace.offer`) does. `invalid_argument` for a term the peace view does
     /// not offer; `rejected` for a term the view would not let the player
     /// add, with the view's reasons.
-    game Evaluate "evaluate" {
+    country Evaluate "evaluate" {
         /// The country the player is at war with.
         country: CountryTag,
         /// The terms, such as `[{"term":"demand_provinces","province":236},{"term":"humiliate"}]`.
@@ -62,7 +62,7 @@ group! {
     /// `rejected` when the view would not let the player add a term, or send
     /// the treaty, with the view's reasons; `invalid_argument` for a term
     /// the view does not offer.
-    game Demand "demand" {
+    country Demand "demand" {
         /// The country the player is at war with.
         country: CountryTag,
         /// The terms, such as `[{"term":"demand_provinces","province":236}]`.
@@ -71,7 +71,7 @@ group! {
     /// Offers these terms to a country the player is at war with, as the
     /// peace view's offer tab sends them, and answers what it answered;
     /// refused as `peace.demand` is.
-    game Offer "offer" {
+    country Offer "offer" {
         /// The country the player is at war with.
         country: CountryTag,
         /// The terms, such as `[{"term":"concede_defeat"}]`.

@@ -11,13 +11,13 @@ group! {
 
     /// The player's merchants, how many are free, and where the others are:
     /// each node the player has a merchant in, with what it does there.
-    game List "list" {} -> Merchants, "merchants: the player's; free: those not sent; placed: node, name, mission (collect or steer), arriving (on its way), steer_to (the node it steers to, or null)";
+    country List "list" {} -> Merchants, "merchants: the player's; free: those not sent; placed: node, name, mission (collect or steer), arriving (on its way), steer_to (the node it steers to, or null)";
     /// What the trade view offers the player in a trade node now: sending a
     /// merchant there to collect, or to steer trade (changing the mission of
     /// the one there), recalling the player's merchant, and, for a merchant
     /// that steers, each node downstream it can steer to; each with whether
     /// the player can, why not, and the cost.
-    game Options "options" {
+    country Options "options" {
         /// The trade node's content key, such as `english_channel`.
         node: String,
     } -> Box<MerchantOptions>, "node, name; mission: what the player's merchant there does, or null; arriving: it is on its way; collect, steer and recall, each can, reasons, cost; steer_to: node, name, current, can, reasons, cost for each node downstream";
@@ -25,7 +25,7 @@ group! {
     /// view's button does, or has the player's merchant there collect
     /// instead of steering. Refused with the game's reasons when the game
     /// would not let the player now.
-    game Collect "collect" {
+    country Collect "collect" {
         /// The trade node's content key.
         node: String,
     } -> (), "null once the merchant is on its way, or collects";
@@ -33,13 +33,13 @@ group! {
     /// trade view's button does, or has the player's merchant there steer
     /// instead of collecting. Refused with the game's reasons when the game
     /// would not let the player now.
-    game Steer "steer" {
+    country Steer "steer" {
         /// The trade node's content key.
         node: String,
     } -> (), "null once the merchant is on its way, or steers";
     /// Recalls the player's merchant from a trade node, as the trade view's
     /// button does, once it is there.
-    game Recall "recall" {
+    country Recall "recall" {
         /// The trade node's content key.
         node: String,
     } -> (), "null once the merchant is recalled";
@@ -47,7 +47,7 @@ group! {
     /// of the nodes downstream, as choosing it in the trade view does.
     /// Refused with the game's reasons when the game would not let the
     /// player now.
-    game SteerTo "steer_to" {
+    country SteerTo "steer_to" {
         /// The trade node the merchant is in.
         node: String,
         /// The node downstream to steer to.
@@ -58,7 +58,7 @@ group! {
     /// player follows there, and for each whether the player can choose it
     /// now, why not (the game's reasons, the wait after the last choice
     /// among them), and the cost.
-    game Policies "policies" {
+    country Policies "policies" {
         /// The trade node's content key.
         node: String,
     } -> TradingPolicies, "node, name; current: the policy the player follows there, or null; policies: policy, name, current, can, reasons, cost";
@@ -66,7 +66,7 @@ group! {
     /// view's policy button does once the player confirms. Refused with the
     /// game's reasons when the game would not let the player now
     /// (`merchant.policies` says so beforehand).
-    game SetPolicy "set_policy" {
+    country SetPolicy "set_policy" {
         /// The trade node's content key.
         node: String,
         /// The trading policy's content key.

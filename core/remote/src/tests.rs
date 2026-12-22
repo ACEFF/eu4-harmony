@@ -61,7 +61,7 @@ struct Scripted {
     /// What running a request does besides.
     does: Option<Box<dyn FnMut() + Send>>,
     /// How the request run last acts, and those run before it.
-    acted: Vec<As>,
+    acted: Vec<Acting>,
 }
 
 impl Scripted {
@@ -76,7 +76,7 @@ fn nothing() -> Response {
 }
 
 impl Catalogue for Scripted {
-    fn run(&mut self, request: Request, acting: As, signals: Option<&signals::Buffer>, now: Instant) -> Outcome {
+    fn run(&mut self, request: Request, acting: Acting, signals: Option<&signals::Buffer>, now: Instant) -> Outcome {
         self.acted.push(acting);
         let name = request.name();
         self.ran.push(name.clone());
@@ -84,7 +84,7 @@ impl Catalogue for Scripted {
             does();
         }
         match request {
-            Request::Signals(r) => signals::run(r, signals.expect("the engine keeps signals"), game::view(game::Caller::Remote(acting)), now),
+            Request::Signals(r) => signals::run(r, signals.expect("the engine keeps signals"), game::view(game::Caller::Remote(acting.role)), now),
             _ => Outcome::Done(self.answers.get(&name).cloned().unwrap_or_else(nothing)),
         }
     }
@@ -247,7 +247,7 @@ fn each_request_acts_as_it_asks_and_its_wait_too() {
     let waits =
         engine.submit_as(Request::Signals(SignalsRequest::Read { since: None, wait_ms: Some(10_000), process: None, kinds: None, countries: None }), As::Game);
     engine.run(&mut game, &Place::Game, PLENTY);
-    assert_eq!(game.acted, [As::Game, As::Player, As::Game]);
+    assert_eq!(game.acted, [Acting::GAME, Acting::PLAYER, Acting::GAME]);
     assert!(answer(&first)["ok"] == true && answer(&second)["ok"] == true);
     assert!(log().iter().any(|l| l.contains(r#"{"capability":"session.get"} as the game: ok in "#)), "{:#?}", log());
     // A signal only the full view shows answers the read as the game that
@@ -507,4 +507,27 @@ fn what_happens_inside_a_request_is_kept_as_signals() {
     let (run, read) = got.recv_timeout(Duration::from_secs(10)).expect("the engine held itself up keeping a signal from inside a request");
     assert_eq!(run, ok(json!("Gold changed by 100")));
     assert_eq!(read["result"]["signals"], json!([{"number": 1, "signal": "session_ended", "reason": "load"}]), "{read}");
+}
+
+#[test]
+fn acting_country_requires_as_game_and_capability_support() {
+    use eu4_harmony_remote::monuments::MonumentRequest;
+    let fra = CountryTag(*b"FRA");
+    let mon = Request::Monument(MonumentRequest::List { include_subjects: None });
+    let session = Request::Session(SessionRequest::Get {});
+    let engine = Engine::new(fake::quiet);
+    let mut game = Scripted::default();
+
+    // Acting as a specific country while acting as the player is refused with as_the_game.
+    let as_player = engine.submit_as(mon.clone(), Acting::as_country(As::Player, fra));
+    // Acting as a specific country on a capability without as_country is refused with invalid_argument.
+    let unsupported = engine.submit_as(session, Acting::as_country(As::Game, fra));
+    // Acting as a specific country as the game on a supported capability runs with that Acting.
+    let allowed = engine.submit_as(mon, Acting::as_country(As::Game, fra));
+
+    engine.run(&mut game, &Place::Game, PLENTY);
+    assert!(error("as_the_game")(&answer(&as_player)));
+    assert!(error("invalid_argument")(&answer(&unsupported)));
+    assert_eq!(answer(&allowed)["ok"], true);
+    assert_eq!(game.acted, vec![Acting::as_country(As::Game, fra)]);
 }

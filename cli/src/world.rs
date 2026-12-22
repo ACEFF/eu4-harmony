@@ -25,7 +25,7 @@ use eu4_harmony_remote::{
     provinces::ProvinceRequest,
     script::{Scope, ScriptRequest},
     session::SessionRequest,
-    ArmyId, Error, ProvinceId, Request,
+    ArmyId, CountryTag, Error, ProvinceId, Request,
 };
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
@@ -186,8 +186,9 @@ impl World {
             crate::fake::check("country.opinion", &world.opinion_json(&t.of, &t.toward))
                 .map_err(|e| format!("the world's opinion of {} of {}: {e}", t.of, t.toward))?;
         }
+        let player = world.player();
         for a in &world.armies {
-            crate::fake::check("army.get", &world.army_json(a)).map_err(|e| format!("the world's army {}: {e}", a.id))?;
+            crate::fake::check("army.get", &world.army_json(a, &player)).map_err(|e| format!("the world's army {}: {e}", a.id))?;
         }
         for p in &world.provinces {
             crate::fake::check("province.get", &world.province_json(p)).map_err(|e| format!("the world's province {}: {e}", p.id))?;
@@ -216,24 +217,23 @@ impl World {
         self.provinces.iter().find(|p| p.id == id).ok_or_else(|| province_checks::not_found(id))
     }
 
-    /// The player's army or fleet `id`.
-    fn own(&self, id: u64) -> Result<&Army, Error> {
-        let player = self.player();
-        self.armies.iter().find(|a| a.id == id && a.owner == player).ok_or_else(|| army_checks::not_own(id))
+    /// `actor`'s army or fleet `id`.
+    fn own(&self, actor: &str, id: u64) -> Result<&Army, Error> {
+        self.armies.iter().find(|a| a.id == id && a.owner == actor).ok_or_else(|| army_checks::not_own(id))
     }
 
-    /// The player's land army `id`.
-    fn own_land(&self, id: u64) -> Result<&Army, Error> {
-        let army = self.own(id)?;
+    /// `actor`'s land army `id`.
+    fn own_land(&self, actor: &str, id: u64) -> Result<&Army, Error> {
+        let army = self.own(actor, id)?;
         if army.kind != "army" {
             return Err(army_checks::not_land());
         }
         Ok(army)
     }
 
-    /// The player's land army `id`, which the game lets the framework order.
-    fn orderable(&self, id: u64) -> Result<&Army, Error> {
-        let army = self.own_land(id)?;
+    /// `actor`'s land army `id`, which the game lets the framework order.
+    fn orderable(&self, actor: &str, id: u64) -> Result<&Army, Error> {
+        let army = self.own_land(actor, id)?;
         army_checks::orderable(&army.condition())?;
         Ok(army)
     }
@@ -346,8 +346,8 @@ impl World {
         None
     }
 
-    fn army_json(&self, a: &Army) -> Value {
-        let own = a.owner == self.player();
+    fn army_json(&self, a: &Army, actor: &str) -> Value {
+        let own = a.owner == actor;
         let full = f64::from(a.regiments);
         let mut units = json!({"infantry": 0, "cavalry": 0, "artillery": 0, "heavy_ship": 0, "light_ship": 0, "galley": 0, "transport": 0});
         units[if a.kind == "navy" { "heavy_ship" } else { "infantry" }] = json!(a.regiments);
@@ -379,8 +379,21 @@ impl World {
         })
     }
 
+    fn actor_for(&self, as_country: Option<CountryTag>) -> Result<String, Error> {
+        match as_country {
+            Some(tag) => {
+                let tag = tag.to_string();
+                if !self.country_known(&tag) {
+                    return Err(country_checks::not_found(&tag));
+                }
+                Ok(tag)
+            }
+            None => Ok(self.player()),
+        }
+    }
+
     /// The answer to `request`, if the world answers that capability.
-    pub fn answer(&mut self, request: &Request, calendar: crate::fake::Calendar) -> Option<Result<Value, Error>> {
+    pub fn answer(&mut self, request: &Request, as_country: Option<CountryTag>, calendar: crate::fake::Calendar) -> Option<Result<Value, Error>> {
         Some(match request {
             Request::Session(SessionRequest::Get {}) => {
                 Ok(json!({"number": calendar.session.max(1), "player": self.player(), "observing": false, "date": self.current_date(calendar)}))
@@ -458,39 +471,44 @@ impl World {
                     Value::Array(list)
                 })
             }
-            Request::Army(ArmyRequest::Get { army: ArmyId(id) }) => self.own(*id).map(|a| self.army_json(a)),
-            Request::Army(ArmyRequest::List {}) => {
-                let player = self.player();
-                Ok(Value::Array(self.armies.iter().filter(|a| a.owner == player).map(|a| self.army_json(a)).collect()))
+            Request::Army(ArmyRequest::Get { army: ArmyId(id) }) => {
+                self.actor_for(as_country).and_then(|actor| self.own(&actor, *id).map(|a| self.army_json(a, &actor)))
             }
+            Request::Army(ArmyRequest::List {}) => self
+                .actor_for(as_country)
+                .map(|actor| Value::Array(self.armies.iter().filter(|a| a.owner == actor).map(|a| self.army_json(a, &actor)).collect())),
             Request::Army(ArmyRequest::At { province: ProvinceId(id) }) => {
                 let id = *id;
+                let player = self.player();
                 // None under fog, as the game shows the player.
                 self.province(id).map(|p| {
                     let seen = |a: &&Army| p.visible && a.province == Some(id) && a.kind == "army";
-                    Value::Array(self.armies.iter().filter(seen).map(|a| self.army_json(a)).collect())
+                    Value::Array(self.armies.iter().filter(seen).map(|a| self.army_json(a, &player)).collect())
                 })
             }
-            Request::Army(ArmyRequest::Selected {}) => match self.selected {
-                Some(id) => self.own_land(id).map(|a| json!(a.id)).map_err(|_| army_checks::none_selected()),
-                None => Err(army_checks::panel_not_open()),
-            },
+            Request::Army(ArmyRequest::Selected {}) => {
+                let player = self.player();
+                match self.selected {
+                    Some(id) => self.own_land(&player, id).map(|a| json!(a.id)).map_err(|_| army_checks::none_selected()),
+                    None => Err(army_checks::panel_not_open()),
+                }
+            }
             Request::Army(ArmyRequest::RouteTo { army: ArmyId(id), province: ProvinceId(to) }) => {
-                self.own_land(*id).and_then(|a| self.route_from(a, *to).map(|r| json!(r)))
+                self.actor_for(as_country).and_then(|actor| self.own_land(&actor, *id).and_then(|a| self.route_from(a, *to).map(|r| json!(r))))
             }
-            Request::Army(ArmyRequest::CanStep { army: ArmyId(id), from: ProvinceId(from), to: ProvinceId(to) }) => {
-                self.own_land(*id).map(|_| json!(self.passable(*to) && self.neighbors(*from).iter().any(|(n, _)| *n == *to)))
-            }
+            Request::Army(ArmyRequest::CanStep { army: ArmyId(id), from: ProvinceId(from), to: ProvinceId(to) }) => self
+                .actor_for(as_country)
+                .and_then(|actor| self.own_land(&actor, *id).map(|_| json!(self.passable(*to) && self.neighbors(*from).iter().any(|(n, _)| *n == *to)))),
             Request::Army(ArmyRequest::CanAttack { army: ArmyId(id), target: ArmyId(target) }) => {
                 let player = self.player();
-                self.own_land(*id).and_then(|own| {
+                self.own_land(&player, *id).and_then(|own| {
                     let other = self.seen(*target)?;
                     Ok(json!(other.id != own.id && self.hostile(&player, &other.owner)))
                 })
             }
             Request::Army(ArmyRequest::Move { army: ArmyId(id), province: ProvinceId(to), transports: _ }) => {
                 let (id, to) = (*id, *to);
-                let route = self.orderable(id).and_then(|a| self.route_from(a, to));
+                let route = self.actor_for(as_country).and_then(|actor| self.orderable(&actor, id).and_then(|a| self.route_from(a, to)));
                 route.map(|route| {
                     if let Some(a) = self.armies.iter_mut().find(|a| a.id == id) {
                         a.route_by = (!route.is_empty()).then(|| "this_mod".into());
@@ -501,7 +519,7 @@ impl World {
             }
             Request::Army(ArmyRequest::Stop { army: ArmyId(id) }) => {
                 let id = *id;
-                self.orderable(id).map(|_| ()).map(|()| {
+                self.actor_for(as_country).and_then(|actor| self.orderable(&actor, id).map(|_| ())).map(|()| {
                     if let Some(a) = self.armies.iter_mut().find(|a| a.id == id) {
                         a.route.clear();
                         a.route_by = None;
@@ -610,7 +628,7 @@ mod tests {
         .unwrap()
     }
 
-    fn ask(world: &mut World, capability: &str, mut args: Value) -> Result<Value, Error> {
+    fn ask_as(world: &mut World, capability: &str, as_country: Option<CountryTag>, mut args: Value) -> Result<Value, Error> {
         let map = args.as_object_mut().expect("request args must be a JSON object");
         // Remote control JSON encodes army IDs as decimal strings.
         for key in ["army", "target"] {
@@ -620,11 +638,15 @@ mod tests {
         }
         map.insert("capability".into(), Value::String(capability.into()));
         let request = eu4_harmony_remote::request_from_fields(map.clone()).unwrap_or_else(|e| panic!("invalid test request {capability}: {e}"));
-        let answer = world.answer(&request, crate::fake::Calendar::default()).unwrap();
+        let answer = world.answer(&request, as_country, crate::fake::Calendar::default()).unwrap();
         if let Ok(value) = &answer {
             crate::fake::check(capability, value).unwrap();
         }
         answer
+    }
+
+    fn ask(world: &mut World, capability: &str, args: Value) -> Result<Value, Error> {
+        ask_as(world, capability, None, args)
     }
 
     #[test]
@@ -781,5 +803,21 @@ mod tests {
         assert!(World::new(json!({"armies": [{"id": 1, "owner": "CAS", "kind": "fleet"}]})).unwrap_err().contains("army 1"));
         assert!(World::new(json!({"countries": {"CAS": {"treasure": 5}}})).unwrap_err().contains("treasure is no field of eu4.Country"));
         assert!(World::new(json!({"provinces": [{"id": 1, "nieghbors": []}]})).unwrap_err().contains("nieghbors"));
+    }
+
+    #[test]
+    fn acting_as_another_country_queries_and_orders_that_countrys_armies() {
+        let mut w = spain();
+        let gra = Some(CountryTag(*b"GRA"));
+        let listed = ask_as(&mut w, "army.list", gra, json!({})).unwrap();
+        assert_eq!(listed.as_array().unwrap().len(), 1);
+        assert_eq!(listed[0]["id"], 2);
+        assert_eq!(listed[0]["route"], json!([219]));
+        assert_eq!(ask_as(&mut w, "army.get", gra, json!({"army": 2})).unwrap()["owner"], "GRA");
+        assert_eq!(ask_as(&mut w, "army.get", gra, json!({"army": 1})).unwrap_err().message, army_checks::not_own(1).message);
+        assert_eq!(ask_as(&mut w, "army.list", Some(CountryTag(*b"ZZZ")), json!({})).unwrap_err().message, country_checks::not_found("ZZZ").message);
+        // Unmodeled capabilities still return None even with an unknown as_country tag.
+        let mon = eu4_harmony_remote::request_from_json(r#"{"capability":"monument.list"}"#).unwrap();
+        assert!(w.answer(&mon, Some(CountryTag(*b"ZZZ")), crate::fake::Calendar::default()).is_none());
     }
 }

@@ -194,14 +194,27 @@ fn handler_shapes() -> Vec<Shape> {
 }
 
 fn game(out: &mut String) {
-    let mut groups: Vec<&str> = game_capabilities().iter().map(|c| c.group).collect();
+    let caps = game_capabilities();
+    let mut groups: Vec<&str> = caps.iter().map(|c| c.group).collect();
     groups.dedup();
+    let mut country_groups: Vec<&str> = caps.iter().filter(|c| c.as_country).map(|c| c.group).collect();
+    country_groups.dedup();
     let _ = writeln!(out, "--- What handlers get: the game's state and commands, by capability group.\n---@class eu4.Game");
+    let _ = writeln!(
+        out,
+        "---@field as fun(country: string): eu4.CountryGame returns a scoped game table whose supported country capabilities act as that country"
+    );
     let _ = writeln!(out, "---@field ui table<string, eu4.Element> {}", lua::ELEMENTS);
     let _ = writeln!(out, "---@field map eu4.game.map");
     let _ = writeln!(out, "---@field window eu4.game.window|table<string, table<string, eu4.Widget>> {}", lua::WINDOWS);
     for group in &groups {
         let _ = writeln!(out, "---@field {group} eu4.game.{group}");
+    }
+    out.push('\n');
+    let _ =
+        writeln!(out, "--- Scoped game table returned by `game.as(tag)`: capabilities that support acting as a specific country.\n---@class eu4.CountryGame");
+    for group in &country_groups {
+        let _ = writeln!(out, "---@field {group} eu4.country.{group}");
     }
     out.push('\n');
     for group in groups {
@@ -216,12 +229,19 @@ fn game(out: &mut String) {
             None => String::new(),
         };
         let _ = writeln!(out, "---@class eu4.game.{group}{overload}\nlocal {table} = {{}}\n");
-        for c in game_capabilities().iter().filter(|c| c.group == group) {
+        for c in caps.iter().filter(|c| c.group == group) {
             capability(out, &table, c);
         }
         let prefix = format!("game.{group}.");
         for f in lua::FUNCTIONS.iter().filter(|f| f.name.starts_with(&prefix)) {
             function(out, &format!("{table}.{}", &f.name[prefix.len()..]), f);
+        }
+    }
+    for group in country_groups {
+        let table = format!("eu4_country_{group}");
+        let _ = writeln!(out, "---@class eu4.country.{group}\nlocal {table} = {{}}\n");
+        for c in caps.iter().filter(|c| c.group == group && c.as_country) {
+            capability(out, &table, c);
         }
     }
     let _ = writeln!(out, "---@class eu4.game.window\nlocal eu4_game_window = {{}}\n");
@@ -406,6 +426,14 @@ mod tests {
             assert!(text.contains(&format!("function {g}")) || text.contains(&format!("{g} = {{}}")), "{g}");
         }
         assert!(text.contains("function eu4_game_map.paint(colors) end"));
+        assert!(text.contains("---@field as fun(country: string): eu4.CountryGame"));
+        assert!(text.contains("---@class eu4.CountryGame"));
+        assert!(text.contains("function eu4_country_monument.list("));
+        assert!(text.contains("function eu4_country_institution.list("));
+        assert!(text.contains("function eu4_country_army.list("));
+        assert!(!text.contains("function eu4_country_monument.all("));
+        assert!(!text.contains("function eu4_country_army.selected("));
+        assert!(!text.contains("function eu4_country_offer."));
     }
 
     #[test]
@@ -488,7 +516,7 @@ mod tests {
         // Every type a result names has a class or alias declaration.
         for class in text.match_indices("eu4.").map(|(i, _)| text[i + 4..].split(|c: char| !c.is_ascii_alphanumeric()).next().unwrap()) {
             assert!(
-                text.contains(&format!("---@class eu4.{class}")) || text.contains(&format!("---@alias eu4.{class} ")) || class == "game",
+                text.contains(&format!("---@class eu4.{class}")) || text.contains(&format!("---@alias eu4.{class} ")) || class == "game" || class == "country",
                 "eu4.{class} is named but not written"
             );
         }

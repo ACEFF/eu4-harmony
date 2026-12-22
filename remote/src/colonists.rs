@@ -15,7 +15,7 @@ group! {
     /// there, and promoting settlement growth there or stopping it, each
     /// with whether the player can, why not, and the cost: a colonist, and
     /// the colonial upkeep a month it adds while it works.
-    game Options "options" {
+    country Options "options" {
         /// The province.
         province: ProvinceId,
     } -> Box<ColonistOptions>, "province; working: the player's colonist works there; size: the colony's settlers, null when there is no colony; send and recall, each can, reasons, cost; expel_from: from (a province of the player's), can, reasons, cost for each minority the player could expel there; growing: the player's colonist promotes settlement growth there; start_growth and stop_growth, each can, reasons, cost";
@@ -23,14 +23,14 @@ group! {
     /// there or grow the player's colony, as the province view's button
     /// does. Refused with the game's reasons when the game would not let the
     /// player send one there now (`colonist.options` says so beforehand).
-    game Send "send" {
+    country Send "send" {
         /// The province.
         province: ProvinceId,
     } -> (), "null once the colonist is on its way";
     /// Recalls the player's colonist from a province, as the province view's
     /// button does once one works there. The game takes it back at its next
     /// day: until then `colonist.options` still reads it working there.
-    game Recall "recall" {
+    country Recall "recall" {
         /// The province.
         province: ProvinceId,
     } -> (), "null once the colonist is recalled";
@@ -39,7 +39,7 @@ group! {
     /// choosing that province in the colonize button's list does. Refused
     /// with the game's reasons when the game would not let the player now
     /// (`colonist.options` lists the provinces, and says so beforehand).
-    game ExpelMinorities "expel_minorities" {
+    country ExpelMinorities "expel_minorities" {
         /// The province the colony is founded in.
         province: ProvinceId,
         /// The player's province the minority is expelled from.
@@ -49,14 +49,14 @@ group! {
     /// the player's provinces, as the province view's button does once the
     /// player confirms. Refused with the game's reasons when the game would
     /// not let the player now.
-    game StartSettlementGrowth "start_settlement_growth" {
+    country StartSettlementGrowth "start_settlement_growth" {
         /// The province.
         province: ProvinceId,
     } -> (), "null once the colonist promotes settlement growth there";
     /// Stops the player's colonist promoting settlement growth in a
     /// province, as the province view's button does once the player
     /// confirms.
-    game StopSettlementGrowth "stop_settlement_growth" {
+    country StopSettlementGrowth "stop_settlement_growth" {
         /// The province.
         province: ProvinceId,
     } -> (), "null once the colonist is called back";

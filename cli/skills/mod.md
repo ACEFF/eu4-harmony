@@ -20,7 +20,8 @@ steps:
 2. Write main.lua. It returns a table of handlers, one per signal the mod
    hears (eu4-harmony wiki lua lists them); keep ---@type eu4.Handlers above
    it so the editor checks every capability call. Each handler gets game and
-   reaches the game only through it: game.<group>.<name>(...), as
+   reaches the game only through it: game.<group>.<name>(...), or
+   game.as("TAG").<group>.<name>(...) to act as a specific country, as
    eu4-harmony wiki <group> <name> shows. Test every result: a capability
    returns nil, err when the game refuses, and the handler goes on from
    there. Done when every signal the mod needs has its handler and every

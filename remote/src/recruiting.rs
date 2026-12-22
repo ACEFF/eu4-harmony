@@ -10,7 +10,7 @@ group! {
     /// What the player can recruit in a province now: for each kind of
     /// regiment and ship, the player's unit type of that kind, whether the
     /// game would let the player recruit it there, and why not.
-    game Options "options" {
+    country Options "options" {
         /// The province.
         province: ProvinceId,
     } -> Vec<Recruit>, "one for each kind, in the order infantry, cavalry, artillery, heavy_ship, light_ship, galley, transport: kind, unit_type, allowed, reasons";
@@ -30,7 +30,7 @@ group! {
     /// orders run at one safe point are each checked against the same
     /// treasury, manpower and sailors, and those the first ones leave too
     /// little for are dropped at that frame.
-    game Order "order" {
+    country Order "order" {
         /// The province.
         province: ProvinceId,
         /// The kind: infantry, cavalry, artillery, heavy_ship, light_ship,

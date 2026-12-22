@@ -49,15 +49,17 @@ macro_rules! bind {
     };
     (@munch [($($group:ident)::+) $Request:ident $Answer:ident]
         [$({ $Variant:ident $takes:ident [$capability:path] ($($field:ident),*) ($($e:expr),*) })*]) => {
-        /// Answers one of the group's requests, as `caller` asks it.
+        /// Answers one of the group's requests, as `caller` asks it,
+        /// optionally acting as `acting_country`.
         pub fn run_request(
             request: $($group)::+::$Request,
             caller: $crate::game::Caller,
+            acting_country: Option<eu4_harmony_remote::CountryTag>,
         ) -> ::std::result::Result<$($group)::+::$Answer, eu4_harmony_remote::Error> {
             use $($group)::+ as group;
             Ok(match request.into_args() {
                 $( group::args::Args::$Variant(arguments) => group::$Answer::$Variant($crate::catalogue::Convert::convert(
-                    $crate::catalogue::bind!(@call caller arguments $Variant $takes [$capability] ($($field),*) ($($e),*))?
+                    $crate::catalogue::bind!(@call caller acting_country arguments $Variant $takes [$capability] ($($field),*) ($($e),*))?
                 )), )*
             })
         }
@@ -85,29 +87,44 @@ macro_rules! bind {
     };
     // `group` is the group's module in remote control, as `run_request`
     // names it.
-    (@call $caller:ident $arguments:ident $Variant:ident place [$capability:path] () ()) => {
+    (@call $caller:ident $acting_country:ident $arguments:ident $Variant:ident place [$capability:path] () ()) => {
         $crate::catalogue::Capability::call(
             $capability,
-            <<group::args::$Variant as eu4_harmony_remote::Arguments>::Place as $crate::catalogue::Opens>::open($caller)?,
+            <<group::args::$Variant as eu4_harmony_remote::Arguments>::Place as $crate::catalogue::Opens>::open($caller, $acting_country)?,
             $arguments,
         )
     };
-    (@call $caller:ident $arguments:ident $Variant:ident caller [$capability:path] () ()) => {
+    (@call $caller:ident $acting_country:ident $arguments:ident $Variant:ident caller [$capability:path] () ()) => {{
+        const _: () = assert!(
+            !<<group::args::$Variant as eu4_harmony_remote::Arguments>::Place as $crate::catalogue::Opens>::AS_COUNTRY,
+            "a country capability with as_country support must not bind via `caller` (it would ignore acting_country)"
+        );
+        let _ = $acting_country;
         $crate::catalogue::Capability::call($capability, $caller, $arguments)
-    };
-    (@call $caller:ident $arguments:ident $Variant:ident session [$capability:path] ($($field:ident),*) ($($e:expr),*)) => {{
-        let group::args::$Variant { $($field),* } = $arguments;
-        $capability($crate::game::Session::open($caller)?, $($crate::catalogue::Convert::convert($e)),*)
     }};
-    (@call $caller:ident $arguments:ident $Variant:ident world [$capability:path] ($($field:ident),*) ($($e:expr),*)) => {{
+    (@call $caller:ident $acting_country:ident $arguments:ident $Variant:ident session [$capability:path] ($($field:ident),*) ($($e:expr),*)) => {{
+        let group::args::$Variant { $($field),* } = $arguments;
+        $capability($crate::game::Session::open_for($caller, $acting_country)?, $($crate::catalogue::Convert::convert($e)),*)
+    }};
+    (@call $caller:ident $acting_country:ident $arguments:ident $Variant:ident world [$capability:path] ($($field:ident),*) ($($e:expr),*)) => {{
+        const _: () = assert!(
+            !<<group::args::$Variant as eu4_harmony_remote::Arguments>::Place as $crate::catalogue::Opens>::AS_COUNTRY,
+            "a country capability with as_country support must not bind via `world`"
+        );
+        let _ = $acting_country;
         let group::args::$Variant { $($field),* } = $arguments;
         $capability($crate::game::WorldSession::open($caller)?, $($crate::catalogue::Convert::convert($e)),*)
     }};
-    (@call $caller:ident $arguments:ident $Variant:ident caller [$capability:path] ($($field:ident),*) ($($e:expr),*)) => {{
+    (@call $caller:ident $acting_country:ident $arguments:ident $Variant:ident caller [$capability:path] ($($field:ident),*) ($($e:expr),*)) => {{
+        const _: () = assert!(
+            !<<group::args::$Variant as eu4_harmony_remote::Arguments>::Place as $crate::catalogue::Opens>::AS_COUNTRY,
+            "a country capability with as_country support must not bind via `caller` (it would ignore acting_country)"
+        );
+        let _ = $acting_country;
         let group::args::$Variant { $($field),* } = $arguments;
         $capability($caller, $($crate::catalogue::Convert::convert($e)),*)
     }};
-    (@call $caller:ident $arguments:ident $Variant:ident $takes:ident [$capability:path] $($rest:tt)*) => {
+    (@call $caller:ident $acting_country:ident $arguments:ident $Variant:ident $takes:ident [$capability:path] $($rest:tt)*) => {
         compile_error!(concat!("bind!: ", stringify!($capability), " takes a session, a world or a caller, not ", stringify!($takes)))
     };
     ($($group:ident)::+ : $Request:ident => $Answer:ident; $($lines:tt)*) => {
@@ -146,16 +163,21 @@ macro_rules! layer {
     (@munch $($rest:tt)*) => {
         compile_error!(concat!("layer!: a line that is none of its forms: ", stringify!($($rest)*)));
     };
-    (@live $caller:ident session $capability:path, [$($arg:ident),*]) => {
-        $capability(crate::game::Session::open($caller)?, $($arg),*)
+    (@live $caller:ident $country:ident session $capability:path, [$($arg:ident),*]) => {
+        $capability(crate::game::Session::open_for($caller, $country)?, $($arg),*)
     };
-    (@live $caller:ident world $capability:path, [$($arg:ident),*]) => {
+    (@live $caller:ident $country:ident world $capability:path, [$($arg:ident),*]) => {{
+        let _ = $country;
         $capability(crate::game::WorldSession::open($caller)?, $($arg),*)
-    };
-    (@live $caller:ident caller $capability:path, [$($arg:ident),*]) => {
+    }};
+    (@live $caller:ident $country:ident caller $capability:path, [$($arg:ident),*]) => {{
+        let _ = $country;
         $capability($caller, $($arg),*)
+    }};
+    (@live $caller:ident $country:ident acting $capability:path, [$($arg:ident),*]) => {
+        $capability($caller, $country, $($arg),*)
     };
-    (@live $caller:ident $takes:ident $capability:path, $($rest:tt)*) => {
+    (@live $caller:ident $country:ident $takes:ident $capability:path, $($rest:tt)*) => {
         compile_error!(concat!("layer!: ", stringify!($capability), " takes a session, a world or a caller, not ", stringify!($takes)))
     };
     (@layer $({ $(#[$doc:meta])* fn $name:ident($($arg:ident: $ty:ty),*) -> $ret:ty = $takes:ident $capability:path; })*) => {
@@ -181,8 +203,8 @@ macro_rules! layer {
         impl Layer for super::Live {
             $(
                 fn $name(&mut self, $($arg: $ty),*) -> crate::game::GResult<$ret> {
-                    let caller = self.0;
-                    layer!(@live caller $takes $capability, [$($arg),*])
+                    let (caller, country) = (self.0, self.1);
+                    layer!(@live caller country $takes $capability, [$($arg),*])
                 }
             )*
         }
@@ -261,9 +283,16 @@ macro_rules! groups {
             /// calls it as no one, and they fail there unless scripted.
             fn caller(&self) -> Option<game::Caller>;
 
-            /// Runs `f` with requests acting as `acting` when the caller is a
-            /// remote client (ADR requests-act-as-the-player-or-as-the-game).
-            fn scoped_acting(&mut self, _acting: game::As, f: &mut dyn FnMut(&mut dyn Game)) {
+            /// Optional acting country override for this invocation
+            /// (ADR acting-country-and-subject-scope).
+            fn acting_country(&self) -> Option<CountryTag> {
+                None
+            }
+
+            /// Runs `f` with requests acting as `acting` (ADR
+            /// requests-act-as-the-player-or-as-the-game, ADR
+            /// acting-country-and-subject-scope).
+            fn scoped_acting(&mut self, _acting: game::Acting, f: &mut dyn FnMut(&mut dyn Game)) {
                 f(self.as_game());
             }
 
@@ -435,6 +464,34 @@ pub fn as_the_game(request: &Request) -> Error {
     Error::new(Code::AsTheGame, format!("{} does what no player could; a request as the player cannot ask for it: ask as the game", request.name()))
 }
 
+/// The refusal of an acting-country override sent by a remote request acting
+/// as the player (ADR acting-country-and-subject-scope).
+pub fn as_country_as_the_game(request: &Request) -> Error {
+    Error::new(Code::AsTheGame, format!("{} with an acting country override requires acting as the game (--as-game, \"as\": \"game\")", request.name()))
+}
+
+/// The refusal of an acting-country override on a capability that does not
+/// support switching acting country (ADR acting-country-and-subject-scope).
+pub fn as_country_unsupported(request: &Request) -> Error {
+    Error::new(Code::InvalidArgument, format!("{} does not support acting as a specific country", request.name()))
+}
+
+/// Validates whether `caller` acting with `acting` may run `request`.
+pub fn check_acting(request: &Request, acting: game::Acting, caller: Option<game::Caller>) -> Result<(), Error> {
+    if acting.country.is_some() {
+        if !may_ask(true, caller) {
+            return Err(as_country_as_the_game(request));
+        }
+        if !request.as_country() {
+            return Err(as_country_unsupported(request));
+        }
+    }
+    if !may_ask(request.as_game(), caller) {
+        return Err(as_the_game(request));
+    }
+    Ok(())
+}
+
 /// Runs a request of a bound group, as `game` calls the layer: `run` with
 /// its caller, or, in a fake game, through its scripted bound-group handler
 /// if present.
@@ -443,11 +500,11 @@ pub(super) fn bound<R, A>(
     group: &str,
     request: R,
     wrap_request: impl FnOnce(R) -> Request,
-    run: impl FnOnce(R, game::Caller) -> Result<A, Error>,
+    run: impl FnOnce(R, game::Caller, Option<CountryTag>) -> Result<A, Error>,
     wrap_answer: impl FnOnce(A) -> Answer,
 ) -> Response {
     match game.caller() {
-        Some(caller) => run(request, caller).map(wrap_answer),
+        Some(caller) => run(request, caller, game.acting_country()).map(wrap_answer),
         None => {
             let full = wrap_request(request);
             game.scripted_bound(&full).unwrap_or_else(|| Err(Error::new(Code::Internal, format!("{group} is not scripted in this test"))))
@@ -456,10 +513,15 @@ pub(super) fn bound<R, A>(
 }
 
 impl Live {
+    /// A live catalogue for `caller` with no acting-country override.
+    pub fn new(caller: game::Caller) -> Self {
+        Self(caller, None)
+    }
+
     /// A live catalogue for remote control requests (each call supplies its own
-    /// [`game::As`]).
+    /// [`game::Acting`]).
     pub fn remote() -> Self {
-        Self(game::Caller::Remote(game::As::Player))
+        Self(game::Caller::Remote(game::As::Player), None)
     }
 }
 
@@ -472,12 +534,16 @@ impl Game for Live {
         Some(self.0)
     }
 
-    fn scoped_acting(&mut self, acting: game::As, f: &mut dyn FnMut(&mut dyn Game)) {
+    fn acting_country(&self) -> Option<CountryTag> {
+        self.1
+    }
+
+    fn scoped_acting(&mut self, acting: game::Acting, f: &mut dyn FnMut(&mut dyn Game)) {
         let caller = match self.0 {
-            game::Caller::Remote(_) => game::Caller::Remote(acting),
+            game::Caller::Remote(_) => game::Caller::Remote(acting.role),
             extension @ game::Caller::Extension(_) => extension,
         };
-        let mut scoped = Live(caller);
+        let mut scoped = Live(caller, acting.country);
         f(&mut scoped);
     }
 }
@@ -485,11 +551,10 @@ impl Game for Live {
 /// Lua host: the one seam between them and the capability layer. Every
 /// [`Game`] is one, [`Live`] in the game.
 pub trait Catalogue {
-    /// Runs one request at `now`, acting as `acting` when the caller is a
-    /// remote client. `signals` are remote control's, which only its engine
-    /// keeps: a request that reads them, run without, is answered that only
-    /// remote clients read them.
-    fn run(&mut self, request: Request, acting: game::As, signals: Option<&signals::Buffer>, now: Instant) -> Outcome;
+    /// Runs one request at `now`, acting as `acting`. `signals` are remote
+    /// control's, which only its engine keeps: a request that reads them, run
+    /// without, is answered that only remote clients read them.
+    fn run(&mut self, request: Request, acting: game::Acting, signals: Option<&signals::Buffer>, now: Instant) -> Outcome;
 
     /// At a safe point at `place`: `polls` asks the requests that wait, each
     /// with the same [`Poll`].
@@ -498,13 +563,17 @@ pub trait Catalogue {
 
 impl<T: Game + ?Sized> Catalogue for T {
     /// A capability that does what no player could is refused to a request
-    /// as the player.
-    fn run(&mut self, request: Request, acting: game::As, signals: Option<&signals::Buffer>, now: Instant) -> Outcome {
+    /// as the player, and an acting-country override is checked against both
+    /// caller role and capability support.
+    fn run(&mut self, request: Request, acting: game::Acting, signals: Option<&signals::Buffer>, now: Instant) -> Outcome {
         let mut request = Some(request);
         let mut outcome = None;
         self.scoped_acting(acting, &mut |game| {
             let req = request.take().unwrap();
-            outcome = Some(if !may_ask(req.as_game(), game.caller()) { Outcome::Done(Err(as_the_game(&req))) } else { dispatch(req, game, signals, now) });
+            outcome = Some(match check_acting(&req, acting, game.caller()) {
+                Err(error) => Outcome::Done(Err(error)),
+                Ok(()) => dispatch(req, game, signals, now),
+            });
         });
         outcome.unwrap()
     }
@@ -546,8 +615,9 @@ pub struct Answered {
 /// ([`eu4_harmony_remote::place`]) before it runs: a session with a country
 /// to act as, one that acts as no country, or nothing but the caller.
 pub trait Opens {
+    const AS_COUNTRY: bool;
     type Taken;
-    fn open(caller: game::Caller) -> game::GResult<Self::Taken>;
+    fn open(caller: game::Caller, acting_country: Option<CountryTag>) -> game::GResult<Self::Taken>;
 }
 
 /// A capability as [`Live`] calls it, given what it takes first and its
@@ -585,30 +655,42 @@ where
 }
 
 impl Opens for eu4_harmony_remote::place::Game {
+    const AS_COUNTRY: bool = false;
     type Taken = game::Session;
-    fn open(caller: game::Caller) -> game::GResult<game::Session> {
+    fn open(caller: game::Caller, acting_country: Option<CountryTag>) -> game::GResult<game::Session> {
+        debug_assert!(acting_country.is_none());
         game::Session::open(caller)
     }
 }
 
+impl Opens for eu4_harmony_remote::place::Country {
+    const AS_COUNTRY: bool = true;
+    type Taken = game::Session;
+    fn open(caller: game::Caller, acting_country: Option<CountryTag>) -> game::GResult<game::Session> {
+        game::Session::open_for(caller, acting_country)
+    }
+}
+
 impl Opens for eu4_harmony_remote::place::World {
+    const AS_COUNTRY: bool = false;
     type Taken = game::WorldSession;
-    fn open(caller: game::Caller) -> game::GResult<game::WorldSession> {
+    fn open(caller: game::Caller, _acting_country: Option<CountryTag>) -> game::GResult<game::WorldSession> {
         game::WorldSession::open(caller)
     }
 }
 
 impl Opens for eu4_harmony_remote::place::Anywhere {
+    const AS_COUNTRY: bool = false;
     type Taken = game::Caller;
-    fn open(caller: game::Caller) -> game::GResult<game::Caller> {
+    fn open(caller: game::Caller, _acting_country: Option<CountryTag>) -> game::GResult<game::Caller> {
         Ok(caller)
     }
 }
 
-/// The capability layer itself, called as its caller: remote control, or an
-/// extension through the Lua host, which runs the same groups
-/// (ADR one-capability-catalogue).
-pub struct Live(pub game::Caller);
+/// The capability layer itself, called as its caller (and optional acting
+/// country override): remote control, or an extension through the Lua host,
+/// which runs the same groups (ADR one-capability-catalogue).
+pub struct Live(pub game::Caller, pub Option<CountryTag>);
 
 /// A value as the other side takes it: a request's as the capability layer
 /// takes it, and the layer's as the group's answer gives it (`layer!`).
@@ -773,9 +855,8 @@ impl<'a> Poll<'a> {
         Self { signals, now, place, game }
     }
 
-    /// Runs `f` with a poll whose underlying game acts as `acting` when the
-    /// caller is a remote client.
-    pub fn with_acting<R>(&mut self, acting: game::As, f: impl FnOnce(&mut Poll<'_>) -> R) -> R {
+    /// Runs `f` with a poll whose underlying game acts as `acting`.
+    pub fn with_acting<R>(&mut self, acting: game::Acting, f: impl FnOnce(&mut Poll<'_>) -> R) -> R {
         let signals = self.signals;
         let now = self.now;
         let place = self.place;
@@ -867,16 +948,17 @@ mod tests {
         // the live handle stays unmodified and a request as the player reads
         // the player's view.
         let mut live = Live::remote();
-        Game::scoped_acting(&mut live, As::Game, &mut |scoped| {
-            assert_eq!((scoped.caller(), view(scoped)), (Some(Caller::Remote(As::Game)), game::View::Full));
+        Game::scoped_acting(&mut live, game::Acting::GAME, &mut |scoped| {
+            assert_eq!((scoped.caller(), scoped.acting_country(), view(scoped)), (Some(Caller::Remote(As::Game)), None, game::View::Full));
         });
-        assert_eq!((live.0, view(&live)), (Caller::Remote(As::Player), game::View::Player));
-        // An extension stays itself.
-        let mut extension = Live(Caller::Extension(2));
-        Game::scoped_acting(&mut extension, As::Player, &mut |scoped| {
-            assert_eq!(scoped.caller(), Some(Caller::Extension(2)));
+        assert_eq!((live.0, live.1, view(&live)), (Caller::Remote(As::Player), None, game::View::Player));
+        // An extension stays itself and inherits acting_country.
+        let fra = CountryTag(*b"FRA");
+        let mut extension = Live::new(Caller::Extension(2));
+        Game::scoped_acting(&mut extension, game::Acting::as_country(As::Player, fra), &mut |scoped| {
+            assert_eq!((scoped.caller(), scoped.acting_country()), (Some(Caller::Extension(2)), Some(fra)));
         });
-        assert_eq!(extension.0, Caller::Extension(2));
+        assert_eq!((extension.0, extension.1), (Caller::Extension(2), None));
         assert_eq!(as_the_game(&Request::Session(eu4_harmony_remote::session::SessionRequest::Get {})).code, Code::AsTheGame);
     }
 
@@ -886,7 +968,7 @@ mod tests {
         let reads = [r#"{"capability": "signals"}"#, r#"{"capability": "time.advance", "days": 1}"#];
         for json in reads {
             let request = eu4_harmony_remote::request_from_json(json).unwrap();
-            let Outcome::Done(Err(error)) = game.run(request, game::As::Player, None, Instant::now()) else { panic!("{json} ran without signals") };
+            let Outcome::Done(Err(error)) = game.run(request, game::Acting::PLAYER, None, Instant::now()) else { panic!("{json} ran without signals") };
             assert_eq!(error, signals::unkept());
         }
         assert!(game.calls.is_empty(), "{:?}", game.calls);
@@ -934,7 +1016,7 @@ mod tests {
             }
             let request = eu4_harmony_remote::request_from_json_with_dev(&Value::Object(fields).to_string(), cfg!(feature = "dev")).unwrap();
             let name = request.name();
-            match fake::Fake::default().run(request, game::As::Game, Some(&signals::Buffer::new()), Instant::now()) {
+            match fake::Fake::default().run(request, game::Acting::GAME, Some(&signals::Buffer::new()), Instant::now()) {
                 Outcome::Done(Ok(answer)) | Outcome::Held(Ok(answer), _) => {
                     let lua = eu4_harmony_remote::form::as_lua(|| serde_json::to_value(&answer)).unwrap();
                     let shape = result_shape(&name).unwrap_or_else(|| panic!("{name} has no result shape"));

@@ -16,7 +16,7 @@ group! {
     /// interactions. All numeric values are integer thousandths of a percent
     /// (50000 is 50%). Refused (`rejected`) when the country is not a subject
     /// of the player's.
-    game LibertyDesire "liberty_desire" {
+    country LibertyDesire "liberty_desire" {
         /// The subject.
         subject: CountryTag,
     } -> SubjectLibertyDesire, "liberty_desire (clamped effective value), raw (unclamped sum before the game's min/max bounds), disloyal_at (the game's HIGH_LIBERTY_DESIRE threshold) and disloyal (whether liberty_desire >= disloyal_at); all numeric fields in integer thousandths";
@@ -26,7 +26,7 @@ group! {
     /// `active`, and doing it again stops it. A colonial subject whose type
     /// the view lets the player release has `release_colony` among them,
     /// the view's "Give Independence to Colony".
-    game Options "options" {
+    country Options "options" {
         /// The subject.
         subject: CountryTag,
     } -> Vec<SubjectInteraction>, "the interactions: interaction (its key), name, active, liberty_desire_change (integer thousandths added to raw liberty desire when toggled now, null when not modeled), can, reasons, cost";
@@ -35,7 +35,7 @@ group! {
     /// independence, as a free nation. `rejected` when the game does not let
     /// the player, with its reasons; `invalid_argument` for an interaction
     /// the game has not.
-    game Interact "interact" {
+    country Interact "interact" {
         /// The subject.
         subject: CountryTag,
         /// The interaction's key, as `subject.options` lists it, such as
@@ -52,7 +52,7 @@ group! {
     /// Tribute state and available tribute types for one of the player's
     /// subjects, matching the subjects view's six tribute buttons. Refused
     /// (`rejected`) when the country is not a subject of the player's.
-    game TributeOptions "tribute_options" {
+    country TributeOptions "tribute_options" {
         /// The subject.
         subject: CountryTag,
     } -> SubjectTributeOptions, "can_send_tribute, current (none, cash, adm, dip, mil, manpower or null), cooldown_until (date or null), and options (one per tribute type: tribute_type, name, active, amount in integer thousandths, can, reasons, cost)";
@@ -61,7 +61,7 @@ group! {
     /// `can_send_tribute`, different from current type, one-month cooldown and
     /// positive yearly tribute for non-`none` types). Refused (`rejected`)
     /// with the game's reasons when not allowed.
-    game SetTribute "set_tribute" {
+    country SetTribute "set_tribute" {
         /// The tributary subject.
         subject: CountryTag,
         /// Target tribute type: `none`, `cash`, `adm`, `dip`, `mil` or

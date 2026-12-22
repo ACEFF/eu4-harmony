@@ -11,22 +11,22 @@ group! {
     /// What the military view offers the player to recruit now: a general,
     /// an admiral, a conquistador and an explorer, each with whether the
     /// player can, why not as its tooltip says, and what it costs.
-    game Options "options" {} -> Vec<LeaderOption>, "one for each kind, in the order general, admiral, conquistador, explorer: kind, can, reasons, cost";
+    country Options "options" {} -> Vec<LeaderOption>, "one for each kind, in the order general, admiral, conquistador, explorer: kind, can, reasons, cost";
     /// Recruits a leader of a kind, as the military view's button does, at
     /// its cost, with a name the game picks. Refused with the game's
     /// reasons when leader.options says the player cannot.
-    game Recruit "recruit" {
+    country Recruit "recruit" {
         /// The kind: general, admiral, conquistador or explorer.
         kind: String,
     } -> Leader, "the new leader, as leader.list answers it";
     /// The player's leaders.
-    game List "list" {} -> Vec<Leader>, "the leaders: id, name, kind, fire, shock, maneuver, siege, army (the army or fleet it leads; null for none)";
+    country List "list" {} -> Vec<Leader>, "the leaders: id, name, kind, fire, shock, maneuver, siege, army (the army or fleet it leads; null for none)";
     /// Gives one of the player's leaders to one of the player's armies or
     /// fleets, as the panel's leader list does: a general or a conquistador
     /// to an army, an admiral or an explorer to a fleet. The leader it had
     /// before is left without one, and the army the leader led before
     /// without a leader.
-    game Assign "assign" {
+    country Assign "assign" {
         /// The leader, by its id in leader.list.
         leader: u32,
         /// The army or fleet.
@@ -35,13 +35,13 @@ group! {
     /// Takes the leader from one of the player's armies or fleets, as the
     /// panel's leader button does once the player confirms; the leader stays
     /// the player's.
-    game Remove "remove" {
+    country Remove "remove" {
         /// The army or fleet.
         army: ArmyId,
     } -> (), "nothing";
     /// Dismisses one of the player's leaders that leads no army or fleet, as
     /// the military view's button does once the player confirms.
-    game Dismiss "dismiss" {
+    country Dismiss "dismiss" {
         /// The leader, by its id in leader.list.
         leader: u32,
     } -> (), "nothing";

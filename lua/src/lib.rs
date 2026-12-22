@@ -63,8 +63,9 @@ const TIMEOUTS: u32 = 3;
 /// in the core, a fake game in the command line tool. `extension` is the
 /// index the extension was opened with.
 pub trait Host: Send + Sync {
-    /// Runs a capability of the catalogue as the extension.
-    fn run(&self, extension: usize, request: Request) -> Called;
+    /// Runs a capability of the catalogue as the extension, optionally acting
+    /// as `as_country` (ADR acting-country-and-subject-scope).
+    fn run(&self, extension: usize, request: Request, as_country: Option<eu4_harmony_remote::CountryTag>) -> Called;
     /// Sets a property of one of the extension's interface elements.
     fn set_element(&self, extension: usize, element: &str, value: Element) -> Result<(), String>;
     /// Makes a change to one of the extension's windows, checked against
@@ -560,7 +561,13 @@ impl Extension {
 /// one that waits, the wait sentinel and the number its task waits on.
 /// Called wrongly (outside a handler, arguments of the wrong kind) it is an
 /// error.
-fn call(lua: &Lua, at: &sandbox::Calling, capability: &eu4_harmony_remote::Capability, args: MultiValue) -> mlua::Result<MultiValue> {
+fn call(
+    lua: &Lua,
+    at: &sandbox::Calling,
+    capability: &eu4_harmony_remote::Capability,
+    as_country: Option<eu4_harmony_remote::CountryTag>,
+    args: MultiValue,
+) -> mlua::Result<MultiValue> {
     if !running(at.serial) {
         return Err(mlua::Error::runtime(format!(
             "game.{}: the game is reached only from a handler, at a safe point, not at the top of main.lua",
@@ -568,7 +575,7 @@ fn call(lua: &Lua, at: &sandbox::Calling, capability: &eu4_harmony_remote::Capab
         )));
     }
     let request = sandbox::request_direct(capability, args).map_err(|e| mlua::Error::runtime(format!("game.{}: {e}", capability.name())))?;
-    match at.host.run(at.index, request) {
+    match at.host.run(at.index, request, as_country) {
         Called::Done(response) => answer(lua, || capability.name(), response),
         Called::Later(pending) => Ok(Waits::keep(&at.waits, &at.wait, Waiting::Capability(pending))),
     }

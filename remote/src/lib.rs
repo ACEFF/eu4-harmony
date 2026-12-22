@@ -66,6 +66,9 @@ macro_rules! in_game {
     (game) => {
         true
     };
+    (country) => {
+        true
+    };
     (world) => {
         true
     };
@@ -86,14 +89,29 @@ macro_rules! in_game {
     };
 }
 
-/// Whether a capability acts as a country: the one the player plays, or in
+/// Whether a capability acts as a country: the one the player plays, in
 /// observe mode the country in view (ADR
-/// observe-mode-acts-as-the-country-in-view).
+/// observe-mode-acts-as-the-country-in-view), or an explicit acting country
+/// when supported (ADR acting-country-and-subject-scope).
 macro_rules! country {
     (game) => {
         true
     };
+    (country) => {
+        true
+    };
     (remote_game) => {
+        true
+    };
+    ($place:ident) => {
+        false
+    };
+}
+
+/// Whether extensions and `--as-game` requests may supply an acting country
+/// override for this capability (ADR acting-country-and-subject-scope).
+macro_rules! as_country {
+    (country) => {
         true
     };
     ($place:ident) => {
@@ -105,6 +123,9 @@ macro_rules! country {
 /// (ADR remote-control-uses-capabilities).
 macro_rules! for_extensions {
     (game) => {
+        true
+    };
+    (country) => {
         true
     };
     (world) => {
@@ -140,12 +161,15 @@ macro_rules! as_game {
 }
 
 /// Where a capability runs, as a type: what the core opens for it before
-/// its capability runs, a session with a country to act as ([`place::Game`]),
-/// one with the world alone ([`place::World`]), or nothing
-/// ([`place::Anywhere`]).
+/// its capability runs, a session with a country to act as ([`place::Game`] or
+/// [`place::Country`]), one with the world alone ([`place::World`]), or
+/// nothing ([`place::Anywhere`]).
 pub mod place {
-    /// A game going on, acting as a country.
+    /// A game going on, acting as the player's country (or country in view).
     pub struct Game;
+    /// A game going on, acting as a country that extensions and `--as-game`
+    /// requests may override with `as_country`.
+    pub struct Country;
     /// A game going on, acting as no country.
     pub struct World;
     /// Also at the main menu.
@@ -156,6 +180,9 @@ pub mod place {
 macro_rules! place {
     (game) => {
         $crate::place::Game
+    };
+    (country) => {
+        $crate::place::Country
     };
     (remote_game) => {
         $crate::place::Game
@@ -397,6 +424,14 @@ macro_rules! group {
                 }
             }
 
+            /// Whether extensions and `--as-game` requests may supply an
+            /// acting country override for this capability.
+            pub fn as_country(&self) -> bool {
+                match self {
+                    $( Self::$Variant { .. } => as_country!($place), )*
+                }
+            }
+
             /// [`Self::country`] of the capability whose variant is named
             /// `variant`, for the core's test that its binding opens a
             /// session with a country to act as exactly then.
@@ -423,6 +458,7 @@ macro_rules! group {
                     about: concat!($($doc),*),
                     in_game: in_game!($place),
                     country: country!($place),
+                    as_country: as_country!($place),
                     extensions: for_extensions!($place),
                     as_game: as_game!($place),
                     args: &[
@@ -509,6 +545,14 @@ macro_rules! groups {
             pub fn as_game(&self) -> bool {
                 match self {
                     $( Self::$Group(r) => r.as_game(), )*
+                }
+            }
+
+            /// Whether extensions and `--as-game` requests may supply an
+            /// acting country override for this capability.
+            pub fn as_country(&self) -> bool {
+                match self {
+                    $( Self::$Group(r) => r.as_country(), )*
                 }
             }
 
@@ -768,16 +812,17 @@ pub fn request_json<R: GroupRequest>(request: &R) -> Value {
 
 impl Serialize for Request {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        Sent { request: self, acting: As::Player }.serialize(serializer)
+        Sent { request: self, acting: Acting::PLAYER }.serialize(serializer)
     }
 }
 
 /// A request and how it acts, as a remote client sends it: the request's
 /// object, the capability first, then `"as": "game"` when it acts as the
-/// game, then the arguments ([`sent_from_json`] reads it).
+/// game, `"as_country"` when it acts as a specific country, then the
+/// arguments ([`sent_from_json`] reads it).
 pub struct Sent<'a> {
     pub request: &'a Request,
-    pub acting: As,
+    pub acting: Acting,
 }
 
 impl Serialize for Sent<'_> {
@@ -788,8 +833,11 @@ impl Serialize for Sent<'_> {
         };
         let mut map = serializer.serialize_map(None)?;
         map.serialize_entry("capability", &self.request.name())?;
-        if self.acting == As::Game {
-            map.serialize_entry("as", &self.acting)?;
+        if self.acting.role == As::Game {
+            map.serialize_entry("as", &self.acting.role)?;
+        }
+        if let Some(country) = self.acting.country {
+            map.serialize_entry("as_country", &country)?;
         }
         for (key, value) in fields.iter().filter(|(key, _)| *key != "capability") {
             map.serialize_entry(key, value)?;
@@ -1030,9 +1078,14 @@ pub struct Capability {
     pub about: &'static str,
     /// It runs only while a game is going on.
     pub in_game: bool,
-    /// It acts as a country: the one the player plays, or in observe mode
-    /// the country in view; it fails with no_country while none is in view.
+    /// It acts as a country: the one the player plays, in observe mode
+    /// the country in view, or an explicit acting country when
+    /// `as_country` is true; it fails with no_country while none is in
+    /// view and no acting country is given.
     pub country: bool,
+    /// Extensions and `--as-game` requests may supply an acting country
+    /// override (`game.as(tag)`, `--as-country TAG`, `"as_country": "TAG"`).
+    pub as_country: bool,
     /// Extensions have it too, not only remote control.
     pub extensions: bool,
     /// It does or reads what no player could, as the game does: a remote
@@ -1076,11 +1129,12 @@ pub fn prose(doc: &str) -> String {
 impl Serialize for Capability {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use ser::SerializeStruct;
-        let mut s = serializer.serialize_struct("Capability", 8)?;
+        let mut s = serializer.serialize_struct("Capability", 9)?;
         s.serialize_field("capability", &self.name())?;
         s.serialize_field("about", &prose(self.about))?;
         s.serialize_field("in_game", &self.in_game)?;
         s.serialize_field("country", &self.country)?;
+        s.serialize_field("as_country", &self.as_country)?;
         s.serialize_field("extensions", &self.extensions)?;
         s.serialize_field("as_game", &self.as_game)?;
         s.serialize_field("args", self.args)?;
@@ -1352,23 +1406,51 @@ pub enum As {
     Game,
 }
 
+/// How a request acts and, optionally, which country it acts as
+/// (ADR acting-country-and-subject-scope).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Acting {
+    pub role: As,
+    pub country: Option<CountryTag>,
+}
+
+impl Acting {
+    pub const PLAYER: Self = Self { role: As::Player, country: None };
+    pub const GAME: Self = Self { role: As::Game, country: None };
+
+    pub const fn as_country(role: As, country: CountryTag) -> Self {
+        Self { role, country: Some(country) }
+    }
+}
+
+impl From<As> for Acting {
+    fn from(role: As) -> Self {
+        Self { role, country: None }
+    }
+}
+
 /// A request and how it acts, from the JSON line a remote client sends: the
-/// request's object with `"as"` beside its capability, `"player"` or
-/// `"game"`, as the player when absent. One that cannot be read is a
+/// request's object with `"as"` beside its capability (`"player"` or
+/// `"game"`, as the player when absent) and optional `"as_country"` (a
+/// 3-character country tag). One that cannot be read is a
 /// [`Code::BadRequest`] error.
-pub fn sent_from_json(text: &str) -> Result<(Request, As), Error> {
+pub fn sent_from_json(text: &str) -> Result<(Request, Acting), Error> {
     sent_from_json_with_dev(text, false)
 }
 
 /// Like [`sent_from_json`], optionally accepting developer-only capability
 /// groups.
-pub fn sent_from_json_with_dev(text: &str, include_dev: bool) -> Result<(Request, As), Error> {
+pub fn sent_from_json_with_dev(text: &str, include_dev: bool) -> Result<(Request, Acting), Error> {
     let mut fields: Map<String, Value> = serde_json::from_str(text).map_err(|e| Error::new(Code::BadRequest, e.to_string()))?;
-    let acting = match fields.remove("as") {
+    let role = match fields.remove("as") {
         None => As::Player,
         Some(value) => serde_json::from_value(value).map_err(|_| Error::new(Code::BadRequest, "\"as\" is \"player\" or \"game\""))?,
     };
-    Ok((request_from_fields_with_dev(fields, include_dev)?, acting))
+    let country = match fields.remove("as_country") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(serde_json::from_value(value).map_err(|e| Error::new(Code::BadRequest, format!("\"as_country\": {e}")))?),
+    };
+    Ok((request_from_fields_with_dev(fields, include_dev)?, Acting { role, country }))
 }
 
 /// The request a JSON object already read writes, as [`request_from_json`]
