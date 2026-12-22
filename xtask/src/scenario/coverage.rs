@@ -208,6 +208,12 @@ mod tests {
                     "null personality entry requires opening the Nation Designer with a random personality slot and hovering the lobby ruler tooltip; both null and non-null branches of the stub are unit-tested directly and the non-null path runs whenever ruler tooltips open",
                 ),
             ),
+            (
+                "unit_spline",
+                Target::Exempt(
+                    "zero-index clamp requires a mod whose `map/positions.txt` places two adjacent provinces' unit or port positions within 0.0316 pixels so `0x1448880` records `[unit_place+0x4c] = 0`; the clamp and positive-index equivalence are unit-tested directly, the dependency points are verified by offline-check, and the non-zero path runs whenever units move in `campaign`",
+                ),
+            ),
             ("ai_draws", Target::Scenario("long-1800")),
             ("names", Target::Scenario("campaign")),
             ("supporters", Target::Scenario("repairs")),
