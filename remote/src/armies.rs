@@ -12,7 +12,7 @@ group! {
     country Get "get" {
         /// The army.
         army: ArmyId,
-    } -> Army, "the army: id, owner, kind (army or navy; of a navy id, owner, kind, province, regiments (its ships) and route are read), province, regiments, exiled (whether a land army is exiled (black-flagged); false for a navy), sieging (whether a land army is besieging a province; false for a navy), blocked (what stops it taking orders now: in_battle, assaulting, retreating, movement_locked, attached, busy), route (the provinces still to go, in order), route_by (who set the route: this_mod, other_mod or player_or_game; null without one), aboard (the navy an army is aboard; null on land), carrying (a navy's regiments aboard), units (its regiments, or a navy's ships, by kind), strength and max_strength (its regiments' or ships' summed, 1 for one at full: an army's men are 1000 times it), morale and max_morale (as its panel shows them), leader (the leader's id; null without one) and maintenance (ducats a month at full maintenance, before the sliders; null in the player's view for another country's)";
+    } -> Army, "the army: id, owner, kind (army or navy), province, regiments (or a navy's ships), in_battle, sieging, assaulting, retreating, exiled, movement_locked, attached_to (the army or navy it follows; null when unattached), mission (its active native mission, or null when idle), mothballed (a navy's mothball state; false for an army), blocked (deprecated in api 0.4; kept for 0.3 compatibility), route (the provinces still to go, in order), route_by (who set the route: this_mod, other_mod or player_or_game; null without one), aboard (the navy an army is aboard; null on land), carrying (a navy's regiments aboard), units (its regiments, or a navy's ships, by kind), strength and max_strength (its regiments' or ships' summed, 1 for one at full: an army's men are 1000 times it), morale and max_morale (as its panel shows them), leader (the leader's id; null without one) and maintenance (ducats a month at full maintenance, before the sliders; null in the player's view for another country's)";
     /// The player's armies and fleets.
     country List "list" {} -> Vec<Army>, "the armies and fleets, each as army.get answers it";
     /// The regiments of an army of the player's, or a fleet's ships, in the
@@ -24,14 +24,15 @@ group! {
     /// The land armies in a province: every one for an extension and in the
     /// full view; in the player's view only those the player sees, none
     /// under fog of war, and not ready while visibility has not caught up
-    /// with the date; of another country's army only whether it is in
-    /// battle, assaulting or retreating among what blocks it.
+    /// with the date; of another country's army only map-visible states
+    /// (in_battle, sieging, assaulting, retreating, exiled) are read.
     game At "at" {
         /// The province.
         province: ProvinceId,
     } -> Vec<Army>, "the armies there, each as army.get answers it, the route read for the player's own only";
     /// The route the game itself would choose for an army or a fleet of the
-    /// player's; not_found, with the reason, when there is none.
+    /// player's (when movement-locked, keeping the locked first step and
+    /// continuing from there); not_found, with the reason, when there is none.
     country RouteTo "route_to" {
         /// The player's army or fleet.
         army: ArmyId,
@@ -273,7 +274,32 @@ pub enum ArmyKind {
     Navy,
 }
 
-/// What stops an army taking orders now.
+/// The native mission an army or fleet is running (`CUnitMission` type).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, crate::shape::Shaped)]
+#[serde(rename_all = "snake_case")]
+pub enum UnitMission {
+    ProtectTrade,
+    Privateer,
+    HuntPirates,
+    Patrol,
+    Explore,
+    Evade,
+    HuntFleets,
+    Blockade,
+    Intercept,
+    Repair,
+    Circumnavigate,
+    ExploreLand,
+    HuntRebels,
+    CarpetSiege,
+    Drill,
+    /// Any other non-idle mission kind returned by the game.
+    Other,
+}
+
+/// Deprecated in api 0.4 (kept for api 0.3 compatibility): hard states that
+/// prevent `army.stop` on a land army. Prefer the dedicated state fields on
+/// [`Army`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, crate::shape::Shaped)]
 #[serde(rename_all = "snake_case")]
 pub enum Blocked {
@@ -294,8 +320,9 @@ pub enum Blocked {
     /// Legacy variant kept for api 0.3 compatibility; having followers attached
     /// no longer blocks orders and is no longer emitted.
     HasFollowers,
-    /// It runs a task of the game's own (such as hunting rebels) or is
-    /// otherwise not idle.
+    /// Legacy variant kept for api 0.3 compatibility; native missions no
+    /// longer block routes or orders (read `army.mission` instead) and this
+    /// variant is no longer emitted.
     Busy,
 }
 
@@ -312,8 +339,7 @@ pub enum RouteBy {
     PlayerOrGame,
 }
 
-/// An army, or a navy, of which the ID, owner, kind, province, ships (as
-/// regiments) and route are read.
+/// An army, or a navy, with its factual state, composition, and route.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, crate::shape::Shaped)]
 pub struct Army {
     pub id: ArmyId,
@@ -323,13 +349,39 @@ pub struct Army {
     pub province: Option<ProvinceId>,
     /// Its regiments; a navy's ships.
     pub regiments: u32,
-    /// Whether a land army is exiled (black-flagged); false for a navy.
+    /// Whether it is in a battle.
     #[serde(default)]
-    pub exiled: bool,
+    pub in_battle: bool,
     /// Whether a land army is besieging a province; false for a navy.
     #[serde(default)]
     pub sieging: bool,
-    /// What stops it taking orders now; empty when it can take them.
+    /// Whether a land army is assaulting a besieged fort; false for a navy.
+    #[serde(default)]
+    pub assaulting: bool,
+    /// Whether a land army is retreating; false for a navy.
+    #[serde(default)]
+    pub retreating: bool,
+    /// Whether a land army is exiled (black-flagged); false for a navy.
+    #[serde(default)]
+    pub exiled: bool,
+    /// Whether movement into the next province is locked (for a navy, also
+    /// true while an army aboard it is movement-locked).
+    #[serde(default)]
+    pub movement_locked: bool,
+    /// The army or navy this unit is attached to; null when unattached.
+    #[serde(default)]
+    pub attached_to: Option<ArmyId>,
+    /// The native mission this unit is running; null when idle.
+    #[serde(default)]
+    pub mission: Option<UnitMission>,
+    /// Whether a navy is mothballed; false for an army.
+    #[serde(default)]
+    pub mothballed: bool,
+    /// Deprecated in api 0.4: kept for api 0.3 compatibility, listing the hard
+    /// states that prevent stopping an army (`in_battle`, `assaulting`,
+    /// `retreating`, `movement_locked`, `attached`). Prefer the dedicated
+    /// state fields above.
+    #[serde(default)]
     pub blocked: Vec<Blocked>,
     /// The provinces still to go, in order; read for the player's own
     /// armies only.

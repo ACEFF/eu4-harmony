@@ -3,8 +3,7 @@
 use super::Checked;
 use crate::{Code, Error};
 
-/// What of an own land army's state stops an order of the framework's, as
-/// its snapshot has it.
+/// What of an own land army's state gates routing, moving, or stopping.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Condition {
     pub in_battle: bool,
@@ -13,27 +12,30 @@ pub struct Condition {
     pub movement_locked: bool,
     /// Attached to another army.
     pub attached: bool,
-    /// Running a native task (for example hunting rebels) or otherwise not
-    /// idle.
-    pub busy: bool,
     pub regiments: u32,
 }
 
-/// Refuses an army the game would not let the framework order reliably: in
-/// battle, assaulting a fort, retreating, its movement locked, attached to
-/// another army, busy with a task of the game's, or with no regiments; asked
-/// in that order. Having followers attached to this army does not block orders
-/// because EU4's native move and stop commands propagate to followers; exiled
-/// (black-flagged) and non-assaulting besieging armies are orderable too
-/// because EU4's route query, move and cancel commands handle them natively.
-pub fn orderable(army: &Condition) -> Checked {
+/// Refuses an army that cannot be routed at all (only one with no regiments).
+/// Read-only route queries do not reject armies for battle, siege, retreat,
+/// movement lock, attachment, or native missions.
+pub fn routable(army: &Condition) -> Checked {
+    if army.regiments == 0 {
+        return Err(Error::new(Code::Rejected, "army has no regiments"));
+    }
+    Ok(())
+}
+
+/// Refuses a land army the game's right-click move order rejects: in battle,
+/// assaulting a fort, retreating, attached to another army, or with no
+/// regiments; asked in that order. Movement-locked armies remain movable
+/// (EU4 keeps the locked first step and continues from there), and exiled,
+/// non-assaulting besieging, and mission-running armies are movable natively.
+pub fn movable(army: &Condition) -> Checked {
     for (on, reason) in [
         (army.in_battle, "army is in battle"),
         (army.assaulting, "army is assaulting a fort"),
         (army.retreating, "army is retreating"),
-        (army.movement_locked, "army movement is locked"),
         (army.attached, "army is attached to another army"),
-        (army.busy, "army has a native task"),
         (army.regiments == 0, "army has no regiments"),
     ] {
         if on {
@@ -41,6 +43,31 @@ pub fn orderable(army: &Condition) -> Checked {
         }
     }
     Ok(())
+}
+
+/// Refuses a land army the game does not allow stopping: in battle, assaulting
+/// a fort, retreating, movement-locked, attached to another army, or with no
+/// regiments; asked in that order.
+pub fn stoppable(army: &Condition) -> Checked {
+    for (on, reason) in [
+        (army.in_battle, "army is in battle"),
+        (army.assaulting, "army is assaulting a fort"),
+        (army.retreating, "army is retreating"),
+        (army.movement_locked, "army movement is locked"),
+        (army.attached, "army is attached to another army"),
+        (army.regiments == 0, "army has no regiments"),
+    ] {
+        if on {
+            return Err(Error::new(Code::Rejected, reason));
+        }
+    }
+    Ok(())
+}
+
+/// Defensive refusal when a movement-locked army has no route to keep its
+/// locked first step from.
+pub fn locked_without_route() -> Error {
+    Error::new(Code::Rejected, "army movement is locked without a route")
 }
 
 /// The refusal of an extension's order while the game is paused: its orders
@@ -109,12 +136,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_army_is_orderable_with_regiments_and_nothing_that_stops_an_order() {
+    fn route_move_and_stop_checks_enforce_distinct_rules() {
         let ready = Condition { regiments: 1, ..Default::default() };
-        assert_eq!(orderable(&ready), Ok(()));
-        let refused = |army: Condition| orderable(&army).map_err(|r| (r.code, r.message));
-        assert_eq!(refused(Condition { regiments: 0, ..ready }), Err((Code::Rejected, "army has no regiments".into())));
-        assert_eq!(refused(Condition { assaulting: true, busy: true, regiments: 0, ..ready }), Err((Code::Rejected, "army is assaulting a fort".into())));
-        assert_eq!(refused(Condition { attached: true, ..ready }), Err((Code::Rejected, "army is attached to another army".into())));
+        assert_eq!(routable(&ready), Ok(()));
+        assert_eq!(movable(&ready), Ok(()));
+        assert_eq!(stoppable(&ready), Ok(()));
+
+        let refused = |res: Checked| res.map_err(|r| (r.code, r.message));
+        // Read-only routing only requires regiments.
+        let locked_in_battle = Condition { in_battle: true, movement_locked: true, attached: true, ..ready };
+        assert_eq!(routable(&locked_in_battle), Ok(()));
+        assert_eq!(refused(routable(&Condition { regiments: 0, ..ready })), Err((Code::Rejected, "army has no regiments".into())));
+
+        // Moving allows movement_locked (rerouting after the locked step) while refusing battle/assault/retreat/attached.
+        let locked = Condition { movement_locked: true, ..ready };
+        assert_eq!(movable(&locked), Ok(()));
+        assert_eq!(refused(stoppable(&locked)), Err((Code::Rejected, "army movement is locked".into())));
+
+        assert_eq!(refused(movable(&Condition { assaulting: true, regiments: 0, ..ready })), Err((Code::Rejected, "army is assaulting a fort".into())));
+        assert_eq!(refused(movable(&Condition { attached: true, ..ready })), Err((Code::Rejected, "army is attached to another army".into())));
+        assert_eq!(refused(stoppable(&Condition { in_battle: true, ..ready })), Err((Code::Rejected, "army is in battle".into())));
+        assert_eq!(refused(stoppable(&Condition { retreating: true, ..ready })), Err((Code::Rejected, "army is retreating".into())));
     }
 }

@@ -488,8 +488,8 @@ pub const MANIFEST: &[Field] = &[
     Field {
         name: "api_version",
         required: true,
-        example: "api_version = \"0.3\"",
-        about: "The capability catalogue the mod was written for; in 0.x the framework loads only a mod written for its own.",
+        example: "api_version = \"0.4\"",
+        about: "The capability catalogue the mod was written for; minor versions stay backward compatible within a major version (from 0.3 onward in 0.x).",
     },
     Field {
         name: "description",

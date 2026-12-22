@@ -280,9 +280,13 @@ impl Siege {
 native_object! {
     /// Stack-built options passed to `functions::ROUTE_QUERY` (`0x48` bytes).
     pub struct RouteOptions (size = 0x48) {
-        /// Single-hop flag byte (`u8`); multi-flag callers may also initialize
-        /// `+0x09` alongside it via `0x0101u16`.
+        /// Single-hop shortcut flag byte (`u8`); multi-flag callers may also
+        /// initialize `+0x09` alongside it via `0x0101u16`.
         mut one_hop: u8 @ 0x08,
+        /// When nonzero, `0xd45250` copies and reads the unit's existing route
+        /// backwards for fort-ZoC checks (set when appending after a locked
+        /// step or queued route).
+        mut read_route: u8 @ 0x09,
         /// Maximum step limit (`i32`, `-1` for unlimited).
         mut limit: i32 @ 0x0c,
         /// Country tag whose access rules apply (`Tag`).
@@ -437,14 +441,16 @@ impl Unit {
     pub const ABOARD: usize = Self::FLEET;
     /// Vtable offset of the maintenance cost method `(unit, out)` on `ARMY` and `FLEET`.
     pub const MAINTENANCE: usize = 0xb8;
-    /// Vtable offset of `CUnit::IsLockedInMovement` on `ARMY`.
+    /// Vtable offset of `CUnit::IsLockedInMovement` on `ARMY` (`0xd4f2a0`) and `FLEET` (`0x90f210`).
     pub const LOCKED_IN_MOVE_SLOT: usize = 0x118;
     /// Vtable offset of `CArmy::CanEnter` on `ARMY`.
     pub const CAN_ENTER: usize = 0x120;
     /// Vtable offset of `CArmy::GetMilitaryTag` on `ARMY`.
     pub const MILITARY_TAG: usize = 0x138;
+    /// Vtable offset of `CUnitMission::GetType` (`0x50`).
+    pub const MISSION_KIND_SLOT: usize = 0x50;
     /// Task vtable offsets that idle tasks share with `classes::IDLE_TASK`.
-    pub const IDLE_TASK_METHODS: [usize; 3] = [0x50, 0x78, 0x80];
+    pub const IDLE_TASK_METHODS: [usize; 3] = [Self::MISSION_KIND_SLOT, 0x78, 0x80];
 
     /// Typed view of the `list` of armies aboard a fleet (`+0x218`).
     #[inline(always)]

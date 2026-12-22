@@ -75,7 +75,7 @@ mod tests {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, text).unwrap();
         };
-        write("manifest.toml", "id = \"m\"\napi_version = \"0.1\"");
+        write("manifest.toml", "id = \"m\"\napi_version = \"0.99\"");
         write("lua/main.lua", "return {}");
         write("lua/deep/broken.lua", "return {");
         write("localisation/m_l_english.yml", "l_english:\n M_X:0 missing quotes\n");
@@ -83,7 +83,7 @@ mod tests {
         let checked = check(&root);
         let problems = checked.problems.join("\n");
         assert_eq!(checked.problems.len(), 4, "{problems}");
-        for part in ["written for api_version 0.1, this Harmony provides", "deep/broken.lua", "m_l_english.yml: line 2", "eu4-harmony/ui/stray.gui: not where"]
+        for part in ["written for api_version 0.99, this Harmony provides", "deep/broken.lua", "m_l_english.yml: line 2", "eu4-harmony/ui/stray.gui: not where"]
         {
             assert!(problems.contains(part), "{part} in {problems}");
         }

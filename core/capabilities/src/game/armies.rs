@@ -67,23 +67,38 @@ impl Detail {
 
 /// An army as a capability answers it, with its route and who set it.
 fn shown(a: &Army, detail: Detail, route: Vec<ProvinceId>, source: RouteSource) -> remote::Army {
-    let blocked = [
-        (a.in_battle, Blocked::InBattle),
-        (a.assaulting, Blocked::Assaulting),
-        (a.retreating, Blocked::Retreating),
-        (a.movement_locked, Blocked::MovementLocked),
-        (a.attached, Blocked::Attached),
-        (a.busy, Blocked::Busy),
-    ];
+    let blocked = if a.land {
+        [
+            (a.in_battle, Blocked::InBattle),
+            (a.assaulting, Blocked::Assaulting),
+            (a.retreating, Blocked::Retreating),
+            (a.movement_locked, Blocked::MovementLocked),
+            (a.attached_to.is_some(), Blocked::Attached),
+        ]
+        .into_iter()
+        .filter_map(|(set, why)| set.then_some(why))
+        .collect()
+    } else {
+        // Keep deprecated `blocked` empty on fleets for api 0.3 parity; read
+        // dedicated state fields (`in_battle`, `movement_locked`, etc.) instead.
+        Vec::new()
+    };
     remote::Army {
         id: ArmyId(a.id),
         owner: CountryTag(a.owner.letters()),
         kind: if a.land { ArmyKind::Army } else { ArmyKind::Navy },
         province: (a.province != 0).then_some(ProvinceId(a.province)),
         regiments: a.regiments,
-        exiled: a.exiled,
+        in_battle: a.in_battle,
         sieging: a.sieging,
-        blocked: blocked.into_iter().filter_map(|(set, why)| set.then_some(why)).collect(),
+        assaulting: a.assaulting,
+        retreating: a.retreating,
+        exiled: a.exiled,
+        movement_locked: a.movement_locked,
+        attached_to: a.attached_to.map(ArmyId),
+        mission: a.mission,
+        mothballed: a.mothballed,
+        blocked,
         route,
         // Remote control's orders are the player's, so to it a route is
         // never its own: only an extension's is.
@@ -151,7 +166,7 @@ fn visible_state(session: Session, a: Army) -> Army {
     if session.sees_all_of(a.owner) {
         a
     } else {
-        Army { movement_locked: false, attached: false, busy: false, ..a }
+        Army { movement_locked: false, attached_to: None, mission: None, mothballed: false, ..a }
     }
 }
 
@@ -197,10 +212,11 @@ pub fn can_step(Session { m, ctx, .. }: Session, args::CanStep { army: ArmyId(id
     geography::strait_open(m, military, strait)
 }
 
-/// The route the game itself would choose for an own land army; empty when
-/// `goal` is where the army is. [`Status::NotFound`] when there is none.
-/// Asked by an extension, [`Status::NotReady`] while the game is paused, as
-/// the orders below; remote control asks as the player, paused or not.
+/// The route the game itself would choose for an own army or fleet; empty when
+/// `goal` is where an unlocked unit is, or keeping the locked first step when
+/// movement-locked. [`Status::NotFound`] when there is none. Asked by an
+/// extension, [`Status::NotReady`] while the game is paused, as the orders
+/// below; remote control asks as the player, paused or not.
 pub fn find_route(Session { m, ctx, caller, .. }: Session, args::RouteTo { army: ArmyId(id), province: ProvinceId(goal) }: args::RouteTo) -> GResult<Vec<u32>> {
     let army = army::own(m, &ctx, id)?;
     with_state(|s| s.orders.find_route(m, &ctx, &mut s.geography, army, goal, caller))
@@ -364,7 +380,7 @@ mod tests {
             .i32(Regiment::MORALE, 2500)
             .string(Regiment::NAME, "1st Regiment");
         let unit = |class: usize, id: u64, owner: Tag, province: u32, regiments: usize| {
-            Object::new(0x240)
+            Object::new(0x290)
                 .u64(0, m.at(class) as u64)
                 .u64(Unit::ID, id)
                 .u64(Unit::OWNER, owner.0)
@@ -516,7 +532,7 @@ mod tests {
             .u64(Unit::ID, 11)
             .u64(Unit::OWNER, tur().0)
             .u64(Unit::LOCATION, provinces.province(1) as u64);
-        let fleet_obj = Object::new(0x240)
+        let fleet_obj = Object::new(0x290)
             .u64(0, m.at(classes::FLEET) as u64)
             .u64(Unit::ID, 12)
             .u64(Unit::OWNER, tur().0)
@@ -595,12 +611,15 @@ mod tests {
         stop(some.session, args::Stop { army: ArmyId(11) }).unwrap();
         move_to(some.session, ordered(11, 1)).unwrap();
 
-        // Mark army 11 as attached to another army: it must still report Blocked::Attached and be refused.
+        // Mark army 11 as attached to another army: reports attached_to + deprecated Blocked::Attached and refuses move/stop.
+        let target_unit = Object::new(0x40).u64(Unit::ID, 77);
         m.write(leader + Unit::FOLLOWERS, &0u64.to_le_bytes()).unwrap();
-        m.write(leader + Unit::ATTACHED_TO, &(follower_node.at() as u64).to_le_bytes()).unwrap();
+        m.write(leader + Unit::ATTACHED_TO, &(target_unit.at() as u64).to_le_bytes()).unwrap();
         let shown_attached = get(some.session, args::Get { army: ArmyId(11) }).unwrap();
+        assert_eq!(shown_attached.attached_to, Some(ArmyId(77)));
         assert_eq!(shown_attached.blocked, [Blocked::Attached]);
         assert_eq!(refused(stop(some.session, args::Stop { army: ArmyId(11) })), (Status::Rejected, "army is attached to another army".into()));
+        assert_eq!(refused(move_to(some.session, ordered(11, 2))), (Status::Rejected, "army is attached to another army".into()));
     }
 
     #[test]
@@ -641,15 +660,91 @@ mod tests {
         stop(some.session, args::Stop { army: ArmyId(11) }).unwrap();
         move_to(some.session, ordered(11, 1)).unwrap();
 
-        // Active assault (`assault == 1`): reports sieging=true, Blocked::Assaulting, and refuses orders.
+        // Active assault (`assault == 1`): reports sieging=true, assaulting=true, Blocked::Assaulting, and refuses move/stop.
         m.write(siege.at() + Siege::ASSAULT, &[1]).unwrap();
         let shown_assaulting = get(some.session, args::Get { army: ArmyId(11) }).unwrap();
-        assert!(shown_assaulting.sieging);
+        assert!(shown_assaulting.sieging && shown_assaulting.assaulting);
         assert_eq!(shown_assaulting.blocked, [Blocked::Assaulting]);
         assert_eq!(refused(stop(some.session, args::Stop { army: ArmyId(11) })), (Status::Rejected, "army is assaulting a fort".into()));
         assert_eq!(refused(move_to(some.session, ordered(11, 2))), (Status::Rejected, "army is assaulting a fort".into()));
-        let route_err = find_route(some.session, args::RouteTo { army: ArmyId(11), province: ProvinceId(2) }).unwrap_err();
-        assert_eq!((route_err.status, route_err.message), (Status::Rejected, "army is assaulting a fort".into()));
+    }
+
+    #[test]
+    fn movement_locked_army_refuses_stop_and_routes_after_locked_first_step() {
+        let some = units(2, false);
+        let m = some.session.m;
+        let army_addr = UNITS.with(|u| u.borrow().iter().find(|(id, _)| *id == 11).unwrap().1);
+        m.write(army_addr + Unit::MOVEMENT_LOCKED, &[1]).unwrap();
+
+        // Locked without a route is rejected defensively on both stop and move.
+        assert_eq!(refused(stop(some.session, args::Stop { army: ArmyId(11) })), (Status::Rejected, "army movement is locked".into()));
+        assert_eq!(refused(move_to(some.session, ordered(11, 2))), (Status::Rejected, "army movement is locked without a route".into()));
+
+        // Locked with first step = 2: route_to(2) keeps [2] without calling the native query.
+        let step_node = Object::new(list::NODE_SIZE).u32(list::ITEM, 2);
+        m.write(army_addr + Unit::PATH + list::HEAD, &(step_node.at() as u64).to_le_bytes()).unwrap();
+        m.write(army_addr + Unit::PATH + list::TAIL, &(step_node.at() as u64).to_le_bytes()).unwrap();
+        m.write(army_addr + Unit::PATH + list::COUNT, &1i32.to_le_bytes()).unwrap();
+
+        let shown_locked = get(some.session, args::Get { army: ArmyId(11) }).unwrap();
+        assert!(shown_locked.movement_locked);
+        assert_eq!(shown_locked.blocked, [Blocked::MovementLocked]);
+        assert_eq!(find_route(some.session, args::RouteTo { army: ArmyId(11), province: ProvinceId(2) }).unwrap(), [2]);
+        assert_eq!(refused(stop(some.session, args::Stop { army: ArmyId(11) })), (Status::Rejected, "army movement is locked".into()));
+
+        // Locked with first step = 2 querying back to origin (1) queries from province 2 with read_route = 1 and prepends 2.
+        use eu4_harmony_core_native::objects::RouteOptions;
+        use std::cell::Cell;
+        thread_local! {
+            static LAST_QUERY: Cell<(usize, usize, u8)> = const { Cell::new((0, 0, 0)) };
+            static FREED_NODE: Cell<usize> = const { Cell::new(0) };
+            static NEXT_GOAL_ID: Cell<u32> = const { Cell::new(1) };
+        }
+        extern "C" fn fake_route_query(
+            _: usize,
+            _: usize,
+            origin: usize,
+            goal: usize,
+            out_list: usize,
+            opts: usize,
+            _: usize,
+            _: usize,
+        ) -> usize {
+            let read_route = unsafe { *((opts + RouteOptions::READ_ROUTE) as *const u8) };
+            LAST_QUERY.with(|c| c.set((origin, goal, read_route)));
+            let goal_id = NEXT_GOAL_ID.with(Cell::get) as u64;
+            let node = Box::into_raw(Box::new([goal_id, 0, 0, 0])) as usize;
+            unsafe {
+                *(out_list as *mut usize) = node;
+                *((out_list + list::TAIL) as *mut usize) = node;
+                *((out_list + list::COUNT) as *mut i32) = 1;
+            }
+            1
+        }
+        extern "C" fn fake_delete(ptr: usize, _: usize) {
+            FREED_NODE.with(|c| c.set(ptr));
+            unsafe { drop(Box::from_raw(ptr as *mut [u64; 4])) };
+        }
+        some._image.function(orders::ROUTE_QUERY.rva(), fake_route_query as *const ());
+        some._image.function(eu4_harmony_core_native::game_heap::DELETE.rva(), fake_delete as *const ());
+        NEXT_GOAL_ID.with(|c| c.set(1));
+        let route = find_route(some.session, args::RouteTo { army: ArmyId(11), province: ProvinceId(1) }).unwrap();
+        assert_eq!(route, [2, 1]);
+        assert_eq!(LAST_QUERY.with(Cell::get), (some._provinces.province(2), some._provinces.province(1), 1));
+        assert_ne!(FREED_NODE.with(Cell::get), 0);
+
+        // Stationary fleet carrying a locked army is not treated as movement-locked for fleet route continuation.
+        let fleet_addr = UNITS.with(|u| u.borrow().iter().find(|(id, _)| *id == 12).unwrap().1);
+        let aboard_node = Object::new(list::NODE_SIZE).u64(list::ITEM, army_addr as u64);
+        m.write(army_addr + Unit::FLEET, &(fleet_addr as u64).to_le_bytes()).unwrap();
+        m.write(fleet_addr + Unit::ABOARD + list::HEAD, &(aboard_node.at() as u64).to_le_bytes()).unwrap();
+        m.write(fleet_addr + Unit::ABOARD + list::COUNT, &1i32.to_le_bytes()).unwrap();
+        let shown_fleet = get(some.session, args::Get { army: ArmyId(12) }).unwrap();
+        assert!(shown_fleet.movement_locked);
+        assert!(shown_fleet.blocked.is_empty(), "deprecated blocked stays empty on fleets");
+        NEXT_GOAL_ID.with(|c| c.set(2));
+        assert_eq!(find_route(some.session, args::RouteTo { army: ArmyId(12), province: ProvinceId(2) }).unwrap(), [2]);
+        assert_eq!(LAST_QUERY.with(Cell::get), (some._provinces.province(1), some._provinces.province(2), 0));
     }
 
     #[test]
@@ -657,16 +752,22 @@ mod tests {
         use crate::game::View;
         use eu4_harmony_core_native::objects::Siege;
 
+        extern "C" fn fake_drill_kind(_: usize) -> usize {
+            15
+        }
+
         let some = units(2, false);
         let m = some.session.m;
         let theirs_addr = UNITS.with(|u| u.borrow().iter().find(|(id, _)| *id == 21).unwrap().1);
         let siege = Object::new(0x80).u8(Siege::ASSAULT, 1);
-        let dummy = Object::new(0x10);
+        let target_unit = Object::new(0x40).u64(Unit::ID, 88);
+        let mission_vt = Object::new(Unit::MISSION_KIND_SLOT + 8).u64(Unit::MISSION_KIND_SLOT, fake_drill_kind as *const () as u64);
+        let mission_obj = Object::new(0x10).u64(0, mission_vt.at() as u64);
         m.write(theirs_addr + Unit::EXILED, &[1]).unwrap();
         m.write(theirs_addr + Unit::SIEGE, &(siege.at() as u64).to_le_bytes()).unwrap();
         m.write(theirs_addr + Unit::MOVEMENT_LOCKED, &[1]).unwrap();
-        m.write(theirs_addr + Unit::ATTACHED_TO, &(dummy.at() as u64).to_le_bytes()).unwrap();
-        m.write(theirs_addr + Unit::CONTEXTS, &(dummy.at() as u64).to_le_bytes()).unwrap();
+        m.write(theirs_addr + Unit::ATTACHED_TO, &(target_unit.at() as u64).to_le_bytes()).unwrap();
+        m.write(theirs_addr + Unit::TASK, &(mission_obj.at() as u64).to_le_bytes()).unwrap();
 
         // Register Byzantium's country entry and attach its army to province 2's unit list.
         let byz_country = Object::country(byz(), Country::UNITS + 8);
@@ -680,20 +781,25 @@ mod tests {
         // Full view (`army.at`) sees every state on another country's army.
         let full_armies = in_province(full_session, args::At { province: ProvinceId(2) }).unwrap();
         assert_eq!(full_armies.len(), 1);
-        assert!(full_armies[0].exiled && full_armies[0].sieging);
-        assert_eq!(full_armies[0].blocked, [Blocked::Assaulting, Blocked::MovementLocked, Blocked::Attached, Blocked::Busy]);
+        assert!(full_armies[0].exiled && full_armies[0].sieging && full_armies[0].assaulting && full_armies[0].movement_locked);
+        assert_eq!(full_armies[0].attached_to, Some(ArmyId(88)));
+        assert_eq!(full_armies[0].mission, Some(remote::UnitMission::Drill));
+        assert_eq!(full_armies[0].blocked, [Blocked::Assaulting, Blocked::MovementLocked, Blocked::Attached]);
 
         // Player view keeps map-visible states (exiled, sieging, assaulting) and masks private ones.
         let specials = crate::game::special_countries(m).unwrap();
         let raw = army::record(m, &specials, Unit::from_addr(theirs_addr).unwrap()).unwrap();
         let masked = shown(&visible_state(player_session, raw), Detail::default(), Vec::new(), RouteSource::None);
-        assert!(masked.exiled && masked.sieging);
+        assert!(masked.exiled && masked.sieging && masked.assaulting);
+        assert!(!masked.movement_locked && masked.attached_to.is_none() && masked.mission.is_none());
         assert_eq!(masked.blocked, [Blocked::Assaulting]);
 
         // Player view keeps all states for the player's own army.
         let own_raw = Army { owner: tur(), ..raw };
         let own_shown = shown(&visible_state(player_session, own_raw), Detail::default(), Vec::new(), RouteSource::None);
-        assert!(own_shown.exiled && own_shown.sieging);
-        assert_eq!(own_shown.blocked, [Blocked::Assaulting, Blocked::MovementLocked, Blocked::Attached, Blocked::Busy]);
+        assert!(own_shown.exiled && own_shown.sieging && own_shown.assaulting && own_shown.movement_locked);
+        assert_eq!(own_shown.attached_to, Some(ArmyId(88)));
+        assert_eq!(own_shown.mission, Some(remote::UnitMission::Drill));
+        assert_eq!(own_shown.blocked, [Blocked::Assaulting, Blocked::MovementLocked, Blocked::Attached]);
     }
 }

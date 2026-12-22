@@ -124,25 +124,34 @@ pub fn read_path(m: &Memory, list: ValList<i32>) -> GResult<Path> {
     Ok(path)
 }
 
-/// State of an army that may receive an order, captured to detect changes.
+/// Which order capability is running [`preflight`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OrderOp {
+    Route,
+    Move,
+    Stop,
+}
+
+/// State of an army that may receive a route query or order, captured to detect changes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct OrderState {
     origin: u32,
+    movement_locked: bool,
     path: Path,
     identity: Vec<usize>,
 }
 
-/// Refuses armies the game would not let us order reliably: battle, fort
-/// assault, retreat, movement lock, attached to another army, or a native task;
-/// and, for an extension, a paused game. Having followers attached to this army
-/// does not block orders because the game's move and stop commands move and
-/// stop them alongside it; exiled and non-assaulting besieging armies remain
-/// orderable too. An extension's routes and orders wait for the
-/// game to run, as regional-combat's always have; remote control's are the
-/// player's, which the player gives while the game is paused too (a paused
-/// right-click on the map queries the route and submits it as these do,
-/// docs/game/military/army-orders.md).
-fn preflight(m: &Memory, ctx: &Ctx, army: Unit, caller: Caller) -> GResult<OrderState> {
+/// Validates an army for `op` (`Route`, `Move`, or `Stop`):
+/// - `Route` (read-only) requires only regiments and a location;
+/// - `Move` matches EU4's right-click refusal rules (battle, fort assault,
+///   retreat, attached, or no regiments), allowing exiled, non-assaulting
+///   besieging, mission-running, and movement-locked armies;
+/// - `Stop` also refuses movement-locked armies, since native `cancel_movement`
+///   does not check the lock and would clear `+0x202`.
+///
+/// An extension's routes and orders wait for the game to run; remote control's
+/// act as the player while paused too (docs/game/military/army-orders.md).
+fn preflight(m: &Memory, ctx: &Ctx, army: Unit, caller: Caller, op: OrderOp) -> GResult<OrderState> {
     let kind = army::kind(m, army)?;
     if kind == army::Kind::Other {
         return Err(checks::not_land().into());
@@ -150,10 +159,21 @@ fn preflight(m: &Memory, ctx: &Ctx, army: Unit, caller: Caller) -> GResult<Order
     if waits_for_time(caller) && paused(m, ctx)? {
         return Err(checks::paused().into());
     }
-    // A fleet's own state is the game's move command's to check.
-    if kind == army::Kind::Army {
-        checks::orderable(&army::record(m, &super::special_countries(m)?, army)?.condition())?;
-    }
+    let movement_locked = if kind == army::Kind::Army {
+        let rec = army::record(m, &super::special_countries(m)?, army)?;
+        let cond = rec.condition();
+        match op {
+            OrderOp::Route => checks::routable(&cond)?,
+            OrderOp::Move => checks::movable(&cond)?,
+            OrderOp::Stop => checks::stoppable(&cond)?,
+        }
+        rec.movement_locked
+    } else {
+        // A fleet's own state is checked by the game's move command; only the
+        // fleet's own `+0x202` lock controls route continuation (0xd5cf90 stops
+        // embarked armies before checking the fleet's own lock).
+        army.movement_locked(m)?
+    };
     let Some(origin_prov) = army.location(m)? else {
         return Err("army has no location".to_string().into());
     };
@@ -165,6 +185,7 @@ fn preflight(m: &Memory, ctx: &Ctx, army: Unit, caller: Caller) -> GResult<Order
     containers::span(begin, end, 8, MAX_UNITS)?;
     Ok(OrderState {
         origin,
+        movement_locked,
         path: read_path(m, army.path())?,
         identity: vec![ctx.world.addr(), army.addr(), army.id(m)? as usize, ctx.player.0 as usize, ctx.date as usize, origin_prov.addr(), begin, end],
     })
@@ -271,10 +292,15 @@ impl Orders {
         }
     }
 
-    /// Runs the game's route query into a temporary list, hands the result to
-    /// `consume` and frees the list. The army's own route is never touched.
-    #[expect(clippy::too_many_arguments, reason = "the game, its campaign and map, the army, its goal and caller, and what to do with the route")]
-    fn with_route<T>(
+    /// Runs the game's route query into a temporary list, returns the route IDs,
+    /// and frees the temporary list. The army's own route is never touched.
+    /// When the army is movement-locked with a first step, the locked step is
+    /// kept and the suffix is queried from there (with `read_route = 1`, matching
+    /// `0xd429e0`'s map preview; note that on a multi-step locked route `0xd45250`
+    /// walks the untrimmed route backwards during read-only preview whereas
+    /// `move_order` with `clear_all_but_next=yes` trims the suffix first).
+    #[expect(clippy::too_many_arguments, reason = "the game, its campaign and map, the army, its goal, caller, and op")]
+    fn query_route(
         &mut self,
         m: &Memory,
         ctx: &Ctx,
@@ -282,25 +308,42 @@ impl Orders {
         army: Unit,
         goal: u32,
         caller: Caller,
-        consume: impl FnOnce(&Path, usize) -> GResult<T>,
-    ) -> GResult<Option<T>> {
+        op: OrderOp,
+    ) -> GResult<Option<Vec<u32>>> {
         if let Some(why) = routes_off() {
             return fail(Status::Unavailable, why);
         }
-        let before = preflight(m, ctx, army, caller)?;
-        let origin = army.location(m)?.ok_or_else(|| "army has no location".to_string())?;
+        let before = preflight(m, ctx, army, caller, op)?;
+        let locked_next = if before.movement_locked {
+            match before.path.ids.first().copied() {
+                Some(next) => Some(next),
+                None if op == OrderOp::Move => return Err(checks::locked_without_route().into()),
+                None => None,
+            }
+        } else {
+            None
+        };
+        if locked_next == Some(goal) {
+            return Ok(Some(vec![goal]));
+        }
+        let (query_origin_id, query_origin_addr) = match locked_next {
+            Some(next) => (next, geography.province_address(m, ctx, next)?),
+            None => (before.origin, army.location(m)?.ok_or_else(|| "army has no location".to_string())?.addr()),
+        };
         let goal_address = geography.province_address(m, ctx, goal)?;
         let mut policy = m.at(globals::ROUTE_POLICY);
-        // Options as the native "replace route" branch builds them.
         let mut options = [0u64; RouteOptions::SIZE / 8];
         let options_obj = RouteOptions::from_addr(options.as_mut_ptr() as usize).expect("stack RouteOptions is non-null");
         options_obj.set_one_hop(m, 1)?;
+        if locked_next.is_some() {
+            options_obj.set_read_route(m, 1)?;
+        }
         options_obj.set_limit(m, -1)?;
         options_obj.set_tag(m, Tag(RouteOptions::NO_TAG))?;
         let mut header = [0u64; list::SIZE / 8];
         let h = header.as_mut_ptr() as usize;
         let temp_list = ValList::<i32>::from_addr(h).expect("stack path header is non-null");
-        let queried = ROUTE_QUERY.call(m, [&mut policy as *mut usize as usize, army.addr(), origin.addr(), goal_address, h, options_obj.addr(), 0, 0]);
+        let queried = ROUTE_QUERY.call(m, [&mut policy as *mut usize as usize, army.addr(), query_origin_addr, goal_address, h, options_obj.addr(), 0, 0]);
         let result = (|| {
             let found = match queried {
                 Ok(v) => v as u8 != 0,
@@ -310,18 +353,27 @@ impl Orders {
                 }
             };
             let path = read_path(m, temp_list)?;
-            if preflight(m, ctx, army, caller)? != before {
+            if preflight(m, ctx, army, caller, op)? != before {
                 return Err("route query changed the army".to_string().into());
             }
             if !found {
                 return Ok(None);
             }
             let bad_endpoint =
-                if goal == before.origin { !path.ids.is_empty() } else { path.ids.last() != Some(&goal) || path.ids.first() == Some(&before.origin) };
+                if goal == query_origin_id { !path.ids.is_empty() } else { path.ids.last() != Some(&goal) || path.ids.first() == Some(&query_origin_id) };
             if bad_endpoint {
                 return Err("route endpoints do not match the query".to_string().into());
             }
-            consume(&path, h).map(Some)
+            let ids = match locked_next {
+                Some(next) => {
+                    let mut full = Vec::with_capacity(1 + path.ids.len());
+                    full.push(next);
+                    full.extend_from_slice(&path.ids);
+                    full
+                }
+                None => path.ids,
+            };
+            Ok(Some(ids))
         })();
         // Free the temporary list, after making sure it shares no node with the army's route.
         let cleaned = (|| -> GResult<()> {
@@ -344,7 +396,7 @@ impl Orders {
     }
 
     pub fn find_route(&mut self, m: &Memory, ctx: &Ctx, geography: &mut geography::Geography, unit: Unit, goal: u32, caller: Caller) -> GResult<Vec<u32>> {
-        match self.with_route(m, ctx, geography, unit, goal, caller, |path, _| Ok(path.ids.clone()))? {
+        match self.query_route(m, ctx, geography, unit, goal, caller, OrderOp::Route)? {
             Some(ids) => Ok(ids),
             None => Err(checks::no_route(goal).into()),
         }
@@ -353,23 +405,24 @@ impl Orders {
     /// Moves the army to `goal` with the game's move command, which takes
     /// the game's route there, as the player's right click on the map does;
     /// refused when the game finds none. To the province it is in, it stops
-    /// the army, as the right click there does. Returns the army's ID when the
-    /// caller acts as the player.
+    /// an unlocked army, or reroutes a movement-locked army back to its origin
+    /// after its locked step. Returns the army's ID when the caller acts as
+    /// the player.
     pub fn move_army(&mut self, session: &Session, geography: &mut geography::Geography, unit: Unit, id: u64, goal: u32) -> GResult<Option<u64>> {
         let (m, ctx, caller) = (session.m, &session.ctx, session.caller);
-        let before = preflight(m, ctx, unit, caller)?;
-        if goal == before.origin {
+        let before = preflight(m, ctx, unit, caller, OrderOp::Move)?;
+        if !before.movement_locked && goal == before.origin {
             return self.stop_army(session, unit, id);
         }
         // The route query the command makes, asked first: the command does
         // nothing, and says nothing, when it finds no route.
-        if self.with_route(m, ctx, geography, unit, goal, caller, |_, _| Ok(()))?.is_none() {
+        let Some(expected) = self.query_route(m, ctx, geography, unit, goal, caller, OrderOp::Move)? else {
             let sea = Province::from_addr(geography.province_address(m, ctx, goal)?).ok_or_else(|| "null province".to_string())?;
             return Err(boarding_refused(m, ctx, unit, sea, goal)?.unwrap_or_else(|| checks::no_route(goal)).into());
-        }
-        order(session.commands, &move_text(unit.id(m)?, before.origin, goal))?;
+        };
+        order(session.commands, &move_text(unit.id(m)?, before.origin, goal, before.movement_locked))?;
         let after = read_path(m, unit.path())?;
-        if after.ids.last() != Some(&goal) {
+        if after.ids.last() != Some(&goal) || (before.movement_locked && after.ids.first() != expected.first()) {
             return Err("the game's move command left the army without a route to its goal".to_string().into());
         }
         Ok(self.settle(caller, id, before.origin, after))
@@ -380,7 +433,7 @@ impl Orders {
     /// Returns the army's ID when the caller acts as the player.
     pub fn stop_army(&mut self, session: &Session, unit: Unit, id: u64) -> GResult<Option<u64>> {
         let (m, caller) = (session.m, session.caller);
-        let before = preflight(m, &session.ctx, unit, caller)?;
+        let before = preflight(m, &session.ctx, unit, caller, OrderOp::Stop)?;
         if !before.path.ids.is_empty() {
             order(session.commands, &stop_text(unit.id(m)?))?;
         }
@@ -476,12 +529,19 @@ fn transport_text(army: u64, fleets: &[u64], goal: u32) -> String {
 }
 
 /// The game's move command for the army with the ID `id`, in `origin`, to
-/// `goal`, as the player's right click on another province makes it: the
-/// army's route replaced, and its fleet's own orders cancelled
+/// `goal`, as the player's right click on another province makes it: when
+/// `keep_first` is set (a movement-locked unit), emits `clear_all_but_next=yes`
+/// without `clear=yes` so `0xd5cf90` trims nodes after `path[0]` via `0xd54940`
+/// without clearing `+0x202`; otherwise emits `clear=yes`
 /// (docs/game/military/army-orders.md).
-fn move_text(id: u64, origin: u32, goal: u32) -> String {
+fn move_text(id: u64, origin: u32, goal: u32, keep_first: bool) -> String {
     let order = Block::new().id("unit", id).block("province", Block::new().value(goal)).word("location", origin);
-    write("move_order", order.word("clear", "yes").word("cancel_autofleet", "yes"))
+    let order = if keep_first {
+        order.word("cancel_autofleet", "yes").word("clear_all_but_next", "yes")
+    } else {
+        order.word("clear", "yes").word("cancel_autofleet", "yes")
+    };
+    write("move_order", order)
 }
 
 /// The game's command that cancels the movement of the army with the ID
@@ -526,7 +586,14 @@ mod tests {
 
     #[test]
     fn an_order_names_the_army_by_its_number_and_type() {
-        assert_eq!(move_text(12 << 32 | 54, 183, 185), "move_order={ unit={ id=12 type=54 } province={ 185 } location=183 clear=yes cancel_autofleet=yes }");
+        assert_eq!(
+            move_text(12 << 32 | 54, 183, 185, false),
+            "move_order={ unit={ id=12 type=54 } province={ 185 } location=183 clear=yes cancel_autofleet=yes }"
+        );
+        assert_eq!(
+            move_text(12 << 32 | 54, 183, 185, true),
+            "move_order={ unit={ id=12 type=54 } province={ 185 } location=183 cancel_autofleet=yes clear_all_but_next=yes }"
+        );
         assert_eq!(stop_text(12 << 32 | 54), "cancel_movement={ unit={ id=12 type=54 } cancel_autofleet=yes reason=1 }");
         assert_eq!(
             transport_text(12 << 32 | 54, &[20 << 32 | 54, 21 << 32 | 54], 236),
