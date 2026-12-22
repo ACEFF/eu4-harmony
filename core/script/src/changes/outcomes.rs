@@ -6,6 +6,7 @@ use crate::catalogue::Action;
 use eu4_harmony_core_world::{self as world, commands::Written};
 use eu4_harmony_remote::CountryTag;
 
+mod buildings;
 mod court;
 pub(super) mod military;
 mod provinces;
@@ -49,5 +50,5 @@ fn country(m: &Memory, t: Tag) -> Option<Country> {
 }
 
 pub(super) fn points() -> Vec<Point> {
-    [court::points(), military::points(), provinces::points(), trade::points(), treaties::points()].into_iter().flatten().collect()
+    [buildings::points(), court::points(), military::points(), provinces::points(), trade::points(), treaties::points()].into_iter().flatten().collect()
 }

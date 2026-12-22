@@ -138,22 +138,8 @@ pub fn reset(loaded: bool) {
     *state = Some(Campaign { skip_first_day: loaded, ..Campaign::default() });
 }
 
-pub fn watches_buildings() -> bool {
-    watches(Source::Building)
-}
 pub(super) fn watches(source: Source) -> bool {
     WATCHED.load(Ordering::Acquire) & (1 << source as u32) != 0
-}
-
-pub fn building_finished(province: u32, upgraded: bool, manufactory: bool) {
-    let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(c) = state.as_mut() else { return };
-    let Some(enabled) = &c.enabled else { return };
-    for (a, yes) in [(BuildingCompleted, true), (BuildingUpgraded, upgraded), (ManufactoryCompleted, manufactory)] {
-        if yes && enabled.has(a) {
-            c.observed.push(Event::province(a, province));
-        }
-    }
 }
 
 pub fn frame(m: &Memory, w: &World) {

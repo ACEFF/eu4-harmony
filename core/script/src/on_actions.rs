@@ -22,6 +22,7 @@ const DECLARATION_SLOT: usize = 0x6f0;
 eu4_harmony_core_native::mid_hook! {
     WAR_DECLARED(ctx) -> Done = 0x502e06 => {
         let m = eu4_harmony_core_native::memory::hooked_memory();
+        crate::changes::wars::created(&m, ctx.rbx);
         if let Err(e) = war_declared(&m, ctx.frame_addr(DECLARATION_SLOT as isize)) {
             log!("{} failed: {}", ON_WAR_DECLARED.name, e.message);
         }
@@ -68,6 +69,7 @@ pub fn points() -> Vec<Point> {
         Point::keep(FIND_ACTION, "48 89 5c 24 18 48 89 7c 24 20 41 56 48 83 ec 20 4c 8b", "look up an on action by name"),
         Point::keep(PERFORM_ACTION, PERFORM_ACTION_BYTES, "run an on action"),
         Point::keep(0x502deausize, "48 8b 8d f0 06 00 00", "declaration on the stack").uses(&[DECLARATION_SLOT]),
+        Point::keep(0x502df6usize, "48 8b cb e8 52 cb 88 00 90", "new war in RBX after the initial participants join"),
         Point::mid_hook(0x502dffusize, "48 8d 8d 90 03 00 00", "on_war_declared after the declaration", &WAR_DECLARED),
     ]
 }

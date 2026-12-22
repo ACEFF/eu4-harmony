@@ -56,7 +56,7 @@ const ON_WAR_DECLARED: Entry = Entry {
         Scope { name: "ROOT", kind: "country", role: "The country declaring war." },
         Scope { name: "FROM", kind: "country", role: "The original target, even if another country leads the defense." },
     ],
-    details: "Both sides have added their initial participants. The scripted diplomatic effect has run. Rejected declarations, joining an existing war and loading a save do not fire this action. Wars created outside the declaration process may bypass it.",
+    details: "Both sides have added their initial participants. The scripted diplomatic effect has run. Rejected declarations, joining an existing war and loading a save do not fire this action. For the initial leaders of a new war, including wars created outside a declaration, use on_war_created.",
     example_body: "change_variable = { which = my_mod_wars_declared value = 1 }\nFROM = { change_variable = { which = my_mod_wars_received value = 1 } }",
 };
 
@@ -64,4 +64,4 @@ mod catalogue;
 #[cfg(feature = "runtime")]
 mod monitor;
 #[cfg(feature = "runtime")]
-pub use monitor::{building_finished, diplomacy, frame, reset, watches_buildings};
+pub use monitor::{diplomacy, frame, reset};

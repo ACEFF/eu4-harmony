@@ -15,6 +15,7 @@ enum Context {
     Player,
     Leader,
     War,
+    InitialLeaders,
 }
 impl Context {
     const fn scopes(self) -> &'static [Scope] {
@@ -30,6 +31,7 @@ impl Context {
             ],
             Self::Player => &[Scope { role: "The new player country.", ..COUNTRY }, Scope { role: "The previous player country.", ..OTHER }],
             Self::Leader => &[Scope { role: "The new war leader.", ..COUNTRY }, Scope { role: "The previous leader.", ..OTHER }],
+            Self::InitialLeaders => &[Scope { role: "The initial attacking leader.", ..COUNTRY }, Scope { role: "The initial defending leader.", ..OTHER }],
             Self::War => &[COUNTRY, Scope { role: "The opposing war leader.", ..OTHER }],
         }
     }
@@ -66,6 +68,7 @@ pub(crate) enum Source {
     Truces,
     Spies,
     Wars,
+    WarCreation,
     Combat,
     ArmyState,
     Control,
@@ -82,6 +85,7 @@ pub(crate) enum Source {
     Commerce,
     Treaties,
     Building,
+    Addition,
 }
 impl Source {
     const fn details(self) -> &'static str {
@@ -106,6 +110,7 @@ impl Source {
             Self::Blockade => "Compares adjacent ports at entry and return of a sea zone blockade refresh. Clearing and restoring a port during the same refresh is silent.",
             Self::Traits => "Records new nonempty personalities for the current holder. Duplicate traits and vacant personality slots do not count.",
             Self::Spies => "Records the new discovery date when the mission is exposed. Repeating the same date on that relation does not fire it.",
+            Self::WarCreation => "Records both leaders when the game initializes a new active war. Runs on the next playable frame. Joining, renaming a war and loading a save do not count. For the original target of a declaration use on_war_declared.",
             Self::Wars => "Records participant changes during a native join or removal. Initial participants are excluded. Separate peace checks the two signatories of the agreement applied to this war.",
             Self::Politics => "Requires removal through a death path. Dismissal, administrative cleanup and removal by the remove_advisor effect do not count.",
             Self::Projects => "Reports actual additions to the construction list. Cancellation includes project removal by the game. Demolition requires clearing the building slot. Completion does not count as cancellation.",
@@ -115,6 +120,7 @@ impl Source {
             Self::Commerce => "Records merchant assignment, recall or an explicit change to the active trade policy. Setting a default on arrival does not count.",
             Self::Treaties => "Records a change to the diplomatic relation or a new claim obtained through fabrication. ROOT is the initiating country and FROM the target.",
             Self::Diplomacy => "Reports an answer to a call to arms. ROOT is the answering country and FROM the caller.",
+            Self::Addition => "Runs on the next playable frame after a new building occupies a province slot, including construction and add_building. Replacing an obsolete building also counts as an addition. Independent removal and addition are separate operations.",
             Self::Building => "Runs at the next game frame after the game finishes a building construction. Directly adding a building bypasses this action.",
             Self::ProvinceModifiers => "Removing and replacing a modifier of the same name on the same province within one frame counts as a refresh, even with the same expiry. Reapplying a modifier that the game leaves untouched is silent.",
             Self::CountryModifiers => "Replacing a named country modifier in one frame with a different end date counts as a refresh. Expiration and removal are mutually exclusive.",
@@ -188,6 +194,7 @@ actions! {
     TruceExpired => ("on_truce_expired", Truces, Pair, "The truce reaches its end date."),
     SpyDiscovered => ("on_spy_discovered", Spies, Pair, "The last spy discovery date changes on this diplomatic relation."),
     SeparatePeace => ("on_separate_peace", Wars, War, "A non-leader signs a settlement with the opposing war leader and leaves a continuing war."),
+    WarCreated => ("on_war_created", WarCreation, InitialLeaders, "A new war has both initial leaders."),
     WarJoined => ("on_war_joined", Wars, War, "A country joins a side in an existing war."),
     WarLeft => ("on_war_left", Wars, War, "A country leaves a war, including at its end."),
     WarLeaderChanged => ("on_war_leader_changed", Wars, Leader, "A side in a continuing war changes leader."),
@@ -279,6 +286,9 @@ actions! {
     ConversionStarted => ("on_conversion_started", Projects, Province, "A missionary is sent."),
     ConversionCancelled => ("on_conversion_cancelled", Projects, Province, "A missionary is recalled or its project is canceled."),
     MainTradePortChanged => ("on_main_trade_port_changed", Administration, Province, "The trade capital moves here."),
+    BuildingAdded => ("on_building_added", Addition, Province, "A building is added to this province."),
+    BuildingReplaced => ("on_building_replaced", Addition, Province, "A new building replaces one or more obsolete buildings in the same installation."),
+    ManufactoryAdded => ("on_manufactory_added", Addition, Province, "A goods manufactory is added to this province."),
     BuildingCompleted => ("on_building_completed", Building, Province, "Construction of a building finishes."),
     BuildingUpgraded => ("on_building_upgraded", Building, Province, "Construction replaces an obsolete building."),
     ManufactoryCompleted => ("on_manufactory_completed", Building, Province, "Construction of a goods manufactory finishes."),

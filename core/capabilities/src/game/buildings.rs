@@ -9,6 +9,7 @@ use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::game_text;
 use eu4_harmony_core_native::hooks::Call;
 use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::campaign::functions::{FINISH_BUILDING, FINISH_BUILDING_BYTES};
 use eu4_harmony_core_native::objects::{Building, Construction, Province, PtrVec};
 use eu4_harmony_core_native::physfs;
 use eu4_harmony_core_native::points::{GameFunction, Point};
@@ -30,8 +31,6 @@ const BY_INDEX: usize = 0x10;
 /// from generic `"manufactory"` resolution (`+0x77b`).
 const OBSOLETES: usize = 0x20;
 const BASE_COST: usize = 0x740;
-const MANUFACTORY_GOODS_COUNT: usize = 0x75c;
-const NOT_GENERIC_MANUFACTORY: usize = 0x77b;
 /// Whether a country may build a building in a province: (country,
 /// building, province, reasons, 0, 0, 0), as the build command asks it but
 /// with the reasons; and its price, (country, out, building, province), the
@@ -58,10 +57,7 @@ const CAN_CANCEL: GameFunction<4> = GameFunction::at(0xa1b540);
 /// A building construction's kind, and its province field beyond [`Construction`].
 const BUILDING_CONSTRUCTION: u32 = 0x28c7;
 const PROVINCE: usize = 0x38;
-/// The building construction's class, and its method that finishes it,
-/// `(construction)`: the building is put in the province.
 const CONSTRUCTION_CLASS: usize = 0x1c4b498;
-const FINISH: usize = 0x253810;
 /// The most buildings believed.
 const MOST_BUILDINGS: usize = 10_000;
 
@@ -77,8 +73,8 @@ pub fn points() -> Vec<Point> {
         Point::keep(BENEFIT, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 18 55 41 54 41 55 41 56 41 57", "macrobuilder building benefit"),
         Point::keep(0x32a436usize, "45 8b 90 40 07 00 00 44 89 12 4d 85 c9 74 46 4d 8b 40 20", "building base cost and obsoletes")
             .uses(&[BASE_COST, OBSOLETES]),
-        Point::keep(0x1eda2dusize, "49 63 82 5c 07 00 00", "building manufactory goods count").uses(&[MANUFACTORY_GOODS_COUNT]),
-        Point::keep(0x1eda62usize, "41 80 ba 7b 07 00 00 00", "building generic manufactory flag").uses(&[NOT_GENERIC_MANUFACTORY]),
+        Point::keep(0x1eda2dusize, "49 63 82 5c 07 00 00", "building manufactory goods count").uses(&[Building::MANUFACTORY_GOODS_COUNT]),
+        Point::keep(0x1eda62usize, "41 80 ba 7b 07 00 00 00", "building generic manufactory flag").uses(&[Building::NOT_GENERIC_MANUFACTORY]),
         Point::keep(CAN_CANCEL, "48 89 5c 24 08 48 89 6c 24 18 48 89 74 24 20 57 48 83 ec 60", "cancel building check"),
         // The cancel check reads the construction's building and builder.
         Point::keep(0xa1b576usize, "48 8b 80 80 00 00 00", "construction building").uses(&[Construction::MAKES]),
@@ -87,8 +83,8 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x253358usize, "48 8d 05 39 81 9f 01 48 89 01", "building construction class").uses(&[CONSTRUCTION_CLASS]),
         Point::method(CONSTRUCTION_CLASS, 0xb8, 0x24fff0, "construction progress method"),
         // Finishing it reads its province and building.
-        Point::method(CONSTRUCTION_CLASS, 0x48, FINISH, "building construction finish"),
-        Point::observe(FINISH, "48 89 5c 24 18 55 56 57 41 54 41 55 41 56 41 57 48 8d 6c 24", "building finished", 1, Some(finished), None),
+        Point::method(CONSTRUCTION_CLASS, 0x48, FINISH_BUILDING, "building construction finish"),
+        Point::observe(FINISH_BUILDING, FINISH_BUILDING_BYTES, "building finished", 1, Some(finished), None),
         Point::keep(0x25382fusize, "48 8b 41 38", "construction province").uses(&[PROVINCE]),
         Point::keep(0x253854usize, "48 8b 91 80 00 00 00", "finished building").uses(&[Construction::MAKES]),
         // The command types.
@@ -98,20 +94,10 @@ pub fn points() -> Vec<Point> {
     ]
 }
 
-type Completion = fn(u32, bool, bool);
-static COMPLETION: std::sync::OnceLock<Completion> = std::sync::OnceLock::new();
-static WATCH: std::sync::OnceLock<fn() -> bool> = std::sync::OnceLock::new();
-pub fn on_completion(watch: fn() -> bool, listener: Completion) {
-    let _ = COMPLETION.set(listener);
-    let _ = WATCH.set(watch);
-}
-
 /// A building finished: its province, the building's index, and the
 /// province's owner, heard while the game finishes it, when someone listens.
 fn finished(call: &mut Call) {
-    let watch = WATCH.get().is_some_and(|enabled| enabled());
-    let listened = signals::listened(eu4_harmony_remote::signals::Kind::BuildingFinished);
-    if !listened && !watch {
+    if !signals::listened(eu4_harmony_remote::signals::Kind::BuildingFinished) {
         return;
     }
     let m = &call.memory();
@@ -127,20 +113,6 @@ fn finished(call: &mut Call) {
         let building = constructed_building(m, c)?;
         let owner = province.owner(m)?;
         let index = building.index(m)? as u32;
-        if watch {
-            if let Some(listener) = COMPLETION.get() {
-                let prior = Building::from_addr(m.ptr(building.addr() + OBSOLETES)?);
-                let upgraded = match prior {
-                    Some(b) => stands(m, province, b.index(m)? as u32).map_err(|e| e.message)?,
-                    None => false,
-                };
-                let factory = m.i32(building.addr() + MANUFACTORY_GOODS_COUNT)? > 0 && m.u8(building.addr() + NOT_GENERIC_MANUFACTORY)? == 0;
-                listener(province.id(m)? as u32, upgraded, factory);
-            }
-        }
-        if !listened {
-            return Ok(None);
-        }
         let province = province.id(m)? as u32;
         Ok((index != 0 && owner.valid()).then_some(signals::Change::BuildingFinished { province, building: index, country: owner }))
     };
@@ -268,7 +240,7 @@ pub fn catalog(Session { m, ctx, .. }: Session) -> GResult<Vec<BuildingDefinitio
             Some(ob) if ob.index(m)? != 0 => Some(ob.name().key(m)?),
             _ => None,
         };
-        let is_manufactory = m.i32(building.addr() + MANUFACTORY_GOODS_COUNT)? > 0 && m.u8(building.addr() + NOT_GENERIC_MANUFACTORY)? == 0;
+        let is_manufactory = building.is_goods_manufactory(m)?;
         out.push(BuildingDefinition { building: k, name, base_cost, obsoletes, is_manufactory });
     }
     Ok(out)
@@ -1086,13 +1058,13 @@ mod tests {
             .function(0x6de8c0, stub_base_mp as *const ());
 
         let make_building = |index: u32, key: &str, cost: i32, obsoletes: u64, goods: i32, excluded: u8| {
-            Object::new(NOT_GENERIC_MANUFACTORY + 8)
+            Object::new(Building::NOT_GENERIC_MANUFACTORY + 8)
                 .u32(Building::INDEX, index)
                 .u64(OBSOLETES, obsoletes)
                 .string(Building::NAME, key)
                 .i32(BASE_COST, cost)
-                .i32(MANUFACTORY_GOODS_COUNT, goods)
-                .u8(NOT_GENERIC_MANUFACTORY, excluded)
+                .i32(Building::MANUFACTORY_GOODS_COUNT, goods)
+                .u8(Building::NOT_GENERIC_MANUFACTORY, excluded)
         };
         let none = make_building(0, "", 0, 0, 0, 0);
         let workshop = make_building(1, "workshop", 100_000, 0, 0, 0);
@@ -1118,7 +1090,7 @@ mod tests {
         assert_eq!(cat.len(), 4);
         assert_eq!(cat[0], BuildingDefinition { building: "workshop".into(), name: "Loc(workshop)".into(), base_cost: 100_000, obsoletes: None, is_manufactory: false });
         assert_eq!(cat[1].obsoletes.as_deref(), Some("workshop"));
-        assert!(!cat[2].is_manufactory, "furnace has NOT_GENERIC_MANUFACTORY set");
+        assert!(!cat[2].is_manufactory, "furnace is excluded from generic manufactory resolution");
         assert!(cat[3].is_manufactory);
 
         // Player-only workshop: province 1 (bpc 4000, cost 50k <= 75k -> can=true) beats province 3 (bpc 3000, cost 100k > 75k -> can=false, can_ignore_treasury=true).

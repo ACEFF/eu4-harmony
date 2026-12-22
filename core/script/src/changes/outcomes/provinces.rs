@@ -239,7 +239,17 @@ pub(super) fn points() -> Vec<Point> {
         ),
         Point::keep(0xa049ceusize, "48 81 c1 b0 03 00 00", "building slots on the province").uses(&[Province::BUILDINGS]),
         Point::keep(0xa04a01usize, "e8 5a a9 7e ff", "clear a building during demolition"),
-        Point::observe(0x1ef360usize, "48 83 ec 28 4c 8b 01 48 8b 41 08 44 8b 4a 14 49", "clear a building slot", 2, Some(demolish), Some(finish)),
+        Point::observe(
+            0x1ef360usize,
+            "48 83 ec 28 4c 8b 01 48 8b 41 08 44 8b 4a 14 49",
+            "clear a building slot",
+            2,
+            Some(demolish),
+            Some(|call| {
+                super::buildings::cleared(call);
+                finish(call);
+            }),
+        ),
         Point::keep(0xabd5c1usize, "48 8b 53 1c 48 8b 4b 10", "state country and runtime area").uses(&[STATE_OWNER, STATE_AREA]),
         Point::keep(0xac2785usize, "48 8b 41 10", "runtime area definition").uses(&[MAP_AREA]),
         Point::keep(0xac278cusize, "4c 8b 98 88 00 00 00 4c 8b 90 90 00 00 00", "map area province numbers").uses(&[MEMBERS, MEMBERS + 8]),

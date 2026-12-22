@@ -835,10 +835,11 @@
 "0x253340" = { kind = "leaf", notes = ["game/provinces/province-view.md", "game/provinces/provinces.md"] }
 "0x25368d" = { kind = "code", name = "building construction's building", notes = ["game/provinces/provinces.md"] }
 "0x2537b6" = { kind = "code", notes = ["game/provinces/provinces.md"] }
-"0x253810" = { kind = "function", name = "building construction finish", notes = ["game/provinces/province-view.md"] }
+"0x253810" = { kind = "function", name = "building construction finish", notes = ["game/provinces/province-view.md", "game/scripts/on-actions.md"] }
 "0x2538af" = { kind = "code", notes = ["game/provinces/provinces.md"] }
-"0x2538d5" = { kind = "code", notes = ["game/provinces/provinces.md"] }
+"0x2538d5" = { kind = "code", name = "skip empty obsolete building slots", notes = ["game/provinces/provinces.md", "game/scripts/on-actions.md"] }
 "0x2538f0" = { kind = "code", notes = ["game/scripts/on-actions.md"] }
+"0x2539c9" = { kind = "code", name = "install the finished building", notes = ["game/scripts/on-actions.md"] }
 "0x254860" = { kind = "leaf", notes = ["game/provinces/provinces.md"] }
 "0x255d90" = { kind = "function", notes = ["game/diplomacy/envoys.md"] }
 "0x25a3c0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
@@ -989,6 +990,7 @@
 "0x2a1b10" = { kind = "function", notes = ["game/countries/power-spending.md"] }
 "0x2a1ef0" = { kind = "function", notes = ["game/countries/power-spending.md", "game/provinces/trade-range-and-naval-supply.md"] }
 "0x2a2910" = { kind = "function", name = "release colony check", notes = ["game/countries/power-spending.md"] }
+"0x2a2db6" = { kind = "code", name = "initialize the succession war after a defender joins", notes = ["game/scripts/on-actions.md"] }
 "0x2a4250" = { kind = "function", notes = ["game/countries/government.md", "game/countries/power-spending.md"] }
 "0x2a4880" = { kind = "leaf", notes = ["game/countries/government.md", "game/countries/power-spending.md"] }
 "0x2a4a45" = { kind = "code", notes = ["game/countries/government.md"] }
@@ -1689,9 +1691,13 @@
 "0x500480" = { kind = "function", name = "declaration of war constructor", notes = ["game/diplomacy/diplomacy.md"] }
 "0x500492" = { kind = "code", name = "diplomatic action", notes = ["game/diplomacy/diplomacy.md"] }
 "0x501290" = { kind = "function", name = "declaration of war execution", notes = ["game/diplomacy/diplomacy.md", "game/scripts/on-actions.md"] }
+"0x50181f" = { kind = "code", name = "construct a new declared war", notes = ["game/scripts/on-actions.md"] }
+"0x501921" = { kind = "code", name = "append the declared war to the world", notes = ["game/scripts/on-actions.md"] }
+"0x501b49" = { kind = "code", name = "initialize declared war before dependent participation", notes = ["game/scripts/on-actions.md"] }
 "0x502caa" = { kind = "code", notes = ["game/diplomacy/diplomacy.md"] }
 "0x502ccb" = { kind = "code", notes = ["game/diplomacy/diplomacy.md"] }
 "0x502dea" = { kind = "code", notes = ["game/scripts/on-actions.md"] }
+"0x502df6" = { kind = "code", name = "finalize the new war after initial calls to arms", notes = ["game/scripts/on-actions.md"] }
 "0x502dff" = { kind = "code", notes = ["game/scripts/on-actions.md"] }
 "0x502e48" = { kind = "code", notes = ["game/scripts/on-actions.md"] }
 "0x502e64" = { kind = "code", notes = ["game/scripts/on-actions.md"] }
@@ -1929,6 +1935,8 @@
 "0x614100" = { kind = "function", notes = ["game/scripts/scripts.md"] }
 "0x61410d" = { kind = "code", name = "the game's flags", notes = ["game/scripts/scripts.md"] }
 "0x614130" = { kind = "function", notes = ["game/scripts/scripts.md"] }
+"0x6224c0" = { kind = "function", name = "add_building effect", notes = ["game/scripts/on-actions.md"] }
+"0x62284d" = { kind = "code", name = "finish the temporary add_building construction", notes = ["game/scripts/on-actions.md"] }
 "0x625e75" = { kind = "code", notes = ["game/scripts/on-actions.md"] }
 "0x62fbc0" = { kind = "function", notes = ["game/provinces/trade-range-and-naval-supply.md"] }
 "0x648608" = { kind = "code", name = "disband all units by effect", notes = ["game/scripts/on-actions.md"] }
@@ -3398,6 +3406,9 @@
 "0xa009e6" = { kind = "code", name = "destroy province modifier on ownership transfer", notes = ["game/countries/modifiers.md"] }
 "0xa015c0" = { kind = "function", notes = ["game/countries/country-knowledge.md", "game/diplomacy/peace.md", "game/program/saves.md", "game/provinces/provinces.md"] }
 "0xa020f0" = { kind = "function", notes = ["game/diplomacy/dependency-teardown.md", "game/scripts/on-actions.md"] }
+"0xa047b0" = { kind = "function", name = "add an unoccupied building to the province", notes = ["game/scripts/on-actions.md"] }
+"0xa048c1" = { kind = "code", name = "write the building and builder to the province slot", notes = ["game/scripts/on-actions.md"] }
+"0xa04939" = { kind = "code", name = "apply the newly installed building", notes = ["game/scripts/on-actions.md"] }
 "0xa049a0" = { kind = "function", notes = ["game/scripts/on-actions.md"] }
 "0xa04a01" = { kind = "code", notes = ["game/scripts/on-actions.md"] }
 "0xa069c0" = { kind = "function", name = "add a province claim", notes = ["game/provinces/provinces.md"] }
@@ -3613,6 +3624,8 @@
 "0xaa02d2" = { kind = "code", notes = ["game/interface/main-menu.md"] }
 "0xaa0654" = { kind = "code", notes = ["game/interface/main-menu.md"] }
 "0xaa07e0" = { kind = "function", name = "transfer a rebel faction", notes = ["game/countries/countries.md"] }
+"0xaa5ef0" = { kind = "function", name = "CRebelFaction::CreateCountry", notes = ["game/scripts/on-actions.md"] }
+"0xaa69d2" = { kind = "code", name = "initialize a new rebel war", notes = ["game/scripts/on-actions.md"] }
 "0xaa75c0" = { kind = "function", notes = ["game/diplomacy/diplomacy.md"] }
 "0xaa9aae" = { kind = "code", notes = ["game/scripts/on-actions.md"] }
 "0xaa9da0" = { kind = "function", notes = ["game/provinces/provinces.md"] }
@@ -4357,6 +4370,7 @@
 "0xd84b80" = { kind = "function", name = "a save's load", notes = ["game/countries/achievements.md", "game/interface/main-menu.md", "game/program/allocation.md", "game/program/saves.md"] }
 "0xd856b0" = { kind = "function", notes = ["game/countries/countries.md"] }
 "0xd859b0" = { kind = "function", notes = ["game/countries/countries.md"] }
+"0xd85e50" = { kind = "function", name = "initialize the war after both sides join", notes = ["game/scripts/on-actions.md"] }
 "0xd88520" = { kind = "function", notes = ["game/countries/countries.md"] }
 "0xd894f0" = { kind = "function", notes = ["game/countries/countries.md"] }
 "0xd89cd0" = { kind = "function", name = "add war attacker", notes = ["game/diplomacy/diplomacy.md", "game/scripts/on-actions.md"] }

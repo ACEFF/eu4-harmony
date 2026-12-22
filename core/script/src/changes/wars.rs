@@ -23,6 +23,28 @@ struct Operation {
     before: Conflict,
 }
 
+// A declaration may still replace a subject with its overlord after
+// the two principals join. Take the leaders only after initial calls to
+// arms, before any on_war_declared script can change the war.
+pub(crate) fn created(m: &Memory, address: usize) {
+    if !monitor::watches(Source::WarCreation) {
+        return;
+    }
+    let Some(Some(war)) = active(m, address) else { return };
+    if let Some(event) = war.created() {
+        monitor::observe(event);
+    }
+}
+
+// The rebel path has its own allocation and no declaration. Other
+// callers can be initializing an existing war (e.g. succession).
+fn rebel_war(call: &mut Call) {
+    let m = call.memory();
+    if call.caller() == m.at(0xaa69d7usize) {
+        created(&m, call.arg(0));
+    }
+}
+
 fn join(call: &mut Call) {
     if DECLARING.get() == 0 {
         begin(call);
@@ -133,6 +155,12 @@ impl Conflict {
         Some(Self { attackers, defenders })
     }
 
+    fn created(&self) -> Option<Event> {
+        let attacker = *self.attackers.first()?;
+        let defender = *self.defenders.first()?;
+        (attacker != defender).then(|| Event::country(WarCreated, attacker).from(defender))
+    }
+
     fn ongoing(&self) -> bool {
         !self.attackers.is_empty() && !self.defenders.is_empty()
     }
@@ -182,6 +210,8 @@ pub(super) fn points() -> Vec<Point> {
             Some(declaration),
             Some(declared),
         ),
+        Point::keep(0xaa69d2usize, "e8 79 f4 2d 00", "initialize a new rebel conflict"),
+        Point::observe(0xd85e50usize, "48 89 5c 24 10 44 88 44 24 18 48 89 4c 24 08 55", "initial leaders of a rebel war", 5, Some(rebel_war), None),
         Point::keep(0x990031usize, "48 8b 49 10", "first peace signatory").uses(&[FIRST]),
         Point::keep(0x990309usize, "49 8b 4e 18", "second peace signatory").uses(&[SECOND]),
         Point::observe(0x98ffb0usize, "48 85 d2 0f 84 b9 06 00 00 44 88 44 24 18 48 89", "apply peace to war participants", 9, Some(settlement), Some(end)),
@@ -195,6 +225,18 @@ pub(super) fn points() -> Vec<Point> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn creation_requires_two_distinct_leaders_and_ignores_dependents() {
+        let attacker = Tag(1 << 56);
+        let defender = Tag(2 << 56);
+        let mut war = Conflict { attackers: vec![attacker, Tag(3 << 56)], defenders: vec![] };
+        assert_eq!(war.created(), None);
+        war.defenders.push(attacker);
+        assert_eq!(war.created(), None);
+        war.defenders.insert(0, defender);
+        assert_eq!(war.created(), Some(Event::country(WarCreated, attacker).from(defender)));
+    }
+
     #[test]
     fn only_the_signatory_gets_separate_peace_when_a_subject_also_leaves() {
         let leader = Tag(1 << 56);

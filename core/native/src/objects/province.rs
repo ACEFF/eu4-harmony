@@ -50,6 +50,16 @@ native_object! {
         index: i32 @ 0x14,
         /// Building key (`std::string`, e.g. `marketplace`).
         sub name: NativeString @ 0x28,
+        /// Number of eligible trade goods.
+        manufactory_goods_count: i32 @ 0x75c,
+        /// Exclusion from generic manufactory resolution.
+        not_generic_manufactory: u8 @ 0x77b,
+    }
+}
+
+impl Building {
+    pub fn is_goods_manufactory(self, m: &Memory) -> Result<bool> {
+        Ok(self.manufactory_goods_count(m)? > 0 && self.not_generic_manufactory(m)? == 0)
     }
 }
 

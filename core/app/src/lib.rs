@@ -65,7 +65,6 @@ static STARTUP: OnceLock<String> = OnceLock::new();
 /// 3. Lifecycle broadcasts: `sessions` notifies outside its state lock.
 fn wire_all() {
     capabilities::game::diplomacy::on_diplomacy(eu4_harmony_core_script::diplomacy);
-    capabilities::game::buildings::on_completion(eu4_harmony_core_script::watches_buildings, eu4_harmony_core_script::building_finished);
     // 1. Diagnostics, logging, report providers, and settings listeners.
     dev::install_probes();
     log::set_maintenance(lua::maintain_logs);

@@ -600,3 +600,19 @@ on_building_upgraded = {
 on_manufactory_completed = {
     change_variable = { which = qa_manufactory_completed value = 1 }
 }
+
+on_war_created = {
+    change_variable = { which = qa_war_created value = 1 }
+}
+
+on_building_added = {
+    change_variable = { which = qa_building_added value = 1 }
+}
+
+on_building_replaced = {
+    change_variable = { which = qa_building_replaced value = 1 }
+}
+
+on_manufactory_added = {
+    change_variable = { which = qa_manufactory_added value = 1 }
+}

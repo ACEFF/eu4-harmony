@@ -112,6 +112,9 @@ pub mod functions {
     /// `CWorld::DailyUpdate(world)`: advances the campaign by one day.
     pub const DAILY_UPDATE: usize = 0x758430;
     pub const DAILY_UPDATE_BYTES: &str = "48 8b c4 55 53 56 57 41 54 41 55 41 56 41 57 48";
+    /// Finish a building construction, including temporary ones created by effects.
+    pub const FINISH_BUILDING: usize = 0x253810;
+    pub const FINISH_BUILDING_BYTES: &str = "48 89 5c 24 18 55 56 57 41 54 41 55 41 56 41 57 48 8d 6c 24";
     /// Autosave entry point (`()`) tail-called by `CInGameIdler::CheckAutoSave`.
     pub const DO_AUTOSAVE: usize = 0x5cbb00;
     pub const DO_AUTOSAVE_BYTES: &str = "48 89 5c 24 10 48 89 6c 24 18 56 57 41 56 48 83";

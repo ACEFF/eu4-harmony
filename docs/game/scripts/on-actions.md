@@ -36,7 +36,19 @@ In [declaration execution](../diplomacy/diplomacy.md) (`0x501290`), the action p
 
 Harmony dispatches `on_war_declared` here with the declaring country as ROOT and the original target as FROM, even when leadership differs. The name is looked up for each declaration. A missing definition skips scope construction and dispatch. The caller owns both scopes until dispatch returns. The [test mod](../../../xtask/src/scenario/mods/qa-war-declared/common/on_actions/qa_war_declared.txt) exercises the two countries separately.
 
-The hook covers declarations through this action. It does not infer a declaration from a war appearing in a save or guarantee coverage of other ways to create wars.
+The hook covers declarations through this action. It does not infer a declaration from a war appearing in a save.
+
+## New wars
+
+The declaration allocates a war at `0x50181f`, populates both sides, then appends it to the world at `0x501921`. The rebel faction's country creation routine (`0xaa5ef0`) instead appends the new war before adding participants. Both reach `0xd85e50` with the war in RCX, from `0x501b49` and `0xaa69d2` respectively. The succession path at `0x2a2db6` can run the same initialization after adding a defender to an existing conflict.
+
+At `0x501b49` the target can still lead the defense until its overlord joins. On a declaration against Athens, the initial defender at this point is Athens, yet Byzantium leads by the time declaration execution finishes. For `on_war_created`, read RBX at the declaration success hook, after the call through `0x502df6` and before dispatching `on_war_declared`. For a rebel war, take only the caller at `0xaa69d2`. Require active world membership and keep just the first tag on each side until frame dispatch. Restoring a war from history or a save is outside these paths.
+
+## Building additions
+
+The `add_building` effect constructs a temporary project in `0x6224c0`, directly calls the same finish routine (`0x253810`) as a queued project at `0x62284d`, then disposes of it. The caller distinguishes the two. The routine follows the chain of obsolete buildings, skipping empty slots at `0x2538d5` and clearing occupied slots at `0x2538f0`. It then calls the province's building setter at `0x2539c9`.
+
+The setter (`0xa047b0`) returns early for an empty definition or an already occupied index. It writes the building and builder into the province's slot at `0xa048c1`. Both history branches converge at `0xa04939` with the province in RDI and building in RSI, before the building's effects. This is the addition point. Only a matching active finish can also report a replacement or construction completion. Multiple obsolete tiers cleared by one installation count once. An explicit removal followed by a separate addition does not establish a replacement.
 
 ## Changes during play
 
@@ -66,7 +78,7 @@ An order can return without changing the game. The useful boundary depends on wh
 - State registration at `0x3f0810` and removal at `0x3f0b70` take the country and map area. Edict replacement at `0xabd570` reads the runtime area at state +0x10 and owner tag at +0x1c. For its effects `0xac2780` walks the map area's province numbers at +0x88 in order until the first matching owner. This choice is independent of which province opened the interface. Removal of the state also removes its active edict, without a separate call to the edict setter.
 - Advisor promotion increments the resolved skill at `0x1c68f4` after payment. Debasement credits the treasury at `0x5d4d5e` and writes clamped corruption at `0x5d4d87`. A zero corruption cost can leave the field unchanged.
 - Merchant assignment at `0x25c780` links the merchant's mission at +0x10 to a trade task. Return at `0x25ba70` sets phase +0x98 to 2. The arrival update can also request a return if the assignment is no longer valid.
-- The building removal routine at `0xa049a0` clears the indexed slot through `0x1ef360` at `0xa04a01`. Construction upgrades call the same slot routine at `0x2538f0`. Counting every slot clear would also report demolished buildings on upgrades.
+- The building removal routine at `0xa049a0` clears the indexed slot through `0x1ef360` at `0xa04a01`. The [obsolescence loop](#building-additions) uses the same slot routine. Counting every slot clear would also report demolished buildings on upgrades.
 - Trade policy selection calls `0xb5db70` at `0xc267c`. Merchant arrival uses the same setter to initialize the default. Only a policy change through the selection call represents a choice.
 - The mission reward and script paths call the same set insertion at `0x8d7cd1` and `0x6b9471`. Repeating a completed mission leaves the set size unchanged. Decision effects and rebel demands have distinct continuations at `0x48a21b` and `0xaa9aae`. Reaching one establishes that the effect ran, even when it made no lasting change.
 - The split, merge and disband orders at `0xd63b90`, `0xd60020` and `0xd5f1b0` can act on armies created earlier the same day. The unit factory at `0xd5c920` registers an empty child. At placement (`0x247c89`) both armies must have regiments. Detaching a troop type also uses this sequence. A merge removes each consumed unit at `0xd60897`. At `0xd6089c` R12 holds the survivor and RSI the next input node. The loop skips missing IDs, mercenary companies and the survivor itself. The last successful removal can therefore precede the end of the input list. Remember one successful land removal until this invocation returns.
