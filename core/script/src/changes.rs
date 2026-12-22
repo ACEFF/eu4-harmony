@@ -1,6 +1,13 @@
 //! Observe setters at entry and return. Only the value for the object being
 //! changed lives across the call. Never run script inside a game setter.
+mod combat;
+mod diplomacy;
+mod economy;
+mod local;
 pub(crate) mod modifiers;
+mod opinions;
+mod people;
+pub(crate) mod wars;
 use crate::{
     catalogue::{Action::*, Source},
     monitor::{self, Event},
@@ -454,6 +461,13 @@ pub(super) fn points() -> Vec<Point> {
         setter::<Control>(0xa24110, "48 89 74 24 10 57 48 83 ec 20", "assign province controller", 2),
         setter::<Fort>(0xa0fcc0, "40 53 48 83 ec 20 0f b6 81 f4 08 00 00", "set fort activity", 2),
     ];
+    points.extend(combat::points());
+    points.extend(economy::points());
+    points.extend(opinions::points());
+    points.extend(wars::points());
+    points.extend(people::points());
+    points.extend(diplomacy::points());
+    points.extend(local::points());
     points.extend(modifiers::points());
     points
 }

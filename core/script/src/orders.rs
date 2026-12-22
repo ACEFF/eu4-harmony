@@ -36,9 +36,7 @@ impl Order {
 pub(crate) fn interested(kind: &str) -> bool {
     matches!(
         kind,
-        "dismiss_leader"
-            | "change_advisor"
-            | "join_religion_league"
+        "join_religion_league"
             | "execute_rebel_acceptance_command"
             | "abdicate_command"
             | "debase_currency"

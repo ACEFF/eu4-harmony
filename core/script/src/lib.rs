@@ -20,7 +20,6 @@ pub fn points() -> Vec<eu4_harmony_core_native::points::Point> {
     points.extend(changes::points());
     points.extend(country_events::points());
     points.extend(observations::points());
-    points.extend(snapshots::points());
     points
 }
 

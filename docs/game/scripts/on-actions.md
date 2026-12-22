@@ -38,6 +38,17 @@ Harmony dispatches `on_war_declared` here with the declaring country as ROOT and
 
 The hook covers declarations through this action. It does not infer a declaration from a war appearing in a save or guarantee coverage of other ways to create wars.
 
+## Changes during play
+
+The game mutates these objects during an operation. A daily snapshot cannot recover the order of changes such as an opinion modifier added and removed in the same effect block. The script listeners retain scopes by tag or province ID and defer effects until the next playable frame.
+
+- Opinion additions at `0x28c2c0` and `0x28c4f0` and unlinking at `0x28c7a0` affect one directed pair. Compare the multiplicity of each modifier type in that bucket. The truce bit is written at `0xa67681` and cleared at `0xa68554`. The shared epilogue at `0xa6855c` also serves paths that skip the clear. Spy exposure at `0xaef33c` writes both the relation date and the mission flag.
+- War participation changes at `0xd89cd0` and `0xd8caf0` for entry and `0xd8ba80` and `0xd8e6b0` for exit. Removal can recurse for dependents or invalidate the war. Read both sides around the outer call and check the world list before following the pointer again. The first tag on each side leads it. A declaration populates both lists before the declaration callback.
+- Land battle and siege setup reach `0x2484ba` after the initial sides are assigned. The phase reset at `0x22ca20` precedes the toggle. A branch skips the toggle to `0x22ca35`, so that target must stay independently reachable. A failed assault calls the state setter at `0x23e3f7` with the garrison still alive. Teardown at `0x23a690` also occurs on victory. Check settlement and the controller saved at siege creation before counting abandonment.
+- Naval combat removes prizes before recording individual casualties at `0x222fc0`. A whole fleet can instead reach the world removal function at `0x768e20` from `0x21f45b` with ships still attached. Count those remaining ships separately. Individual army detachments can likewise precede destruction, so a cleared battle pointer alone does not establish survival.
+- A loan insertion at `0x5d58be` and a maturity change at `0x33d823` are distinct operations. A blockade refresh at `0xa1c550` can clear and restore a flag within one call. Only adjacent ports need comparing across that call. A province discovery sets one bit at `0xa0a284`.
+- Personality assignment can append through `0xa4f890` or fill a vacant slot at `0x2b8c01`. Advisor and leader removal can also occur without death. Filtering the known voluntary orders does not identify every cause.
+
 ## Limits
 
 The binding count measures neither firing frequency nor distinct gameplay occasions. The caller determines ROOT, FROM, random state and when it is safe to change the world. The lifetime of cached pointers across database replacement, recursive dispatch and the exact event eligibility rules need separate checks.

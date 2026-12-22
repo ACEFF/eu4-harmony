@@ -35,10 +35,10 @@ impl Enabled {
     }
     fn needs_day(&self) -> bool {
         use Source::*;
-        self.sources
-            .iter()
-            .any(|s| matches!(s, Session | Pulse | Politics | Truces | Spies | Trade | Opinions | Units | Locations | Land | Cores | Discovery | Wars))
-            || [ArmySplit, ArmyMerged, ArmyDisbanded, RegimentDisbanded].into_iter().any(|a| self.has(a))
+        self.sources.iter().any(|s| matches!(s, Session | Pulse)) || self.needs_unit_ids()
+    }
+    fn needs_unit_ids(&self) -> bool {
+        [ArmySplit, ArmyMerged, ArmyDisbanded, RegimentDisbanded].into_iter().any(|a| self.has(a))
     }
     fn read(m: &Memory) -> GResult<Self> {
         let mut enabled = Self::default();
@@ -63,16 +63,21 @@ pub(crate) struct Event {
     root: Root,
     from: Option<Tag>,
     expected_owner: Option<Tag>,
+    surviving_army: Option<u64>,
 }
 impl Event {
     pub fn country(action: Action, c: Tag) -> Self {
-        Self { action, root: Root::Country(c), from: None, expected_owner: None }
+        Self { action, root: Root::Country(c), from: None, expected_owner: None, surviving_army: None }
     }
     pub fn province(action: Action, p: u32) -> Self {
-        Self { action, root: Root::Province(p), from: None, expected_owner: None }
+        Self { action, root: Root::Province(p), from: None, expected_owner: None, surviving_army: None }
     }
     pub fn from(mut self, t: Tag) -> Self {
         self.from = t.valid().then_some(t);
+        self
+    }
+    pub fn if_surviving(mut self, id: u64) -> Self {
+        self.surviving_army = Some(id);
         self
     }
     pub fn while_owned_by(mut self, tag: Tag) -> Self {
@@ -82,6 +87,14 @@ impl Event {
     // A transfer of ownership may set control before or after assigning
     // the new owner. Check only the affected province, before any script runs.
     fn applies(&self, m: &Memory, w: &World) -> bool {
+        // A wipe also clears the battle pointer, before destroying the army.
+        // Resolve only detachments queued by a hook, once before dispatch.
+        if let Some(id) = self.surviving_army {
+            let Some(tag) = self.from else { return false };
+            return world::country(m, w, tag)
+                .and_then(|c| Ok(c.units().read(m, world::MAX_UNITS)?))
+                .is_ok_and(|units| units.iter().any(|u| u.id(m).ok() == Some(id)));
+        }
         let (Root::Province(id), Some(owner)) = (&self.root, self.expected_owner) else { return true };
         world::province_array(m, w.world).ok().and_then(|a| a.get(*id as usize)).and_then(|p| p.owner(m).ok()) == Some(owner)
     }
@@ -112,6 +125,8 @@ struct Campaign {
     previous: Option<Snapshot>,
     pending: Vec<orders::Order>,
     observed: Vec<Event>,
+    wars: Vec<crate::changes::wars::Change>,
+    peace: Vec<(Tag, Tag)>,
     modifiers: Changes,
 }
 static STATE: Mutex<Option<Campaign>> = Mutex::new(None);
@@ -151,20 +166,7 @@ fn hear(command: &world::commands::Heard) {
     let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
     let Some(c) = state.as_mut() else { return };
     let Some(enabled) = &c.enabled else { return };
-    if enabled.reads(Source::Orders) || enabled.has(LeaderDied) || enabled.has(AdvisorDied) {
-        if matches!(command.kind.as_str(), "dismiss_leader" | "change_advisor") {
-            if let Some(snapshot) = c.previous.as_mut() {
-                if let Some(cmd) = command.text().and_then(|t| world::commands::Written::parse(t).ok()) {
-                    if let Some(id) = cmd.field(&["leader", "id"]).and_then(|n| n.parse().ok()) {
-                        snapshot.orders.dismissed.insert(id);
-                    }
-                    if let Some(tag) = cmd.field(&["country"]).and_then(|n| n.as_bytes().try_into().ok()) {
-                        snapshot.orders.changed_advisors.insert(tag);
-                    }
-                }
-            }
-            return;
-        }
+    if enabled.reads(Source::Orders) {
         if let Some(order) = command.text().and_then(|text| orders::parse(&command.kind, text)) {
             c.pending.push(order);
         }
@@ -194,6 +196,12 @@ pub(super) fn modifier(change: Change) {
     }
 }
 
+pub(super) fn war_change(change: crate::changes::wars::Change) {
+    if let Some(c) = STATE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        c.wars.push(change);
+    }
+}
+
 pub(super) fn observe(event: Event) {
     if let Some(c) = STATE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
         c.observe(event);
@@ -211,7 +219,7 @@ impl Campaign {
     fn collect(&mut self, m: &Memory, w: &World) -> GResult<Vec<Event>> {
         if self.enabled.is_none() {
             let enabled = Enabled::read(m)?;
-            if enabled.reads(Source::Orders) || enabled.has(LeaderDied) || enabled.has(AdvisorDied) {
+            if enabled.reads(Source::Orders) {
                 REGISTER.call_once(|| world::commands::listen(hear));
             }
             let mask = enabled.sources.iter().fold(0u64, |bits, &s| bits | (1 << s as u32));
@@ -220,6 +228,10 @@ impl Campaign {
         }
         let enabled = self.enabled.as_ref().unwrap();
         let mut events = std::mem::take(&mut self.observed);
+        for change in self.wars.drain(..) {
+            change.emit(&self.peace, &mut events);
+        }
+        self.peace.clear();
         self.modifiers.drain(&mut events);
         events.retain(|e| e.applies(m, w));
         if enabled.actions.is_empty() {
@@ -274,16 +286,8 @@ impl Campaign {
                     }
                 }
             }
-            match Snapshot::read(m, w, enabled, &living) {
-                Ok(now) => {
-                    if let Some(previous) = self.previous.replace(now) {
-                        previous.compare(self.previous.as_ref().unwrap(), w.date, &mut events);
-                    }
-                }
-                Err(e) => {
-                    self.previous = None;
-                    log!("on action sample failed: {}", e.message);
-                }
+            if enabled.needs_unit_ids() {
+                self.previous = Snapshot::read(m, w, enabled, &living).map_err(|e| log!("on action unit lookup failed: {}", e.message)).ok();
             }
         }
         events.retain(|e| enabled.has(e.action));
@@ -318,9 +322,7 @@ pub fn diplomacy(m: &Memory, a: eu4_harmony_core_native::objects::DiplomaticActi
     let (Ok(token), Ok(offer), Ok(state), Ok(from), Ok(to)) = (a.kind_token(m), a.offer(m), a.state(m), a.from(m), a.to(m)) else { return };
     let Some(kind) = world::commands::type_name(m, token) else { return };
     if kind == "requestpeace" && state == eu4_harmony_core_native::objects::DiplomaticAction::ACCEPTED {
-        if let Some(s) = c.previous.as_mut() {
-            s.orders.peace.push((from, to));
-        }
+        c.peace.push((from, to));
     }
     if let Some(event) = diplomatic_event(&kind, offer, state, from, to) {
         c.observe(event);
@@ -359,6 +361,46 @@ mod tests {
             ArmyEnterProvince,
             IdeaTaken,
             StabilityIncreased,
+            InstitutionSpawned,
+            MerchantArrived,
+            AdvisorDied,
+            LeaderDied,
+            RulerTraitGained,
+            HeirTraitGained,
+            LoanTaken,
+            LoanExtended,
+            OpinionModifierAdded,
+            OpinionModifierRemoved,
+            TruceStarted,
+            TruceExpired,
+            SpyDiscovered,
+            SeparatePeace,
+            WarJoined,
+            WarLeft,
+            WarLeaderChanged,
+            ArmyDestroyed,
+            ShipSunk,
+            ShipCompleted,
+            ArmyCreated,
+            ArmyEmbarked,
+            ArmyDisembarked,
+            ArmyRetreatStarted,
+            ArmyRetreatEnded,
+            BattleStarted,
+            ArmyJoinedBattle,
+            ArmyLeftBattle,
+            BattlePhaseChanged,
+            FortBreached,
+            AssaultFailed,
+            SiegeStarted,
+            SiegeAbandoned,
+            RebelsSpawned,
+            RebelsDefeated,
+            BlockadeStarted,
+            BlockadeEnded,
+            InstitutionPresent,
+            ProvinceDiscovered,
+            CoreLost,
         ] {
             enabled.sources.insert(a.source());
             enabled.actions.insert(a);

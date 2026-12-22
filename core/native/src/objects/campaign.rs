@@ -4,6 +4,9 @@
 //! (docs/research/: provinces.md, armies.md, routes.md, defeat.md, time.md,
 //! questions-and-offers.md).
 
+/// Return from results calculation when one unit leaves combat.
+pub const UNIT_TAKEN_OUT: usize = 0x23b304;
+
 /// Globals, by RVA.
 pub mod globals {
     /// The world, the campaign's state. It is not null in the main menu

@@ -25,6 +25,7 @@ use std::collections::BTreeSet;
 use std::sync::Mutex;
 
 use eu4_harmony_core_native::objects::campaign::functions::MAP_MANAGER_FRAME as MANAGER_FRAME;
+use eu4_harmony_core_native::objects::campaign::UNIT_TAKEN_OUT;
 const FOW_REFRESH: usize = 0x8275e0;
 const VISIBILITY: usize = 0xa0b150;
 const DEFEAT_A: usize = 0x22bea0;
@@ -33,7 +34,6 @@ const DEFEAT_B: usize = 0x22b5a0;
 /// make once; its third caller takes one unit out of a combat, and its call
 /// returns to [`UNIT_TAKEN_OUT`].
 const RESULTS: usize = 0x239ff0;
-const UNIT_TAKEN_OUT: usize = 0x23b304;
 /// The combat's logged ID, kind method (1 land, 2 naval, 3 siege) and side losses.
 const COMBAT_NUMBER: usize = 0x14;
 const COMBAT_KIND: usize = 0x60;
