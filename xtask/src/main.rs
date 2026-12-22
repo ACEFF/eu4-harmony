@@ -134,6 +134,11 @@ usage:
       in, and each line of the notes, the game's pages and the code that names
       either; or, when given search terms, every matching entry in
       docs/game/addresses.toml. --brief prints only function/index summaries.
+  cargo xtask verify-binaries [--dir <dir>]
+      Checks PE invariants on the built shipped binaries (in the release output
+      by default): eu4_harmony_core.dll exports only eu4_harmony_bootstrap (at
+      the end of .text) and eu4h_jump_stubs (outside .text), and no shipped
+      binary embeds a directory path in its CodeView RSDS PDB record.
   cargo xtask offline-check
       Compares every dependency point's bytes with the game's eu4.exe, and
       checks that each observer forwards at least the arguments its function
@@ -554,6 +559,7 @@ fn main() {
         Some("workshop-status") => Args::parse(rest, &[], &["channel", "game-dir"]).and_then(|a| workshop::status(&a)),
         Some("disasm") => disasm::run(rest),
         Some("decompile") => decompile::run(rest),
+        Some("verify-binaries") => Args::parse(rest, &[], &["dir"]).and_then(|a| files::verify_binaries(&a)),
         // A player's build's offline checks across every core crate that declares
         // them, then the developer build's with every tool, whose points the
         // player's build does not declare.

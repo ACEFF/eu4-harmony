@@ -48,6 +48,8 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/master' }}
       - name: Build
         run: cargo build --release --locked
+      - name: Verify shipped binaries
+        run: cargo run --release --locked -p xtask -- verify-binaries
 
   test:
     runs-on: windows-2025

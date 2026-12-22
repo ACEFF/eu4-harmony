@@ -522,7 +522,12 @@ pub extern "system" fn eu4_harmony_bootstrap() -> u32 {
 }
 
 /// Entry point invoked by `eu4_harmony_bootstrap`. Returns 0 on success.
-fn bootstrap_entry() -> u32 {
+///
+/// Kept out-of-line with non-unwinding `"system"` ABI so `eu4_harmony_bootstrap`
+/// in `.text$zzz` stays a minimal tail trampoline without a `panic_cannot_unwind`
+/// EH funclet trailing after it.
+#[inline(never)]
+extern "system" fn bootstrap_entry() -> u32 {
     match std::panic::catch_unwind(bootstrap) {
         Ok(Ok(())) => 0,
         Ok(Err(Failure { reason, notice, outdated_proxy, triage })) => {

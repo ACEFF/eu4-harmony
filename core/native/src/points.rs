@@ -1830,6 +1830,7 @@ mod tests {
         let s2 = 0x1000_1000usize;
         let s3 = 0x2000_0000usize;
         set_stubs(&[(s1, 0x1111), (s2, 0x2222), (s3, 0x3333)]);
+        assert_eq!(unsafe { eu4h_resolve_stub(0) }, u32::MAX);
         assert_eq!(unsafe { eu4h_resolve_stub(s1 - 1) }, u32::MAX);
         assert_eq!(unsafe { eu4h_resolve_stub(s1) }, 1);
         assert_eq!(unsafe { eu4h_resolve_stub(s1 + 0x123) }, 1);
@@ -1842,13 +1843,15 @@ mod tests {
         assert_eq!(unsafe { eu4h_resolve_stub(s3) }, 3);
         assert_eq!(unsafe { eu4h_resolve_stub(s3 + JUMP_STUB_LEN - 1) }, 3);
         assert_eq!(unsafe { eu4h_resolve_stub(s3 + JUMP_STUB_LEN) }, u32::MAX);
+        assert_eq!(unsafe { eu4h_resolve_stub(usize::MAX) }, u32::MAX);
 
         // Count clamped to JUMP_STUBS_KEPT even if over-reported.
-        JUMP_STUBS.count.store(JUMP_STUBS_KEPT + 10, Ordering::Release);
+        JUMP_STUBS.count.store(0, Ordering::Release);
         for i in 0..JUMP_STUBS_KEPT {
             JUMP_STUBS.stubs[i][0].store(0x3000_0000 + i * 0x1000, Ordering::Relaxed);
             JUMP_STUBS.stubs[i][1].store(0x4000_0000 + i, Ordering::Relaxed);
         }
+        JUMP_STUBS.count.store(JUMP_STUBS_KEPT + 10, Ordering::Release);
         assert_eq!(unsafe { eu4h_resolve_stub(0x3000_0000) }, 1);
         assert_eq!(unsafe { eu4h_resolve_stub(0x3000_0000 + (JUMP_STUBS_KEPT - 1) * 0x1000 + 8) }, JUMP_STUBS_KEPT as u32);
         assert_eq!(unsafe { eu4h_resolve_stub(0x3000_0000 + JUMP_STUBS_KEPT * 0x1000) }, u32::MAX);
