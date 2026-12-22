@@ -70,7 +70,7 @@ panic = false
 # distance-scratch, script-parameters, localisation, trigger-profile,
 # loading-screen, dlc-verify, if-else-chain, font-parse, loc-lookup,
 # picture-check-wait, zip-extract, diplomacy-slots, neighbor-paths and
-# fast-lexer ("loading"); scope-names, trigger-switch, scratch-buffer and
+# fast-lexer ("loading"); scope-names, trigger-switch and
 # lazy-meshes ("memory"); background-compression,
 # stored-copy, parallel-saves, save-sum and update-thread ("saving");
 # ai-strategy, army-checks, support-checks, settlement-growth and threat-queries ("ai").
