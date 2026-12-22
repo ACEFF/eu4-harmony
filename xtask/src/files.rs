@@ -1,6 +1,7 @@
 //! The player's files: installed into the game folder as last built, and
 //! packed for players.
 use crate::{built, built_package, cargo, repo, run, Args, Result};
+use eu4_harmony_analysis::{ExceptionTable, PeImage};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -266,10 +267,76 @@ pub fn release(args: &Args) -> Result<()> {
     let commit = crate::release::git(&repo(), &["rev-parse", "--short=8", "HEAD"]).ok();
     build_in(PACKAGE_PROFILE, None, commit.as_deref())?;
     let from = built_package();
+    verify_shipped_binaries(&from)?;
     pack_from(&from, &fonts_dir(), &out, env!("CARGO_PKG_VERSION"))?;
     if !args.flag("no-workshop") {
         let channel = crate::workshop::Channel::parse(args.value("channel"))?;
         crate::workshop::pack(&from, channel)?;
+    }
+    Ok(())
+}
+
+/// Checks PE invariants on the built shipped binaries (`cargo xtask verify-binaries`).
+pub fn verify_binaries(args: &Args) -> Result<()> {
+    let dir = args.value("dir").map_or_else(built, PathBuf::from);
+    verify_shipped_binaries(&dir)
+}
+
+/// Verifies PE invariants across all four shipped binaries in `dir`:
+/// - `eu4_harmony_core.dll` exports only `eu4_harmony_bootstrap` (at the end of
+///   `.text`, with no unrelated `.pdata` function after it) and `eu4h_jump_stubs`
+///   (outside `.text`), so crash stacks without a PDB do not misattribute frames
+///   to an exported symbol plus a multi-megabyte offset;
+/// - every shipped binary's CodeView RSDS PDB path (when present) is a bare
+///   filename without build-machine directory separators.
+pub fn verify_shipped_binaries(dir: &Path) -> Result<()> {
+    let shipped = [GAME_FILES[0].0, GAME_FILES[1].0, GAME_FILES[2].0, TOOL.0];
+    for name in shipped {
+        let path = dir.join(name);
+        let bytes = fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        let image = PeImage::from_file(bytes).ok_or_else(|| format!("{} is not a valid PE64 image", path.display()))?;
+        verify_pdb_paths(name, &image)?;
+        if name == "eu4_harmony_core.dll" {
+            verify_core_image(name, &image)?;
+        }
+    }
+    Ok(())
+}
+
+fn verify_pdb_paths(name: &str, image: &PeImage) -> Result<()> {
+    for pdb in image.pdb_paths() {
+        if pdb.contains('\\') || pdb.contains('/') {
+            return Err(format!("{name}: RSDS PDB path {pdb:?} leaks a directory path (expected bare filename from /PDBALTPATH:%_PDB%)"));
+        }
+    }
+    Ok(())
+}
+
+fn verify_core_image(name: &str, image: &PeImage) -> Result<()> {
+    const EXPECTED_EXPORTS: [&str; 2] = ["eu4_harmony_bootstrap", "eu4h_jump_stubs"];
+    let mut exports: Vec<(String, u32)> = image.exports().into_iter().map(|e| (e.name, e.rva)).collect();
+    exports.sort_by(|a, b| a.0.cmp(&b.0));
+    let names: Vec<&str> = exports.iter().map(|(n, _)| n.as_str()).collect();
+    if names != EXPECTED_EXPORTS {
+        return Err(format!("{name}: unexpected exports {names:?}, expected {EXPECTED_EXPORTS:?}"));
+    }
+    let text = image.section_bounds(b".text").ok_or_else(|| format!("{name}: missing .text section"))?;
+    let bootstrap_rva = exports[0].1;
+    let stubs_rva = exports[1].1;
+    if !text.contains(&bootstrap_rva) {
+        return Err(format!("{name}: eu4_harmony_bootstrap ({bootstrap_rva:#x}) is outside .text ({:#x}..{:#x})", text.start, text.end));
+    }
+    if text.contains(&stubs_rva) {
+        return Err(format!("{name}: eu4h_jump_stubs ({stubs_rva:#x}) must not sit inside .text ({:#x}..{:#x})", text.start, text.end));
+    }
+    let pdata = ExceptionTable::from_image(image).ok_or_else(|| format!("{name}: unreadable .pdata exception table"))?;
+    for entry in pdata.entries() {
+        if text.contains(&entry.begin) && entry.end > bootstrap_rva && entry.primary != bootstrap_rva {
+            return Err(format!(
+                "{name}: function {:#x}..{:#x} (primary {:#x}) lies at or after eu4_harmony_bootstrap ({bootstrap_rva:#x})",
+                entry.begin, entry.end, entry.primary
+            ));
+        }
     }
     Ok(())
 }
@@ -579,5 +646,108 @@ mod tests {
         assert!(!root.join("eu4-harmony").exists());
         assert_eq!(fs::read(root.join("version.dll")).unwrap(), alpha_v2);
         let _ = fs::remove_dir_all(dir);
+    }
+
+    fn synthetic_core_pe(exports: &[(&str, u32)], pdata: &[(u32, u32)], pdb_path: Option<&str>) -> PeImage {
+        let write_u16 = |buf: &mut [u8], at: usize, v: u16| buf[at..at + 2].copy_from_slice(&v.to_le_bytes());
+        let write_u32 = |buf: &mut [u8], at: usize, v: u32| buf[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        let mut file = vec![0u8; 0x1400];
+        file[0..2].copy_from_slice(b"MZ");
+        let pe = 0x80usize;
+        write_u32(&mut file, 0x3c, pe as u32);
+        file[pe..pe + 4].copy_from_slice(b"PE\0\0");
+        write_u16(&mut file, pe + 4, 0x8664);
+        write_u16(&mut file, pe + 6, 5);
+        write_u16(&mut file, pe + 20, 0xf0);
+        let opt = pe + 24;
+        write_u16(&mut file, opt, 0x20b);
+        write_u32(&mut file, opt + 56, 0x6000);
+        write_u32(&mut file, opt + 60, 0x400);
+        write_u32(&mut file, opt + 108, 16);
+        write_u32(&mut file, opt + 112, 0x4000);
+        write_u32(&mut file, opt + 116, 0x200);
+        write_u32(&mut file, opt + 112 + 3 * 8, 0x3000);
+        write_u32(&mut file, opt + 116 + 3 * 8, (pdata.len() * 12) as u32);
+        if pdb_path.is_some() {
+            write_u32(&mut file, opt + 112 + 6 * 8, 0x2080);
+            write_u32(&mut file, opt + 116 + 6 * 8, 28);
+        }
+        let sections: [([u8; 8], u32, u32, u32, u32); 5] = [
+            (*b".text\0\0\0", 0x400, 0x1000, 0x200, 0x400),
+            (*b".rdata\0\0", 0x200, 0x2000, 0x200, 0x600),
+            (*b".pdata\0\0", 0x100, 0x3000, 0x200, 0x800),
+            (*b".edata\0\0", 0x200, 0x4000, 0x200, 0xa00),
+            (*b".data\0\0\0", 0x200, 0x5000, 0x200, 0xc00),
+        ];
+        for (i, (name, vsize, rva, rsize, raw)) in sections.into_iter().enumerate() {
+            let s = opt + 0xf0 + 40 * i;
+            file[s..s + 8].copy_from_slice(&name);
+            write_u32(&mut file, s + 8, vsize);
+            write_u32(&mut file, s + 12, rva);
+            write_u32(&mut file, s + 16, rsize);
+            write_u32(&mut file, s + 20, raw);
+        }
+        // Minimal non-chained UNWIND_INFO at .rdata RVA 0x2000 (file 0x600).
+        file[0x600..0x604].copy_from_slice(&[1, 0, 0, 0]);
+        for (i, &(begin, end)) in pdata.iter().enumerate() {
+            let o = 0x800 + 12 * i;
+            write_u32(&mut file, o, begin);
+            write_u32(&mut file, o + 4, end);
+            write_u32(&mut file, o + 8, 0x2000);
+        }
+        let n = exports.len() as u32;
+        write_u32(&mut file, 0xa00 + 16, 1);
+        write_u32(&mut file, 0xa00 + 20, n);
+        write_u32(&mut file, 0xa00 + 24, n);
+        write_u32(&mut file, 0xa00 + 28, 0x4040);
+        write_u32(&mut file, 0xa00 + 32, 0x4080);
+        write_u32(&mut file, 0xa00 + 36, 0x40c0);
+        let mut str_off = 0x100usize;
+        for (i, &(name, rva)) in exports.iter().enumerate() {
+            write_u32(&mut file, 0xa40 + 4 * i, rva);
+            write_u32(&mut file, 0xa80 + 4 * i, 0x4000 + str_off as u32);
+            write_u16(&mut file, 0xac0 + 2 * i, i as u16);
+            file[0xa00 + str_off..0xa00 + str_off + name.len()].copy_from_slice(name.as_bytes());
+            str_off += name.len() + 1;
+        }
+        if let Some(pdb) = pdb_path {
+            let bytes = pdb.as_bytes();
+            write_u32(&mut file, 0x680 + 12, 2);
+            write_u32(&mut file, 0x680 + 16, (24 + bytes.len() + 1) as u32);
+            write_u32(&mut file, 0x680 + 20, 0x20b0);
+            write_u32(&mut file, 0x680 + 24, 0x6b0);
+            file[0x6b0..0x6b4].copy_from_slice(b"RSDS");
+            file[0x6b0 + 24..0x6b0 + 24 + bytes.len()].copy_from_slice(bytes);
+        }
+        PeImage::from_file(file).unwrap()
+    }
+
+    #[test]
+    fn verify_core_image_and_pdb_paths_enforce_export_tail_and_rsds_invariants() {
+        let valid = synthetic_core_pe(
+            &[("eu4_harmony_bootstrap", 0x1300), ("eu4h_jump_stubs", 0x5010)],
+            &[(0x1000, 0x1200), (0x1300, 0x1320)],
+            Some("eu4_harmony_core.pdb"),
+        );
+        verify_core_image("eu4_harmony_core.dll", &valid).unwrap();
+        verify_pdb_paths("eu4_harmony_core.dll", &valid).unwrap();
+
+        let extra_export = synthetic_core_pe(
+            &[("eu4_harmony_bootstrap", 0x1300), ("eu4h_jump_stubs", 0x5010), ("eu4h_resolve_stub", 0x1100)],
+            &[(0x1000, 0x1200), (0x1300, 0x1320)],
+            None,
+        );
+        assert!(verify_core_image("eu4_harmony_core.dll", &extra_export).unwrap_err().contains("unexpected exports"));
+
+        let code_after_bootstrap =
+            synthetic_core_pe(&[("eu4_harmony_bootstrap", 0x1200), ("eu4h_jump_stubs", 0x5010)], &[(0x1000, 0x1100), (0x1200, 0x1220), (0x1280, 0x1300)], None);
+        assert!(verify_core_image("eu4_harmony_core.dll", &code_after_bootstrap).unwrap_err().contains("lies at or after eu4_harmony_bootstrap"));
+
+        let leaked_pdb = synthetic_core_pe(
+            &[("eu4_harmony_bootstrap", 0x1300), ("eu4h_jump_stubs", 0x5010)],
+            &[(0x1000, 0x1200)],
+            Some(r"C:\Users\dev\target\eu4_harmony_core.pdb"),
+        );
+        assert!(verify_pdb_paths("eu4_harmony_core.dll", &leaked_pdb).unwrap_err().contains("leaks a directory path"));
     }
 }

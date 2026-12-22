@@ -60,15 +60,17 @@ struct JumpStubs {
     std::atomic<Word> count;
     std::atomic<Word> stubs[kJumpStubsKept][2];
 };
+static_assert(std::atomic<Word>::is_always_lock_free, "atomic Word must be lock-free");
 static_assert(sizeof(std::atomic<Word>) == sizeof(Word), "atomic Word size mismatch");
 static_assert(alignof(std::atomic<Word>) == alignof(Word), "atomic Word alignment mismatch");
+static_assert(offsetof(JumpStubs, stubs) == sizeof(Word), "JumpStubs.stubs offset mismatch");
 extern "C" const JumpStubs eu4h_jump_stubs;
 
 // Resolves a `call_rust!` return address to its 1-based index in
 // `eu4h_jump_stubs` (or `UINT32_MAX` for a called stub). Defined in C++ rather
 // than Rust `#[no_mangle]` so `rustc` does not emit a DLL export for it in
 // `eu4_harmony_core.dll`.
-extern "C" uint32_t eu4h_resolve_stub(Word return_address) {
+extern "C" uint32_t eu4h_resolve_stub(Word return_address) noexcept {
     size_t count = eu4h_jump_stubs.count.load(std::memory_order_acquire);
     if (count > kJumpStubsKept) count = kJumpStubsKept;
     size_t lo = 0;

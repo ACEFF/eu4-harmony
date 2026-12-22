@@ -71,10 +71,11 @@
 //! process), and a frame that returns into a stub's call into Rust
 //! (`call_rust!`) is stepped over by that frame's layout to the game
 //! function at that place, so that the stack goes on above it.
-use crate::{Args, Result};
+use crate::{built, built_package, Args, Result};
 use std::{
     collections::{BTreeMap, HashMap},
     hash::Hash,
+    path::PathBuf,
     time::{Duration, Instant},
 };
 use windows_sys::Win32::{
@@ -889,6 +890,29 @@ fn thread_frame(id: u32, main: bool, name: &str) -> String {
 /// meanwhile, or none.
 type Wait = (Option<u32>, &'static str, Vec<u64>, Option<Vec<u64>>);
 
+/// Builds the semicolon-separated `dbghelp.dll` symbol search path so staged
+/// Harmony binaries (whose RSDS records carry only a bare PDB filename via
+/// `/PDBALTPATH:%_PDB%`) still resolve local `.pdb` files from this checkout's
+/// build directories alongside any user-configured `_NT_SYMBOL_PATH` entries.
+fn symbol_search_path(dirs: &[PathBuf], env_paths: &[Option<String>]) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let mut push = |entry: &str| {
+        let trimmed = entry.trim();
+        if !trimmed.is_empty() && !parts.iter().any(|p| p.eq_ignore_ascii_case(trimmed)) {
+            parts.push(trimmed.to_string());
+        }
+    };
+    for dir in dirs {
+        push(&dir.display().to_string());
+    }
+    for raw in env_paths.iter().flatten() {
+        for segment in raw.split(';') {
+            push(segment);
+        }
+    }
+    parts.join(";")
+}
+
 #[expect(clippy::too_many_arguments, reason = "the command line's options, each as it was given")]
 fn sample(out: &str, seconds: f64, hz: f64, slice: Option<f64>, wait: bool, all: bool, waiting_in: &[(String, u32)], test_game: Option<&str>) -> Result<()> {
     let waited = Instant::now();
@@ -905,9 +929,11 @@ fn sample(out: &str, seconds: f64, hz: f64, slice: Option<f64>, wait: bool, all:
     }
     let threads = threads_of(id);
     let &(main_id, main) = threads.iter().min_by_key(|(_, t)| thread_times(*t).0).ok_or("eu4.exe has no thread to open")?;
+    let sym_path = symbol_search_path(&[built(), built_package()], &[std::env::var("_NT_SYMBOL_PATH").ok(), std::env::var("_NT_ALTERNATE_SYMBOL_PATH").ok()]);
+    let sym_path_w: Vec<u16> = sym_path.encode_utf16().chain([0]).collect();
     unsafe {
         SymSetOptions(SYMOPT_DEFERRED_LOADS | SYMOPT_UNDNAME);
-        if SymInitializeW(process, std::ptr::null(), 0) == 0 {
+        if SymInitializeW(process, sym_path_w.as_ptr(), 0) == 0 {
             return Err(format!("SymInitialize failed: {}", std::io::Error::last_os_error()));
         }
     }
@@ -1498,5 +1524,12 @@ mod tests {
             tally.add(k, n);
         }
         assert_eq!(tally.most().iter().map(|(k, _)| *k).collect::<Vec<_>>(), ["b", "c", "a"]);
+    }
+
+    #[test]
+    fn symbol_search_path_combines_build_dirs_and_env_without_duplicates() {
+        let dirs = [PathBuf::from(r"C:\repo\target\release"), PathBuf::from(r"C:\repo\target\player")];
+        let env = [Some(r"srv*C:\sym*https://example;C:\repo\target\RELEASE;; ".to_string()), None];
+        assert_eq!(symbol_search_path(&dirs, &env), r"C:\repo\target\release;C:\repo\target\player;srv*C:\sym*https://example");
     }
 }

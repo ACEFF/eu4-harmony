@@ -108,7 +108,7 @@ impl PeImage {
     }
 
     /// Returns `(rva, size)` of PE32+ data directory `index` (0 = export,
-    /// 3 = exception, 5 = base relocation).
+    /// 3 = exception, 5 = base relocation, 6 = debug).
     pub fn data_directory(&self, index: usize) -> Option<(u32, u32)> {
         let dir = self.pe_offset.checked_add(24 + 112)?.checked_add(index.checked_mul(8)?)?;
         let rva = checked_u32(&self.data, dir)?;
@@ -165,6 +165,45 @@ impl PeImage {
             }
         }
         None
+    }
+
+    /// Returns every CodeView RSDS PDB path recorded in the image's debug
+    /// directory (data directory 6). Returns an empty vector when the image has
+    /// no debug directory or no RSDS records.
+    pub fn pdb_paths(&self) -> Vec<String> {
+        const IMAGE_DEBUG_TYPE_CODEVIEW: u32 = 2;
+        let Some((directory, size)) = self.data_directory(6) else { return Vec::new() };
+        if directory == 0 || size < 28 {
+            return Vec::new();
+        }
+        let Some(entries) = self.at(directory, size as usize) else { return Vec::new() };
+        let mut out = Vec::new();
+        for entry in entries.chunks_exact(28) {
+            let (Some(kind), Some(raw_len), Some(raw_rva), Some(raw_ptr)) =
+                (checked_u32(entry, 12), checked_u32(entry, 16), checked_u32(entry, 20), checked_u32(entry, 24))
+            else {
+                continue;
+            };
+            if kind != IMAGE_DEBUG_TYPE_CODEVIEW || raw_len < 25 {
+                continue;
+            }
+            let payload = if raw_ptr != 0 {
+                let start = raw_ptr as usize;
+                start.checked_add(raw_len as usize).and_then(|end| self.data.get(start..end))
+            } else if raw_rva != 0 {
+                self.at(raw_rva, raw_len as usize)
+            } else {
+                None
+            };
+            let Some(payload) = payload else { continue };
+            if payload.get(0..4) != Some(b"RSDS") {
+                continue;
+            }
+            let tail = &payload[24..];
+            let end = tail.iter().position(|&b| b == 0).unwrap_or(tail.len());
+            out.push(String::from_utf8_lossy(&tail[..end]).into_owned());
+        }
+        out
     }
 }
 
@@ -724,6 +763,28 @@ mod tests {
 
         // Contiguous chained bounds still merge A + A1.
         assert_eq!(bounds(&mapped, 0x1000), Some(0x1000..0x1060));
+        assert!(file_img.pdb_paths().is_empty());
+    }
+
+    #[test]
+    fn pe_image_reads_rsds_codeview_pdb_paths() {
+        let mut raw = synthetic_pe();
+        let opt = 0x80 + 24;
+        // Data directory 6 (debug): 1 IMAGE_DEBUG_DIRECTORY (28 bytes) in .rdata at RVA 0x2080 (file 0x680)
+        write_u32(&mut raw, opt + 112 + 6 * 8, 0x2080);
+        write_u32(&mut raw, opt + 116 + 6 * 8, 28);
+        // Debug directory entry: Type = 2 (CodeView), SizeOfData = 24 + len("demo.pdb\0"), PointerToRawData = 0x6b0
+        let pdb = b"demo.pdb\0";
+        write_u32(&mut raw, 0x680 + 12, 2);
+        write_u32(&mut raw, 0x680 + 16, (24 + pdb.len()) as u32);
+        write_u32(&mut raw, 0x680 + 20, 0x20b0);
+        write_u32(&mut raw, 0x680 + 24, 0x6b0);
+        // RSDS payload at file 0x6b0: "RSDS" + 16-byte GUID + 4-byte age + "demo.pdb\0"
+        raw[0x6b0..0x6b4].copy_from_slice(b"RSDS");
+        raw[0x6b0 + 24..0x6b0 + 24 + pdb.len()].copy_from_slice(pdb);
+
+        let img = PeImage::from_file(raw).unwrap();
+        assert_eq!(img.pdb_paths(), vec!["demo.pdb"]);
     }
 
     #[test]
