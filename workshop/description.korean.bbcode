@@ -53,14 +53,14 @@
 [b]중요: 구독만으로는 적용되지 않습니다.[/b] 구독 완료 후 [b]version.dll[/b]을 게임 폴더에 한 번 복사해 주세요. MIT 오픈소스이며 [b]version.dll[/b]로 로드되는 특성상 간혹 백신 휴리스틱 오탐이 뜰 수 있습니다(GitHub 코드 확인 또는 EU4 폴더 예외 추가 가능).
 
 [b]방법 A — PowerShell 1줄 명령 (가장 빠름, 선택)[/b]
-[b]Win + X[/b] → [b]터미널[/b](또는 PowerShell)에 붙여넣고 Enter. 로컬 Steam 라이브러리 검색, 기존 [b]version.dll[/b]의 [b]version.dll.bak[/b] 백업 및 복사만 수행(다운로드 없음):
-[code]$s=(gp HKCU:\Software\Valve\Steam).SteamPath; $libs=@($s)+((sls '"path"\s+"([^"]+)"' "$s\steamapps\libraryfolders.vdf" -EA 0|%{$_.Matches[0].Groups[1].Value -replace '\\\\','\'})|?{$_}); $g=$libs|%{"$_\steamapps\common\Europa Universalis IV"}|?{Test-Path "$_\eu4.exe"}|select -First 1; $src=$libs|%{"$_\steamapps\workshop\content\236850\3850559443\version.dll"}|?{Test-Path $_}|select -First 1; if(!$g -or !$src){throw "Not found (subscribe in Steam first): game='$g' workshop='$src'"}; $dst="$g\version.dll"; if((Test-Path $dst) -and !(Test-Path "$dst.bak") -and (Get-FileHash $dst).Hash -ne (Get-FileHash $src).Hash){Copy-Item $dst "$dst.bak"}; Copy-Item $src $dst -Force; "Installed to $dst"[/code]
+[b]Win + X[/b] → [b]터미널[/b](또는 PowerShell)에 붙여넣고 Enter. 로컬 Steam 라이브러리 검색, 기존 [b]version.dll[/b] 백업(다른 로더는 [b]version.dll.<소문자 제품명>[/b], 그 외는 [b]version.dll.bak[/b]) 및 복사만 수행(다운로드 없음):
+[code]$s=(gp HKCU:\Software\Valve\Steam).SteamPath; $libs=@($s)+((sls '"path"\s+"([^"]+)"' "$s\steamapps\libraryfolders.vdf" -EA 0|%{$_.Matches[0].Groups[1].Value -replace '\\\\','\'})|?{$_}); $g=$libs|%{"$_\steamapps\common\Europa Universalis IV"}|?{Test-Path "$_\eu4.exe"}|select -First 1; $src=$libs|%{"$_\steamapps\workshop\content\236850\3850559443\version.dll"}|?{Test-Path $_}|select -First 1; if(!$g -or !$src){throw "Not found (subscribe in Steam first): game='$g' workshop='$src'"}; $dst="$g\version.dll"; if((Test-Path $dst) -and (Get-FileHash $dst).Hash -ne (Get-FileHash $src).Hash){$p=((gi $dst).VersionInfo.ProductName -replace '[^a-zA-Z0-9_-]','').ToLower(); if($p -notin '','harmony','bak'){$b="$dst.$p"; Move-Item $dst $b -Force; "Backed up to $b"}elseif(!$p -and !(Test-Path "$dst.bak")){Copy-Item $dst "$dst.bak"}}; Copy-Item $src $dst -Force; "Installed to $dst"[/code]
 
 [b]방법 B — 마우스 수동 복사 (3단계)[/b]
 [olist]
 [*]Steam에서 [b]Europa Universalis IV[/b] 우클릭 → [b]관리 → 로컬 파일 보기[/b].
 [*]런처 → [b]모드 라이브러리[/b] → [b]Harmony[/b] → [b]… → 폴더에서 보기[/b] (또는 [b]steamapps\workshop\content\236850\3850559443[/b]).
-[*][b]version.dll[/b]을 [b]eu4.exe[/b] 옆에 복사(확장자 숨김 시 [b]version[/b], [b]eu4[/b]; 기존 파일은 덮어쓰기 또는 백업).
+[*][b]version.dll[/b]을 [b]eu4.exe[/b] 옆에 복사(확장자 숨김 시 [b]version[/b], [b]eu4[/b]; 다른 로더의 [b]version.dll[/b]은 먼저 [b]version.dll.<소문자 제품명>[/b]으로 개명해 백업).
 [/olist]
 평소처럼 실행하세요. Harmony 본체는 플레이세트에 넣을 필요 없습니다(기반 모드만 활성화). 적용 시 오른쪽 아래에 [b]Harmony v…[/b], [b]모드 목록[/b], [b]설정[/b]이 표시됩니다. 새 [b]version.dll[/b]은 실행 시 자동 갱신 후 재시작됩니다.
 
@@ -75,6 +75,6 @@
 [*][b]요구 사항:[/b] Steam Windows EU4 [b]1.37.5[/b], 싱글플레이 전용(멀티플레이 개발 중; 멀티 시 구독 취소 또는 [b]version.dll[/b] 임시 이동).
 [*][b]구형 패치에서 이전:[/b] 기존 [b]version.dll[/b]을 교체하고 구형 비트맵 글꼴 모드는 비활성화(번역 모드는 유지). 기존 세이브도 그대로 불러올 수 있습니다.
 [*][b]기존 세이브의 비철인 도전과제:[/b] 도전과제 완화는 활성화 후 새로 시작한 세이브부터 적용되며, 기존 세이브에는 소급 적용되지 않습니다.
-[*][b]깔끔한 제거:[/b] 구독 취소 후 [b]version.dll[/b] 삭제([b]version.dll.bak[/b] 복원). [b]Harmony 설정 → 고급[/b]의 충돌 덤프도 먼저 비활성화하세요.
+[*][b]깔끔한 제거:[/b] 구독 취소 후 Harmony의 [b]version.dll[/b](전환 시 [b]version.dll.harmony[/b] 포함) 삭제, 다른 로더 파일은 유지([b]version.dll.bak[/b] 복원 가능). 고급 설정의 충돌 덤프도 먼저 비활성화하세요.
 [/list]
 문제 제보는 [b]Harmony 설정 → 정보[/b]에서 [b]문제 해결 파일을 바탕 화면에 저장[/b](세이브 제외, 경로 가림·경량화, 24 MiB 미만)을 눌러 생성된 zip을 [url=https://github.com/KisinTheFlame/eu4-harmony/issues]GitHub Issues[/url]에 첨부하세요. 모드 제작 가이드는 [url=https://github.com/KisinTheFlame/eu4-harmony/blob/master/README.ko.md]GitHub 한국어 README[/url] 참고.

@@ -1,11 +1,11 @@
 [h1]Harmony[/h1]
 [b]Europa Universalis IV を内部からより快適に。[/b]高精細な日本語・中・韓フォント、再起動なしでのメインメニュー復帰、実測でわかる高速化とエンジン修正を、バニラのルールを変えずに提供します。
 
-[quote][h3]導入前に必ずご確認ください[/h3]
+[quote][h3]導入前の確認[/h3]
 [list]
-[*][b]マルチバイトパッチ不要：[/b]Harmony 自体にネイティブ UTF-8 と高精細フォントを内蔵しています。下の「インストール手順」に従い Harmony の [b]version.dll[/b] で置き換えるだけで動作し、別のマルチバイトパッチは[b][u]不要[/u][/b]です（旧ビットマップフォント Mod は無効化してください）。
-[*][b]日本語翻訳は同梱していません：[/b]Harmony はフォント・高速化・拡張フレームワークであり、[b][u]翻訳テキストは含みません[/u][/b]。普段お使いの[b]日本語化 Mod[/b] をランチャーのプレイセットで有効にしたままご利用ください。
-[*][b]サブスクライブ後に version.dll を一度コピーして有効化：[/b]詳細は下の「インストール手順」へ（以降の更新は自動、Harmony 本体はプレイセット追加不要）。
+[*][b]マルチバイトパッチ不要：[/b]Harmony はネイティブ UTF-8 と高精細フォントを内蔵。下の「インストール手順」で [b]version.dll[/b] を置き換えるだけで動作し、別パッチは[b][u]不要[/u][/b]です（旧フォント Mod は無効化）。
+[*][b]日本語翻訳は非同梱：[/b]Harmony はフォント・高速化・拡張基盤であり[b][u]翻訳は含みません[/u][/b]。普段の[b]日本語化 Mod[/b] をプレイセットで有効のままお使いください。
+[*][b]初回のみ version.dll をコピー：[/b]下の「インストール手順」参照（以後は自動更新、Harmony 本体はプレイセット追加不要）。
 [/list][/quote]
 
 [list]
@@ -49,20 +49,20 @@
 [/tr]
 [/table]
 
-[h2]インストール手順（1 ファイルのコピーのみ・二択）[/h2]
-[b]重要：サブスクライブだけでは有効になりません。[/b]完了後 [b]version.dll[/b] を一度ゲームフォルダへコピーしてください。MIT 公開ですが DLL 読込の仕組み上まれに誤検知が起きます（ソース確認・EU4 フォルダ除外可）。
+[h2]インストール手順（1 ファイルコピー・二択）[/h2]
+[b]重要：サブスクライブのみでは有効になりません。[/b]完了後 [b]version.dll[/b] を一度ゲームフォルダへコピーしてください。MIT 公開ですが DLL 読込の性質上まれに誤検知されます（ソース確認・EU4 フォルダ除外可）。
 
 [b]方法 A：1 行 PowerShell コマンド（最速・任意）[/b]
-[b]Win + X[/b] → [b]ターミナル[/b]（または PowerShell）に貼り付けて Enter。ローカル検索・既存 [b]version.dll[/b] の [b]version.dll.bak[/b] 退避・コピーのみ実行（通信なし）：
-[code]$s=(gp HKCU:\Software\Valve\Steam).SteamPath; $libs=@($s)+((sls '"path"\s+"([^"]+)"' "$s\steamapps\libraryfolders.vdf" -EA 0|%{$_.Matches[0].Groups[1].Value -replace '\\\\','\'})|?{$_}); $g=$libs|%{"$_\steamapps\common\Europa Universalis IV"}|?{Test-Path "$_\eu4.exe"}|select -First 1; $src=$libs|%{"$_\steamapps\workshop\content\236850\3850559443\version.dll"}|?{Test-Path $_}|select -First 1; if(!$g -or !$src){throw "Not found (subscribe in Steam first): game='$g' workshop='$src'"}; $dst="$g\version.dll"; if((Test-Path $dst) -and !(Test-Path "$dst.bak") -and (Get-FileHash $dst).Hash -ne (Get-FileHash $src).Hash){Copy-Item $dst "$dst.bak"}; Copy-Item $src $dst -Force; "Installed to $dst"[/code]
+[b]Win + X[/b] → [b]ターミナル[/b]（PowerShell）に貼り付け Enter。ローカル検索・既存退避（他ローダーは [b]version.dll.<小文字製品名>[/b]、その他は [b]version.dll.bak[/b]）・コピーのみ（通信なし）：
+[code]$s=(gp HKCU:\Software\Valve\Steam).SteamPath; $libs=@($s)+((sls '"path"\s+"([^"]+)"' "$s\steamapps\libraryfolders.vdf" -EA 0|%{$_.Matches[0].Groups[1].Value -replace '\\\\','\'})|?{$_}); $g=$libs|%{"$_\steamapps\common\Europa Universalis IV"}|?{Test-Path "$_\eu4.exe"}|select -First 1; $src=$libs|%{"$_\steamapps\workshop\content\236850\3850559443\version.dll"}|?{Test-Path $_}|select -First 1; if(!$g -or !$src){throw "Not found (subscribe in Steam first): game='$g' workshop='$src'"}; $dst="$g\version.dll"; if((Test-Path $dst) -and (Get-FileHash $dst).Hash -ne (Get-FileHash $src).Hash){$p=((gi $dst).VersionInfo.ProductName -replace '[^a-zA-Z0-9_-]','').ToLower(); if($p -notin '','harmony','bak'){$b="$dst.$p"; Move-Item $dst $b -Force; "Backed up to $b"}elseif(!$p -and !(Test-Path "$dst.bak")){Copy-Item $dst "$dst.bak"}}; Copy-Item $src $dst -Force; "Installed to $dst"[/code]
 
 [b]方法 B：マウス手動コピー（3 ステップ）[/b]
 [olist]
 [*]Steam で [b]Europa Universalis IV[/b] 右クリック → [b]管理 → ローカルファイルを閲覧[/b]。
 [*]ランチャー → [b]Mod ライブラリ[/b] → [b]Harmony[/b] → [b]… → フォルダで表示[/b]（または [b]steamapps\workshop\content\236850\3850559443[/b]）。
-[*][b]version.dll[/b] を [b]eu4.exe[/b] の隣へコピー（拡張子非表示時は [b]version[/b]・[b]eu4[/b]。旧ファイルは置換または退避）。
+[*][b]version.dll[/b] を [b]eu4.exe[/b] の隣へコピー（拡張子非表示時は [b]version[/b]・[b]eu4[/b]。他ローダーは先に [b]version.dll.<小文字製品名>[/b] へ改名して退避）。
 [/olist]
-通常通り起動してください。Harmony 本体はプレイセット追加不要です（対応 Mod のみ有効化）。導入後は右下に [b]Harmony v…[/b]・[b]Mod一覧[/b]・[b]設定[/b] が表示されます。新しい [b]version.dll[/b] は起動時に自動更新・再起動されます。
+通常通り起動（Harmony 本体はプレイセット追加不要、対応 Mod のみ有効化）。導入後は右下に [b]Harmony v…[/b]・[b]Mod一覧[/b]・[b]設定[/b] を表示。新版 [b]version.dll[/b] は起動時に自動更新・再起動。
 
 [h2]おすすめの Harmony 対応 Mod[/h2]
 [list]
@@ -75,6 +75,6 @@
 [*][b]要件：[/b]Steam Windows 版 EU4 [b]1.37.5[/b]、シングルプレイ専用（マルチ対応開発中。マルチ時はサブスクライブ解除か [b]version.dll[/b] を一時移動）。
 [*][b]旧パッチからの移行：[/b]旧 [b]version.dll[/b] を置換し、旧ビットマップフォント Mod を無効化（翻訳 Mod は有効のまま）。既存セーブもそのまま読み込めます。
 [*][b]既存セーブの非アイアンマン実績：[/b]実績緩和は有効化後に新しく開始したセーブに適用され、既存セーブへ後から適用はできません。
-[*][b]アンインストール：[/b]サブスクライブ解除後、[b]version.dll[/b] を削除（[b]version.dll.bak[/b] があれば復元）。「Harmony 設定 → 詳細設定」のクラッシュダンプも先に無効化してください。
+[*][b]アンインストール：[/b]サブスクライブ解除後、Harmony の [b]version.dll[/b]（切替時は [b]version.dll.harmony[/b] も）を削除（他ローダーは残す。[b]version.dll.bak[/b] は復元可）。詳細設定のクラッシュダンプも先に無効化。
 [/list]
 不具合は [b]Harmony 設定 → 情報[/b] で [b]トラブルシューティング用ファイルをデスクトップに保存[/b]（セーブなし、パス伏せ字・軽量化済み、24 MiB 未満）を作成し [url=https://github.com/KisinTheFlame/eu4-harmony/issues]GitHub Issues[/url] へ。Mod 制作者向けガイドは [url=https://github.com/KisinTheFlame/eu4-harmony/blob/master/README.ja.md]GitHub 日本語 README[/url] をご覧ください。

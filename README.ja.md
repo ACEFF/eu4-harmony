@@ -40,17 +40,17 @@
 
 #### 方法 A：1 行 PowerShell コマンドで自動コピー（最速・任意）
 
-**Win + X** → **ターミナル**（または **Windows PowerShell**）を開き、下の 1 行を貼り付けて Enter を押してください。ローカルの Steam ライブラリ検索、既存 `version.dll` の `version.dll.bak` への退避、およびコピーのみを行います（通信・ダウンロードは一切行いません）：
+**Win + X** → **ターミナル**（または **Windows PowerShell**）を開き、下の 1 行を貼り付けて Enter を押してください。ローカルの Steam ライブラリ検索、既存 `version.dll` の退避（他ローダーは `version.dll.<小文字の製品名>`、その他は `version.dll.bak`）、およびコピーのみを行います（通信・ダウンロードは一切行いません）：
 
 ```powershell
-$s=(gp HKCU:\Software\Valve\Steam).SteamPath; $libs=@($s)+((sls '"path"\s+"([^"]+)"' "$s\steamapps\libraryfolders.vdf" -EA 0|%{$_.Matches[0].Groups[1].Value -replace '\\\\','\'})|?{$_}); $g=$libs|%{"$_\steamapps\common\Europa Universalis IV"}|?{Test-Path "$_\eu4.exe"}|select -First 1; $src=$libs|%{"$_\steamapps\workshop\content\236850\3850559443\version.dll"}|?{Test-Path $_}|select -First 1; if(!$g -or !$src){throw "Not found (subscribe in Steam first): game='$g' workshop='$src'"}; $dst="$g\version.dll"; if((Test-Path $dst) -and !(Test-Path "$dst.bak") -and (Get-FileHash $dst).Hash -ne (Get-FileHash $src).Hash){Copy-Item $dst "$dst.bak"}; Copy-Item $src $dst -Force; "Installed to $dst"
+$s=(gp HKCU:\Software\Valve\Steam).SteamPath; $libs=@($s)+((sls '"path"\s+"([^"]+)"' "$s\steamapps\libraryfolders.vdf" -EA 0|%{$_.Matches[0].Groups[1].Value -replace '\\\\','\'})|?{$_}); $g=$libs|%{"$_\steamapps\common\Europa Universalis IV"}|?{Test-Path "$_\eu4.exe"}|select -First 1; $src=$libs|%{"$_\steamapps\workshop\content\236850\3850559443\version.dll"}|?{Test-Path $_}|select -First 1; if(!$g -or !$src){throw "Not found (subscribe in Steam first): game='$g' workshop='$src'"}; $dst="$g\version.dll"; if((Test-Path $dst) -and (Get-FileHash $dst).Hash -ne (Get-FileHash $src).Hash){$p=((gi $dst).VersionInfo.ProductName -replace '[^a-zA-Z0-9_-]','').ToLower(); if($p -notin '','harmony','bak'){$b="$dst.$p"; Move-Item $dst $b -Force; "Backed up to $b"}elseif(!$p -and !(Test-Path "$dst.bak")){Copy-Item $dst "$dst.bak"}}; Copy-Item $src $dst -Force; "Installed to $dst"
 ```
 
 #### 方法 B：マウスのみで手動コピー（3 ステップ）
 
 1. Steam で **Europa Universalis IV** を右クリック → **管理 → ローカルファイルを閲覧** でゲームフォルダを開きます。
 2. Paradox ランチャー → **Mod ライブラリ** → **Harmony** → 右側の **… → フォルダで表示** をクリックします（Steam ライブラリ内の `steamapps\workshop\content\236850\3850559443\` でも開けます）。
-3. `version.dll` をゲームフォルダの `eu4.exe` の隣へコピーします。（拡張子非表示の場合は `version`・`eu4` と表示されます。旧 `version.dll` があれば置き換えるか先に退避してください。）
+3. `version.dll` をゲームフォルダの `eu4.exe` の隣へコピーします。（拡張子非表示の場合は `version`・`eu4` と表示されます。他ローダーの `version.dll` がある場合は後で戻せるよう先に `version.dll.<小文字の製品名>` へリネームし、それ以外の旧ファイルは置き換えるか退避してください。）
 
 通常通り Paradox ランチャーから起動してください。Harmony 自体はプレイセットに追加不要です（Harmony 対応 Mod は通常通りプレイセットで有効化します）。有効化されるとメインメニューとゲーム内メニュー右下に **Harmony v…**・**Mod一覧**・**設定** が表示されます。
 
@@ -58,11 +58,11 @@ $s=(gp HKCU:\Software\Valve\Steam).SteamPath; $libs=@($s)+((sls '"path"\s+"([^"]
 
 #### 手動インストール（GitHub Releases）
 
-[GitHub Releases](https://github.com/KisinTheFlame/eu4-harmony/releases) から `eu4-harmony-<version>-windows-x64.zip` をダウンロードし、ゲームを閉じた状態で `eu4.exe` と同じフォルダへ展開することもできます。ローカル版はワークショップ版より優先されるため自動更新されません。自動更新へ戻すにはゲームフォルダ内 `eu4-harmony\` の `eu4_harmony_core.dll`・`eu4_harmony_crash_dumps.dll`・`fonts\` を削除してください。一般プレイヤーは CLI アーカイブ（`eu4-harmony-cli-*.zip`）を導入する必要はありません。
+[GitHub Releases](https://github.com/KisinTheFlame/eu4-harmony/releases) から `eu4-harmony-<version>-windows-x64.zip` をダウンロードし、ゲームを閉じた状態で `eu4.exe` と同じフォルダへ展開することもできます。他ローダーの `version.dll` がある場合は上書きを防ぐため展開前に `version.dll.<小文字の製品名>` へリネームしてください。ローカル版はワークショップ版より優先されるため自動更新されません。自動更新へ戻すにはゲームフォルダ内 `eu4-harmony\` の `eu4_harmony_core.dll`・`eu4_harmony_crash_dumps.dll`・`fonts\` を削除してください。一般プレイヤーは CLI アーカイブ（`eu4-harmony-cli-*.zip`）を導入する必要はありません。
 
 #### アンインストール
 
-Harmony のサブスクライブを解除し、ゲームフォルダの `version.dll` を削除してください（`version.dll.bak` があれば戻します）。**Harmony 設定 → 詳細設定** で Windows クラッシュダンプを有効にしていた場合は、先に同画面の **EU4 の Windows クラッシュダンプを無効にする（管理者）** ボタンを押してください。
+Harmony のサブスクライブを解除し、ゲームフォルダの Harmony の `version.dll`（他ローダーへ切り替えていた場合は `version.dll.harmony` も）を削除してください。他ローダーのファイルは残したままにしてください（`version.dll.bak` があれば戻します）。**Harmony 設定 → 詳細設定** で Windows クラッシュダンプを有効にしていた場合は、先に同画面の **EU4 の Windows クラッシュダンプを無効にする（管理者）** ボタンを押してください。
 
 ### おすすめの Harmony 対応 Mod
 

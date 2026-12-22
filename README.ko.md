@@ -40,17 +40,17 @@
 
 #### 방법 A — PowerShell 1줄 명령으로 자동 복사 (가장 빠름, 선택)
 
-**Win + X** → **터미널**(또는 **Windows PowerShell**)을 열고 아래 1줄을 붙여넣어 Enter를 누르세요. 로컬 Steam 라이브러리 검색, 기존 `version.dll`의 `version.dll.bak` 백업 및 복사만 수행합니다(인터넷 다운로드 없음):
+**Win + X** → **터미널**(또는 **Windows PowerShell**)을 열고 아래 1줄을 붙여넣어 Enter를 누르세요. 로컬 Steam 라이브러리 검색, 기존 `version.dll` 백업(다른 로더는 `version.dll.<소문자 제품명>`, 그 외는 `version.dll.bak`) 및 복사만 수행합니다(인터넷 다운로드 없음):
 
 ```powershell
-$s=(gp HKCU:\Software\Valve\Steam).SteamPath; $libs=@($s)+((sls '"path"\s+"([^"]+)"' "$s\steamapps\libraryfolders.vdf" -EA 0|%{$_.Matches[0].Groups[1].Value -replace '\\\\','\'})|?{$_}); $g=$libs|%{"$_\steamapps\common\Europa Universalis IV"}|?{Test-Path "$_\eu4.exe"}|select -First 1; $src=$libs|%{"$_\steamapps\workshop\content\236850\3850559443\version.dll"}|?{Test-Path $_}|select -First 1; if(!$g -or !$src){throw "Not found (subscribe in Steam first): game='$g' workshop='$src'"}; $dst="$g\version.dll"; if((Test-Path $dst) -and !(Test-Path "$dst.bak") -and (Get-FileHash $dst).Hash -ne (Get-FileHash $src).Hash){Copy-Item $dst "$dst.bak"}; Copy-Item $src $dst -Force; "Installed to $dst"
+$s=(gp HKCU:\Software\Valve\Steam).SteamPath; $libs=@($s)+((sls '"path"\s+"([^"]+)"' "$s\steamapps\libraryfolders.vdf" -EA 0|%{$_.Matches[0].Groups[1].Value -replace '\\\\','\'})|?{$_}); $g=$libs|%{"$_\steamapps\common\Europa Universalis IV"}|?{Test-Path "$_\eu4.exe"}|select -First 1; $src=$libs|%{"$_\steamapps\workshop\content\236850\3850559443\version.dll"}|?{Test-Path $_}|select -First 1; if(!$g -or !$src){throw "Not found (subscribe in Steam first): game='$g' workshop='$src'"}; $dst="$g\version.dll"; if((Test-Path $dst) -and (Get-FileHash $dst).Hash -ne (Get-FileHash $src).Hash){$p=((gi $dst).VersionInfo.ProductName -replace '[^a-zA-Z0-9_-]','').ToLower(); if($p -notin '','harmony','bak'){$b="$dst.$p"; Move-Item $dst $b -Force; "Backed up to $b"}elseif(!$p -and !(Test-Path "$dst.bak")){Copy-Item $dst "$dst.bak"}}; Copy-Item $src $dst -Force; "Installed to $dst"
 ```
 
 #### 방법 B — 마우스만으로 수동 복사 (3단계)
 
 1. Steam에서 **Europa Universalis IV** 우클릭 → **관리 → 로컬 파일 보기**로 게임 폴더를 엽니다.
 2. Paradox 런처 → **모드 라이브러리** → **Harmony** → 오른쪽 **… → 폴더에서 보기**를 클릭합니다(Steam 라이브러리의 `steamapps\workshop\content\236850\3850559443\` 폴더를 직접 열어도 됩니다).
-3. `version.dll`을 게임 폴더의 `eu4.exe` 옆에 복사합니다. (확장자가 숨겨져 `version`, `eu4`로 보일 수 있으며, 기존 `version.dll`이 있다면 덮어쓰거나 먼저 백업해 두세요.)
+3. `version.dll`을 게임 폴더의 `eu4.exe` 옆에 복사합니다. (확장자가 숨겨져 `version`, `eu4`로 보일 수 있습니다. 다른 로더의 `version.dll`이 이미 있다면 나중에 되돌릴 수 있게 먼저 `version.dll.<소문자 제품명>`으로 이름을 바꾼 뒤 복사하세요.)
 
 평소처럼 Paradox 런처에서 게임을 실행하면 됩니다. Harmony 자체는 플레이세트에 추가할 필요가 없으며, Harmony 기반 모드만 플레이세트에서 활성화하면 됩니다. 적용 후 메인 메뉴와 게임 내 메뉴 오른쪽 아래에 **Harmony v…**, **모드 목록**, **설정**이 표시됩니다.
 
@@ -58,11 +58,11 @@ Steam이 Harmony를 자동으로 최신 상태로 유지합니다. 새 `version.
 
 #### 수동 설치 (GitHub Releases)
 
-[GitHub Releases](https://github.com/KisinTheFlame/eu4-harmony/releases)에서 `eu4-harmony-<version>-windows-x64.zip`을 받아 게임을 닫은 뒤 `eu4.exe`가 있는 게임 폴더에 압축 해제할 수도 있습니다. 로컬 설치본은 창작마당보다 우선하므로 자동 업데이트되지 않습니다. 창작마당 자동 업데이트로 돌아가려면 게임 폴더의 `eu4-harmony\` 안 `eu4_harmony_core.dll`, `eu4_harmony_crash_dumps.dll`, `fonts\`를 삭제하세요. 일반 플레이어는 CLI 압축 파일(`eu4-harmony-cli-*.zip`)이 필요하지 않습니다.
+[GitHub Releases](https://github.com/KisinTheFlame/eu4-harmony/releases)에서 `eu4-harmony-<version>-windows-x64.zip`을 받아 게임을 닫은 뒤 `eu4.exe`가 있는 게임 폴더에 압축 해제할 수도 있습니다. 다른 로더의 `version.dll`이 이미 있다면 덮어쓰이지 않도록 압축을 풀기 전에 `version.dll.<소문자 제품명>`으로 이름을 바꾸세요. 로컬 설치본은 창작마당보다 우선하므로 자동 업데이트되지 않습니다. 창작마당 자동 업데이트로 돌아가려면 게임 폴더의 `eu4-harmony\` 안 `eu4_harmony_core.dll`, `eu4_harmony_crash_dumps.dll`, `fonts\`를 삭제하세요. 일반 플레이어는 CLI 압축 파일(`eu4-harmony-cli-*.zip`)이 필요하지 않습니다.
 
 #### 제거 방법
 
-Harmony 구독을 취소하고 게임 폴더의 `version.dll`을 삭제하세요(`version.dll.bak` 백업이 있다면 복원). **Harmony 설정 → 고급**에서 Windows 충돌 덤프를 활성화했다면 먼저 해당 화면에서 **EU4용 Windows 충돌 덤프 비활성화 (관리자)** 버튼을 눌러 정리해 주세요.
+Harmony 구독을 취소하고 게임 폴더에서 Harmony의 `version.dll`(다른 로더로 전환했던 경우 `version.dll.harmony`도 함께)을 삭제하세요. 다른 로더의 파일은 건드리지 마세요(`version.dll.bak` 백업이 있다면 복원). **Harmony 설정 → 고급**에서 Windows 충돌 덤프를 활성화했다면 먼저 해당 화면에서 **EU4용 Windows 충돌 덤프 비활성화 (관리자)** 버튼을 눌러 정리해 주세요.
 
 ### 추천 Harmony 기반 모드
 
