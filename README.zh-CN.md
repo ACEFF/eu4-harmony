@@ -40,17 +40,17 @@
 
 #### 方法 A：一行 PowerShell 命令自动复制（最快，可选）
 
-按 **Win + X** → 打开 **终端**（或 **Windows PowerShell**），粘贴下方整行命令并回车。该命令仅在本机查找 Steam 库目录、将已有 `version.dll` 自动备份为 `version.dll.bak` 并复制新文件，不联网下载任何内容：
+按 **Win + X** → 打开 **终端**（或 **Windows PowerShell**），粘贴下方整行命令并回车。该命令仅在本机查找 Steam 库目录、将已有 `version.dll` 自动备份（其他加载器备份为 `version.dll.<小写产品名>`，其余备份为 `version.dll.bak`）并复制新文件，不联网下载任何内容：
 
 ```powershell
-$s=(gp HKCU:\Software\Valve\Steam).SteamPath; $libs=@($s)+((sls '"path"\s+"([^"]+)"' "$s\steamapps\libraryfolders.vdf" -EA 0|%{$_.Matches[0].Groups[1].Value -replace '\\\\','\'})|?{$_}); $g=$libs|%{"$_\steamapps\common\Europa Universalis IV"}|?{Test-Path "$_\eu4.exe"}|select -First 1; $src=$libs|%{"$_\steamapps\workshop\content\236850\3850559443\version.dll"}|?{Test-Path $_}|select -First 1; if(!$g -or !$src){throw "Not found (subscribe in Steam first): game='$g' workshop='$src'"}; $dst="$g\version.dll"; if((Test-Path $dst) -and !(Test-Path "$dst.bak") -and (Get-FileHash $dst).Hash -ne (Get-FileHash $src).Hash){Copy-Item $dst "$dst.bak"}; Copy-Item $src $dst -Force; "Installed to $dst"
+$s=(gp HKCU:\Software\Valve\Steam).SteamPath; $libs=@($s)+((sls '"path"\s+"([^"]+)"' "$s\steamapps\libraryfolders.vdf" -EA 0|%{$_.Matches[0].Groups[1].Value -replace '\\\\','\'})|?{$_}); $g=$libs|%{"$_\steamapps\common\Europa Universalis IV"}|?{Test-Path "$_\eu4.exe"}|select -First 1; $src=$libs|%{"$_\steamapps\workshop\content\236850\3850559443\version.dll"}|?{Test-Path $_}|select -First 1; if(!$g -or !$src){throw "Not found (subscribe in Steam first): game='$g' workshop='$src'"}; $dst="$g\version.dll"; if((Test-Path $dst) -and (Get-FileHash $dst).Hash -ne (Get-FileHash $src).Hash){$r="$((gi $dst).VersionInfo.ProductName)".Trim(); if($r -match '^(?=.*[a-zA-Z0-9])[a-zA-Z0-9_-]{1,64}$' -and $r -notin 'harmony','bak' -and $r -notmatch '^(old|new)-'){$b="$dst.$($r.ToLower())"; Move-Item $dst $b -Force; "Backed up to $b"}elseif($r -ne 'harmony' -and !(Test-Path "$dst.bak")){Copy-Item $dst "$dst.bak"}}; Copy-Item $src $dst -Force; "Installed to $dst"
 ```
 
 #### 方法 B：纯鼠标手动复制（3 步）
 
 1. 在 Steam 里右键《欧陆风云4》→ **管理 → 浏览本地文件**，打开游戏目录。
 2. 打开 Paradox 启动器 → **Mod 库** → 找到 **Harmony** → 点右侧 **… → 在文件夹中显示**（也可在 Steam 库直接打开 `steamapps\workshop\content\236850\3850559443\`）。
-3. 将 `version.dll` 复制到游戏目录，和 `eu4.exe` 放在一起。（Windows 默认可能隐藏后缀，显示为 `version` 和 `eu4`。若已有旧版 `version.dll` 可直接替换，或先改名备份。）
+3. 将 `version.dll` 复制到游戏目录，和 `eu4.exe` 放在一起。（Windows 默认可能隐藏后缀，显示为 `version` 和 `eu4`。如果目录里已有其他加载器的 `version.dll`，请先重命名为 `version.dll.<小写产品名>` 以便日后切回；其余旧文件可直接替换或先改名备份。）
 
 照常从 Paradox 启动器启动游戏即可。Harmony 不需要放进播放集；基于 Harmony 的 Mod 照常在播放集里启用。生效后，主菜单与局内菜单右下角会出现 **Harmony v…**、**Mod 列表** 和 **设置**。
 
@@ -58,11 +58,11 @@ Steam 会自动保持 Harmony 最新。当更新包含新版 `version.dll` 时�
 
 #### 手动安装（GitHub Releases）
 
-也可从 [GitHub Releases](https://github.com/KisinTheFlame/eu4-harmony/releases) 下载 `eu4-harmony-<version>-windows-x64.zip`，关闭游戏后解压到游戏目录（与 `eu4.exe` 同级）。本地核心优先于工坊核心，因此 Steam 不会自动更新手动安装版；如需切回工坊自动更新，删掉游戏目录 `eu4-harmony\` 下的 `eu4_harmony_core.dll`、`eu4_harmony_crash_dumps.dll` 和 `fonts\` 即可。普通玩家不需要单独下载命令行工具压缩包（`eu4-harmony-cli-*.zip`）。
+也可从 [GitHub Releases](https://github.com/KisinTheFlame/eu4-harmony/releases) 下载 `eu4-harmony-<version>-windows-x64.zip`，关闭游戏后解压到游戏目录（与 `eu4.exe` 同级）。若游戏目录中已有其他加载器的 `version.dll`，请先重命名为 `version.dll.<小写产品名>` 再解压以免覆盖。本地核心优先于工坊核心，因此 Steam 不会自动更新手动安装版；如需切回工坊自动更新，删掉游戏目录 `eu4-harmony\` 下的 `eu4_harmony_core.dll`、`eu4_harmony_crash_dumps.dll` 和 `fonts\` 即可。普通玩家不需要单独下载命令行工具压缩包（`eu4-harmony-cli-*.zip`）。
 
 #### 卸载
 
-取消订阅 Harmony 并删除游戏目录里的 `version.dll`（如有 `version.dll.bak` 可改名恢复）。如之前在 **Harmony 设置 → 高级** 中启用过 Windows 闪退转储，建议先在那里点击 **关闭 EU4 的 Windows 闪退转储（需管理员权限）**。
+取消订阅 Harmony，并从游戏目录删除 Harmony 的 `version.dll`（如果曾切换到其他加载器，请一并删除 `version.dll.harmony`），不要删除其他加载器的文件（如有 `version.dll.bak` 可改名恢复）。如之前在 **Harmony 设置 → 高级** 中启用过 Windows 闪退转储，建议先在那里点击 **关闭 EU4 的 Windows 闪退转储（需管理员权限）**。
 
 ### 精选 Harmony 生态 Mod
 

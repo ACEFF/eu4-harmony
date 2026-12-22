@@ -53,14 +53,14 @@
 [b]重要：只按訂閱不會生效。[/b]請先於本頁訂閱，待 Steam 下載完成後複製 [b]version.dll[/b] 到遊戲資料夾（僅此一次）。Harmony 以 MIT 授權完全開源，因透過 DLL 載入遊戲偶發防毒啟發式誤報，可隨時在 GitHub 檢視原始碼或將 EU4 資料夾加入排除清單。
 
 [b]方法 A：一行 PowerShell 指令自動複製（最快，選用）[/b]
-按 [b]Win + X[/b] → [b]終端機[/b]（或 PowerShell），貼上並按 Enter。僅在本機尋找 Steam 收藏庫、自動將既有 [b]version.dll[/b] 備份為 [b]version.dll.bak[/b] 並複製檔案（不連線下載）：
-[code]$s=(gp HKCU:\Software\Valve\Steam).SteamPath; $libs=@($s)+((sls '"path"\s+"([^"]+)"' "$s\steamapps\libraryfolders.vdf" -EA 0|%{$_.Matches[0].Groups[1].Value -replace '\\\\','\'})|?{$_}); $g=$libs|%{"$_\steamapps\common\Europa Universalis IV"}|?{Test-Path "$_\eu4.exe"}|select -First 1; $src=$libs|%{"$_\steamapps\workshop\content\236850\3850559443\version.dll"}|?{Test-Path $_}|select -First 1; if(!$g -or !$src){throw "Not found (subscribe in Steam first): game='$g' workshop='$src'"}; $dst="$g\version.dll"; if((Test-Path $dst) -and !(Test-Path "$dst.bak") -and (Get-FileHash $dst).Hash -ne (Get-FileHash $src).Hash){Copy-Item $dst "$dst.bak"}; Copy-Item $src $dst -Force; "Installed to $dst"[/code]
+按 [b]Win + X[/b] → [b]終端機[/b]（或 PowerShell），貼上並按 Enter。僅在本機尋找 Steam 收藏庫、自動備份既有 [b]version.dll[/b]（其他載入器存為 [b]version.dll.<小寫產品名>[/b]，其餘存為 [b]version.dll.bak[/b]）並複製檔案（不連線下載）：
+[code]$s=(gp HKCU:\Software\Valve\Steam).SteamPath; $libs=@($s)+((sls '"path"\s+"([^"]+)"' "$s\steamapps\libraryfolders.vdf" -EA 0|%{$_.Matches[0].Groups[1].Value -replace '\\\\','\'})|?{$_}); $g=$libs|%{"$_\steamapps\common\Europa Universalis IV"}|?{Test-Path "$_\eu4.exe"}|select -First 1; $src=$libs|%{"$_\steamapps\workshop\content\236850\3850559443\version.dll"}|?{Test-Path $_}|select -First 1; if(!$g -or !$src){throw "Not found (subscribe in Steam first): game='$g' workshop='$src'"}; $dst="$g\version.dll"; if((Test-Path $dst) -and (Get-FileHash $dst).Hash -ne (Get-FileHash $src).Hash){$r="$((gi $dst).VersionInfo.ProductName)".Trim(); if($r -match '^(?=.*[a-zA-Z0-9])[a-zA-Z0-9_-]{1,64}$' -and $r -notin 'harmony','bak' -and $r -notmatch '^(old|new)-'){$b="$dst.$($r.ToLower())"; Move-Item $dst $b -Force; "Backed up to $b"}elseif($r -ne 'harmony' -and !(Test-Path "$dst.bak")){Copy-Item $dst "$dst.bak"}}; Copy-Item $src $dst -Force; "Installed to $dst"[/code]
 
 [b]方法 B：純滑鼠手動複製（3 步）[/b]
 [olist]
 [*]Steam 右鍵[b]《歐陸風雲 IV》[/b] → [b]管理 → 瀏覽本機檔案[/b]。
 [*]Paradox 啟動器 → [b]Mod 庫[/b] → [b]Harmony[/b] → [b]… → 在資料夾中顯示[/b]（或開啟 [b]steamapps\workshop\content\236850\3850559443[/b]）。
-[*]複製 [b]version.dll[/b] 到 [b]eu4.exe[/b] 旁（若隱藏副檔名會顯示為 [b]version[/b] 與 [b]eu4[/b]；已有舊檔可取代或先備份）。
+[*]複製 [b]version.dll[/b] 到 [b]eu4.exe[/b] 旁（若隱藏副檔名會顯示為 [b]version[/b] 與 [b]eu4[/b]；已有其他載入器的 [b]version.dll[/b] 請先改名為 [b]version.dll.<小寫產品名>[/b] 保留）。
 [/olist]
 照常啟動即可，Harmony [b]不需要[/b]放進播放清單（基於 Harmony 的 Mod 才需在清單啟用）。生效後主選單右下角會顯示 [b]Harmony v…[/b]、[b]Mod 列表[/b] 與 [b]設定[/b]。後續新版 [b]version.dll[/b] 會在啟動時自動更新並重啟。
 
@@ -75,7 +75,7 @@
 [*][b]版本需求：[/b]Steam Windows 版 EU4 [b]1.37.5[/b]，目前僅支援單人（多人支援開發中；如需連線，取消訂閱或暫時移走 [b]version.dll[/b]）。
 [*][b]從舊雙位元組補丁／字型 Mod 移轉：[/b]取代舊 [b]version.dll[/b]，[b]停用舊點陣字型 Mod[/b]，保留漢化文本 Mod 即可，舊存檔直接讀取。
 [*][b]舊檔非鐵人成就：[/b]成就放寬規則對啟用後新開的存檔生效，舊檔無法事後補建開局追蹤清單。
-[*][b]徹底移除：[/b]取消訂閱並刪除 [b]version.dll[/b]（如有 [b]version.dll.bak[/b] 可復原）。如在「Harmony 設定 → 進階」開過當機傾印，先於該頁關閉。
+[*][b]徹底移除：[/b]取消訂閱並刪除 Harmony 的 [b]version.dll[/b]（曾切走時一併刪 [b]version.dll.harmony[/b]），不刪其他載入器檔案（有 [b]version.dll.bak[/b] 可復原）。如開過當機傾印，先於「Harmony 設定 → 進階」關閉。
 [/list]
 
 [h2]問題回報與開發者[/h2]

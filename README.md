@@ -40,17 +40,17 @@ First, subscribe to **Harmony** on the Steam Workshop and let Steam finish downl
 
 #### Option A — One-line PowerShell copy (fastest, optional)
 
-Press **Win + X** → **Terminal** (or **Windows PowerShell**), paste this line and press Enter. It only searches your local Steam libraries, backs up any existing `version.dll` to `version.dll.bak`, and copies Harmony's `version.dll` (nothing is downloaded):
+Press **Win + X** → **Terminal** (or **Windows PowerShell**), paste this line and press Enter. It only searches your local Steam libraries, backs up any existing `version.dll` (to `version.dll.<lowercase product name>` for another loader, or `version.dll.bak` otherwise), and copies Harmony's `version.dll` (nothing is downloaded):
 
 ```powershell
-$s=(gp HKCU:\Software\Valve\Steam).SteamPath; $libs=@($s)+((sls '"path"\s+"([^"]+)"' "$s\steamapps\libraryfolders.vdf" -EA 0|%{$_.Matches[0].Groups[1].Value -replace '\\\\','\'})|?{$_}); $g=$libs|%{"$_\steamapps\common\Europa Universalis IV"}|?{Test-Path "$_\eu4.exe"}|select -First 1; $src=$libs|%{"$_\steamapps\workshop\content\236850\3850559443\version.dll"}|?{Test-Path $_}|select -First 1; if(!$g -or !$src){throw "Not found (subscribe in Steam first): game='$g' workshop='$src'"}; $dst="$g\version.dll"; if((Test-Path $dst) -and !(Test-Path "$dst.bak") -and (Get-FileHash $dst).Hash -ne (Get-FileHash $src).Hash){Copy-Item $dst "$dst.bak"}; Copy-Item $src $dst -Force; "Installed to $dst"
+$s=(gp HKCU:\Software\Valve\Steam).SteamPath; $libs=@($s)+((sls '"path"\s+"([^"]+)"' "$s\steamapps\libraryfolders.vdf" -EA 0|%{$_.Matches[0].Groups[1].Value -replace '\\\\','\'})|?{$_}); $g=$libs|%{"$_\steamapps\common\Europa Universalis IV"}|?{Test-Path "$_\eu4.exe"}|select -First 1; $src=$libs|%{"$_\steamapps\workshop\content\236850\3850559443\version.dll"}|?{Test-Path $_}|select -First 1; if(!$g -or !$src){throw "Not found (subscribe in Steam first): game='$g' workshop='$src'"}; $dst="$g\version.dll"; if((Test-Path $dst) -and (Get-FileHash $dst).Hash -ne (Get-FileHash $src).Hash){$r="$((gi $dst).VersionInfo.ProductName)".Trim(); if($r -match '^(?=.*[a-zA-Z0-9])[a-zA-Z0-9_-]{1,64}$' -and $r -notin 'harmony','bak' -and $r -notmatch '^(old|new)-'){$b="$dst.$($r.ToLower())"; Move-Item $dst $b -Force; "Backed up to $b"}elseif($r -ne 'harmony' -and !(Test-Path "$dst.bak")){Copy-Item $dst "$dst.bak"}}; Copy-Item $src $dst -Force; "Installed to $dst"
 ```
 
 #### Option B — Manual copy (mouse only, 3 steps)
 
 1. In Steam, right-click **Europa Universalis IV** → **Manage → Browse local files** to open the game folder.
 2. Open the Paradox launcher → **Mod library** → find **Harmony** → click **… → Show in folder** (or open `steamapps\workshop\content\236850\3850559443\` in your Steam library).
-3. Copy `version.dll` into the game folder next to `eu4.exe`. (Windows may hide file extensions, showing `version` and `eu4`. Replace any older `version.dll`, or back it up first if you want to switch back later.)
+3. Copy `version.dll` into the game folder next to `eu4.exe`. (Windows may hide file extensions, showing `version` and `eu4`. If another loader's `version.dll` is already there, rename it to `version.dll.<lowercase product name>` first so you can switch back later; otherwise replace or back up any older file.)
 
 Start EU4 from the Paradox launcher as usual. Harmony needs no place in your playset; mods built on it are enabled in your playset like any mod. The main menu and in-game menu now show **Harmony v…**, **Mods** and **Settings** in the bottom-right corner.
 
@@ -58,11 +58,11 @@ Steam keeps Harmony up to date. When an update includes a newer `version.dll`, H
 
 #### Manual install (GitHub Releases)
 
-Download `eu4-harmony-<version>-windows-x64.zip` from [GitHub Releases](https://github.com/KisinTheFlame/eu4-harmony/releases), close the game, and extract it into the game folder beside `eu4.exe`. Because the local core takes precedence over the Workshop copy, Steam does not update manual installs; remove `eu4_harmony_core.dll`, `eu4_harmony_crash_dumps.dll`, and `fonts\` from the game folder's `eu4-harmony\` directory to switch back to Workshop updates. Players do not need the separate CLI archive (`eu4-harmony-cli-*.zip`).
+Download `eu4-harmony-<version>-windows-x64.zip` from [GitHub Releases](https://github.com/KisinTheFlame/eu4-harmony/releases), close the game, and extract it into the game folder beside `eu4.exe`. If another loader's `version.dll` is already in the game folder, rename it to `version.dll.<lowercase product name>` before extracting so it is not overwritten. Because the local core takes precedence over the Workshop copy, Steam does not update manual installs; remove `eu4_harmony_core.dll`, `eu4_harmony_crash_dumps.dll`, and `fonts\` from the game folder's `eu4-harmony\` directory to switch back to Workshop updates. Players do not need the separate CLI archive (`eu4-harmony-cli-*.zip`).
 
 #### Uninstalling
 
-Unsubscribe from Harmony and delete `version.dll` from the game folder (restore `version.dll.bak` if you kept one). If you enabled Windows crash dumps from **Harmony settings → Advanced**, click **Disable Windows crash dumps for EU4 (admin)** there first.
+Unsubscribe from Harmony and delete Harmony's `version.dll` (and `version.dll.harmony` if you switched to another loader) from the game folder, leaving any other loader's files untouched (or restore `version.dll.bak` if you kept one). If you enabled Windows crash dumps from **Harmony settings → Advanced**, click **Disable Windows crash dumps for EU4 (admin)** there first.
 
 ### Featured Harmony Mods
 

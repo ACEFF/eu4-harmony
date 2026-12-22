@@ -6,6 +6,7 @@
 use crate::fonts_page::FontSystem;
 use crate::settings_session::SettingsSession;
 use crate::widgets::{Measure, Window};
+use eu4_harmony_folders::peer_loaders::PeerLoader;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ModalKind {
@@ -14,6 +15,8 @@ pub(crate) enum ModalKind {
     UpdateNotes,
     RestartPrompt,
     DiscardPrompt,
+    PeerLoaderPrompt,
+    SwitchLoaderConfirm,
 }
 
 impl ModalKind {
@@ -25,13 +28,15 @@ impl ModalKind {
             Self::UpdateNotes => "update_notes",
             Self::RestartPrompt => "restart_prompt",
             Self::DiscardPrompt => "discard_prompt",
+            Self::PeerLoaderPrompt => "peer_loader_prompt",
+            Self::SwitchLoaderConfirm => "switch_loader_confirm",
         }
     }
 
     /// Whether tooltips on this modal should resolve in the open settings
     /// session's preview language when one is active.
     pub(crate) fn uses_settings_preview_language(self) -> bool {
-        matches!(self, Self::Settings | Self::DiscardPrompt | Self::UpdateNotes)
+        matches!(self, Self::Settings | Self::DiscardPrompt | Self::UpdateNotes | Self::SwitchLoaderConfirm)
     }
 }
 
@@ -41,6 +46,8 @@ pub(crate) enum Modal<F: FontSystem> {
     UpdateNotes { window: Window, in_game: bool },
     RestartPrompt(Window),
     DiscardPrompt(Window),
+    PeerLoaderPrompt { window: Window, peers: Vec<PeerLoader>, selected: usize },
+    SwitchLoaderConfirm { window: Window, peer: PeerLoader, from_prompt: bool },
 }
 
 impl<F: FontSystem> Modal<F> {
@@ -51,20 +58,32 @@ impl<F: FontSystem> Modal<F> {
             Self::UpdateNotes { .. } => ModalKind::UpdateNotes,
             Self::RestartPrompt(_) => ModalKind::RestartPrompt,
             Self::DiscardPrompt(_) => ModalKind::DiscardPrompt,
+            Self::PeerLoaderPrompt { .. } => ModalKind::PeerLoaderPrompt,
+            Self::SwitchLoaderConfirm { .. } => ModalKind::SwitchLoaderConfirm,
         }
     }
 
     pub(crate) fn window(&self) -> &Window {
         match self {
             Self::Settings(s) => s.window(),
-            Self::Mods { window, .. } | Self::UpdateNotes { window, .. } | Self::RestartPrompt(window) | Self::DiscardPrompt(window) => window,
+            Self::Mods { window, .. }
+            | Self::UpdateNotes { window, .. }
+            | Self::RestartPrompt(window)
+            | Self::DiscardPrompt(window)
+            | Self::PeerLoaderPrompt { window, .. }
+            | Self::SwitchLoaderConfirm { window, .. } => window,
         }
     }
 
     pub(crate) fn window_mut(&mut self) -> &mut Window {
         match self {
             Self::Settings(s) => s.window_mut(),
-            Self::Mods { window, .. } | Self::UpdateNotes { window, .. } | Self::RestartPrompt(window) | Self::DiscardPrompt(window) => window,
+            Self::Mods { window, .. }
+            | Self::UpdateNotes { window, .. }
+            | Self::RestartPrompt(window)
+            | Self::DiscardPrompt(window)
+            | Self::PeerLoaderPrompt { window, .. }
+            | Self::SwitchLoaderConfirm { window, .. } => window,
         }
     }
 
@@ -72,7 +91,7 @@ impl<F: FontSystem> Modal<F> {
         match self {
             Self::Settings(s) => (s.in_game() && !in_game_menu) || (!s.in_game() && left_main_menu),
             Self::Mods { in_game, .. } | Self::UpdateNotes { in_game, .. } => (*in_game && !in_game_menu) || (!*in_game && left_main_menu),
-            Self::RestartPrompt(_) => left_main_menu,
+            Self::RestartPrompt(_) | Self::PeerLoaderPrompt { .. } | Self::SwitchLoaderConfirm { .. } => left_main_menu,
             // DiscardPrompt follows Settings' lifetime and is evicted right after
             // whenever Settings is no longer in the stack.
             Self::DiscardPrompt(_) => false,
@@ -120,9 +139,24 @@ impl<F: FontSystem> ModalStack<F> {
         self.stack.retain(|m| m.kind() != kind);
     }
 
-    /// Closes Settings and any pending discard confirmation attached to it.
+    /// Closes Settings and any pending discard or settings-launched switch
+    /// confirmation attached to it.
     pub(crate) fn close_settings(&mut self) {
-        self.stack.retain(|m| !matches!(m.kind(), ModalKind::Settings | ModalKind::DiscardPrompt));
+        self.stack.retain(|m| !matches!(m, Modal::Settings(_) | Modal::DiscardPrompt(_) | Modal::SwitchLoaderConfirm { from_prompt: false, .. }));
+    }
+
+    pub(crate) fn peer_loader_prompt_mut(&mut self) -> Option<(&mut Vec<PeerLoader>, &mut usize)> {
+        self.stack.iter_mut().find_map(|m| match m {
+            Modal::PeerLoaderPrompt { peers, selected, .. } => Some((peers, selected)),
+            _ => None,
+        })
+    }
+
+    pub(crate) fn switch_loader_confirm(&self) -> Option<(&PeerLoader, bool)> {
+        self.stack.iter().find_map(|m| match m {
+            Modal::SwitchLoaderConfirm { peer, from_prompt, .. } => Some((peer, *from_prompt)),
+            _ => None,
+        })
     }
 
     pub(crate) fn settings(&self) -> Option<&SettingsSession<F>> {
