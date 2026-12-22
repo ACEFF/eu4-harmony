@@ -12,6 +12,7 @@
 // calls eu4h_observe.
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -51,6 +52,41 @@ static Word call_with(Word target, const Word* args, unsigned count) {
 }
 
 extern "C" Word eu4h_invoke_original(Word target, const Word* args, void* xmms);
+
+// Mirrors `core/native/src/points.rs::JumpStubs` (`#[repr(C)]`).
+constexpr size_t kJumpStubsKept = 256;
+constexpr Word kJumpStubSize = 0x400;
+struct JumpStubs {
+    std::atomic<Word> count;
+    std::atomic<Word> stubs[kJumpStubsKept][2];
+};
+static_assert(sizeof(std::atomic<Word>) == sizeof(Word), "atomic Word size mismatch");
+static_assert(alignof(std::atomic<Word>) == alignof(Word), "atomic Word alignment mismatch");
+extern "C" const JumpStubs eu4h_jump_stubs;
+
+// Resolves a `call_rust!` return address to its 1-based index in
+// `eu4h_jump_stubs` (or `UINT32_MAX` for a called stub). Defined in C++ rather
+// than Rust `#[no_mangle]` so `rustc` does not emit a DLL export for it in
+// `eu4_harmony_core.dll`.
+extern "C" uint32_t eu4h_resolve_stub(Word return_address) {
+    size_t count = eu4h_jump_stubs.count.load(std::memory_order_acquire);
+    if (count > kJumpStubsKept) count = kJumpStubsKept;
+    size_t lo = 0;
+    size_t hi = count;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (eu4h_jump_stubs.stubs[mid][0].load(std::memory_order_relaxed) <= return_address) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    if (lo == 0) return UINT32_MAX;
+    Word stub = eu4h_jump_stubs.stubs[lo - 1][0].load(std::memory_order_relaxed);
+    return (return_address >= stub && (return_address - stub) < kJumpStubSize)
+        ? static_cast<uint32_t>(lo)
+        : UINT32_MAX;
+}
 
 // What the shared entry calls: `stack` is where the observed function's
 // caller left its return address, followed by the words its arguments are
