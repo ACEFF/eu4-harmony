@@ -2,6 +2,7 @@
 //! for placement, when both the source and destination can be checked.
 use super::*;
 use eu4_harmony_core_native::memory::hooked_memory;
+use std::cell::Cell;
 
 fn army(m: &Memory, addr: usize) -> Option<Unit> {
     let u = Unit::from_addr(addr)?;
@@ -53,15 +54,32 @@ eu4_harmony_core_native::mid_hook! {
     }
 }
 
-// Each consumed unit leaves the world separately. Only the final
-// removal reports the merge, with the surviving army in r12.
+// The merge loop skips stale IDs, duplicate inputs and companies. A
+// successful removal can precede any number of skipped entries. Keep
+// only the first successful land result until this invocation returns.
+// Restore the enclosing merge even on exception or reentrant execution.
+thread_local! {
+    static MERGE: Cell<u64> = const { Cell::new(0) };
+}
+
+fn begin_merge(call: &mut Call) {
+    call.set_state(MERGE.replace(0) as usize);
+}
+
+fn finish_merge(call: &mut Call) {
+    let owner = Tag(MERGE.replace(call.state() as u64));
+    if call.result().is_some() && owner.normal() {
+        monitor::observe(Event::country(ArmyMerged, owner));
+    }
+}
+
 eu4_harmony_core_native::mid_hook! {
     MERGED(ctx) -> Done = 0xd608a2 => {
-        ctx.r11=1;
-        if ctx.rsi==0 && monitor::watches(Source::ArmyResults){
-            let m=hooked_memory();
-            if let Some(owner)=army(&m,ctx.r12).filter(|u|populated(&m,*u)).and_then(|u|u.owner(&m).ok()){
-                monitor::observe(Event::country(ArmyMerged,owner));
+        ctx.r11 = 1;
+        if monitor::watches(Source::ArmyResults) && MERGE.get() == 0 {
+            let m = hooked_memory();
+            if let Some(owner) = army(&m, ctx.r12).filter(|u| populated(&m, *u)).and_then(|u| u.owner(&m).ok()) {
+                MERGE.set(owner.0);
             }
         }
         Exit::Done
@@ -73,7 +91,10 @@ pub(in crate::changes) fn disband(call: &mut Call) {
         return;
     }
     let m = call.memory();
-    if call.caller() != m.at(0xd5f8dbusize) {
+    // Disband Unit, disband_all_units and disband_all_regiments use
+    // separate removal sites. A combat loss, kill_units or elimination
+    // of the country can also remove a populated army.
+    if ![0xd5f8dbusize, 0x64860d, 0x648f96].into_iter().any(|rva| call.caller() == m.at(rva)) {
         return;
     }
     let Some(u) = army(&m, call.arg(1)) else { return };
@@ -115,10 +136,19 @@ pub(super) fn points() -> Vec<Point> {
     vec![
         Point::observe(0xd5c920usize, "48 89 5c 24 10 55 56 57 41 56 41 57 48 83 ec 40", "create an offshoot of a unit", 3, None, Some(child)),
         Point::mid_hook(0x247c89usize, "48 89 5c 24 08", "check both forces after regiment transfers", &PLACED),
-        Point::keep(0xd60233usize, "48 8b 76 18", "advance the merge list"),
+        Point::observe(
+            0xd60020usize,
+            "40 53 55 56 57 41 54 41 55 41 56 41 57 48 81 ec",
+            "group removals during one merge",
+            1,
+            Some(begin_merge),
+            Some(finish_merge),
+        ),
         Point::keep(0xd60897usize, "e8 84 85 a0 ff", "remove a merged unit"),
         Point::mid_hook(0xd6089cusize, "41 bb 01 00 00 00", "merge removal completed", &MERGED),
         Point::keep(0xd5f8d6usize, "e8 45 95 a0 ff", "remove a disbanded unit"),
+        Point::keep(0x648608usize, "e8 13 08 12 00", "disband all units by effect"),
+        Point::keep(0x648f91usize, "e8 8a fe 11 00", "disband all land units by effect"),
         Point::keep(0xd5fc4dusize, "e8 5e fb fd ff", "disband an individual regiment"),
         Point::observe(0xd3f7b0usize, "48 89 5c 24 20 48 89 54 24 10 55 56 57 41 56 41", "detach a regiment from a unit", 2, Some(regiment), Some(finish)),
     ]

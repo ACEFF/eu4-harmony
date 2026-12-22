@@ -349,6 +349,18 @@ impl Watch for Loot {
     }
 }
 
+// Both removal implementations can mark a node instead of freeing it
+// while the list is in use. Treat the first mark as the logical removal.
+const RIVAL_REMOVED: usize = 0x30;
+
+fn active_rival(m: &Memory, node: usize) -> eu4_harmony_core_base::Result<Option<Tag>> {
+    if m.u8(node + RIVAL_REMOVED)? != 0 {
+        return Ok(None);
+    }
+    let t = Tag(m.u64(node + Country::RIVAL_TAG)?);
+    Ok(t.normal().then_some(t))
+}
+
 struct Rivals {
     owner: Tag,
     targets: Vec<Tag>,
@@ -359,8 +371,7 @@ impl Watch for Rivals {
         let c = Country::from_addr(address)?;
         let mut targets = Vec::new();
         for node in containers::chain(m, c.rivals(m).ok()?, Country::RIVAL_NEXT, containers::MOST).ok()? {
-            let target = Tag(m.u64(node + Country::RIVAL_TAG).ok()?);
-            if target.normal() {
+            if let Some(target) = active_rival(m, node).ok()? {
                 targets.push(target);
             }
         }
@@ -434,17 +445,16 @@ impl Watch for Control {
 }
 
 eu4_harmony_core_native::mid_hook! {
-    PRUNE_RIVAL(ctx) -> Done = 0x36ca8c => {
-        // A separate cleanup loop unlinks invalid rivals directly. RCX is
-        // still the detached node at the deleting call, RDI is its owner.
-        ctx.rdx = 0x38;
-        if monitor::watches(Source::Relations) {
-            let m=eu4_harmony_core_native::memory::hooked_memory();
-            if let Some(country)=Country::from_addr(ctx.rdi) {
-                if let (Ok(owner), Ok(other))=(country.tag(&m),m.u64(ctx.rcx+Country::RIVAL_TAG)) {
-                    let target=Tag(other);
-                    if target.normal(){ monitor::observe(Event::country(RivalRemoved,owner).from(target)); }
-                }
+    PRUNE_RIVAL(ctx) -> Done = 0x36ca3d => {
+        // The invalidity check succeeded. Both unlink and delayed removal
+        // follow these moves. Keep the next link for the game's loop.
+        ctx.rcx = ctx.rbx;
+        ctx.rbx = ctx.rdx;
+        if monitor::watches(Source::Relations) && ctx.rcx != 0 {
+            let m = eu4_harmony_core_native::memory::hooked_memory();
+            let owner = Country::from_addr(ctx.rdi).and_then(|c| c.tag(&m).ok());
+            if let (Some(owner), Ok(Some(target))) = (owner, active_rival(&m, ctx.rcx)) {
+                monitor::observe(Event::country(RivalRemoved, owner).from(target));
             }
         }
         Exit::Done
@@ -472,7 +482,10 @@ pub(super) fn points() -> Vec<Point> {
         setter::<Diet>(0x40ec70, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 18 55", "start an estate agenda", 4),
         Point::keep(0x9fce3busize, "4c 63 87 c8 08 00 00", "remaining provincial loot").uses(&[REMAINING_LOOT]),
         setter::<Loot>(0x9fce10, "48 89 5c 24 10 48 89 6c 24 18 48 89 74 24 20 57", "loot a province", 3),
-        Point::mid_hook(0x36ca87usize, "ba 38 00 00 00", "delete an invalid rival node", &PRUNE_RIVAL),
+        Point::keep(0x3d23c2usize, "c6 42 30 00", "initialize a rival node").uses(&[RIVAL_REMOVED]),
+        Point::keep(0x41998dusize, "c6 42 30 01", "mark a rival for deferred removal").uses(&[RIVAL_REMOVED]),
+        Point::keep(0x36ca4busize, "c6 41 30 01", "mark an invalid rival for deferred removal").uses(&[RIVAL_REMOVED]),
+        Point::mid_hook(0x36ca37usize, "48 8b cb 48 8b da", "prune an invalid rival", &PRUNE_RIVAL),
         Point::keep(0x36ca20usize, "48 8b 53 10", "rival node tag").uses(&[Country::RIVAL_TAG]),
         setter::<Rivals>(0x3d2320, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18", "add rival", 3),
         setter::<Rivals>(0x3d25a0, "40 53 56 41 56 48 83 ec 40", "remove rival", 4),
@@ -562,6 +575,24 @@ mod tests {
             unit(pair[0]).report(unit(pair[1]), |e| events.push(e.action));
         }
         assert_eq!(events, [LeaderAssigned, LeaderUnassigned, LeaderAssigned, LeaderUnassigned]);
+    }
+    #[test]
+    fn a_marked_rival_is_inactive_before_the_node_is_freed() {
+        let mut node = [0u8; 0x38];
+        let other = tag(2);
+        node[Country::RIVAL_TAG..Country::RIVAL_TAG + 8].copy_from_slice(&other.0.to_le_bytes());
+        let m = Memory { base: 0 };
+        assert_eq!(active_rival(&m, node.as_ptr() as usize).unwrap(), Some(other));
+        node[RIVAL_REMOVED] = 1;
+        assert_eq!(active_rival(&m, node.as_ptr() as usize).unwrap(), None);
+    }
+    #[test]
+    fn losing_multiple_rivals_preserves_both_scopes_and_does_not_replay() {
+        let list = |ids: &[u64]| Rivals { owner: tag(1), targets: ids.iter().copied().map(tag).collect() };
+        let mut out = vec![];
+        list(&[2, 3, 4]).report(list(&[3]), |e| out.push(e));
+        list(&[3]).report(list(&[3]), |e| out.push(e));
+        assert_eq!(out, [Event::country(RivalRemoved, tag(1)).from(tag(2)), Event::country(RivalRemoved, tag(1)).from(tag(4))]);
     }
     #[test]
     fn coalition_changes_keep_the_member_as_root() {

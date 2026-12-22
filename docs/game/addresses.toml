@@ -1349,6 +1349,8 @@
 "0x36a540" = { kind = "function", notes = ["game/day/monthly-update.md", "game/interface/alerts.md", "game/interface/frame-lifecycle.md"] }
 "0x36a6ae" = { kind = "code", notes = ["game/diplomacy/envoys.md"] }
 "0x36ca20" = { kind = "code", name = "read rival tag during pruning", notes = ["game/countries/countries.md"] }
+"0x36ca37" = { kind = "code", name = "select invalid rival for removal", notes = ["game/countries/countries.md"] }
+"0x36ca4b" = { kind = "code", name = "defer cleanup of invalid rival", notes = ["game/countries/countries.md"] }
 "0x36ca87" = { kind = "code", name = "delete a pruned rival node", notes = ["game/countries/countries.md"] }
 "0x36dfa0" = { kind = "function", name = "secondary religion candidates", notes = ["game/provinces/religion.md"] }
 "0x36e300" = { kind = "function", notes = ["game/provinces/tolerance-in-a-province.md"] }
@@ -1431,6 +1433,7 @@
 "0x3cd850" = { kind = "function", name = "religious reform sponsor", notes = ["game/provinces/religion.md"] }
 "0x3ce0b0" = { kind = "function", name = "may release a colony", notes = ["game/countries/power-spending.md"] }
 "0x3d2320" = { kind = "function", name = "add a rival", notes = ["game/countries/countries.md"] }
+"0x3d23c2" = { kind = "code", name = "initialize rival removal flag", notes = ["game/countries/countries.md"] }
 "0x3d25a0" = { kind = "function", name = "remove a rival", notes = ["game/countries/countries.md"] }
 "0x3d32b0" = { kind = "function", name = "opinion parts", notes = ["game/diplomacy/diplomacy.md", "game/provinces/tolerance-in-a-province.md"] }
 "0x3d341c" = { kind = "code", notes = ["game/provinces/tolerance-in-a-province.md"] }
@@ -1547,6 +1550,7 @@
 "0x418880" = { kind = "leaf", name = "estate entry size", notes = ["game/countries/countries.md"] }
 "0x419210" = { kind = "function", notes = ["game/program/saves.md"] }
 "0x419970" = { kind = "function", name = "unlink a rival node", notes = ["game/countries/countries.md"] }
+"0x41998d" = { kind = "code", name = "mark rival for removal", notes = ["game/countries/countries.md"] }
 "0x4205e0" = { kind = "function", notes = ["game/countries/government.md"] }
 "0x4209fb" = { kind = "code", name = "active policies", notes = ["game/countries/countries.md"] }
 "0x420fc0" = { kind = "function", notes = ["game/countries/countries.md", "game/provinces/provinces.md"] }
@@ -1927,6 +1931,9 @@
 "0x614130" = { kind = "function", notes = ["game/scripts/scripts.md"] }
 "0x625e75" = { kind = "code", notes = ["game/scripts/on-actions.md"] }
 "0x62fbc0" = { kind = "function", notes = ["game/provinces/trade-range-and-naval-supply.md"] }
+"0x648608" = { kind = "code", name = "disband all units by effect", notes = ["game/scripts/on-actions.md"] }
+"0x648ab1" = { kind = "code", name = "disband all ships by effect", notes = ["game/scripts/on-actions.md"] }
+"0x648f91" = { kind = "code", name = "disband all land units by effect", notes = ["game/scripts/on-actions.md"] }
 "0x660eb0" = { kind = "function", notes = ["game/scripts/scripts.md"] }
 "0x661d00" = { kind = "function", notes = ["game/scripts/scripts.md"] }
 "0x663200" = { kind = "function", notes = ["game/scripts/scripts.md"] }
@@ -1935,6 +1942,8 @@
 "0x681f90" = { kind = "function", notes = ["game/interface/frame-lifecycle.md", "game/interface/map-drawing-reads.md", "game/program/saves.md"] }
 "0x68644c" = { kind = "code", notes = ["game/scripts/on-actions.md"] }
 "0x688fb0" = { kind = "function", notes = ["game/program/loading.md"] }
+"0x696cb9" = { kind = "code", name = "detach a subunit killed by effect", notes = ["game/scripts/on-actions.md"] }
+"0x696d0a" = { kind = "code", name = "remove empty unit after kill_units", notes = ["game/scripts/on-actions.md"] }
 "0x69ed20" = { kind = "function", notes = ["game/scripts/triggers.md"] }
 "0x69edf0" = { kind = "function", notes = ["game/scripts/triggers.md"] }
 "0x69ee12" = { kind = "code", notes = ["game/scripts/triggers.md"] }
@@ -4239,6 +4248,8 @@
 "0xd5f8d6" = { kind = "code", name = "disband whole unit", notes = ["game/scripts/on-actions.md"] }
 "0xd5fac0" = { kind = "function", notes = ["game/military/units.md"] }
 "0xd5fc4d" = { kind = "code", notes = ["game/scripts/on-actions.md"] }
+"0xd5fd50" = { kind = "leaf", name = "read regiment disband target", notes = ["game/scripts/on-actions.md"] }
+"0xd5fe30" = { kind = "function", name = "check individual regiment disband", notes = ["game/scripts/on-actions.md"] }
 "0xd5ff20" = { kind = "function", notes = ["game/military/army-checks-in-searches.md"] }
 "0xd60020" = { kind = "function", notes = ["game/military/units.md", "game/scripts/on-actions.md"] }
 "0xd60897" = { kind = "code", name = "remove consumed unit during merge", notes = ["game/scripts/on-actions.md"] }
