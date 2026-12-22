@@ -47,6 +47,8 @@ pub mod classes {
     /// placeholder for none, `---`, has a class of its own.
     pub const UNIT_TYPE: usize = 0x1ce3830;
     pub const WAR: usize = 0x1d1f768;
+    /// An active siege (see [`crate::objects::Siege`]).
+    pub const SIEGE: usize = 0x1c4a168;
     /// A subject relation (see [`crate::objects::SubjectRelation`]).
     pub const SUBJECT_RELATION: usize = 0x1c81758;
     /// The window of one of the game's events, as the map manager shows it
@@ -186,7 +188,7 @@ pub fn points() -> Vec<Point> {
     use super::{
         country::{
             AiKing, Battle, BattleSide, Country, CountryDiplomacy, CountryModifiers, CountryRelation, Leader, MercenaryCompany, OpinionModifier,
-            OpinionModifierType, ReligionDatabase, SubjectEntry, SubjectRelation, SubjectType, Unit, UnitType, War,
+            OpinionModifierType, ReligionDatabase, Siege, SubjectEntry, SubjectRelation, SubjectType, Unit, UnitType, War,
         },
         province::{Adjacency, Building, Map, ModifierSet, Province, ProvinceGeometry, Terrain},
         world::{
@@ -516,6 +518,9 @@ pub fn points() -> Vec<Point> {
             "army state",
         )
         .uses(&[Unit::LOCATION, Unit::RETREATING + 1, Unit::RETREATING, Unit::SIEGE, Unit::BATTLE]),
+        // `CSiege` slot `+0x70`: whether a besieging unit may move out (not assaulting).
+        Point::method(classes::SIEGE, Siege::ALLOWS_MOVEMENT, 0x2192d0, "siege allows movement method"),
+        Point::keep(0x2192d0usize, "80 79 74 00 0f 94 c0 c3", "siege assault").uses(&[Siege::ASSAULT]),
         Point::keep(0xd4fda4usize, "c6 86 02 02 00 00 00", "army movement lock").uses(&[Unit::MOVEMENT_LOCKED]),
         Point::keep(
             0xd4fdf2usize,

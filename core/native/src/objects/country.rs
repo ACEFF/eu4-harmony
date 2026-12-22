@@ -264,6 +264,20 @@ native_object! {
 }
 
 native_object! {
+    /// An active siege (`CSiege`).
+    pub struct Siege {
+        /// Nonzero while a fort assault is in progress.
+        assault: bool @ 0x74,
+    }
+}
+
+impl Siege {
+    /// Vtable offset of `CSiege` slot `+0x70` (`0x2192d0`): answers whether a
+    /// besieging unit may move out (`assault == 0`).
+    pub const ALLOWS_MOVEMENT: usize = 0x70;
+}
+
+native_object! {
     /// Stack-built options passed to `functions::ROUTE_QUERY` (`0x48` bytes).
     pub struct RouteOptions (size = 0x48) {
         /// Single-hop flag byte (`u8`); multi-flag callers may also initialize
@@ -389,8 +403,8 @@ native_object! {
         addr context_vector @ 0xa8,
         /// Active battle pointer (`None` when not in battle).
         battle: Option<Battle> @ 0xc0,
-        /// Active siege pointer (`0` when not besieging).
-        siege: usize @ 0xc8,
+        /// Active siege pointer (`None` when not besieging).
+        siege: Option<Siege> @ 0xc8,
         /// Owning country tag (`Tag`).
         owner: Tag @ 0xd0,
         /// Assigned military leader (`CLeader*`, or null leader / null).

@@ -708,6 +708,7 @@
 "0x212c18" = { kind = "code", notes = ["game/program/allocation.md"] }
 "0x212cd0" = { kind = "function", notes = ["game/program/allocation.md"] }
 "0x215610" = { kind = "function", notes = ["game/program/saves.md", "game/provinces/institutions-ages-monuments.md"] }
+"0x2192d0" = { kind = "leaf", name = "siege allows movement", notes = ["game/military/routes.md", "game/military/sieges.md"] }
 "0x21b3c0" = { kind = "function", notes = ["game/military/sieges.md"] }
 "0x21b42b" = { kind = "code", notes = ["game/military/sieges.md"] }
 "0x21b453" = { kind = "code", notes = ["game/military/sieges.md"] }
@@ -3999,6 +4000,7 @@
 "0xd44322" = { kind = "code", notes = ["game/military/units.md"] }
 "0xd44342" = { kind = "code", notes = ["game/military/units.md"] }
 "0xd44362" = { kind = "code", notes = ["game/military/units.md"] }
+"0xd446c0" = { kind = "function", name = "unit can move", notes = ["game/military/routes.md", "game/military/sieges.md"] }
 "0xd447d0" = { kind = "function", notes = ["game/military/armies.md", "game/provinces/provinces.md"] }
 "0xd44928" = { kind = "code", notes = ["game/provinces/provinces.md"] }
 "0xd44e00" = { kind = "function", notes = ["game/military/armies.md"] }
@@ -4027,7 +4029,7 @@
 "0xd4f2a0" = { kind = "leaf", notes = ["game/military/armies.md", "game/military/routes.md"] }
 "0xd4f4a0" = { kind = "function", notes = ["game/day/country-daily-update.md", "game/military/army-checks-in-searches.md"] }
 "0xd4f570" = { kind = "function", notes = ["game/military/army-checks-in-searches.md"] }
-"0xd4fcb0" = { kind = "function", name = "army stop", notes = ["game/countries/defeat.md", "game/military/army-checks-in-searches.md", "game/military/army-orders.md", "game/military/routes.md"] }
+"0xd4fcb0" = { kind = "function", name = "army stop", notes = ["game/countries/defeat.md", "game/military/army-checks-in-searches.md", "game/military/army-orders.md", "game/military/routes.md", "game/military/sieges.md"] }
 "0xd4fcef" = { kind = "code", notes = ["game/military/routes.md"] }
 "0xd4fd0f" = { kind = "code", notes = ["game/military/routes.md"] }
 "0xd4fd23" = { kind = "code", notes = ["game/military/routes.md"] }

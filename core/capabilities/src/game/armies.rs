@@ -69,9 +69,8 @@ impl Detail {
 fn shown(a: &Army, detail: Detail, route: Vec<ProvinceId>, source: RouteSource) -> remote::Army {
     let blocked = [
         (a.in_battle, Blocked::InBattle),
-        (a.sieging, Blocked::Sieging),
+        (a.assaulting, Blocked::Assaulting),
         (a.retreating, Blocked::Retreating),
-        (a.exiled, Blocked::Exiled),
         (a.movement_locked, Blocked::MovementLocked),
         (a.attached, Blocked::Attached),
         (a.busy, Blocked::Busy),
@@ -82,6 +81,8 @@ fn shown(a: &Army, detail: Detail, route: Vec<ProvinceId>, source: RouteSource) 
         kind: if a.land { ArmyKind::Army } else { ArmyKind::Navy },
         province: (a.province != 0).then_some(ProvinceId(a.province)),
         regiments: a.regiments,
+        exiled: a.exiled,
+        sieging: a.sieging,
         blocked: blocked.into_iter().filter_map(|(set, why)| set.then_some(why)).collect(),
         route,
         // Remote control's orders are the player's, so to it a route is
@@ -143,21 +144,29 @@ pub fn list(Session { m, ctx, caller, .. }: Session) -> GResult<Vec<remote::Army
     army::roster(m, &ctx)?.into_iter().map(|(id, unit, _)| own(m, caller, unit, id)).collect()
 }
 
+/// Filters an army's state for `session`'s view: in the player's view, another
+/// country's army only exposes states shown directly on the map (battle,
+/// siege/assault, retreat, and exile), hiding private states.
+fn visible_state(session: Session, a: Army) -> Army {
+    if session.sees_all_of(a.owner) {
+        a
+    } else {
+        Army { movement_locked: false, attached: false, busy: false, ..a }
+    }
+}
+
 /// Land armies in a province: in the player's view those the player can see,
 /// none under fog, and [`Status::NotReady`] while visibility is not current,
-/// and of another country's only whether it fights, besieges or retreats,
-/// which the map shows; in the full view every one, as the game keeps it.
+/// and of another country's only what the map shows (in battle, sieging,
+/// assaulting, retreating, and exiled); in the full view every one, as the game
+/// keeps it.
 pub fn in_province(session: Session, args::At { province: ProvinceId(province) }: args::At) -> GResult<Vec<remote::Army>> {
     session.require_current_visibility()?;
     let Session { m, ctx, view, .. } = session;
     let prov = Province::from_addr(with_state(|s| s.geography.province_address(m, &ctx, province))?).ok_or_else(|| "null province".to_string())?;
-    let seen = |a: Army| match !session.sees_all_of(a.owner) {
-        true => Army { exiled: false, movement_locked: false, attached: false, busy: false, ..a },
-        false => a,
-    };
     army::in_province(m, &ctx, prov, view)?
         .into_iter()
-        .map(|(a, unit)| Ok(shown(&seen(a), Detail::of(m, unit, session.sees_inside(Some(a.owner)))?, Vec::new(), RouteSource::None)))
+        .map(|(a, unit)| Ok(shown(&visible_state(session, a), Detail::of(m, unit, session.sees_inside(Some(a.owner)))?, Vec::new(), RouteSource::None)))
         .collect()
 }
 
@@ -592,5 +601,99 @@ mod tests {
         let shown_attached = get(some.session, args::Get { army: ArmyId(11) }).unwrap();
         assert_eq!(shown_attached.blocked, [Blocked::Attached]);
         assert_eq!(refused(stop(some.session, args::Stop { army: ArmyId(11) })), (Status::Rejected, "army is attached to another army".into()));
+    }
+
+    #[test]
+    fn an_exiled_land_army_reports_exiled_and_remains_orderable() {
+        let some = units(2, false);
+        let m = some.session.m;
+        let army_addr = UNITS.with(|u| u.borrow().iter().find(|(id, _)| *id == 11).unwrap().1);
+        let fleet_addr = UNITS.with(|u| u.borrow().iter().find(|(id, _)| *id == 12).unwrap().1);
+        // Mark both the army and the fleet with Unit::EXILED = 1.
+        m.write(army_addr + Unit::EXILED, &[1]).unwrap();
+        m.write(fleet_addr + Unit::EXILED, &[1]).unwrap();
+
+        let shown_army = get(some.session, args::Get { army: ArmyId(11) }).unwrap();
+        assert!(shown_army.exiled);
+        assert!(shown_army.blocked.is_empty(), "{:?}", shown_army.blocked);
+        stop(some.session, args::Stop { army: ArmyId(11) }).unwrap();
+        move_to(some.session, ordered(11, 1)).unwrap();
+
+        // Fleets never report exiled.
+        let shown_fleet = get(some.session, args::Get { army: ArmyId(12) }).unwrap();
+        assert!(!shown_fleet.exiled);
+    }
+
+    #[test]
+    fn a_besieging_army_is_orderable_unless_assaulting_a_fort() {
+        use eu4_harmony_core_native::objects::Siege;
+
+        let some = units(2, false);
+        let m = some.session.m;
+        let army_addr = UNITS.with(|u| u.borrow().iter().find(|(id, _)| *id == 11).unwrap().1);
+        let siege = Object::new(0x80);
+        m.write(army_addr + Unit::SIEGE, &(siege.at() as u64).to_le_bytes()).unwrap();
+
+        // Ordinary siege (`assault == 0`): reports sieging=true, not blocked, and remains orderable.
+        let shown_sieging = get(some.session, args::Get { army: ArmyId(11) }).unwrap();
+        assert!(shown_sieging.sieging);
+        assert!(shown_sieging.blocked.is_empty(), "{:?}", shown_sieging.blocked);
+        stop(some.session, args::Stop { army: ArmyId(11) }).unwrap();
+        move_to(some.session, ordered(11, 1)).unwrap();
+
+        // Active assault (`assault == 1`): reports sieging=true, Blocked::Assaulting, and refuses orders.
+        m.write(siege.at() + Siege::ASSAULT, &[1]).unwrap();
+        let shown_assaulting = get(some.session, args::Get { army: ArmyId(11) }).unwrap();
+        assert!(shown_assaulting.sieging);
+        assert_eq!(shown_assaulting.blocked, [Blocked::Assaulting]);
+        assert_eq!(refused(stop(some.session, args::Stop { army: ArmyId(11) })), (Status::Rejected, "army is assaulting a fort".into()));
+        assert_eq!(refused(move_to(some.session, ordered(11, 2))), (Status::Rejected, "army is assaulting a fort".into()));
+        let route_err = find_route(some.session, args::RouteTo { army: ArmyId(11), province: ProvinceId(2) }).unwrap_err();
+        assert_eq!((route_err.status, route_err.message), (Status::Rejected, "army is assaulting a fort".into()));
+    }
+
+    #[test]
+    fn in_province_visibility_keeps_map_states_and_masks_private_states_in_player_view() {
+        use crate::game::View;
+        use eu4_harmony_core_native::objects::Siege;
+
+        let some = units(2, false);
+        let m = some.session.m;
+        let theirs_addr = UNITS.with(|u| u.borrow().iter().find(|(id, _)| *id == 21).unwrap().1);
+        let siege = Object::new(0x80).u8(Siege::ASSAULT, 1);
+        let dummy = Object::new(0x10);
+        m.write(theirs_addr + Unit::EXILED, &[1]).unwrap();
+        m.write(theirs_addr + Unit::SIEGE, &(siege.at() as u64).to_le_bytes()).unwrap();
+        m.write(theirs_addr + Unit::MOVEMENT_LOCKED, &[1]).unwrap();
+        m.write(theirs_addr + Unit::ATTACHED_TO, &(dummy.at() as u64).to_le_bytes()).unwrap();
+        m.write(theirs_addr + Unit::CONTEXTS, &(dummy.at() as u64).to_le_bytes()).unwrap();
+
+        // Register Byzantium's country entry and attach its army to province 2's unit list.
+        let byz_country = Object::country(byz(), Country::UNITS + 8);
+        let tur_country = Object::country(tur(), Country::UNITS + 8);
+        let countries = Object::countries(&[&tur_country, &byz_country]);
+        let prov2_node = Object::new(list::NODE_SIZE).u64(list::ITEM, theirs_addr as u64);
+        some._provinces.u64(2, Province::UNITS, prov2_node.at() as u64);
+        let full_session = buffers::session(m, some._provinces.world(), tur(), tur_country.at(), countries.at(), Caller::Remote(As::Player));
+        let player_session = full_session.with_view(View::Player);
+
+        // Full view (`army.at`) sees every state on another country's army.
+        let full_armies = in_province(full_session, args::At { province: ProvinceId(2) }).unwrap();
+        assert_eq!(full_armies.len(), 1);
+        assert!(full_armies[0].exiled && full_armies[0].sieging);
+        assert_eq!(full_armies[0].blocked, [Blocked::Assaulting, Blocked::MovementLocked, Blocked::Attached, Blocked::Busy]);
+
+        // Player view keeps map-visible states (exiled, sieging, assaulting) and masks private ones.
+        let specials = crate::game::special_countries(m).unwrap();
+        let raw = army::record(m, &specials, Unit::from_addr(theirs_addr).unwrap()).unwrap();
+        let masked = shown(&visible_state(player_session, raw), Detail::default(), Vec::new(), RouteSource::None);
+        assert!(masked.exiled && masked.sieging);
+        assert_eq!(masked.blocked, [Blocked::Assaulting]);
+
+        // Player view keeps all states for the player's own army.
+        let own_raw = Army { owner: tur(), ..raw };
+        let own_shown = shown(&visible_state(player_session, own_raw), Detail::default(), Vec::new(), RouteSource::None);
+        assert!(own_shown.exiled && own_shown.sieging);
+        assert_eq!(own_shown.blocked, [Blocked::Assaulting, Blocked::MovementLocked, Blocked::Attached, Blocked::Busy]);
     }
 }

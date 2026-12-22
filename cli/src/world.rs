@@ -135,6 +135,10 @@ struct Army {
     #[serde(default)]
     regiments: u32,
     #[serde(default)]
+    exiled: bool,
+    #[serde(default)]
+    sieging: bool,
+    #[serde(default)]
     blocked: Vec<Blocked>,
     #[serde(default)]
     route: Vec<u32>,
@@ -160,9 +164,8 @@ impl Army {
         let is = |why| self.blocked.contains(&why);
         army_checks::Condition {
             in_battle: is(Blocked::InBattle),
-            sieging: is(Blocked::Sieging),
+            assaulting: is(Blocked::Assaulting),
             retreating: is(Blocked::Retreating),
-            exiled: is(Blocked::Exiled),
             movement_locked: is(Blocked::MovementLocked),
             attached: is(Blocked::Attached),
             busy: is(Blocked::Busy),
@@ -350,7 +353,7 @@ impl World {
         units[if a.kind == "navy" { "heavy_ship" } else { "infantry" }] = json!(a.regiments);
         json!({
             "id": a.id, "owner": a.owner, "kind": a.kind, "province": a.province, "regiments": a.regiments,
-            "blocked": a.blocked, "route": if own { a.route.clone() } else { Vec::new() }, "route_by": a.route_by,
+            "exiled": a.exiled, "sieging": a.sieging, "blocked": a.blocked, "route": if own { a.route.clone() } else { Vec::new() }, "route_by": a.route_by,
             "aboard": null, "carrying": 0, "units": units, "strength": a.strength.unwrap_or(full), "max_strength": full,
             "morale": a.morale.unwrap_or(3.0), "max_morale": 3.0, "leader": a.leader,
             "maintenance": if own { json!(0.25 * full) } else { Value::Null },
@@ -719,11 +722,15 @@ mod tests {
                 {"id": 1, "owner": "CAS", "province": 217, "regiments": 10},
                 {"id": 2, "owner": "GRA", "province": 219, "regiments": 6},
                 {"id": 3, "owner": "CAS", "kind": "navy", "province": 1300},
-                {"id": 4, "owner": "CAS", "province": 219, "regiments": 4, "blocked": ["sieging"]},
+                {"id": 4, "owner": "CAS", "province": 219, "regiments": 4, "sieging": true, "blocked": ["assaulting"]},
                 {"id": 5, "owner": "GRA", "province": 300, "regiments": 3},
                 {"id": 6, "owner": "CAS", "province": 217},
                 {"id": 7, "owner": "CAS", "province": 217, "regiments": 4, "blocked": ["attached"]},
                 {"id": 8, "owner": "CAS", "province": 217, "regiments": 4, "blocked": ["has_followers"]},
+                {"id": 9, "owner": "CAS", "province": 217, "regiments": 4, "exiled": true},
+                {"id": 10, "owner": "CAS", "province": 217, "regiments": 4, "blocked": ["exiled"]},
+                {"id": 11, "owner": "CAS", "province": 217, "regiments": 4, "sieging": true},
+                {"id": 12, "owner": "CAS", "province": 217, "regiments": 4, "blocked": ["sieging"]},
             ],
         }))
         .unwrap();
@@ -736,7 +743,7 @@ mod tests {
         assert_eq!(refused("country.get", json!({"country": "ZZZ"})), words(country_checks::not_found("ZZZ")));
         assert_eq!(refused("province.get", json!({"province": 9})), words(province_checks::not_found(9)));
         assert_eq!(refused("army.move", json!({"army": 3, "province": 217})), words(army_checks::not_land()));
-        assert_eq!(refused("army.move", json!({"army": 4, "province": 217})).1, "army is sieging");
+        assert_eq!(refused("army.move", json!({"army": 4, "province": 217})).1, "army is assaulting a fort");
         assert_eq!(refused("army.stop", json!({"army": 6})).1, "army has no regiments");
         assert_eq!(refused("army.move", json!({"army": 7, "province": 219})).1, "army is attached to another army");
         assert_eq!(refused("army.stop", json!({"army": 7})).1, "army is attached to another army");
@@ -748,6 +755,22 @@ mod tests {
         assert_eq!(ask(&mut w, "army.get", json!({"army": 8})).unwrap()["route"], json!([219]));
         ask(&mut w, "army.stop", json!({"army": 8})).unwrap();
         assert_eq!(ask(&mut w, "army.get", json!({"army": 8})).unwrap()["route"], json!([]));
+        // Exiled armies expose exiled=true and remain orderable (including legacy blocked=["exiled"]).
+        assert_eq!(ask(&mut w, "army.get", json!({"army": 9})).unwrap()["exiled"], json!(true));
+        ask(&mut w, "army.move", json!({"army": 9, "province": 219})).unwrap();
+        assert_eq!(ask(&mut w, "army.get", json!({"army": 9})).unwrap()["route"], json!([219]));
+        ask(&mut w, "army.stop", json!({"army": 9})).unwrap();
+        assert_eq!(ask(&mut w, "army.get", json!({"army": 9})).unwrap()["route"], json!([]));
+        ask(&mut w, "army.move", json!({"army": 10, "province": 219})).unwrap();
+        assert_eq!(ask(&mut w, "army.get", json!({"army": 10})).unwrap()["route"], json!([219]));
+        // Non-assaulting besieging armies expose sieging=true and remain orderable (including legacy blocked=["sieging"]).
+        assert_eq!(ask(&mut w, "army.get", json!({"army": 11})).unwrap()["sieging"], json!(true));
+        ask(&mut w, "army.move", json!({"army": 11, "province": 219})).unwrap();
+        assert_eq!(ask(&mut w, "army.get", json!({"army": 11})).unwrap()["route"], json!([219]));
+        ask(&mut w, "army.stop", json!({"army": 11})).unwrap();
+        assert_eq!(ask(&mut w, "army.get", json!({"army": 11})).unwrap()["route"], json!([]));
+        ask(&mut w, "army.move", json!({"army": 12, "province": 219})).unwrap();
+        assert_eq!(ask(&mut w, "army.get", json!({"army": 12})).unwrap()["route"], json!([219]));
         // Under fog the player sees no army there.
         assert_eq!(ask(&mut w, "army.at", json!({"province": 300})).unwrap(), json!([]));
         assert_eq!(ask(&mut w, "army.can_attack", json!({"army": 1, "target": 2})).unwrap(), json!(true));

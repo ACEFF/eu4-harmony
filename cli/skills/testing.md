@@ -42,8 +42,10 @@ and variables, kept as the mod sets them (a flag on the world's date):
   do not move as days pass.
 - The world refuses as the game does, in its words: an ID of no army of the
   player's, a navy where an army is asked for, an order to an army with no
-  regiments or with anything in its blocked list, a target in a province
-  that is not visible. Give the armies you order regiments.
+  regiments or with a blocking state in its blocked list (legacy
+  `has_followers`, `exiled`, and `sieging` entries do not block orders), a
+  target in a province that is not visible. Give the armies you order
+  regiments.
 - A pair of countries left out of opinions thinks nothing of each other,
   with the game's trust of 50.
 - game.time.wait(days) is answered once a mod:day the test raises reaches
