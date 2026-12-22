@@ -8,9 +8,8 @@ use crate::{Code, Error};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Condition {
     pub in_battle: bool,
-    pub sieging: bool,
+    pub assaulting: bool,
     pub retreating: bool,
-    pub exiled: bool,
     pub movement_locked: bool,
     /// Attached to another army.
     pub attached: bool,
@@ -21,16 +20,17 @@ pub struct Condition {
 }
 
 /// Refuses an army the game would not let the framework order reliably: in
-/// battle, sieging, retreating, exiled, its movement locked, attached to
+/// battle, assaulting a fort, retreating, its movement locked, attached to
 /// another army, busy with a task of the game's, or with no regiments; asked
 /// in that order. Having followers attached to this army does not block orders
-/// because EU4's native move and stop commands propagate to followers.
+/// because EU4's native move and stop commands propagate to followers; exiled
+/// (black-flagged) and non-assaulting besieging armies are orderable too
+/// because EU4's route query, move and cancel commands handle them natively.
 pub fn orderable(army: &Condition) -> Checked {
     for (on, reason) in [
         (army.in_battle, "army is in battle"),
-        (army.sieging, "army is sieging"),
+        (army.assaulting, "army is assaulting a fort"),
         (army.retreating, "army is retreating"),
-        (army.exiled, "army is exiled"),
         (army.movement_locked, "army movement is locked"),
         (army.attached, "army is attached to another army"),
         (army.busy, "army has a native task"),
@@ -114,7 +114,7 @@ mod tests {
         assert_eq!(orderable(&ready), Ok(()));
         let refused = |army: Condition| orderable(&army).map_err(|r| (r.code, r.message));
         assert_eq!(refused(Condition { regiments: 0, ..ready }), Err((Code::Rejected, "army has no regiments".into())));
-        assert_eq!(refused(Condition { sieging: true, busy: true, regiments: 0, ..ready }), Err((Code::Rejected, "army is sieging".into())));
+        assert_eq!(refused(Condition { assaulting: true, busy: true, regiments: 0, ..ready }), Err((Code::Rejected, "army is assaulting a fort".into())));
         assert_eq!(refused(Condition { attached: true, ..ready }), Err((Code::Rejected, "army is attached to another army".into())));
     }
 }

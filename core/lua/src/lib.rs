@@ -942,6 +942,8 @@ mod tests {
                             kind: ArmyKind::Army,
                             province: Some(ProvinceId(149)),
                             regiments: 12,
+                            exiled: false,
+                            sieging: false,
                             blocked: Vec::new(),
                             route: Vec::new(),
                             route_by: None,

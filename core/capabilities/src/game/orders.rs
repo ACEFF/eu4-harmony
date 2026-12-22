@@ -132,11 +132,12 @@ struct OrderState {
     identity: Vec<usize>,
 }
 
-/// Refuses armies the game would not let us order reliably: battle, siege,
-/// retreat, movement lock, attached to another army, or a native task; and,
-/// for an extension, a paused game. Having followers attached to this army
+/// Refuses armies the game would not let us order reliably: battle, fort
+/// assault, retreat, movement lock, attached to another army, or a native task;
+/// and, for an extension, a paused game. Having followers attached to this army
 /// does not block orders because the game's move and stop commands move and
-/// stop them alongside it. An extension's routes and orders wait for the
+/// stop them alongside it; exiled and non-assaulting besieging armies remain
+/// orderable too. An extension's routes and orders wait for the
 /// game to run, as regional-combat's always have; remote control's are the
 /// player's, which the player gives while the game is paused too (a paused
 /// right-click on the map queries the route and submits it as these do,

@@ -33,7 +33,7 @@ pub use console::ConsoleResult;
 pub use country::{
     Age, AgeAbility, AiKing, Battle, BattleSide, ChurchAspect, Country, CountryCachedData, CountryDiplomacy, CountryModifiers, CountryRelation, Dynasty,
     EstateEntry, GuruTeaching, IdeaGroup, IdeaGroupEntry, Leader, Loan, MercenaryCompany, ModifierType, NamedModifier, OpinionModifier, OpinionModifierType,
-    Person, RebelFaction, RebelFactionType, Regiment, Religion, ReligionDatabase, ReligiousReformEntry, RouteOptions, SubjectEntry, SubjectRelation,
+    Person, RebelFaction, RebelFactionType, Regiment, Religion, ReligionDatabase, ReligiousReformEntry, RouteOptions, Siege, SubjectEntry, SubjectRelation,
     SubjectType, TechGroup, Technology, Unit, UnitType, War,
 };
 pub use diplomacy::{

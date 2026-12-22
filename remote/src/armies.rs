@@ -12,7 +12,7 @@ group! {
     game Get "get" {
         /// The army.
         army: ArmyId,
-    } -> Army, "the army: id, owner, kind (army or navy; of a navy id, owner, kind, province, regiments (its ships) and route are read), province, regiments, blocked (what stops it taking orders now: in_battle, sieging, retreating, exiled, movement_locked, attached, busy), route (the provinces still to go, in order), route_by (who set the route: this_mod, other_mod or player_or_game; null without one), aboard (the navy an army is aboard; null on land), carrying (a navy's regiments aboard), units (its regiments, or a navy's ships, by kind), strength and max_strength (its regiments' or ships' summed, 1 for one at full: an army's men are 1000 times it), morale and max_morale (as its panel shows them), leader (the leader's id; null without one) and maintenance (ducats a month at full maintenance, before the sliders; null in the player's view for another country's)";
+    } -> Army, "the army: id, owner, kind (army or navy; of a navy id, owner, kind, province, regiments (its ships) and route are read), province, regiments, exiled (whether a land army is exiled (black-flagged); false for a navy), sieging (whether a land army is besieging a province; false for a navy), blocked (what stops it taking orders now: in_battle, assaulting, retreating, movement_locked, attached, busy), route (the provinces still to go, in order), route_by (who set the route: this_mod, other_mod or player_or_game; null without one), aboard (the navy an army is aboard; null on land), carrying (a navy's regiments aboard), units (its regiments, or a navy's ships, by kind), strength and max_strength (its regiments' or ships' summed, 1 for one at full: an army's men are 1000 times it), morale and max_morale (as its panel shows them), leader (the leader's id; null without one) and maintenance (ducats a month at full maintenance, before the sliders; null in the player's view for another country's)";
     /// The player's armies and fleets.
     game List "list" {} -> Vec<Army>, "the armies and fleets, each as army.get answers it";
     /// The regiments of an army of the player's, or a fleet's ships, in the
@@ -25,7 +25,7 @@ group! {
     /// full view; in the player's view only those the player sees, none
     /// under fog of war, and not ready while visibility has not caught up
     /// with the date; of another country's army only whether it is in
-    /// battle, sieging or retreating among what blocks it.
+    /// battle, assaulting or retreating among what blocks it.
     game At "at" {
         /// The province.
         province: ProvinceId,
@@ -278,8 +278,15 @@ pub enum ArmyKind {
 #[serde(rename_all = "snake_case")]
 pub enum Blocked {
     InBattle,
+    /// Legacy variant kept for api 0.3 compatibility; besieging armies may
+    /// take routes and orders unless assaulting a fort, and this variant is no
+    /// longer emitted.
     Sieging,
+    /// It is assaulting a besieged fort (`CSiege::assault` is set).
+    Assaulting,
     Retreating,
+    /// Legacy variant kept for api 0.3 compatibility; exiled armies may take
+    /// routes and orders and this variant is no longer emitted.
     Exiled,
     MovementLocked,
     /// It is attached to another army.
@@ -316,6 +323,12 @@ pub struct Army {
     pub province: Option<ProvinceId>,
     /// Its regiments; a navy's ships.
     pub regiments: u32,
+    /// Whether a land army is exiled (black-flagged); false for a navy.
+    #[serde(default)]
+    pub exiled: bool,
+    /// Whether a land army is besieging a province; false for a navy.
+    #[serde(default)]
+    pub sieging: bool,
     /// What stops it taking orders now; empty when it can take them.
     pub blocked: Vec<Blocked>,
     /// The provinces still to go, in order; read for the player's own

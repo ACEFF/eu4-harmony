@@ -27,6 +27,7 @@ pub struct Army {
     pub land: bool,
     pub in_battle: bool,
     pub sieging: bool,
+    pub assaulting: bool,
     pub retreating: bool,
     pub exiled: bool,
     pub movement_locked: bool,
@@ -46,9 +47,8 @@ impl Army {
     pub fn condition(&self) -> checks::Condition {
         checks::Condition {
             in_battle: self.in_battle,
-            sieging: self.sieging,
+            assaulting: self.assaulting,
             retreating: self.retreating,
-            exiled: self.exiled,
             movement_locked: self.movement_locked,
             attached: self.attached,
             busy: self.busy,
@@ -324,14 +324,19 @@ pub fn record(m: &Memory, specials: &[i32; 3], unit: Unit) -> GResult<Army> {
     let [retreating_a, retreating_b] = unit.retreating().read_array(m)?;
     let [ctx_a, ctx_b] = unit.contexts().read_array(m)?;
     let (ctx_begin, ctx_end) = ValVec::<usize>::from_addr(unit.context_vector_addr()).ok_or_else(|| "unit context vector overflow".to_string())?.bounds(m)?;
+    let siege = unit.siege(m)?;
     Ok(Army {
         id,
         owner,
         land,
         in_battle: unit.battle(m)?.is_some(),
-        sieging: unit.siege(m)? != 0,
+        sieging: siege.is_some(),
+        assaulting: match siege {
+            Some(s) => s.assault(m)?,
+            None => false,
+        },
         retreating: retreating_a || retreating_b,
-        exiled: owner.kind() != tag::REBELS && !specials.contains(&(owner.index() as i32)) && unit.exiled(m)?,
+        exiled: owner.valid() && owner.kind() != tag::REBELS && !specials.contains(&(owner.index() as i32)) && unit.exiled(m)?,
         movement_locked: unit.movement_locked(m)?,
         attached: unit.attached_to(m)?.is_some(),
         busy: ctx_a != 0 || ctx_b != 0 || ctx_begin != ctx_end || busy_mission(m, unit)?,
@@ -633,5 +638,37 @@ mod tests {
         let fleet = fleet.i32(Unit::ABOARD + list::COUNT, 1);
         let fleet_handle = Unit::from_addr(fleet.at()).unwrap();
         assert!(aboard(m, fleet_handle).is_err(), "two nodes where the count says one");
+    }
+
+    #[test]
+    fn record_respects_exile_exceptions_and_ignores_siege_on_fleets() {
+        use eu4_harmony_core_native::objects::Siege;
+
+        let image = Image::new();
+        let m = image.memory();
+        let siege = Object::new(0x80).u8(Siege::ASSAULT, 1);
+
+        // Rebel tag (kind == 7) with Unit::EXILED = 1 and active assaulting siege.
+        let rebel_tag = Tag((1u64 << tag::VALID) | (u64::from(tag::REBELS) << tag::KIND) | (1u64 << tag::INDEX) | 0x424552);
+        let rebel = buffers::unit(m, 41, rebel_tag, true, 0x240).u8(Unit::EXILED, 1).u64(Unit::SIEGE, siege.at() as u64);
+        let rebel_rec = record(m, &[99, 0, 0], Unit::from_addr(rebel.at()).unwrap()).unwrap();
+        assert!(!rebel_rec.exiled);
+        assert!(rebel_rec.sieging && rebel_rec.assaulting);
+
+        // Special country index in `specials`: never exiled even with Unit::EXILED = 1.
+        let special = buffers::unit(m, 42, tur(), true, 0x240).u8(Unit::EXILED, 1);
+        let special_rec = record(m, &[tur().index() as i32, 0, 0], Unit::from_addr(special.at()).unwrap()).unwrap();
+        assert!(!special_rec.exiled);
+
+        // Invalid owner tag: never exiled even with Unit::EXILED = 1.
+        let invalid_tag = Tag(tur().0 & !(0xffu64 << tag::VALID));
+        let invalid = buffers::unit(m, 43, invalid_tag, true, 0x240).u8(Unit::EXILED, 1);
+        let invalid_rec = record(m, &[0, 0, 0], Unit::from_addr(invalid.at()).unwrap()).unwrap();
+        assert!(!invalid_rec.exiled);
+
+        // Fleet with non-zero (invalid) Unit::SIEGE and Unit::EXILED = 1: must not dereference siege.
+        let fleet = buffers::unit(m, 44, tur(), false, 0x240).u8(Unit::EXILED, 1).u64(Unit::SIEGE, 0xdead_beef);
+        let fleet_rec = record(m, &[0, 0, 0], Unit::from_addr(fleet.at()).unwrap()).unwrap();
+        assert!(!fleet_rec.exiled && !fleet_rec.sieging && !fleet_rec.assaulting);
     }
 }
