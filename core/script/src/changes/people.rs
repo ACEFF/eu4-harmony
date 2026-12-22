@@ -1,5 +1,5 @@
-//! Identify personnel changes at the operation itself. A voluntary
-//! dismissal suppresses only its own removal, even on a busy day.
+//! Count removal through a death path only. A dismissal, a scripted
+//! removal and cleanup on country destruction can clear the same slots.
 use super::*;
 use eu4_harmony_core_native::{memory::hooked_memory, objects::campaign::functions};
 use eu4_harmony_core_world as world;
@@ -32,7 +32,8 @@ impl Watch for Leaders {
 }
 
 fn leader(call: &mut Call) {
-    if call.caller() != call.memory().at(0x86d8bdusize) {
+    let m = call.memory();
+    if [0x2f0f19usize, 0x90dd9dusize].into_iter().any(|rva| call.caller() == m.at(rva)) {
         before::<Leaders>(call);
     }
 }
@@ -66,7 +67,7 @@ impl Watch for Seats {
 
 fn advisor(call: &mut Call) {
     let m = call.memory();
-    if ![0x1c5757usize, 0x1c57f6].into_iter().any(|rva| call.caller() == m.at(rva)) {
+    if [0x1b62b0usize, 0x1b68f4usize].into_iter().any(|rva| call.caller() == m.at(rva)) {
         before::<Seats>(call);
     }
 }
@@ -117,11 +118,11 @@ pub(super) fn points() -> Vec<Point> {
         Point::observe(0xa4f890usize, "48 89 5c 24 20 48 89 54 24 10 55 56 57 41 56 41", "add a personality", 2, Some(add), None),
         Point::keep(0x2b8c12usize, "48 8b 0d 8f 74 08 02", "resume after filling a personality slot"),
         Point::mid_hook(0x2b8c01usize, "48 89 34 e9 eb 0b", "fill a personality slot", &FILL),
-        Point::keep(0x86d8b8usize, "e8 f3 98 a9 ff", "voluntarily dismiss a leader"),
+        Point::keep(0x2f0f14usize, "e8 97 62 01 00", "remove leader after death"),
+        Point::keep(0x90dd98usize, "e8 13 94 9f ff", "remove leader after death"),
         Point::observe(0x3071b0usize, "48 89 5c 24 20 48 89 54 24 10 55 56 57 48 83 ec", "remove a leader", 2, Some(leader), Some(after::<Leaders>)),
-        Point::keep(0x1c5752usize, "e8 39 11 19 00", "clear an advisor by order"),
-        Point::keep(0x1c57f1usize, "e8 9a 10 19 00", "replace an advisor by order"),
+        Point::keep(0x1b62abusize, "e8 e0 05 1a 00", "remove a dead advisor from the court"),
+        Point::keep(0x1b68efusize, "e8 9c ff 19 00", "remove a dead advisor from the court"),
         Point::observe(0x356890usize, "48 89 5c 24 08 48 89 74 24 18 55 57 41 54 41 56", "remove an advisor", 3, Some(advisor), Some(after::<Seats>)),
-        setter::<Seats>(0x356c00, "48 89 5c 24 08 55 56 57 41 54 41 55 41 56 41 57", "clear occupied advisor seats", 1),
     ]
 }

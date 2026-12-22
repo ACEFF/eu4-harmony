@@ -153,7 +153,9 @@ fn removed(call: &mut Call) {
     if class != m.at(classes::ARMY) || !monitor::watches(Source::Combat) {
         return;
     }
-    if !combat && !u.battle(&m).is_ok_and(|b| b.is_some()) && !u.retreating().read_array(&m).is_ok_and(|v| v.into_iter().any(|r| r)) {
+    // A retreat flag also survives administrative removal, including
+    // disband and cleanup. Require the combat resolution caller.
+    if !combat {
         return;
     }
     let Ok(owner) = u.owner(&m) else { return };

@@ -18,6 +18,8 @@ fn declared(_: &mut Call) {
 
 struct Operation {
     parent: usize,
+    war: usize,
+    peace: Option<Settlement>,
     before: Conflict,
 }
 
@@ -28,15 +30,42 @@ fn join(call: &mut Call) {
 }
 
 fn begin(call: &mut Call) {
-    if !monitor::watches(Source::Wars) || CHANGING.get() == call.arg(0) {
+    capture(call, call.arg(0), None);
+}
+
+// The game removes signatories and their dependents together. Read the
+// principals from this agreement, before it can empty either side.
+const FIRST: usize = 0x10;
+const SECOND: usize = 0x18;
+struct Settlement {
+    first: Tag,
+    second: Tag,
+}
+impl Settlement {
+    fn signed_by(&self, a: Tag, b: Tag) -> bool {
+        (self.first == a && self.second == b) || (self.first == b && self.second == a)
+    }
+}
+fn settlement(call: &mut Call) {
+    if !monitor::watches(Source::Wars) || call.arg(1) == 0 {
         return;
     }
-    let Some(before) = Conflict::read(&call.memory(), call.arg(0)) else { return };
+    let m = call.memory();
+    let agreement = call.arg(0);
+    let (Ok(first), Ok(second)) = (m.u64(agreement + FIRST), m.u64(agreement + SECOND)) else { return };
+    capture(call, call.arg(1), Some(Settlement { first: Tag(first), second: Tag(second) }));
+}
+
+fn capture(call: &mut Call, war: usize, peace: Option<Settlement>) {
+    if !monitor::watches(Source::Wars) || CHANGING.get() == war {
+        return;
+    }
+    let Some(before) = Conflict::read(&call.memory(), war) else { return };
     if !before.ongoing() {
         return;
     }
-    let parent = CHANGING.replace(call.arg(0));
-    call.set_state(Box::into_raw(Box::new(Operation { parent, before })) as usize);
+    let parent = CHANGING.replace(war);
+    call.set_state(Box::into_raw(Box::new(Operation { parent, war, before, peace })) as usize);
 }
 
 fn end(call: &mut Call) {
@@ -54,8 +83,8 @@ fn end(call: &mut Call) {
     let m = call.memory();
     // Removal can also end the war. Never follow an address no longer in
     // the world's war list. Keep no native pointer after this call.
-    let Some(after) = active(&m, call.arg(0)) else { return };
-    monitor::war_change(Change { before: op.before, after });
+    let Some(after) = active(&m, op.war) else { return };
+    monitor::war_change(Change { before: op.before, after, peace: op.peace });
 }
 
 fn active(m: &Memory, address: usize) -> Option<Option<Conflict>> {
@@ -78,11 +107,12 @@ fn active(m: &Memory, address: usize) -> Option<Option<Conflict>> {
 pub(crate) struct Change {
     before: Conflict,
     after: Option<Conflict>,
+    peace: Option<Settlement>,
 }
 
 impl Change {
-    pub(crate) fn emit(&self, peace: &[(Tag, Tag)], out: &mut Vec<Event>) {
-        self.before.compare(self.after.as_ref(), peace, out);
+    pub(crate) fn emit(&self, out: &mut Vec<Event>) {
+        self.before.compare(self.after.as_ref(), self.peace.as_ref(), out);
     }
 }
 
@@ -110,7 +140,7 @@ impl Conflict {
     fn continuing(self) -> Option<Self> {
         self.ongoing().then_some(self)
     }
-    fn compare(&self, new: Option<&Self>, peace: &[(Tag, Tag)], out: &mut Vec<Event>) {
+    fn compare(&self, new: Option<&Self>, peace: Option<&Settlement>, out: &mut Vec<Event>) {
         for (before, enemy, after, opposing) in [
             (&self.attackers, &self.defenders, new.map(|w| &w.attackers), new.map(|w| &w.defenders)),
             (&self.defenders, &self.attackers, new.map(|w| &w.defenders), new.map(|w| &w.attackers)),
@@ -119,10 +149,7 @@ impl Conflict {
                 for &tag in before {
                     if !after.is_some_and(|s| s.contains(&tag)) {
                         out.push(Event::country(WarLeft, tag).from(opponent));
-                        if after.is_some()
-                            && before.first() != Some(&tag)
-                            && peace.iter().any(|&(a, b)| (a == tag && b == opponent) || (b == tag && a == opponent))
-                        {
+                        if after.is_some() && before.first() != Some(&tag) && peace.is_some_and(|s| s.signed_by(tag, opponent)) {
                             out.push(Event::country(SeparatePeace, tag).from(opponent));
                         }
                     }
@@ -155,6 +182,9 @@ pub(super) fn points() -> Vec<Point> {
             Some(declaration),
             Some(declared),
         ),
+        Point::keep(0x990031usize, "48 8b 49 10", "first peace signatory").uses(&[FIRST]),
+        Point::keep(0x990309usize, "49 8b 4e 18", "second peace signatory").uses(&[SECOND]),
+        Point::observe(0x98ffb0usize, "48 85 d2 0f 84 b9 06 00 00 44 88 44 24 18 48 89", "apply peace to war participants", 9, Some(settlement), Some(end)),
         Point::observe(0xd89cd0usize, "48 89 5c 24 20 44 88 44 24 18 48 89 54 24 10 55", "add a war attacker", 10, Some(join), Some(end)),
         Point::observe(0xd8caf0usize, "48 89 5c 24 20 44 88 44 24 18 48 89 54 24 10 55", "add a war defender", 10, Some(join), Some(end)),
         Point::observe(0xd8ba80usize, "44 89 4c 24 20 44 88 44 24 18 48 89 54 24 10 55", "remove a war attacker", 5, Some(begin), Some(end)),
@@ -166,6 +196,22 @@ pub(super) fn points() -> Vec<Point> {
 mod tests {
     use super::*;
     #[test]
+    fn only_the_signatory_gets_separate_peace_when_a_subject_also_leaves() {
+        let leader = Tag(1 << 56);
+        let ally = Tag(2 << 56);
+        let subject = Tag(3 << 56);
+        let enemy = Tag(4 << 56);
+        let war = |defenders| Conflict { attackers: vec![enemy], defenders };
+        let before = war(vec![leader, ally, subject]);
+        let after = war(vec![leader]);
+        let mut events = Vec::new();
+        before.compare(Some(&after), Some(&Settlement { first: ally, second: enemy }), &mut events);
+        assert_eq!(
+            events,
+            [Event::country(WarLeft, ally).from(enemy), Event::country(SeparatePeace, ally).from(enemy), Event::country(WarLeft, subject).from(enemy)]
+        );
+    }
+    #[test]
     fn an_empty_side_ends_the_war_even_before_unlinking() {
         let attacker = Tag(1 << 56);
         let defender = Tag(2 << 56);
@@ -173,7 +219,7 @@ mod tests {
         let war = Conflict { attackers: vec![attacker], defenders: vec![defender, ally] };
         let empty = Conflict { attackers: vec![], defenders: vec![defender, ally] };
         let mut events = Vec::new();
-        war.compare(empty.continuing().as_ref(), &[(attacker, defender)], &mut events);
+        war.compare(empty.continuing().as_ref(), Some(&Settlement { first: attacker, second: defender }), &mut events);
         assert_eq!(
             events,
             [Event::country(WarLeft, attacker).from(defender), Event::country(WarLeft, defender).from(attacker), Event::country(WarLeft, ally).from(attacker),]
@@ -181,7 +227,7 @@ mod tests {
     }
 
     #[test]
-    fn separate_peace_requires_an_answer_and_a_continuing_war() {
+    fn separate_peace_requires_a_signatory_and_a_continuing_war() {
         let leader = Tag(1 << 56);
         let ally = Tag(2 << 56);
         let enemy = Tag(3 << 56);
@@ -189,14 +235,14 @@ mod tests {
         let old = war(vec![leader, ally]);
         let now = war(vec![leader]);
         let mut events = Vec::new();
-        old.compare(Some(&now), &[], &mut events);
+        old.compare(Some(&now), None, &mut events);
         assert_eq!(events, [Event::country(WarLeft, ally).from(enemy)]);
         events.clear();
-        let orders = [(enemy, ally)];
-        old.compare(Some(&now), &orders, &mut events);
+        let peace = Settlement { first: enemy, second: ally };
+        old.compare(Some(&now), Some(&peace), &mut events);
         assert_eq!(events, [Event::country(WarLeft, ally).from(enemy), Event::country(SeparatePeace, ally).from(enemy)]);
         events.clear();
-        old.compare(None, &orders, &mut events);
+        old.compare(None, Some(&peace), &mut events);
         assert!(events.iter().all(|e| e.action == WarLeft));
     }
 }

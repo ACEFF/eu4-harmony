@@ -99,7 +99,10 @@ impl Changes {
                     let same = indices.iter().position(|&i| batch[i].as_ref().is_some_and(|c| c.item.end == change.item.end));
                     if let Some(i) = same.map(|i| indices.swap_remove(i)).or_else(|| indices.pop()) {
                         batch[i] = None;
-                        if same.is_some() {
+                        // Province script skips insertion when the key already
+                        // exists. A real removal and reinsertion is observable
+                        // even when both instances expire on the same day.
+                        if same.is_some() && matches!(change.owner, Owner::Country(_)) {
                             continue;
                         }
                         change.kind = Kind::Refreshed;
@@ -219,7 +222,7 @@ mod tests {
     }
 
     #[test]
-    fn a_refresh_requires_the_same_owner_and_a_different_expiry() {
+    fn province_replacement_can_preserve_the_expiry() {
         let country = Owner::Country(Tag(1));
         let province = Owner::Province(1);
         let mut events = Vec::new();
@@ -234,7 +237,10 @@ mod tests {
             pending.push(transition(owner, kind, end));
         }
         pending.drain(&mut events);
-        assert_eq!(events, [Event::province(ProvinceModifierAdded, 1), Event::country(CountryModifierRefreshed, Tag(1))]);
+        assert_eq!(
+            events,
+            [Event::province(ProvinceModifierAdded, 1), Event::country(CountryModifierRefreshed, Tag(1)), Event::province(ProvinceModifierRefreshed, 1)]
+        );
     }
 
     #[test]

@@ -120,7 +120,9 @@ struct Campaign {
     player: Option<Tag>,
     observed: Vec<Event>,
     wars: Vec<crate::changes::wars::Change>,
-    peace: Vec<(Tag, Tag)>,
+    // One constructor precedes ID assignment. Match by identity only,
+    // never dereference a stored address, and expire it at the next frame.
+    new_armies: BTreeSet<usize>,
     modifiers: Changes,
 }
 static STATE: Mutex<Option<Campaign>> = Mutex::new(None);
@@ -175,6 +177,18 @@ pub(super) fn modifier(change: Change) {
     }
 }
 
+pub(super) fn constructed(identity: usize) {
+    if let Some(c) = STATE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        c.new_armies.insert(identity);
+    }
+}
+
+pub(super) fn registered(identity: usize, owner: Option<Tag>) {
+    if let Some(c) = STATE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        c.register_army(identity, owner);
+    }
+}
+
 pub(super) fn war_change(change: crate::changes::wars::Change) {
     if let Some(c) = STATE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
         c.wars.push(change);
@@ -188,6 +202,14 @@ pub(super) fn observe(event: Event) {
 }
 
 impl Campaign {
+    fn register_army(&mut self, identity: usize, owner: Option<Tag>) {
+        if self.new_armies.remove(&identity) {
+            if let Some(tag) = owner {
+                self.observe(Event::country(ArmyCreated, tag));
+            }
+        }
+    }
+
     // A single script can change the same object more than once before a frame.
     fn observe(&mut self, event: Event) {
         if self.enabled.as_ref().is_some_and(|enabled| enabled.has(event.action)) {
@@ -205,9 +227,9 @@ impl Campaign {
         let enabled = self.enabled.as_ref().unwrap();
         let mut events = std::mem::take(&mut self.observed);
         for change in self.wars.drain(..) {
-            change.emit(&self.peace, &mut events);
+            change.emit(&mut events);
         }
-        self.peace.clear();
+        self.new_armies.clear();
         self.modifiers.drain(&mut events);
         events.retain(|e| e.applies(m, w));
         if enabled.actions.is_empty() {
@@ -284,14 +306,11 @@ pub fn diplomacy(m: &Memory, a: eu4_harmony_core_native::objects::DiplomaticActi
     let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
     let Some(c) = state.as_mut() else { return };
     let Some(enabled) = &c.enabled else { return };
-    if !enabled.reads(Source::Diplomacy) && !enabled.has(SeparatePeace) {
+    if !enabled.reads(Source::Diplomacy) {
         return;
     }
     let (Ok(token), Ok(offer), Ok(state), Ok(from), Ok(to)) = (a.kind_token(m), a.offer(m), a.state(m), a.from(m), a.to(m)) else { return };
     let Some(kind) = world::commands::type_name(m, token) else { return };
-    if kind == "requestpeace" && state == eu4_harmony_core_native::objects::DiplomaticAction::ACCEPTED {
-        c.peace.push((from, to));
-    }
     if let Some(event) = diplomatic_event(&kind, offer, state, from, to) {
         c.observe(event);
     }
@@ -391,6 +410,17 @@ mod tests {
         assert!(p.month && !p.quarter && !p.year);
         assert!(!Periods::between(Some(5), 6).week);
         assert!(Periods::between(Some(6), 7).week);
+    }
+
+    #[test]
+    fn registration_consumes_a_construction_once_even_if_the_first_owner_is_a_rebel() {
+        let mut c =
+            Campaign { enabled: Some(Enabled { actions: [ArmyCreated].into(), ..Default::default() }), new_armies: [1, 2].into(), ..Default::default() };
+        c.register_army(1, None);
+        c.register_army(1, Some(Tag(10)));
+        c.register_army(2, Some(Tag(20)));
+        c.register_army(2, Some(Tag(30)));
+        assert_eq!(c.observed, [Event::country(ArmyCreated, Tag(20))]);
     }
 
     #[test]

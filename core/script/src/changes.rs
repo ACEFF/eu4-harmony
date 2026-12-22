@@ -273,7 +273,6 @@ struct Agenda {
 struct Diet {
     owner: Tag,
     agenda: Option<Agenda>,
-    date: i32,
 }
 impl Watch for Diet {
     const SOURCE: Source = Source::Agenda;
@@ -281,17 +280,41 @@ impl Watch for Diet {
         let c = Country::from_addr(address)?;
         let agenda = m.ptr(c.addr() + Country::ACTIVE_AGENDA).ok()?;
         let agenda = if agenda == 0 { None } else { Some(Agenda { id: m.ptr(agenda).ok()?, expires: m.i32(agenda + Country::AGENDA_EXPIRES).ok()? }) };
-        Some(Self { owner: c.tag(m).ok()?, agenda, date: World::current(m).ok()??.date(m).ok()? })
+        Some(Self { owner: c.tag(m).ok()?, agenda })
     }
     fn report(self, now: Self, mut emit: impl FnMut(Event)) {
-        if self.agenda != now.agenda {
-            if let Some(old) = self.agenda {
-                emit(Event::country(if old.expires <= now.date { EstateAgendaFailed } else { EstateAgendaCompleted }, now.owner));
-            }
-            if now.agenda.is_some() {
-                emit(Event::country(EstateAgendaStarted, now.owner));
-            }
+        if self.agenda != now.agenda && now.agenda.is_some() {
+            emit(Event::country(EstateAgendaStarted, now.owner));
         }
+    }
+}
+
+// The resolver selects a different effect for invalidation. Select
+// the outcome here, before running effects that can change the agenda.
+const FAILING_EFFECT: usize = 0x300;
+const COMPLETED_EFFECT: usize = 0x338;
+
+fn resolved(address: usize, outcome: crate::catalogue::Action) {
+    if monitor::watches(Source::Agenda) {
+        let m = eu4_harmony_core_native::memory::hooked_memory();
+        if let Some(owner) = Country::from_addr(address).and_then(|c| c.tag(&m).ok()) {
+            monitor::observe(Event::country(outcome, owner));
+        }
+    }
+}
+
+eu4_harmony_core_native::mid_hook! {
+    FAILED(ctx) -> Done = 0x2f0bb7 => {
+        ctx.rcx = ctx.r12 + FAILING_EFFECT;
+        resolved(ctx.r14, EstateAgendaFailed);
+        Exit::Done
+    }
+}
+eu4_harmony_core_native::mid_hook! {
+    COMPLETED(ctx) -> Done = 0x2f0dcd => {
+        ctx.rcx = ctx.r12 + COMPLETED_EFFECT;
+        resolved(ctx.r14, EstateAgendaCompleted);
+        Exit::Done
     }
 }
 
@@ -311,18 +334,17 @@ impl Watch for AgendaSlot {
 
 struct Loot {
     id: u32,
-    date: i32,
+    remaining: i32,
 }
-const LAST_LOOTED: usize = 0x8cc;
+const REMAINING_LOOT: usize = 0x8c8;
 impl Watch for Loot {
     const SOURCE: Source = Source::Loot;
     fn read(m: &Memory, address: usize) -> Option<Self> {
-        let p = Province::from_addr(address)?;
-        Some(Self { id: p.id(m).ok()? as u32, date: m.i32(p.addr() + LAST_LOOTED).ok()? })
+        Some(Self { id: Province::from_addr(address)?.id(m).ok()?.try_into().ok()?, remaining: m.i32(address + REMAINING_LOOT).ok()? })
     }
     fn report(self, now: Self, mut emit: impl FnMut(Event)) {
-        if now.date > self.date && now.date > 0x29c77f8 {
-            emit(Event::province(ProvinceLooted, now.id));
+        if now.remaining < self.remaining {
+            emit(Event::province(ProvinceLooted, self.id));
         }
     }
 }
@@ -441,14 +463,14 @@ pub(super) fn points() -> Vec<Point> {
         setter::<IdeaBook>(0x331b90, "48 89 5c 24 08 48 89 74 24 18 48 89 7c 24 20 55", "take an idea", 4),
         setter::<IdeaBook>(0x332370, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 18 55", "remove an idea", 2),
         Point::keep(0x2dfc73usize, "49 8d 8f 98 0c 00 00 e8 91 a3 db ff", "country active disasters").uses(&[ACTIVE_DISASTERS]),
-        Point::keep(0x9d8c34usize, "49 8d 8f cc 08 00 00 81 39 f8 77 9c 02", "province last looted date").uses(&[LAST_LOOTED]),
         setter::<Disasters>(0x3e0ab0, "48 89 5c 24 18 48 89 6c 24 20 48 89 54 24 10 56", "start a disaster", 3),
         setter::<Disasters>(0x3e1510, "4c 8b dc 49 89 5b 10 49 89 73 18 57 48 83 ec 60", "end a disaster", 2),
         setter::<Disasters>(0x3e15d0, "48 89 5c 24 10 48 89 74 24 18 48 89 7c 24 20 55", "clear active disasters", 1),
         setter::<AgendaSlot>(0x416a90, "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 20", "install an estate agenda from script", 2),
-        setter::<AgendaSlot>(0x416a30, "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 20", "replace or clear an estate agenda", 2),
+        Point::mid_hook(0x2f0bafusize, "49 8d 8c 24 00 03 00 00", "apply agenda failure", &FAILED).uses(&[FAILING_EFFECT]),
+        Point::mid_hook(0x2f0dc5usize, "49 8d 8c 24 38 03 00 00", "apply agenda completion", &COMPLETED).uses(&[COMPLETED_EFFECT]),
         setter::<Diet>(0x40ec70, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 18 55", "start an estate agenda", 4),
-        setter::<Diet>(0x37bf90, "48 89 5c 24 10 44 88 44 24 18 55 56 57 41 54", "resolve an estate agenda", 3),
+        Point::keep(0x9fce3busize, "4c 63 87 c8 08 00 00", "remaining provincial loot").uses(&[REMAINING_LOOT]),
         setter::<Loot>(0x9fce10, "48 89 5c 24 10 48 89 6c 24 18 48 89 74 24 20 57", "loot a province", 3),
         Point::mid_hook(0x36ca87usize, "ba 38 00 00 00", "delete an invalid rival node", &PRUNE_RIVAL),
         Point::keep(0x36ca20usize, "48 8b 53 10", "rival node tag").uses(&[Country::RIVAL_TAG]),
@@ -482,6 +504,26 @@ pub(super) fn points() -> Vec<Point> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removing_or_replacing_an_agenda_does_not_decide_its_outcome() {
+        let active = |id| Diet { owner: Tag(1), agenda: Some(Agenda { id, expires: 42 }) };
+        let mut events = Vec::new();
+        active(1).report(active(2), |e| events.push(e.action));
+        active(2).report(Diet { owner: Tag(1), agenda: None }, |e| events.push(e.action));
+        assert_eq!(events, [EstateAgendaStarted]);
+    }
+
+    #[test]
+    fn loot_counts_each_debit_and_ignores_empty_requests_and_recovery() {
+        let loot = |remaining| Loot { id: 149, remaining };
+        let mut events = Vec::new();
+        for pair in [3, 2, 1, 0, 0, 3].windows(2) {
+            loot(pair[0]).report(loot(pair[1]), |e| events.push(e));
+        }
+        assert_eq!(events.len(), 3);
+        assert!(events.iter().all(|e| *e == Event::province(ProvinceLooted, 149)));
+    }
 
     fn tag(index: u64) -> Tag {
         Tag(1 << 56 | index << 32)

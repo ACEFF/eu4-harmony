@@ -63,6 +63,12 @@ fn loan(address: usize, a: crate::catalogue::Action) {
     }
 }
 
+fn constructed(call: &mut Call) {
+    if monitor::watches(Source::Registration) && call.result().is_some() {
+        monitor::constructed(call.arg(0));
+    }
+}
+
 fn registered(call: &mut Call) {
     if call.result().is_none() || !monitor::watches(Source::Registration) {
         return;
@@ -73,9 +79,7 @@ fn registered(call: &mut Call) {
         return;
     }
     let Ok(tag) = u.owner(&m) else { return };
-    if tag.normal() && !is_rebel(tag) {
-        monitor::observe(Event::country(ArmyCreated, tag));
-    }
+    monitor::registered(u.addr(), (tag.normal() && !is_rebel(tag)).then_some(tag));
 }
 
 eu4_harmony_core_native::mid_hook! {
@@ -101,6 +105,8 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0xc42012usize, "0f b6 84 0a 58 09 00 00 c0 e8 06 24 01", "blockaded port flag").uses(&[Province::HIDDEN, BLOCKADE_SHIFT]),
         setter::<Cores>(0xa062d0, "48 89 5c 24 18 48 89 74 24 20 48 89 54 24 10 55", "remove a core", 3),
         setter::<Ports>(0xa1c550, "48 89 4c 24 08 55 53 56 57 41 54 41 55 41 56 41", "refresh blockades from a sea zone", 1),
+        Point::observe(0x1a20a0usize, "40 53 48 83 ec 20 48 8b d9 e8 22 8c b9 00 48 8d", "construct army before ID assignment", 1, None, Some(constructed)),
+        Point::observe(0x1a21a0usize, "48 89 5c 24 10 48 89 4c 24 08 57 48 83 ec 20 49", "construct army with an assigned ID", 4, None, Some(constructed)),
         Point::observe(0x33f250usize, "48 89 54 24 10 53 56 57 48 83 ec 30 48 8b fa 48", "register a country's unit", 2, None, Some(registered)),
         Point::mid_hook(0x5d58beusize, "49 8d 8e e8 0d 00 00", "append a new loan", &BORROW).uses(&[Country::LOANS]),
         Point::mid_hook(0x33d823usize, "8d 81 18 ab 00 00", "calculate the new maturity date", &EXTEND),

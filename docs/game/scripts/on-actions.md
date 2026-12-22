@@ -49,6 +49,15 @@ The game mutates these objects during an operation. A daily snapshot cannot reco
 - A loan insertion at `0x5d58be` and a maturity change at `0x33d823` are distinct operations. A blockade refresh at `0xa1c550` can clear and restore a flag within one call. Only adjacent ports need comparing across that call. A province discovery sets one bit at `0xa0a284`.
 - Personality assignment can append through `0xa4f890` or fill a vacant slot at `0x2b8c01`. Advisor and leader removal can also occur without death. Filtering the known voluntary orders does not identify every cause.
 
+### Identifying the cause of a change
+
+- In `0xa675b0` the prior truce bit is saved at `0xa675d4`. The date calculation at `0xa6fd50` leads to `0xa6766c` on expiry. The age check at `0xa67635` skips this calculation for dates outside the maximum truce window and clears the bit at `0xa6767d`. Both paths store the result at `0xa67681`. Count the falling edge there. War entry branches at `0xa67600` to a different store at `0xa68554`.
+- The peace application at `0x98ffb0` has the agreement and the war together. The tags at agreement offsets +0x10 and +0x18 identify the principals. Compare the sides once around the application. Dependents can leave without signing. A full settlement can empty a side before the war leaves the world list.
+- The country update selects a failing effect at `0x2f0baf` for a failed condition or a timeout. The completion effect at `0x2f0dc5` follows a successful requirements check. Invalidation selects another effect at `0x2f0c66`. The same slot clear follows all three.
+- Advisor deaths through the pool at `0x1b62ab` and `0x1b68ef` clear occupied seats through `0x356890`. Scripted removal can also clear seats, for example at `0x625e75`. The leader death paths at `0x2f0f14` and `0x90dd98` call `0x3071b0` after `0x866e00`. Other callers include dismissal and destruction of rebel placeholders.
+- Both army constructors (`0x1a20a0` and `0x1a21a0`) precede country registration at `0x33f250`. The first can run before ID assignment. Match the first registration by object identity within the frame. Transfer can register the same army again. The combat paths into world removal at `0x21eebb`, `0x21f45b` and `0x23a7df` distinguish a casualty from an unrelated removal while retreating.
+- The province loot operation at `0x9fce10` debits the remaining fraction at +0x8c8 and writes the date even when the province is empty. A debit identifies each successful raid. For province modifiers the script effect skips insertion at `0x68644c` if the definition is already present. A removal and insertion in one frame can replace an instance while preserving the end date.
+
 ### Results of orders
 
 An order can return without changing the game. The useful boundary depends on where the game commits the result and whether other operations share that path.

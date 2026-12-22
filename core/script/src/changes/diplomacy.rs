@@ -1,17 +1,18 @@
-//! Observe relation changes at the two truce writes and discoveries
-//! at the bitset update. Save deserialization has separate code.
+//! Distinguish the native truce deadline from paths that invalidate a
+//! relation. The discovery bitset has separate save deserialization.
 use super::*;
 use eu4_harmony_core_native::{memory::hooked_memory, objects::CountryRelation};
 pub(super) const OWNER: usize = 8;
 const FLAGS: usize = 0x45;
 
-fn truce(address: usize, new: u8) {
-    // SAFETY: replay the flag write on the current relation slot.
-    let old = unsafe { ((address + FLAGS) as *mut u8).replace(new) };
-    if (old ^ new) & 1 == 0 || !monitor::watches(Source::Truces) {
-        return;
+// Both the computed expiry and the maximum age shortcut converge
+// here. Entering a war clears the flag at a different store.
+fn truce_change(old: u8, new: u8) -> Option<crate::catalogue::Action> {
+    match (old & 1, new & 1) {
+        (0, 1) => Some(TruceStarted),
+        (1, 0) => Some(TruceExpired),
+        _ => None,
     }
-    pair(address, if new & 1 != 0 { TruceStarted } else { TruceExpired });
 }
 
 fn pair(address: usize, action: crate::catalogue::Action) {
@@ -39,17 +40,14 @@ fn discover(address: usize, saved: usize, bits: usize, index: usize, mask: u32) 
 
 eu4_harmony_core_native::mid_hook! {
     TRUCE(ctx) -> Done = 0xa67689 => {
-        truce(ctx.rsi, ctx.r8 as u8);
+        // SAFETY: replay the store on the live directed relation.
+        let old = unsafe { ((ctx.rsi + FLAGS) as *mut u8).replace(ctx.r8 as u8) };
+        if monitor::watches(Source::Truces) {
+            if let Some(action) = truce_change(old,ctx.r8 as u8) {
+                pair(ctx.rsi,action);
+            }
+        }
         ctx.r8 &= !0xfe; // The following cmp sets flags before the branch.
-        Exit::Done
-    }
-}
-
-eu4_harmony_core_native::mid_hook! {
-    CLEAR(ctx) -> Done = 0xa6855c => {
-        // The epilogue at 0xa6855c is shared by all return paths.
-        ctx.r8 &= !1;
-        truce(ctx.rsi, ctx.r8 as u8);
         Exit::Done
     }
 }
@@ -90,7 +88,23 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0xa67695usize, "48 8b 46 08 48 c1 e8 20", "truce owner tag").uses(&[OWNER]),
         Point::keep(0xa0a284usize, "44 09 04 90 4c 8b 2d e9 5b 93 01 48 8b 95 b8 03 00 00", "mark discovery and restore the country tag"),
         Point::mid_hook(0xa67681usize, "44 88 46 45 41 80 e0 01", "refresh the truce flag", &TRUCE).uses(&[FLAGS]),
-        Point::mid_hook(0xa68554usize, "41 80 e0 fe 44 88 46 45", "clear an inactive truce", &CLEAR).uses(&[FLAGS]),
+        Point::keep(0xa67600usize, "39 01 0f 84 4c 0f 00 00", "war entry bypasses truce expiry"),
+        Point::keep(0xa67635usize, "3b 83 d4 1d 00 00 7e 40", "skip expiry calculation beyond maximum truce age"),
+        Point::keep(0xa6766cusize, "c6 46 44 02 41 80 e0 fe", "truce end date reached"),
+        Point::keep(0xa6767dusize, "41 80 e0 fe", "clear a truce past maximum age"),
         Point::mid_hook(0xa0a27dusize, "49 8b 86 e0 05 00 00", "load the discovery bitset before setting the bit", &DISCOVER).uses(&[Province::DISCOVERED_BY]),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn truce_updates_ignore_changes_to_unrelated_flags() {
+        assert_eq!(truce_change(2, 3), Some(TruceStarted));
+        assert_eq!(truce_change(3, 0), Some(TruceExpired));
+        assert_eq!(truce_change(3, 1), None);
+        assert_eq!(truce_change(0, 2), None);
+    }
 }
