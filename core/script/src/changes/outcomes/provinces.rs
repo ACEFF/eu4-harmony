@@ -1,5 +1,4 @@
-//! A completion also removes a construction. Only treat a removal
-//! inside its cancellation path as a cancellation.
+//! Follow project membership and the country's share of a map area.
 use super::*;
 
 const BUILDING: u32 = 0x28c7;
@@ -45,25 +44,41 @@ impl Watch for Projects {
     }
 }
 
-fn target(call: &Call, source: Source) -> Option<(Province, u32)> {
-    if !monitor::watches(source) {
-        return None;
-    }
-    let m = call.memory();
-    let c = written(&m, call.arg(0))?;
-    let id = c.field(&["province"]).or_else(|| c.field(&["location"]))?.parse().ok()?;
-    Some((province(&m, id)?, id))
+fn cancellation(kind: u32) -> Option<Action> {
+    Some(match kind {
+        BUILDING => BuildingCancelled,
+        MISSIONARY => ConversionCancelled,
+        CORE => CoreCancelled,
+        CULTURE => CultureConversionCancelled,
+        _ => return None,
+    })
 }
 
-fn cancel(call: &mut Call, kind: u32, action: Action) {
-    let Some((p, id)) = target(call, Source::Projects) else { return };
-    let Some(before) = Projects::read(&call.memory(), p.addr()) else { return };
-    if !before.entries.values().any(|&k| k == kind) {
+// RemoveConstruction, cancellation with destruction and missionary recall
+// unlink nodes independently. Check the exact object, since the province
+// can still have other projects of the same kind. Never read a freed item.
+fn removal(call: &mut Call, missionary: bool) {
+    if !monitor::watches(Source::Projects) {
         return;
     }
+    let m = call.memory();
+    if [0x24f6e4usize, 0x304b22].into_iter().any(|rva| call.caller() == m.at(rva)) {
+        return;
+    }
+    let p = call.arg(0);
+    let Some(before) = Projects::read(&m, p) else { return };
+    let key = if missionary {
+        let Some((&key, _)) = before.entries.iter().find(|(_, kind)| **kind == MISSIONARY) else { return };
+        key
+    } else {
+        call.arg(1)
+    };
+    let Some(action) = before.entries.get(&key).copied().and_then(cancellation) else { return };
+    let id = before.id;
     verify(call, move |m, _| {
-        let now = Projects::read(m, p.addr())?;
-        before.entries.iter().any(|(key, &k)| k == kind && !now.entries.contains_key(key)).then(|| Event::province(action, id))
+        let province = Province::from_addr(p)?;
+        let entries = province.constructions().read(m, containers::MOST).ok()?;
+        entries.iter().all(|item| item.addr() != key).then(|| Event::province(action, id))
     });
 }
 
@@ -107,17 +122,62 @@ impl Area {
         };
         Some(Self { state: true, edict })
     }
-    fn change(&self, new: &Self) -> Option<Action> {
-        if self.state != new.state {
-            return Some(if new.state { StateCreated } else { StateRemoved });
+    fn report(&self, new: &Self, mut emit: impl FnMut(Action)) {
+        if self.edict.is_some() && new.edict.is_none() {
+            emit(EdictRemoved);
         }
-        (self.edict != new.edict).then_some(if new.edict.is_some() { EdictEnacted } else { EdictRemoved })
+        if self.state != new.state {
+            emit(if new.state { StateCreated } else { StateRemoved });
+        }
+        if new.edict.is_some() && self.edict != new.edict {
+            emit(EdictEnacted);
+        }
     }
 }
-fn area(call: &mut Call) {
-    let Some((p, id)) = target(call, Source::Administration) else { return };
-    let Some(old) = Area::read(&call.memory(), p) else { return };
-    verify(call, move |m, _| Some(Event::province(old.change(&Area::read(m, p)?)?, id)));
+
+const STATE_AREA: usize = 0x10;
+const STATE_OWNER: usize = 0x1c;
+const MAP_AREA: usize = 0x10;
+const MEMBERS: usize = 0x88;
+
+// Match the game's edict effect scope: first province in map order
+// belonging to this country, even when several countries share an area.
+fn representative(m: &Memory, area: usize, owner: Tag) -> Option<Province> {
+    if area == 0 || !owner.normal() {
+        return None;
+    }
+    let provinces = world::province_array(m, World::current(m).ok()??).ok()?;
+    for slot in containers::entries(m, area + MEMBERS, 4, containers::MOST).ok()? {
+        let id = m.u32(slot).ok()?;
+        let Some(p) = provinces.get(id as usize) else { continue };
+        if id > 0 && p.owner(m).ok()?.index() == owner.index() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+fn area(call: &mut Call, edict: bool) {
+    if !monitor::watches(Source::Administration) {
+        return;
+    }
+    let m = call.memory();
+    let object = call.arg(0);
+    let (area, owner) = if edict {
+        let Ok(runtime) = m.ptr(object + STATE_AREA) else { return };
+        let (Ok(area), Ok(owner)) = (m.ptr(runtime + MAP_AREA), m.u64(object + STATE_OWNER)) else { return };
+        (area, Tag(owner))
+    } else {
+        let Some(owner) = Country::from_addr(object).and_then(|c| c.tag(&m).ok()) else { return };
+        (call.arg(1), owner)
+    };
+    let Some(p) = representative(&m, area, owner) else { return };
+    let (Ok(id), Some(old)) = (p.id(&m), Area::read(&m, p)) else { return };
+    verify(call, move |m, _| {
+        let now = Area::read(m, p)?;
+        old.report(&now, |a| monitor::observe(Event::province(a, id as u32)));
+        None
+    });
 }
 
 struct Autonomy {
@@ -151,44 +211,48 @@ impl Watch for Port {
 pub(super) fn points() -> Vec<Point> {
     vec![
         setter::<Projects>(0xa1a010usize, "48 89 5c 24 10 48 89 6c 24 18 56 57 41 56 48 83", "attach construction to province", 4),
+        Point::keep(0x24f6dfusize, "e8 3c 22 7d 00", "construction destructor cleanup"),
+        Point::keep(0x304b1dusize, "e8 fe cd 71 00", "transfer a construction between provinces"),
         Point::observe(
-            0x2715c0usize,
-            "40 53 48 83 ec 20 48 8b d9 e8 a2 06 00 00 4c 8b",
-            "cancel building construction",
-            1,
-            Some(|c| cancel(c, BUILDING, BuildingCancelled)),
+            0xa1b680usize,
+            "48 89 5c 24 08 57 48 83 ec 20 48 8b 02 48 8b f9",
+            "cancel and destroy a province project",
+            2,
+            Some(|c| removal(c, false)),
             Some(finish),
         ),
         Point::observe(
-            0x274000usize,
-            "48 89 74 24 10 57 48 83 ec 20 48 63 41 58 48 8b",
-            "cancel core construction",
-            1,
-            Some(|c| cancel(c, CORE, CoreCancelled)),
+            0xa21920usize,
+            "48 89 5c 24 10 48 89 74 24 18 57 48 83 ec 30 48",
+            "unlink a province project",
+            2,
+            Some(|c| removal(c, false)),
             Some(finish),
         ),
         Point::observe(
-            0x273e80usize,
-            "48 89 74 24 10 57 48 83 ec 20 48 63 41 58 48 8b",
-            "cancel culture conversion",
+            0xa1a1f0usize,
+            "48 89 5c 24 10 48 89 74 24 18 57 48 83 ec 20 48",
+            "remove the province missionary",
             1,
-            Some(|c| cancel(c, CULTURE, CultureConversionCancelled)),
-            Some(finish),
-        ),
-        Point::observe(
-            0xaaa710usize,
-            "48 89 5c 24 10 48 89 6c 24 18 56 57 41 54 41 56",
-            "recall a missionary",
-            1,
-            Some(|c| cancel(c, MISSIONARY, ConversionCancelled)),
+            Some(|c| removal(c, true)),
             Some(finish),
         ),
         Point::keep(0xa049ceusize, "48 81 c1 b0 03 00 00", "building slots on the province").uses(&[Province::BUILDINGS]),
         Point::keep(0xa04a01usize, "e8 5a a9 7e ff", "clear a building during demolition"),
         Point::observe(0x1ef360usize, "48 83 ec 28 4c 8b 01 48 8b 41 08 44 8b 4a 14 49", "clear a building slot", 2, Some(demolish), Some(finish)),
-        Point::observe(0x5dc380usize, "40 53 48 83 ec 20 48 63 41 50 4c 69 c0 10 2e 00", "create a state", 1, Some(area), Some(finish)),
-        Point::observe(0x5dc600usize, "40 53 48 83 ec 20 48 63 41 50 41 b0 01 48 69 d8", "abandon a state", 1, Some(area), Some(finish)),
-        Point::observe(0x2bd1c0usize, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 57", "change state edict", 1, Some(area), Some(finish)),
+        Point::keep(0xabd5c1usize, "48 8b 53 1c 48 8b 4b 10", "state country and runtime area").uses(&[STATE_OWNER, STATE_AREA]),
+        Point::keep(0xac2785usize, "48 8b 41 10", "runtime area definition").uses(&[MAP_AREA]),
+        Point::keep(0xac278cusize, "4c 8b 98 88 00 00 00 4c 8b 90 90 00 00 00", "map area province numbers").uses(&[MEMBERS, MEMBERS + 8]),
+        Point::observe(0x3f0810usize, "48 89 5c 24 08 44 88 4c 24 20 55 56 57 41 54 41", "register a country state", 4, Some(|c| area(c, false)), Some(finish)),
+        Point::observe(0x3f0b70usize, "44 88 44 24 18 48 89 4c 24 08 55 53 56 57 41 54", "remove a country state", 3, Some(|c| area(c, false)), Some(finish)),
+        Point::observe(
+            0xabd570usize,
+            "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 20 48",
+            "replace the active state edict",
+            2,
+            Some(|c| area(c, true)),
+            Some(finish),
+        ),
         Point::keep(0xa1a66ausize, "44 89 91 28 04 00 00", "write stored autonomy").uses(&[AUTONOMY]),
         setter::<Autonomy>(0xa1a630usize, "40 56 41 57 48 83 ec 28 44 8b 12 45 0f b6 f8 48", "set local autonomy", 5),
         Point::keep(0x3052bfusize, "89 91 d0 14 00 00", "write trade port").uses(&[TRADE_PORT]),
@@ -200,11 +264,13 @@ pub(super) fn points() -> Vec<Point> {
 mod tests {
     use super::*;
     #[test]
-    fn a_state_with_an_edict_still_only_reports_its_removal() {
+    fn losing_a_state_also_ends_its_edict() {
         let a = Area { state: true, edict: Some(1) };
-        assert_eq!(a.change(&a), None);
-        assert_eq!(a.change(&Area::default()), Some(StateRemoved));
-        assert_eq!(a.change(&Area { state: true, edict: None }), Some(EdictRemoved));
+        let mut events = Vec::new();
+        a.report(&a, |e| events.push(e));
+        a.report(&Area { state: true, edict: Some(2) }, |e| events.push(e));
+        a.report(&Area::default(), |e| events.push(e));
+        assert_eq!(events, [EdictEnacted, EdictRemoved, StateRemoved]);
     }
     #[test]
     fn finishing_or_reinserting_a_project_is_not_a_start() {

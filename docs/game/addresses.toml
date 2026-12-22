@@ -602,6 +602,7 @@
 "0x1c5df0" = { kind = "function", notes = ["game/countries/advisors.md"] }
 "0x1c6200" = { kind = "function", notes = ["game/countries/advisors.md"] }
 "0x1c6440" = { kind = "function", notes = ["game/countries/advisors.md"] }
+"0x1c68f4" = { kind = "code", name = "increase advisor skill", notes = ["game/scripts/on-actions.md"] }
 "0x1c7a60" = { kind = "function", notes = ["game/interface/interface-bindings.md", "game/provinces/map-modes.md"] }
 "0x1c7b40" = { kind = "function", notes = ["game/provinces/map-modes.md"] }
 "0x1c7cf0" = { kind = "function", notes = ["game/provinces/map-modes.md"] }
@@ -820,11 +821,13 @@
 "0x246c36" = { kind = "code", notes = ["game/program/saves.md"] }
 "0x247380" = { kind = "function", notes = ["game/diplomacy/diplomacy.md"] }
 "0x247c80" = { kind = "function", notes = ["game/military/armies.md"] }
+"0x247c89" = { kind = "code", name = "place transferred regiments", notes = ["game/scripts/on-actions.md"] }
 "0x2484ba" = { kind = "code", notes = ["game/scripts/on-actions.md"] }
 "0x2485b0" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
 "0x249120" = { kind = "function", notes = ["game/scripts/command-lifecycle.md", "game/scripts/commands.md"] }
 "0x24d630" = { kind = "function", notes = ["game/scripts/triggers.md"] }
 "0x24f3b0" = { kind = "leaf", name = "platform achievement unlocked", notes = ["game/countries/achievements.md"] }
+"0x24f6df" = { kind = "code", name = "unlink a construction during destruction", notes = ["game/scripts/on-actions.md"] }
 "0x24f9d0" = { kind = "function", notes = ["game/provinces/provinces.md"] }
 "0x24fff0" = { kind = "leaf", name = "construction progress", notes = ["game/provinces/provinces.md"] }
 "0x250000" = { kind = "function", notes = ["game/provinces/provinces.md"] }
@@ -842,11 +845,12 @@
 "0x25aaf0" = { kind = "function", notes = ["game/diplomacy/envoys.md"] }
 "0x25ad10" = { kind = "function", notes = ["game/provinces/trade-range-and-naval-supply.md"] }
 "0x25ba60" = { kind = "leaf", notes = ["game/interface/interface-bindings.md"] }
-"0x25ba70" = { kind = "function", notes = ["game/diplomacy/envoys.md", "game/provinces/trade-range-and-naval-supply.md"] }
+"0x25ba70" = { kind = "function", name = "begin merchant return", notes = ["game/diplomacy/envoys.md", "game/provinces/trade-range-and-naval-supply.md", "game/scripts/on-actions.md"] }
 "0x25baf7" = { kind = "code", name = "mission returning", notes = ["game/diplomacy/envoys.md"] }
 "0x25c142" = { kind = "code", notes = ["game/provinces/trade.md"] }
 "0x25c175" = { kind = "code", name = "trade node name", notes = ["game/provinces/trade.md"] }
 "0x25c17c" = { kind = "code", notes = ["game/provinces/trade.md"] }
+"0x25c780" = { kind = "function", name = "assign merchant mission", notes = ["game/scripts/on-actions.md"] }
 "0x25cd60" = { kind = "leaf", notes = ["game/provinces/provinces.md"] }
 "0x25dbc0" = { kind = "leaf", notes = ["game/provinces/provinces.md"] }
 "0x25faf0" = { kind = "function", name = "great project manpower boost check", notes = ["game/provinces/institutions-ages-monuments.md"] }
@@ -1183,6 +1187,7 @@
 "0x302ff2" = { kind = "code", notes = ["game/day/monthly-update.md"] }
 "0x303114" = { kind = "code", notes = ["game/day/monthly-update.md"] }
 "0x3041b0" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
+"0x304b1d" = { kind = "code", name = "unlink a relocating project", notes = ["game/scripts/on-actions.md"] }
 "0x3050d7" = { kind = "code", notes = ["game/scripts/triggers.md"] }
 "0x3050e6" = { kind = "code", notes = ["game/scripts/triggers.md"] }
 "0x306bd0" = { kind = "function", notes = ["game/interface/main-menu.md", "game/military/leaders.md"] }
@@ -1475,7 +1480,8 @@
 "0x3ec460" = { kind = "function", name = "harmonization candidates", notes = ["game/provinces/religion.md", "game/provinces/tolerance-in-a-province.md"] }
 "0x3ed100" = { kind = "function", name = "may set the native policy", notes = ["game/countries/power-spending.md"] }
 "0x3ed490" = { kind = "function", name = "nation ruining blocked", notes = ["game/countries/power-spending.md"] }
-"0x3f0810" = { kind = "function", notes = ["game/provinces/area-governing-cost.md", "game/provinces/provinces.md"] }
+"0x3f0810" = { kind = "function", name = "register a country state", notes = ["game/provinces/area-governing-cost.md", "game/provinces/provinces.md", "game/scripts/on-actions.md"] }
+"0x3f0b70" = { kind = "function", name = "remove a country state", notes = ["game/scripts/on-actions.md"] }
 "0x3f12e0" = { kind = "function", name = "owned development and governing cost in an area", notes = ["game/provinces/area-governing-cost.md"] }
 "0x3f130e" = { kind = "code", name = "area province numbers", notes = ["game/provinces/area-governing-cost.md"] }
 "0x3f14a0" = { kind = "function", notes = ["game/provinces/trade-range-and-naval-supply.md"] }
@@ -1827,6 +1833,8 @@
 "0x5d0f58" = { kind = "code", notes = ["game/interface/main-menu.md", "game/program/load-preparation.md", "game/program/saves.md"] }
 "0x5d1050" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x5d1670" = { kind = "function", notes = ["game/interface/main-menu.md"] }
+"0x5d4d5e" = { kind = "code", name = "credit the debasement proceeds", notes = ["game/scripts/on-actions.md"] }
+"0x5d4d87" = { kind = "code", name = "write corruption after debasement", notes = ["game/scripts/on-actions.md"] }
 "0x5d5450" = { kind = "function", notes = ["game/countries/power-spending.md"] }
 "0x5d54e0" = { kind = "function", notes = ["game/countries/countries.md", "game/countries/power-spending.md"] }
 "0x5d558e" = { kind = "code", notes = ["game/countries/countries.md", "game/countries/power-spending.md"] }
@@ -3357,6 +3365,7 @@
 "0x9f51e8" = { kind = "code", notes = ["game/day/random.md"] }
 "0x9f52e0" = { kind = "function", notes = ["game/day/time-architecture.md", "game/interface/map-drawing-reads.md", "game/provinces/trade-range-and-naval-supply.md"] }
 "0x9f5ee7" = { kind = "code", notes = ["game/interface/map-drawing-reads.md"] }
+"0x9f6787" = { kind = "code", name = "finish a province project", notes = ["game/scripts/on-actions.md"] }
 "0x9f76af" = { kind = "code", name = "destroy expired province modifier", notes = ["game/countries/modifiers.md"] }
 "0x9f7a12" = { kind = "code", notes = ["game/interface/map-drawing-reads.md"] }
 "0x9f7a34" = { kind = "code", notes = ["game/interface/map-drawing-reads.md"] }
@@ -3379,7 +3388,7 @@
 "0xa00598" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0xa009e6" = { kind = "code", name = "destroy province modifier on ownership transfer", notes = ["game/countries/modifiers.md"] }
 "0xa015c0" = { kind = "function", notes = ["game/countries/country-knowledge.md", "game/diplomacy/peace.md", "game/program/saves.md", "game/provinces/provinces.md"] }
-"0xa020f0" = { kind = "function", notes = ["game/diplomacy/dependency-teardown.md"] }
+"0xa020f0" = { kind = "function", notes = ["game/diplomacy/dependency-teardown.md", "game/scripts/on-actions.md"] }
 "0xa049a0" = { kind = "function", notes = ["game/scripts/on-actions.md"] }
 "0xa04a01" = { kind = "code", notes = ["game/scripts/on-actions.md"] }
 "0xa069c0" = { kind = "function", name = "add a province claim", notes = ["game/provinces/provinces.md"] }
@@ -3423,11 +3432,13 @@
 "0xa1a010" = { kind = "function", notes = ["game/interface/frame-lifecycle.md", "game/scripts/on-actions.md"] }
 "0xa1a18f" = { kind = "code", name = "a moved capital's map mode set", notes = ["game/interface/map-drawing-reads.md"] }
 "0xa1a194" = { kind = "code", notes = ["game/interface/map-drawing-reads.md"] }
+"0xa1a1f0" = { kind = "function", name = "remove missionary from province", notes = ["game/scripts/on-actions.md"] }
 "0xa1a320" = { kind = "function", name = "has a missionary", notes = ["game/diplomacy/envoys.md"] }
 "0xa1a360" = { kind = "function", name = "missionary construction", notes = ["game/diplomacy/envoys.md"] }
 "0xa1a9a0" = { kind = "function", notes = ["game/day/monthly-update.md"] }
 "0xa1b4a0" = { kind = "function", notes = ["game/provinces/province-view.md"] }
 "0xa1b540" = { kind = "function", name = "cancel building check", notes = ["game/provinces/province-view.md", "game/provinces/provinces.md"] }
+"0xa1b680" = { kind = "function", name = "cancel and destroy province project", notes = ["game/scripts/on-actions.md"] }
 "0xa1ba30" = { kind = "function", name = "colonist construction", notes = ["game/diplomacy/envoys.md"] }
 "0xa1ba90" = { kind = "leaf", name = "construction of a kind", notes = ["game/diplomacy/envoys.md"] }
 "0xa1baf0" = { kind = "function", notes = ["game/diplomacy/envoys.md", "game/provinces/provinces.md"] }
@@ -3440,6 +3451,7 @@
 "0xa1e970" = { kind = "function", notes = ["game/military/sieges.md"] }
 "0xa1ea80" = { kind = "function", notes = ["game/military/sieges.md"] }
 "0xa1fe50" = { kind = "function", name = "recruit place check", notes = ["game/provinces/provinces.md"] }
+"0xa21920" = { kind = "function", name = "unlink province project", notes = ["game/scripts/on-actions.md"] }
 "0xa228a0" = { kind = "function", notes = ["game/diplomacy/diplomacy.md"] }
 "0xa24110" = { kind = "function", name = "assign province controller", notes = ["game/provinces/provinces.md"] }
 "0xa255d0" = { kind = "function", notes = ["game/day/monthly-update.md"] }
@@ -3662,10 +3674,11 @@
 "0xabbad0" = { kind = "function", notes = ["game/provinces/provinces.md"] }
 "0xabbae8" = { kind = "code", name = "state prosperity", notes = ["game/provinces/provinces.md"] }
 "0xabcbb0" = { kind = "function", name = "edict check", notes = ["game/provinces/province-view.md"] }
-"0xabd570" = { kind = "function", notes = ["game/provinces/province-view.md"] }
+"0xabd570" = { kind = "function", name = "replace state edict", notes = ["game/provinces/province-view.md", "game/scripts/on-actions.md"] }
 "0xabf060" = { kind = "function", name = "may consecrate metropolitan", notes = ["game/provinces/religion.md"] }
 "0xac0350" = { kind = "function", name = "may establish holy order in state", notes = ["game/provinces/religion.md"] }
 "0xac0790" = { kind = "function", notes = ["game/provinces/religion.md"] }
+"0xac2780" = { kind = "function", name = "first owned province in area", notes = ["game/scripts/on-actions.md"] }
 "0xac2800" = { kind = "function", name = "find or create a country state in an area", notes = ["game/provinces/area-governing-cost.md"] }
 "0xac2c10" = { kind = "function", name = "write an area and its country states", notes = ["game/provinces/area-governing-cost.md", "game/provinces/provinces.md"] }
 "0xac2c36" = { kind = "code", name = "area content key", notes = ["game/provinces/area-governing-cost.md"] }
@@ -4196,7 +4209,7 @@
 "0xd59fd0" = { kind = "function", notes = ["game/military/units.md"] }
 "0xd5a986" = { kind = "code", notes = ["game/military/sieges.md"] }
 "0xd5a9d0" = { kind = "code", notes = ["game/military/sieges.md"] }
-"0xd5c920" = { kind = "function", notes = ["game/military/army-checks-in-searches.md"] }
+"0xd5c920" = { kind = "function", name = "create a unit from an existing unit", notes = ["game/military/army-checks-in-searches.md", "game/scripts/on-actions.md"] }
 "0xd5cd20" = { kind = "function", notes = ["game/military/army-orders.md", "game/military/units.md"] }
 "0xd5ce40" = { kind = "function", notes = ["game/military/army-checks-in-searches.md", "game/military/army-orders.md"] }
 "0xd5cf10" = { kind = "function", notes = ["game/military/army-orders.md"] }
@@ -4223,10 +4236,13 @@
 "0xd5f060" = { kind = "function", notes = ["game/military/units.md"] }
 "0xd5f0a1" = { kind = "code", notes = ["game/military/units.md"] }
 "0xd5f1b0" = { kind = "function", notes = ["game/military/units.md", "game/scripts/on-actions.md"] }
+"0xd5f8d6" = { kind = "code", name = "disband whole unit", notes = ["game/scripts/on-actions.md"] }
 "0xd5fac0" = { kind = "function", notes = ["game/military/units.md"] }
 "0xd5fc4d" = { kind = "code", notes = ["game/scripts/on-actions.md"] }
 "0xd5ff20" = { kind = "function", notes = ["game/military/army-checks-in-searches.md"] }
 "0xd60020" = { kind = "function", notes = ["game/military/units.md", "game/scripts/on-actions.md"] }
+"0xd60897" = { kind = "code", name = "remove consumed unit during merge", notes = ["game/scripts/on-actions.md"] }
+"0xd6089c" = { kind = "code", name = "return from removing merged unit", notes = ["game/scripts/on-actions.md"] }
 "0xd60a80" = { kind = "function", notes = ["game/military/units.md"] }
 "0xd60b70" = { kind = "function", notes = ["game/military/units.md"] }
 "0xd60d10" = { kind = "function", notes = ["game/military/units.md"] }

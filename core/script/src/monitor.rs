@@ -13,7 +13,7 @@ use eu4_harmony_core_native::{memory::Memory, objects::RouteOptions};
 use eu4_harmony_core_world::{self as world, conditions::Scope, GResult, Tag, World};
 use eu4_harmony_remote::Date;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     sync::{
         atomic::{AtomicU64, Ordering},
         Mutex,
@@ -123,6 +123,8 @@ struct Campaign {
     // One constructor precedes ID assignment. Match by identity only,
     // never dereference a stored address, and expire it at the next frame.
     new_armies: BTreeSet<usize>,
+    // Child ID to source ID, only between creation and placement.
+    splits: BTreeMap<u64, u64>,
     modifiers: Changes,
 }
 static STATE: Mutex<Option<Campaign>> = Mutex::new(None);
@@ -189,6 +191,16 @@ pub(super) fn registered(identity: usize, owner: Option<Tag>) {
     }
 }
 
+pub(super) fn split_started(child: u64, source: u64) {
+    if let Some(c) = STATE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        c.splits.insert(child, source);
+    }
+}
+
+pub(super) fn split_source(child: u64) -> Option<u64> {
+    STATE.lock().unwrap_or_else(|e| e.into_inner()).as_mut()?.splits.remove(&child)
+}
+
 pub(super) fn war_change(change: crate::changes::wars::Change) {
     if let Some(c) = STATE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
         c.wars.push(change);
@@ -230,6 +242,7 @@ impl Campaign {
             change.emit(&mut events);
         }
         self.new_armies.clear();
+        self.splits.clear();
         self.modifiers.drain(&mut events);
         events.retain(|e| e.applies(m, w));
         if enabled.actions.is_empty() {

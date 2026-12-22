@@ -1,9 +1,6 @@
 //! Successful changes to country institutions and personnel.
 use super::*;
-use eu4_harmony_core_native::{
-    memory::hooked_memory,
-    objects::{campaign::functions, EstateEntry},
-};
+use eu4_harmony_core_native::{memory::hooked_memory, objects::EstateEntry};
 
 const LEAGUE: usize = 0x628;
 const COMPLETED: usize = 0x9998;
@@ -13,7 +10,7 @@ const LISTS: usize = 0x10;
 // At 0x958b02 the game triples the index, doubles it, then scales by eight.
 const STRIDE: usize = 6 * size_of::<usize>();
 const DEFINITION: usize = 0x10;
-const SKILL: usize = 0x40;
+const PROMOTING_COUNTRY: isize = 0xf0;
 const CATEGORY: usize = 0x10;
 
 fn league(call: &mut Call) {
@@ -91,29 +88,36 @@ fn policy(call: &mut Call) {
     });
 }
 
-fn skills(m: &Memory, t: Tag) -> Option<BTreeMap<usize, i32>> {
-    let c = country(m, t)?;
-    let mut map = BTreeMap::new();
-    for slot in 0..3 {
-        let a = m.ptr(c.addr() + Country::ADVISOR_SEATS + slot * 8).ok()?;
-        if a != 0 && m.vslot(a, Country::ADVISOR_REAL).ok()? == m.at(functions::YES) {
-            map.insert(a, m.i32(a + SKILL).ok()?);
+// Both writes are inline. The game already resolved the advisor ID and
+// the paying country. The notification must follow the skill increment.
+eu4_harmony_core_native::mid_hook! {
+    PROMOTED(ctx) -> Done = 0x1c68ff => {
+        // SAFETY: replay the epilogue's restore of the saved register.
+        ctx.rbx = unsafe { *(ctx.stack_addr(0x1f8) as *const usize) };
+        if monitor::watches(Source::Court) {
+            if let Ok(owner) = hooked_memory().u64(ctx.frame_addr(PROMOTING_COUNTRY)).map(Tag) {
+                monitor::observe(Event::country(AdvisorPromoted,owner));
+            }
         }
+        Exit::Done
     }
-    Some(map)
 }
-fn promote(call: &mut Call) {
-    if !monitor::watches(Source::Court) {
-        return;
+
+// The treasury credit and clamped corruption store have both run. A mod
+// can change the corruption cost without changing the debasement itself.
+eu4_harmony_core_native::mid_hook! {
+    DEBASED(ctx) -> Done = 0x5d4d94 => {
+        // SAFETY: restore the local pointer used to update the cooldown.
+        ctx.rax = unsafe { *(ctx.frame_addr(0x180) as *const usize) };
+        if monitor::watches(Source::Court) {
+            if let Some(owner) = Country::from_addr(ctx.rsi).and_then(|c| c.tag(&hooked_memory()).ok()) {
+                monitor::observe(Event::country(CurrencyDebased,owner));
+            }
+        }
+        Exit::Done
     }
-    let m = call.memory();
-    let Some(t) = written(&m, call.arg(0)).and_then(|c| tag(&m, &c, &["members", "dummy"])) else { return };
-    let Some(old) = skills(&m, t) else { return };
-    verify(call, move |m, _| {
-        let now = skills(m, t)?;
-        old.iter().any(|(k, v)| now.get(k).is_some_and(|n| n > v)).then(|| Event::country(AdvisorPromoted, t))
-    });
 }
+
 fn abdicate(call: &mut Call) {
     let m = call.memory();
     if !monitor::watches(Source::Court) || call.caller() != m.at(0x2bc942usize) {
@@ -123,18 +127,6 @@ fn abdicate(call: &mut Call) {
     let (Ok(owner), Ok(Some(old))) = (c.tag(&m), c.ruler(&m)) else { return };
     verify(call, move |m, _| (c.ruler(m).ok()?.map(|r| r.addr()) != Some(old.addr())).then(|| Event::country(Abdication, owner)));
 }
-fn debase(call: &mut Call) {
-    if !monitor::watches(Source::Court) {
-        return;
-    }
-    let m = call.memory();
-    let Some(c) = written(&m, call.arg(0)) else { return };
-    let Some(t) = tag(&m, &c, &["country"]).or_else(|| tag(&m, &c, &["members", "dummy"])) else { return };
-    let Some(c) = country(&m, t) else { return };
-    let Ok(old) = c.corruption(&m) else { return };
-    verify(call, move |m, _| (c.corruption(m).ok()? > old).then(|| Event::country(CurrencyDebased, t)));
-}
-
 fn factions(m: &Memory, c: Country) -> Option<BTreeMap<u64, i32>> {
     c.rebel_factions().read(m, containers::MOST).ok()?.into_iter().map(|r| Some((r.id(m).ok()?, r.progress(m).ok()?))).collect()
 }
@@ -215,11 +207,13 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x958b38usize, "48 39 73 10", "policy definition in active record").uses(&[DEFINITION]),
         Point::observe(0x958780usize, "48 89 5c 24 10 48 89 74 24 18 48 89 7c 24 20 55", "activate policy", 2, Some(policy), Some(finish)),
         Point::observe(0x958ad0usize, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 18 4c", "deactivate policy", 2, Some(policy), Some(finish)),
-        Point::keep(0x1c659eusize, "44 8b 40 40", "skill of advisor before promotion").uses(&[SKILL]),
-        Point::observe(0x1c6570usize, "48 89 5c 24 20 55 56 57 48 8d ac 24 40 ff ff ff", "promote an advisor", 1, Some(promote), Some(finish)),
+        Point::keep(0x1c658busize, "4c 89 9d f0 00 00 00", "save the promoting country").uses(&[PROMOTING_COUNTRY as usize]),
+        Point::keep(0x1c68f4usize, "ff 40 40", "increment the resolved advisor's skill"),
+        Point::mid_hook(0x1c68f7usize, "48 8b 9c 24 f8 01 00 00", "advisor skill increased", &PROMOTED),
         Point::keep(0x2bc93dusize, "e8 2e e8 04 00", "abdication calls ruler replacement"),
         Point::observe(0x30b170usize, "88 54 24 10 55 53 56 57 41 54 41 55 41 56 41 57", "replace ruler by abdication", 2, Some(abdicate), Some(finish)),
-        Point::observe(0x5d4900usize, "48 89 5c 24 18 48 89 4c 24 08 55 56 57 41 54 41", "debase currency", 1, Some(debase), Some(finish)),
+        Point::keep(0x5d4d87usize, "89 8e d0 0e 00 00", "commit debasement corruption"),
+        Point::mid_hook(0x5d4d8dusize, "48 8b 85 80 01 00 00", "currency debased", &DEBASED),
         Point::keep(0x94f1b1usize, "4c 63 46 10", "power spending category").uses(&[CATEGORY]),
         Point::observe(0x94f140usize, "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 30 48", "apply power spending", 2, Some(spending), Some(finish)),
     ]

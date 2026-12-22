@@ -130,6 +130,7 @@ fn assault(call: &mut Call) {
 }
 
 fn removed(call: &mut Call) {
+    super::outcomes::military::disband(call);
     if !monitor::watches(Source::Combat) && !monitor::watches(Source::Ships) {
         return;
     }
@@ -425,7 +426,14 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x21eebbusize, "e8 60 9f 54 00", "defeated unit with no retreat"),
         Point::keep(0x21f45busize, "e8 c0 99 54 00", "remove a combat casualty"),
         Point::keep(0x23a7dfusize, "e8 3c e6 52 00", "remove an army during settlement"),
-        Point::observe(0x768e20usize, "48 89 5c 24 08 48 89 74 24 18 48 89 7c 24 20 55", "remove a unit from the world", 3, Some(removed), None),
+        Point::observe(
+            0x768e20usize,
+            "48 89 5c 24 08 48 89 74 24 18 48 89 7c 24 20 55",
+            "remove a unit from the world",
+            3,
+            Some(removed),
+            Some(super::outcomes::finish),
+        ),
         Point::mid_hook(0x21eb98usize, "4d 89 a6 c0 00 00 00", "detach the losing side", &LOSE).uses(&[Unit::BATTLE]),
         Point::mid_hook(0x21edd6usize, "41 c6 86 04 02 00 00 01", "set the retreat flag before updating followers", &SECONDARY).uses(&[Unit::RETREATING + 1]),
         Point::mid_hook(0x21ee53usize, "41 c6 86 04 02 00 00 01", "set the retreat flag on the alternate defeat path", &SECONDARY_OTHER)

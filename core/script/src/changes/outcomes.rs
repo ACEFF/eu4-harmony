@@ -7,7 +7,7 @@ use eu4_harmony_core_world::{self as world, commands::Written};
 use eu4_harmony_remote::CountryTag;
 
 mod court;
-mod military;
+pub(super) mod military;
 mod provinces;
 mod trade;
 mod treaties;
@@ -46,13 +46,6 @@ fn tag(m: &Memory, c: &Written, path: &[&str]) -> Option<Tag> {
 
 fn country(m: &Memory, t: Tag) -> Option<Country> {
     world::country(m, &world::world_context_any(m).ok()?, t).ok()
-}
-
-fn province(m: &Memory, id: u32) -> Option<Province> {
-    if id == 0 {
-        return None;
-    }
-    world::province_array(m, World::current(m).ok()??).ok()?.get(id as usize)
 }
 
 pub(super) fn points() -> Vec<Point> {
