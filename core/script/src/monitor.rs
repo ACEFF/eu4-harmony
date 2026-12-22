@@ -6,8 +6,7 @@ use crate::{
         Source,
     },
     changes::modifiers::{Change, Changes},
-    on_actions, orders,
-    snapshots::Snapshot,
+    on_actions,
 };
 use eu4_harmony_core_base::log;
 use eu4_harmony_core_native::{memory::Memory, objects::RouteOptions};
@@ -17,7 +16,7 @@ use std::{
     collections::BTreeSet,
     sync::{
         atomic::{AtomicU64, Ordering},
-        Mutex, Once,
+        Mutex,
     },
 };
 
@@ -35,10 +34,7 @@ impl Enabled {
     }
     fn needs_day(&self) -> bool {
         use Source::*;
-        self.sources.iter().any(|s| matches!(s, Session | Pulse)) || self.needs_unit_ids()
-    }
-    fn needs_unit_ids(&self) -> bool {
-        [ArmySplit, ArmyMerged, ArmyDisbanded, RegimentDisbanded].into_iter().any(|a| self.has(a))
+        self.sources.iter().any(|s| matches!(s, Session | Pulse))
     }
     fn read(m: &Memory) -> GResult<Self> {
         let mut enabled = Self::default();
@@ -122,15 +118,12 @@ struct Campaign {
     enabled: Option<Enabled>,
     day: Option<i32>,
     player: Option<Tag>,
-    previous: Option<Snapshot>,
-    pending: Vec<orders::Order>,
     observed: Vec<Event>,
     wars: Vec<crate::changes::wars::Change>,
     peace: Vec<(Tag, Tag)>,
     modifiers: Changes,
 }
 static STATE: Mutex<Option<Campaign>> = Mutex::new(None);
-static REGISTER: Once = Once::new();
 // Native setters also run on paths that have no script subscribers. Avoid
 // taking the campaign lock or allocating a before-image on those paths.
 static WATCHED: AtomicU64 = AtomicU64::new(0);
@@ -154,21 +147,7 @@ pub fn building_finished(province: u32, upgraded: bool, manufactory: bool) {
     let Some(enabled) = &c.enabled else { return };
     for (a, yes) in [(BuildingCompleted, true), (BuildingUpgraded, upgraded), (ManufactoryCompleted, manufactory)] {
         if yes && enabled.has(a) {
-            c.pending.push(orders::Order::Province(a, province));
-        }
-    }
-}
-
-fn hear(command: &world::commands::Heard) {
-    if !orders::interested(&command.kind) {
-        return;
-    }
-    let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(c) = state.as_mut() else { return };
-    let Some(enabled) = &c.enabled else { return };
-    if enabled.reads(Source::Orders) {
-        if let Some(order) = command.text().and_then(|text| orders::parse(&command.kind, text)) {
-            c.pending.push(order);
+            c.observed.push(Event::province(a, province));
         }
     }
 }
@@ -219,9 +198,6 @@ impl Campaign {
     fn collect(&mut self, m: &Memory, w: &World) -> GResult<Vec<Event>> {
         if self.enabled.is_none() {
             let enabled = Enabled::read(m)?;
-            if enabled.reads(Source::Orders) {
-                REGISTER.call_once(|| world::commands::listen(hear));
-            }
             let mask = enabled.sources.iter().fold(0u64, |bits, &s| bits | (1 << s as u32));
             self.enabled = Some(enabled);
             WATCHED.store(mask, Ordering::Release);
@@ -241,11 +217,6 @@ impl Campaign {
         if let Some(old) = self.player.replace(player) {
             if old.normal() && player.normal() && old != player && enabled.has(PlayerCountryChanged) {
                 events.push(Event::country(PlayerCountryChanged, player).from(old));
-            }
-        }
-        for order in self.pending.drain(..) {
-            if let Some(e) = order.resolve(m, w, self.previous.as_ref()) {
-                events.push(e);
             }
         }
         let day = w.date.div_euclid(24);
@@ -285,9 +256,6 @@ impl Campaign {
                         }
                     }
                 }
-            }
-            if enabled.needs_unit_ids() {
-                self.previous = Snapshot::read(m, w, enabled, &living).map_err(|e| log!("on action unit lookup failed: {}", e.message)).ok();
             }
         }
         events.retain(|e| enabled.has(e.action));
@@ -331,18 +299,11 @@ pub fn diplomacy(m: &Memory, a: eu4_harmony_core_native::objects::DiplomaticActi
 
 fn diplomatic_event(kind: &str, offer: bool, state: i32, from: Tag, to: Tag) -> Option<Event> {
     use eu4_harmony_core_native::objects::DiplomaticAction as D;
-    let action = match (kind, offer, state) {
-        ("callaction", _, D::ACCEPTED) => return Some(Event::country(CallToArmsAccepted, to).from(from)),
-        ("callaction", _, D::DECLINED) => return Some(Event::country(CallToArmsDeclined, to).from(from)),
-        ("guaranteeaction", true, D::UNANSWERED) => GuaranteeGiven,
-        ("embargoaction", true, D::UNANSWERED) => EmbargoStarted,
-        ("embargoaction", false, D::UNANSWERED) => EmbargoEnded,
-        ("warsubsidy", true, D::UNANSWERED) => SubsidiesStarted,
-        ("warsubsidy", false, D::UNANSWERED) => SubsidiesEnded,
-        ("fabricate_claim", true, D::UNANSWERED) => ClaimFabricated,
-        _ => return None,
-    };
-    Some(Event::country(action, from).from(to))
+    match (kind, offer, state) {
+        ("callaction", _, D::ACCEPTED) => Some(Event::country(CallToArmsAccepted, to).from(from)),
+        ("callaction", _, D::DECLINED) => Some(Event::country(CallToArmsDeclined, to).from(from)),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -406,7 +367,14 @@ mod tests {
             enabled.actions.insert(a);
         }
         assert!(!enabled.needs_day());
-        enabled.actions.insert(ArmySplit);
+        for action in Action::ALL {
+            if !matches!(action.source(), Source::Session | Source::Pulse) {
+                enabled.sources.insert(action.source());
+                enabled.actions.insert(*action);
+            }
+        }
+        assert!(!enabled.needs_day());
+        enabled.sources.insert(Source::Pulse);
         assert!(enabled.needs_day());
         assert!(Action::ALL.iter().all(|a| (a.source() as u32) < u64::BITS));
     }
@@ -458,7 +426,7 @@ mod tests {
         for (state, a) in [(D::ACCEPTED, CallToArmsAccepted), (D::DECLINED, CallToArmsDeclined)] {
             assert_eq!(diplomatic_event("callaction", true, state, caller, ally), Some(Event::country(a, ally).from(caller)));
         }
-        assert_eq!(diplomatic_event("embargoaction", false, D::UNANSWERED, caller, ally), Some(Event::country(EmbargoEnded, caller).from(ally)));
+        assert_eq!(diplomatic_event("embargoaction", false, D::UNANSWERED, caller, ally), None);
     }
 
     #[test]

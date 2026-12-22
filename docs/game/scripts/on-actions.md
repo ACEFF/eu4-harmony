@@ -49,6 +49,17 @@ The game mutates these objects during an operation. A daily snapshot cannot reco
 - A loan insertion at `0x5d58be` and a maturity change at `0x33d823` are distinct operations. A blockade refresh at `0xa1c550` can clear and restore a flag within one call. Only adjacent ports need comparing across that call. A province discovery sets one bit at `0xa0a284`.
 - Personality assignment can append through `0xa4f890` or fill a vacant slot at `0x2b8c01`. Advisor and leader removal can also occur without death. Filtering the known voluntary orders does not identify every cause.
 
+### Results of orders
+
+An order can return without changing the game. The useful boundary depends on where the game commits the result and whether other operations share that path.
+
+- A province gains a project at `0xa1a010`. Completion and cancellation both remove projects. To distinguish cancellation, compare the selected province's projects across the cancellation operation. State and edict orders likewise identify a province even though the affected object belongs to its area.
+- The building removal routine at `0xa049a0` clears the indexed slot through `0x1ef360` at `0xa04a01`. Construction upgrades call the same slot routine at `0x2538f0`. Counting every slot clear would also report demolished buildings on upgrades.
+- Trade policy selection calls `0xb5db70` at `0xc267c`. Merchant arrival uses the same setter to initialize the default. Only a policy change through the selection call represents a choice.
+- The mission reward and script paths call the same set insertion at `0x8d7cd1` and `0x6b9471`. Repeating a completed mission leaves the set size unchanged. Decision effects and rebel demands have distinct continuations at `0x48a21b` and `0xaa9aae`. Reaching one establishes that the effect ran, even when it made no lasting change.
+- The split, merge and disband operations at `0xd63b90`, `0xd60020` and `0xd5f1b0` can act on armies created earlier the same day. Resolve the unit and its owner before execution, then check the owner's roster by ID. The individual regiment disband path calls the shared detachment routine at `0xd5fc4d`. Transfers also detach regiments.
+- Embargo changes update one directed relation at `0xa6fe82`. A guarantee links both sides at `0xa5f230`. The subsidy path registers one agreement at `0x5479d4` after linking local references. Fabrication at `0x575490` identifies both countries and the province, whereas a claim insertion alone gives no cause.
+
 ## Limits
 
 The binding count measures neither firing frequency nor distinct gameplay occasions. The caller determines ROOT, FROM, random state and when it is safe to change the world. The lifetime of cached pointers across database replacement, recursive dispatch and the exact event eligibility rules need separate checks.

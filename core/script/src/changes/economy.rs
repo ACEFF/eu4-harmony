@@ -4,7 +4,7 @@ use super::*;
 use eu4_harmony_core_native::{memory::hooked_memory, objects::Institution};
 use eu4_harmony_core_world::{self as world, envoys::HAS_MERCHANT};
 
-const TRADER: usize = 0x10;
+pub(super) const TRADER: usize = 0x10;
 struct Merchant {
     owner: Tag,
     active: bool,

@@ -6,12 +6,12 @@ mod economy;
 mod local;
 pub(crate) mod modifiers;
 mod opinions;
+mod outcomes;
 mod people;
 pub(crate) mod wars;
 use crate::{
     catalogue::{Action::*, Source},
     monitor::{self, Event},
-    snapshots::is_rebel,
 };
 use eu4_harmony_core_native::objects::World;
 use eu4_harmony_core_native::{containers, objects::IdeaGroup};
@@ -23,6 +23,12 @@ use eu4_harmony_core_native::{
 };
 use eu4_harmony_core_world::{Country, Province, Tag};
 use std::collections::BTreeMap;
+
+// Rebel armies and occupied provinces carry the special country's tag.
+// The tag kind used by rebel factions does not identify that country.
+fn is_rebel(tag: Tag) -> bool {
+    tag.valid() && tag.letters() == *b"REB"
+}
 
 trait Watch: Sized {
     const SOURCE: Source;
@@ -467,6 +473,7 @@ pub(super) fn points() -> Vec<Point> {
     points.extend(wars::points());
     points.extend(people::points());
     points.extend(diplomacy::points());
+    points.extend(outcomes::points());
     points.extend(local::points());
     points.extend(modifiers::points());
     points

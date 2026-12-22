@@ -112,7 +112,16 @@ fn breach(address: usize, next: i32) {
     }
 }
 
+const ASSAULTING: usize = 0x74;
 fn assault(call: &mut Call) {
+    let m = call.memory();
+    let addr = call.arg(0);
+    if monitor::watches(Source::ArmyResults) && call.arg(1) as u8 != 0 && m.u8(addr + ASSAULTING).ok() == Some(0) {
+        super::outcomes::verify(call, move |m, _| {
+            let id = Battle::from_addr(addr)?.province(m).ok()??.id(m).ok()?;
+            (id > 0 && m.u8(addr + ASSAULTING).ok()? != 0).then(|| Event::province(AssaultStarted, id as u32))
+        });
+    }
     // Only the branch where the garrison survives. The success branch
     // also stops the assault but returns to 0x23e4dc.
     if call.caller() == call.memory().at(0x23e3fcusize) {
@@ -425,7 +434,15 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x23c163usize, "48 8b 80 70 04 00 00 48 89 43 54", "record controller at siege creation").uses(&[ORIGINAL_CONTROLLER]),
         Point::observe(0x23a690usize, "40 53 57 41 57 48 83 ec 30 48 83 79 30 00 4c 8b", "combat teardown", 1, Some(cleanup), None),
         Point::keep(0x23e3f7usize, "e8 64 e5 ff ff", "assault fails with the garrison intact"),
-        Point::observe(0x23c960usize, "48 89 5c 24 08 48 89 74 24 10 44 88 44 24 18 57", "change assault state", 3, Some(assault), None),
+        Point::keep(0x23c9c8usize, "40 88 77 74", "write siege assault flag").uses(&[ASSAULTING]),
+        Point::observe(
+            0x23c960usize,
+            "48 89 5c 24 08 48 89 74 24 10 44 88 44 24 18 57",
+            "change assault state",
+            3,
+            Some(assault),
+            Some(super::outcomes::finish),
+        ),
         Point::mid_hook(0x90adc5usize, "48 89 98 18 02 00 00", "load an army", &EMBARK).uses(&[Unit::FLEET]),
         Point::mid_hook(0x90ae8dusize, "48 c7 80 18 02 00 00 00 00 00 00", "unload an army", &DISEMBARK).uses(&[Unit::FLEET]),
         Point::mid_hook(0xd4a4b4usize, "40 88 af 03 02 00 00 40 88 af 04 02 00 00", "change both retreat flags", &RETREAT)

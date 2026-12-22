@@ -2,7 +2,7 @@
 //! at the bitset update. Save deserialization has separate code.
 use super::*;
 use eu4_harmony_core_native::{memory::hooked_memory, objects::CountryRelation};
-const OWNER: usize = 8;
+pub(super) const OWNER: usize = 8;
 const FLAGS: usize = 0x45;
 
 fn truce(address: usize, new: u8) {
