@@ -113,12 +113,6 @@ pub(crate) fn pool() -> &'static crate::pool::WorkerPool {
     })
 }
 
-/// Whether `zip-extract` is active in the current run (its method 0/8 fast
-/// path never touches `zip_reader + 0x50` / `[app + 0x338]`).
-pub(crate) fn zip_extract_active() -> bool {
-    !eu4_harmony_core_native::speed_up::game_path(&zip_extract::SPEED_UP)
-}
-
 /// Where the game and the player's files are, once known; before the game
 /// reads its music.
 pub fn set_folders(game_dir: &Path, user_dir: &Path) {

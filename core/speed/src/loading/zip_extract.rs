@@ -34,7 +34,6 @@ const EXTRACT_ENTRY: usize = 0x153bce0;
 const ZIP_SOURCE_STREAM: usize = 0x00;
 const ZIP_ENTRIES_PTR: usize = 0x10;
 const ZIP_ENTRY_COUNT: usize = 0x32;
-const ZIP_SCRATCH_BUF: usize = 0x50;
 
 const ENTRY_VERSION: usize = 0x06;
 const ENTRY_FLAGS: usize = 0x08;
@@ -90,7 +89,6 @@ fn points() -> Vec<Point> {
             .uses(&[ENTRY_CRC, ENTRY_PACKED, ENTRY_UNPACKED]),
         Point::keep(0x153beb1usize, "66 41 39 4d 1c 75 04 b1 01 eb 07", "zip entry name length check").uses(&[ENTRY_NAME_LEN]),
         Point::keep(0x153c04eusize, "48 8b 75 6f 48 8b 06 4d 63 c1 49 8b d6 48 8b ce ff 50 50", "zip write extracted bytes").uses(&[MemoryStream::WRITE_SLOT]),
-        Point::keep(0x153c0b6usize, "4d 8b 66 58 4d 8b 7e 50", "zip reader scratch buffer pointer and size").uses(&[ZIP_SCRATCH_BUF]),
     ]
 }
 
@@ -374,10 +372,7 @@ unsafe extern "C" fn extract_entry(zip_reader: usize, out_stream: usize, entry_n
     let outcome = eu4_harmony_core_base::guarded("zip extract", || extract_fast(m, zip_reader, out_stream, entry_name_str));
     match outcome {
         FastOutcome::Done(v) => v,
-        FastOutcome::Fallback => {
-            let scratch_ptr = m.ptr(zip_reader + ZIP_SCRATCH_BUF).unwrap_or(0);
-            crate::memory::with_scratch_for_ptr(scratch_ptr, || unsafe { ORIGINAL_EXTRACT.get()(zip_reader, out_stream, entry_name_str) })
-        }
+        FastOutcome::Fallback => unsafe { ORIGINAL_EXTRACT.get()(zip_reader, out_stream, entry_name_str) },
     }
 }
 

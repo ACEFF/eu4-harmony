@@ -4802,7 +4802,7 @@
 "0x10d2952" = { kind = "code", notes = ["game/interface/main-menu.md"] }
 "0x10d2971" = { kind = "code", notes = ["game/interface/main-menu.md"] }
 "0x10d29e9" = { kind = "code", notes = ["game/interface/camera.md"] }
-"0x10d2e80" = { kind = "function", name = "main menu frame", notes = ["game/day/frame-and-idlers.md", "game/day/safe-points.md", "game/interface/camera.md", "game/interface/main-menu.md", "game/interface/unicode-text.md", "game/interface/window-construction.md"] }
+"0x10d2e80" = { kind = "function", name = "main menu frame", notes = ["game/day/frame-and-idlers.md", "game/day/safe-points.md", "game/interface/camera.md", "game/interface/main-menu.md", "game/interface/unicode-text.md", "game/interface/window-construction.md", "game/program/allocation.md"] }
 "0x10d2f3b" = { kind = "code", notes = ["game/interface/main-menu.md"] }
 "0x10d30ed" = { kind = "code", notes = ["game/interface/main-menu.md"] }
 "0x10d3165" = { kind = "code", notes = ["game/interface/main-menu.md"] }
@@ -4818,6 +4818,7 @@
 "0x10d3c4d" = { kind = "code", name = "main-menu tooltip update call", notes = ["game/interface/panel-entry-text.md"] }
 "0x10d3c55" = { kind = "code", notes = ["game/interface/main-menu.md"] }
 "0x10d3d32" = { kind = "code", notes = ["game/interface/main-menu.md"] }
+"0x10d3d42" = { kind = "code", notes = ["game/program/allocation.md"] }
 "0x10d3d5b" = { kind = "code", notes = ["game/interface/map-drawing-reads.md"] }
 "0x10d4390" = { kind = "function", notes = ["game/program/saves.md"] }
 "0x10d5bc0" = { kind = "function", name = "main menu takes over", notes = ["game/interface/main-menu.md", "game/interface/window-construction.md"] }
@@ -4827,6 +4828,7 @@
 "0x10d8440" = { kind = "function", notes = ["game/countries/achievements.md", "game/interface/main-menu.md"] }
 "0x10d8eb8" = { kind = "code", notes = ["game/countries/achievements.md"] }
 "0x10d9aa0" = { kind = "function", notes = ["game/program/allocation.md"] }
+"0x10d9ad4" = { kind = "code", notes = ["game/program/allocation.md"] }
 "0x10da420" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x10da520" = { kind = "function", notes = ["game/day/frame-and-idlers.md", "game/interface/main-menu.md", "game/interface/window-construction.md", "game/program/saves.md", "game/program/world-interface-coupling.md"] }
 "0x10da573" = { kind = "code", notes = ["game/interface/main-menu.md"] }

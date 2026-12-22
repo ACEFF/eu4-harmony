@@ -80,7 +80,7 @@ pub struct DrainReport {
 }
 
 /// Every speed-up owned by `eu4-harmony-core-speed`, in registration order.
-pub static ALL: [&SpeedUp; 68] = [
+pub static ALL: [&SpeedUp; 67] = [
     &pops::SPEED_UP,
     &parallel_wait::SPEED_UP,
     &loading::music::SPEED_UP,
@@ -118,7 +118,6 @@ pub static ALL: [&SpeedUp; 68] = [
     &loading::fast_lexer::SPEED_UP,
     &memory::scope_names::SPEED_UP,
     &memory::trigger_switch::SPEED_UP,
-    &memory::scratch_buffer::SPEED_UP,
     &memory::lazy_meshes::SPEED_UP,
     &saving::background::SPEED_UP,
     &saving::stored::SPEED_UP,
