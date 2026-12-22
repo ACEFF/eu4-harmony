@@ -1,11 +1,11 @@
 [h1]Harmony[/h1]
 [b]Europa Universalis IV를 내부에서부터 더 쾌적하게.[/b] 선명한 한·중·일 글꼴, 재시작 없는 메인 메뉴 복귀, 실측으로 검증된 성능 향상과 엔진 버그 수정을 바닐라 규칙 변경 없이 제공합니다.
 
-[quote][h3]설치 전 필독 안내[/h3]
+[quote][h3]설치 전 안내[/h3]
 [list]
-[*][b]별도 멀티바이트(더블바이트) 패치 불필요:[/b] Harmony 자체에 네이티브 UTF-8과 고해상도 글꼴 지원이 내장되어 있습니다. 아래 설치 방법에 따라 Harmony의 [b]version.dll[/b]로 교체하면 되며, 별도 멀티바이트 패치는 [b][u]필요 없습니다[/u][/b](구형 비트맵 글꼴 모드는 비활성화하세요).
-[*][b]한글 번역 미포함 — 한글 패치(언어팩)와 함께 사용:[/b] Harmony는 글꼴·성능·확장 프레임워크이며 [b][u]번역 텍스트를 포함하지 않습니다[/u][/b]. 런처 플레이세트에서 평소 쓰시는 [b]한글화 모드[/b]를 계속 활성화해 두세요.
-[*][b]구독 후 version.dll을 한 번 복사해야 적용됩니다:[/b] 자세한 방법은 아래 [b]설치 방법[/b] 참고(이후 자동 업데이트, Harmony 본체는 플레이세트 추가 불필요).
+[*][b]별도 멀티바이트 패치 불필요:[/b] Harmony에 네이티브 UTF-8과 고해상도 글꼴이 내장되어 있습니다. 아래 방법대로 [b]version.dll[/b]만 교체하면 되며 별도 패치는 [b][u]불필요[/u][/b]합니다(구형 비트맵 글꼴 모드는 비활성화).
+[*][b]한글 번역 미포함:[/b] Harmony는 글꼴·성능·확장 프레임워크이며 [b][u]번역은 포함하지 않습니다[/u][/b]. 기존 [b]한글화 모드[/b]를 플레이세트에서 계속 활성화하세요.
+[*][b]구독 후 version.dll 1회 복사 필요:[/b] 아래 [b]설치 방법[/b] 참고(이후 자동 업데이트, Harmony 본체는 플레이세트 추가 불필요).
 [/list][/quote]
 
 [list]
@@ -54,7 +54,7 @@
 
 [b]방법 A — PowerShell 1줄 명령 (가장 빠름, 선택)[/b]
 [b]Win + X[/b] → [b]터미널[/b](또는 PowerShell)에 붙여넣고 Enter. 로컬 Steam 라이브러리 검색, 기존 [b]version.dll[/b] 백업(다른 로더는 [b]version.dll.<소문자 제품명>[/b], 그 외는 [b]version.dll.bak[/b]) 및 복사만 수행(다운로드 없음):
-[code]$s=(gp HKCU:\Software\Valve\Steam).SteamPath; $libs=@($s)+((sls '"path"\s+"([^"]+)"' "$s\steamapps\libraryfolders.vdf" -EA 0|%{$_.Matches[0].Groups[1].Value -replace '\\\\','\'})|?{$_}); $g=$libs|%{"$_\steamapps\common\Europa Universalis IV"}|?{Test-Path "$_\eu4.exe"}|select -First 1; $src=$libs|%{"$_\steamapps\workshop\content\236850\3850559443\version.dll"}|?{Test-Path $_}|select -First 1; if(!$g -or !$src){throw "Not found (subscribe in Steam first): game='$g' workshop='$src'"}; $dst="$g\version.dll"; if((Test-Path $dst) -and (Get-FileHash $dst).Hash -ne (Get-FileHash $src).Hash){$p=((gi $dst).VersionInfo.ProductName -replace '[^a-zA-Z0-9_-]','').ToLower(); if($p -notin '','harmony','bak'){$b="$dst.$p"; Move-Item $dst $b -Force; "Backed up to $b"}elseif(!$p -and !(Test-Path "$dst.bak")){Copy-Item $dst "$dst.bak"}}; Copy-Item $src $dst -Force; "Installed to $dst"[/code]
+[code]$s=(gp HKCU:\Software\Valve\Steam).SteamPath; $libs=@($s)+((sls '"path"\s+"([^"]+)"' "$s\steamapps\libraryfolders.vdf" -EA 0|%{$_.Matches[0].Groups[1].Value -replace '\\\\','\'})|?{$_}); $g=$libs|%{"$_\steamapps\common\Europa Universalis IV"}|?{Test-Path "$_\eu4.exe"}|select -First 1; $src=$libs|%{"$_\steamapps\workshop\content\236850\3850559443\version.dll"}|?{Test-Path $_}|select -First 1; if(!$g -or !$src){throw "Not found (subscribe in Steam first): game='$g' workshop='$src'"}; $dst="$g\version.dll"; if((Test-Path $dst) -and (Get-FileHash $dst).Hash -ne (Get-FileHash $src).Hash){$r="$((gi $dst).VersionInfo.ProductName)".Trim(); if($r -match '^(?=.*[a-zA-Z0-9])[a-zA-Z0-9_-]{1,64}$' -and $r -notin 'harmony','bak' -and $r -notmatch '^(old|new)-'){$b="$dst.$($r.ToLower())"; Move-Item $dst $b -Force; "Backed up to $b"}elseif($r -ne 'harmony' -and !(Test-Path "$dst.bak")){Copy-Item $dst "$dst.bak"}}; Copy-Item $src $dst -Force; "Installed to $dst"[/code]
 
 [b]방법 B — 마우스 수동 복사 (3단계)[/b]
 [olist]

@@ -43,14 +43,14 @@
 **Win + X** → **터미널**(또는 **Windows PowerShell**)을 열고 아래 1줄을 붙여넣어 Enter를 누르세요. 로컬 Steam 라이브러리 검색, 기존 `version.dll` 백업(다른 로더는 `version.dll.<소문자 제품명>`, 그 외는 `version.dll.bak`) 및 복사만 수행합니다(인터넷 다운로드 없음):
 
 ```powershell
-$s=(gp HKCU:\Software\Valve\Steam).SteamPath; $libs=@($s)+((sls '"path"\s+"([^"]+)"' "$s\steamapps\libraryfolders.vdf" -EA 0|%{$_.Matches[0].Groups[1].Value -replace '\\\\','\'})|?{$_}); $g=$libs|%{"$_\steamapps\common\Europa Universalis IV"}|?{Test-Path "$_\eu4.exe"}|select -First 1; $src=$libs|%{"$_\steamapps\workshop\content\236850\3850559443\version.dll"}|?{Test-Path $_}|select -First 1; if(!$g -or !$src){throw "Not found (subscribe in Steam first): game='$g' workshop='$src'"}; $dst="$g\version.dll"; if((Test-Path $dst) -and (Get-FileHash $dst).Hash -ne (Get-FileHash $src).Hash){$p=((gi $dst).VersionInfo.ProductName -replace '[^a-zA-Z0-9_-]','').ToLower(); if($p -notin '','harmony','bak'){$b="$dst.$p"; Move-Item $dst $b -Force; "Backed up to $b"}elseif(!$p -and !(Test-Path "$dst.bak")){Copy-Item $dst "$dst.bak"}}; Copy-Item $src $dst -Force; "Installed to $dst"
+$s=(gp HKCU:\Software\Valve\Steam).SteamPath; $libs=@($s)+((sls '"path"\s+"([^"]+)"' "$s\steamapps\libraryfolders.vdf" -EA 0|%{$_.Matches[0].Groups[1].Value -replace '\\\\','\'})|?{$_}); $g=$libs|%{"$_\steamapps\common\Europa Universalis IV"}|?{Test-Path "$_\eu4.exe"}|select -First 1; $src=$libs|%{"$_\steamapps\workshop\content\236850\3850559443\version.dll"}|?{Test-Path $_}|select -First 1; if(!$g -or !$src){throw "Not found (subscribe in Steam first): game='$g' workshop='$src'"}; $dst="$g\version.dll"; if((Test-Path $dst) -and (Get-FileHash $dst).Hash -ne (Get-FileHash $src).Hash){$r="$((gi $dst).VersionInfo.ProductName)".Trim(); if($r -match '^(?=.*[a-zA-Z0-9])[a-zA-Z0-9_-]{1,64}$' -and $r -notin 'harmony','bak' -and $r -notmatch '^(old|new)-'){$b="$dst.$($r.ToLower())"; Move-Item $dst $b -Force; "Backed up to $b"}elseif($r -ne 'harmony' -and !(Test-Path "$dst.bak")){Copy-Item $dst "$dst.bak"}}; Copy-Item $src $dst -Force; "Installed to $dst"
 ```
 
 #### 방법 B — 마우스만으로 수동 복사 (3단계)
 
 1. Steam에서 **Europa Universalis IV** 우클릭 → **관리 → 로컬 파일 보기**로 게임 폴더를 엽니다.
 2. Paradox 런처 → **모드 라이브러리** → **Harmony** → 오른쪽 **… → 폴더에서 보기**를 클릭합니다(Steam 라이브러리의 `steamapps\workshop\content\236850\3850559443\` 폴더를 직접 열어도 됩니다).
-3. `version.dll`을 게임 폴더의 `eu4.exe` 옆에 복사합니다. (확장자가 숨겨져 `version`, `eu4`로 보일 수 있습니다. 다른 로더의 `version.dll`이 이미 있다면 나중에 되돌릴 수 있게 먼저 `version.dll.<소문자 제품명>`으로 이름을 바꾼 뒤 복사하세요.)
+3. `version.dll`을 게임 폴더의 `eu4.exe` 옆에 복사합니다. (확장자가 숨겨져 `version`, `eu4`로 보일 수 있습니다. 다른 로더의 `version.dll`이 이미 있다면 나중에 되돌릴 수 있게 먼저 `version.dll.<소문자 제품명>`으로 이름을 바꾼 뒤 복사하세요. 그 외 기존 파일은 덮어쓰거나 먼저 백업해 두세요.)
 
 평소처럼 Paradox 런처에서 게임을 실행하면 됩니다. Harmony 자체는 플레이세트에 추가할 필요가 없으며, Harmony 기반 모드만 플레이세트에서 활성화하면 됩니다. 적용 후 메인 메뉴와 게임 내 메뉴 오른쪽 아래에 **Harmony v…**, **모드 목록**, **설정**이 표시됩니다.
 

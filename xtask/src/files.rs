@@ -4,7 +4,10 @@ use crate::{built, built_package, cargo, repo, run, Args, Result};
 use std::{
     fs,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
 };
+
+static RETIRE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// The files the release build makes that the game loads: each one's name in
 /// the build output, and its path in the game folder. `install` puts these
@@ -173,22 +176,33 @@ pub fn install_from(out: &Path, fonts: &Path, options: &Path, root: &Path) -> Re
         }
     }
     create_dir(&root.join("eu4-harmony").join("fonts"))?;
-    if proxy.exists() && !ours(&proxy) {
+    if fs::symlink_metadata(&proxy).is_ok() && !ours(&proxy) {
         if let Some((product_name, peer_backup_name)) = eu4_harmony_folders::peer_loaders::backup_target_for_foreign(&proxy) {
             let peer_backup = root.join(&peer_backup_name);
-            if peer_backup.exists() {
+            let mut displaced_peer: Option<PathBuf> = None;
+            if fs::symlink_metadata(&peer_backup).is_ok() {
                 let same_loader = eu4_harmony_folders::peer_loaders::read_product_name(&peer_backup)
                     .and_then(|n| eu4_harmony_folders::peer_loaders::peer_id(&n))
                     == eu4_harmony_folders::peer_loaders::peer_id(&product_name);
                 if !same_loader {
                     return Err(format!("{} already exists with a different ProductName; refusing to overwrite it", peer_backup.display()));
                 }
-                remove_file(&peer_backup)?;
+                let temp = unique_old_proxy_path(root);
+                rename(&peer_backup, &temp)?;
+                displaced_peer = Some(temp);
             }
-            rename(&proxy, &peer_backup)?;
+            if let Err(e) = rename(&proxy, &peer_backup) {
+                if let Some(temp) = displaced_peer {
+                    let _ = rename(&temp, &peer_backup);
+                }
+                return Err(e);
+            }
+            if let Some(temp) = displaced_peer {
+                let _ = fs::remove_file(temp);
+            }
             println!("moved existing {product_name} version.dll to {}", peer_backup.display());
         } else {
-            if backup.exists() {
+            if fs::symlink_metadata(&backup).is_ok() {
                 return Err(format!("both {} and {} exist and neither is ours", proxy.display(), backup.display()));
             }
             create_dir(backup.parent().expect("a file's folder"))?;
@@ -216,6 +230,13 @@ pub fn install_from(out: &Path, fonts: &Path, options: &Path, root: &Path) -> Re
         let to = root.join(to);
         copy(&fonts.join(name), &to)?;
         installed.push(to);
+    }
+    // If Harmony was previously moved aside as version.dll.harmony, retire the
+    // stale backup now that the freshly built version.dll is active again.
+    let harmony_backup = root.join(eu4_harmony_folders::peer_loaders::HARMONY_BACKUP_NAME);
+    if ours(&harmony_backup) {
+        retire(&harmony_backup, root)?;
+        println!("removed stale {}", harmony_backup.display());
     }
     let obsolete_writer = root.join("eu4-harmony").join("eu4-harmony-dump-writer.exe");
     if obsolete_writer.exists() {
@@ -334,14 +355,19 @@ fn verify_archive(zip: &Path, files: &[(PathBuf, &str)]) -> Result<()> {
     Ok(())
 }
 
+fn unique_old_proxy_path(root: &Path) -> PathBuf {
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let seq = RETIRE_SEQ.fetch_add(1, Ordering::Relaxed);
+    root.join(format!("{OLD_PROXY}{}-{stamp}-{seq}", std::process::id()))
+}
+
 /// Removes our `version.dll` at `proxy` from the game folder `root`, or,
 /// while a test game has it loaded, moves it aside for a later install.
 fn retire(proxy: &Path, root: &Path) -> Result<()> {
     if fs::remove_file(proxy).is_ok() {
         return Ok(());
     }
-    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    let aside = root.join(format!("{OLD_PROXY}{stamp}"));
+    let aside = unique_old_proxy_path(root);
     rename(proxy, &aside)?;
     println!("moved {} to {}: a test game has it loaded; a later install removes it", proxy.display(), aside.display());
     Ok(())

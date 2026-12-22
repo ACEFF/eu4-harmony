@@ -1,4 +1,5 @@
-//! Interoperability for coexisting `version.dll` loaders following the shared
+//! Interoperability between Harmony's `version.dll` proxy and peer
+//! `version.dll` loaders following the shared
 //! `version.dll.<lowercase ProductName>` convention.
 //!
 //! Reads Windows `VS_VERSION_INFO` metadata dynamically through System32's
@@ -140,15 +141,25 @@ fn wide_path(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().chain([0]).collect()
 }
 
+fn sub_slice_in_block(block: &[u32], ptr: *const c_void, byte_len: usize) -> bool {
+    let range = block.as_ptr_range();
+    let start = range.start as usize;
+    let end = range.end as usize;
+    let addr = ptr as usize;
+    addr >= start && addr <= end && byte_len <= end - addr
+}
+
 fn query_string(api: &VersionApi, block: &[u32], sub_block: &str) -> Option<String> {
     let sub_w = wide_nul(sub_block);
     let mut ptr: *const c_void = std::ptr::null();
     let mut len: u32 = 0;
     let ok = unsafe { (api.query_value)(block.as_ptr().cast(), sub_w.as_ptr(), &mut ptr, &mut len) };
-    if ok == 0 || ptr.is_null() || len == 0 || !ptr.cast::<u16>().is_aligned() {
+    let units = len as usize;
+    let byte_len = units.checked_mul(2)?;
+    if ok == 0 || ptr.is_null() || units == 0 || !ptr.cast::<u16>().is_aligned() || !sub_slice_in_block(block, ptr, byte_len) {
         return None;
     }
-    let slice = unsafe { std::slice::from_raw_parts(ptr.cast::<u16>(), len as usize) };
+    let slice = unsafe { std::slice::from_raw_parts(ptr.cast::<u16>(), units) };
     let end = slice.iter().position(|&u| u == 0).unwrap_or(slice.len());
     let value = String::from_utf16(&slice[..end]).ok()?;
     let value = value.trim();
@@ -162,8 +173,12 @@ pub fn read_product_name(path: &Path) -> Option<String> {
     if !is_plain_file(path) {
         return None;
     }
+    // Always pass an absolute path so GetFileVersionInfoW never falls back to
+    // Win32's DLL search order (which would read System32\version.dll for a
+    // bare "version.dll" filename).
+    let abs = std::path::absolute(path).ok()?;
     let api = version_api()?;
-    let path_w = wide_path(path);
+    let path_w = wide_path(&abs);
     let mut handle = 0u32;
     let size = unsafe { (api.get_size)(path_w.as_ptr(), &mut handle) } as usize;
     if size == 0 {
@@ -183,6 +198,7 @@ pub fn read_product_name(path: &Path) -> Option<String> {
         && !tr_ptr.is_null()
         && tr_bytes >= 4
         && tr_ptr.cast::<u16>().is_aligned()
+        && sub_slice_in_block(&block, tr_ptr, tr_bytes as usize)
     {
         let pairs = unsafe { std::slice::from_raw_parts(tr_ptr.cast::<u16>(), (tr_bytes as usize) / 2) };
         for chunk in pairs.chunks_exact(2) {
@@ -212,17 +228,25 @@ pub fn is_harmony_proxy_file(path: &Path) -> bool {
 /// If `path` is a non-Harmony `version.dll` with a valid `ProductName`, returns
 /// `(product_name, "version.dll.<lowercase ProductName>")` for backing it up.
 pub fn backup_target_for_foreign(path: &Path) -> Option<(String, String)> {
-    if !is_plain_file(path) || is_harmony_proxy_file(path) {
+    if !is_plain_file(path) {
         return None;
     }
     let product_name = read_product_name(path)?;
+    if is_harmony_product(&product_name) {
+        return None;
+    }
     let file_name = backup_filename(&product_name)?;
+    // Guard against pre-1.3.5 Harmony proxies that lacked a Harmony ProductName
+    // but still carry Harmony's bootstrap marker.
+    if fs::read(path).is_ok_and(|bytes| crate::is_harmony_proxy(&bytes)) {
+        return None;
+    }
     Some((product_name, file_name))
 }
 
 /// Discovers peer loaders backed up directly inside `game_dir` as
 /// `version.dll.<lowercase ProductName>` whose Windows `ProductName` matches
-/// the filename suffix. Results are sorted by canonical `id`.
+/// the filename suffix. Results are sorted and deduplicated by canonical `id`.
 pub fn discover(game_dir: &Path) -> Vec<PeerLoader> {
     let Ok(entries) = fs::read_dir(game_dir) else { return Vec::new() };
     let mut found = Vec::new();
@@ -246,7 +270,8 @@ pub fn discover(game_dir: &Path) -> Vec<PeerLoader> {
         let file_name = format!("{PROXY_PREFIX}{id}");
         found.push(PeerLoader { product_name, id, file_name, path });
     }
-    found.sort_by(|a, b| a.id.cmp(&b.id));
+    found.sort_by(|a, b| a.id.cmp(&b.id).then_with(|| a.path.cmp(&b.path)));
+    found.dedup_by(|a, b| a.id == b.id);
     found
 }
 
@@ -283,7 +308,16 @@ pub fn swap_to_peer(game_dir: &Path, peer: &PeerLoader) -> Result<(), String> {
         return Err(format!("{} is not Harmony's version.dll; refusing to replace it", active.display()));
     }
     let expected_name = backup_filename(&peer.product_name).ok_or_else(|| format!("invalid peer loader name {:?}", peer.product_name))?;
-    let peer_path = game_dir.join(&expected_name);
+    // Honor the on-disk filename casing from `peer.path` when it sits directly
+    // inside `game_dir` (for case-sensitive NTFS directories), falling back to
+    // the canonical lowercase filename.
+    let peer_path = if peer.path.parent().is_some_and(|p| p == game_dir)
+        && peer.path.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(&expected_name))
+    {
+        peer.path.clone()
+    } else {
+        game_dir.join(&expected_name)
+    };
     if !is_plain_file(&peer_path) {
         return Err(format!("backup loader {} is missing", peer_path.display()));
     }
@@ -294,7 +328,7 @@ pub fn swap_to_peer(game_dir: &Path, peer: &PeerLoader) -> Result<(), String> {
 
     let harmony_backup = game_dir.join(HARMONY_BACKUP_NAME);
     let mut displaced_backup: Option<PathBuf> = None;
-    if harmony_backup.exists() {
+    if fs::symlink_metadata(&harmony_backup).is_ok() {
         if !is_harmony_proxy_file(&harmony_backup) {
             return Err(format!("{} exists and does not belong to Harmony; refusing to overwrite it", harmony_backup.display()));
         }
