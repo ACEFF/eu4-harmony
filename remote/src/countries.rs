@@ -10,7 +10,7 @@ group! {
     /// Live governing capacity of the country acted as. Recomputes used
     /// capacity from its owned areas; both values are integer thousandths.
     /// Separate from the cached, displayed values in country.get.
-    game GoverningCapacity "governing_capacity" {} -> CurrentGoverningCapacity, "used and max, in integer thousandths; used is recomputed now";
+    country GoverningCapacity "governing_capacity" {} -> CurrentGoverningCapacity, "used and max, in integer thousandths; used is recomputed now";
 
     /// Whether two countries are at war with each other, or either is a
     /// rebel faction.

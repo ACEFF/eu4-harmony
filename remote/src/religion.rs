@@ -49,13 +49,13 @@ group! {
     /// curia treasury, the curia locked, not the curia controller), and its
     /// cost. Empty for a religion with none
     /// of them.
-    game Options "options" {} -> Vec<ReligionOption>, "each entry: action (choose_deity, choose_cult, add_aspect, remove_aspect, choose_blessing, enable_fervor, disable_fervor, harmonize, stop_harmonizing, commission_icon, consecrate_metropolitan, pass_reform, reform_religion, enforce_faithful_adherence, call_on_religious_followers, take_papal_action, call_ecumenical_council, buy_indulgence, invest_papal_influence, pick_golden_bull, invite_scholar, establish_holy_order, choose_secondary_religion or select_teaching), key, name, current, province, can, reasons, cost";
+    country Options "options" {} -> Vec<ReligionOption>, "each entry: action (choose_deity, choose_cult, add_aspect, remove_aspect, choose_blessing, enable_fervor, disable_fervor, harmonize, stop_harmonizing, commission_icon, consecrate_metropolitan, pass_reform, reform_religion, enforce_faithful_adherence, call_on_religious_followers, take_papal_action, call_ecumenical_council, buy_indulgence, invest_papal_influence, pick_golden_bull, invite_scholar, establish_holy_order, choose_secondary_religion or select_teaching), key, name, current, province, can, reasons, cost";
 
     /// Follows a personal deity, as the view's button for it does; it
     /// lasts until the monarch changes. `rejected` with the game's reasons
     /// when the player cannot now, as `religion.options` says beforehand;
     /// `not_found` for a key that names no deity.
-    game ChooseDeity "choose_deity" {
+    country ChooseDeity "choose_deity" {
         /// The deity's content key, such as `shiva` or `odin_deity`.
         deity: String,
     } -> (), "null once the game follows it";
@@ -65,7 +65,7 @@ group! {
     /// `rejected` with the game's reasons when the player cannot now, as
     /// `religion.options` says beforehand; `not_found` for a key that names
     /// no cult.
-    game ChooseCult "choose_cult" {
+    country ChooseCult "choose_cult" {
         /// The cult's content key, such as `yemoja_cult`.
         cult: String,
     } -> (), "null once the game follows it";
@@ -75,7 +75,7 @@ group! {
     /// game's reasons when the player cannot now, as `religion.options`
     /// says beforehand; `not_found` for a key that names no aspect the
     /// player's religion offers.
-    game AddAspect "add_aspect" {
+    country AddAspect "add_aspect" {
         /// The aspect's content key, such as `allow_usury_aspect`.
         aspect: String,
     } -> (), "null once the church has it";
@@ -85,7 +85,7 @@ group! {
     /// high enough. `rejected` with the game's reasons when the player
     /// cannot now; `not_found` for a key that names no aspect the church
     /// has.
-    game RemoveAspect "remove_aspect" {
+    country RemoveAspect "remove_aspect" {
         /// The aspect's content key.
         aspect: String,
     } -> (), "null once the church no longer has it";
@@ -94,7 +94,7 @@ group! {
     /// with the game's reasons when the player cannot now, as
     /// `religion.options` says beforehand; `not_found` for a key that names
     /// no blessing the player's religion offers.
-    game ChooseBlessing "choose_blessing" {
+    country ChooseBlessing "choose_blessing" {
         /// The blessing's content key, such as `legitimize_government`.
         blessing: String,
     } -> (), "null once the game has taken it";
@@ -106,13 +106,13 @@ group! {
     /// money, a subject, a regency, a ruler who may not, the player already
     /// the defender, too little prestige against the one who is) and its
     /// cost in ducats.
-    game DefenderOfTheFaith "defender_of_the_faith" {} -> DefenderOfTheFaith, "defender (a country or null), can, reasons, cost";
+    country DefenderOfTheFaith "defender_of_the_faith" {} -> DefenderOfTheFaith, "defender (a country or null), can, reasons, cost";
 
     /// Claims to be the defender of the faith of the player's religion, as
     /// the religion view's button does, paying its cost in ducats.
     /// `rejected` with the game's reasons when the player cannot now, as
     /// `religion.defender_of_the_faith` says beforehand.
-    game ClaimDefenderOfTheFaith "claim_defender_of_the_faith" {} -> (), "null once the player defends it";
+    country ClaimDefenderOfTheFaith "claim_defender_of_the_faith" {} -> (), "null once the player defends it";
 
     /// Passes one of the religion's reforms (Nahuatl, Inti, Mesoamerican),
     /// as the religious reforms window's button does once the player
@@ -120,7 +120,7 @@ group! {
     /// reasons when the player cannot now, as `religion.options` says
     /// beforehand; `not_found` for a key that names no reform of the
     /// player's.
-    game PassReform "pass_reform" {
+    country PassReform "pass_reform" {
         /// The reform's content key, such as `nahuatl_reform_1`.
         reform: String,
     } -> (), "null once the reform is passed";
@@ -130,14 +130,14 @@ group! {
     /// religion, government and institutions, learning from a neighbor or
     /// from its own technology. `rejected` when the player cannot now, as
     /// `religion.options` says beforehand.
-    game ReformReligion "reform_religion" {} -> (), "null once the game reforms it";
+    country ReformReligion "reform_religion" {} -> (), "null once the game reforms it";
 
     /// Commissions an Orthodox icon, as the religion view's button does,
     /// paying its patriarch authority; it lasts twenty years.
     /// `rejected` with the game's reasons when the player cannot now, as
     /// `religion.options` says beforehand; `not_found` for a key that names
     /// no icon of the player's religion.
-    game CommissionIcon "commission_icon" {
+    country CommissionIcon "commission_icon" {
         /// The icon's name, as `religion.options` gives it in `key`, such as
         /// `icon_michael`.
         icon: String,
@@ -147,7 +147,7 @@ group! {
     /// as the province view's button does. `rejected` with the game's
     /// reasons when the player cannot there now, as `religion.options` says
     /// beforehand.
-    game ConsecrateMetropolitan "consecrate_metropolitan" {
+    country ConsecrateMetropolitan "consecrate_metropolitan" {
         /// A province of the state.
         province: ProvinceId,
     } -> (), "null once the metropolitan is consecrated";
@@ -158,21 +158,21 @@ group! {
     /// no religion the game offers to harmonize with now (those of the
     /// player's provinces, with enough development there, not harmonized
     /// with yet), as `religion.options` lists them.
-    game Harmonize "harmonize" {
+    country Harmonize "harmonize" {
         /// The religion's content key, such as `sunni`.
         religion: String,
     } -> (), "null once the game harmonizes with it";
 
     /// Stops the harmonization going on, as the religion view's button
     /// does. `rejected` while there is none.
-    game StopHarmonizing "stop_harmonizing" {} -> (), "null once the game stops";
+    country StopHarmonizing "stop_harmonizing" {} -> (), "null once the game stops";
 
     /// Turns a fervor effect on (the Reformed), as the religion view's
     /// button does, paying its cost in fervor. `rejected` with the game's
     /// reasons when the player cannot now, as `religion.options` says
     /// beforehand; `not_found` for a key that names no effect the view
     /// offers the player.
-    game EnableFervor "enable_fervor" {
+    country EnableFervor "enable_fervor" {
         /// The effect's content key, such as `fervor_trade`.
         effect: String,
     } -> (), "null once the effect is on";
@@ -180,7 +180,7 @@ group! {
     /// Turns a fervor effect off, as the religion view's button does.
     /// `rejected` when it is not on; `not_found` for a key that names no
     /// effect the view offers the player.
-    game DisableFervor "disable_fervor" {
+    country DisableFervor "disable_fervor" {
         /// The effect's content key.
         effect: String,
     } -> (), "null once the effect is off";
@@ -190,14 +190,14 @@ group! {
     /// and moves piety toward Mysticism by its cost; once every few years.
     /// `rejected` with the game's reasons when the player cannot now, as
     /// `religion.options` says beforehand.
-    game EnforceFaithfulAdherence "enforce_faithful_adherence" {} -> (), "null once the game does it";
+    country EnforceFaithfulAdherence "enforce_faithful_adherence" {} -> (), "null once the game does it";
 
     /// Calls on religious followers (Islam), as the religion view's button
     /// does: with piety far enough toward Mysticism, it gives manpower and
     /// moves piety toward Legalism by its cost; once every few years.
     /// `rejected` with the game's reasons when the player cannot now, as
     /// `religion.options` says beforehand.
-    game CallOnReligiousFollowers "call_on_religious_followers" {} -> (), "null once the game does it";
+    country CallOnReligiousFollowers "call_on_religious_followers" {} -> (), "null once the game does it";
 
     /// Takes one of the papacy's actions (Catholicism), as the papacy
     /// view's button does, paying its papal influence, and from the curia's
@@ -205,7 +205,7 @@ group! {
     /// when the player cannot now, as `religion.options` says beforehand;
     /// `not_found` for a key that names no action the view offers the
     /// player.
-    game TakePapalAction "take_papal_action" {
+    country TakePapalAction "take_papal_action" {
         /// The action's content key, such as `bless_monarch`.
         action: String,
     } -> (), "null once the game takes it";
@@ -213,24 +213,24 @@ group! {
     /// Calls the ecumenical council, as the papacy view's button does,
     /// paying its price in ducats. `rejected` with the game's reasons when
     /// the player cannot now, as `religion.options` says beforehand.
-    game CallEcumenicalCouncil "call_ecumenical_council" {} -> (), "null once the game calls it";
+    country CallEcumenicalCouncil "call_ecumenical_council" {} -> (), "null once the game calls it";
 
     /// Buys indulgence for the player's sins, as the papacy view's button
     /// does, paying its price in ducats. `rejected` with the game's reasons
     /// when the player cannot now, as `religion.options` says beforehand.
-    game BuyIndulgence "buy_indulgence" {} -> (), "null once it is bought";
+    country BuyIndulgence "buy_indulgence" {} -> (), "null once it is bought";
 
     /// Invests papal influence in becoming the next curia controller, as
     /// the papacy view's button does, as much as the button invests.
     /// `rejected` with the game's reasons when the player cannot now, as
     /// `religion.options` says beforehand.
-    game InvestPapalInfluence "invest_papal_influence" {} -> (), "null once it is invested";
+    country InvestPapalInfluence "invest_papal_influence" {} -> (), "null once it is invested";
 
     /// Enacts a golden bull as the curia controller, as the papacy view's
     /// button does, paying from the curia's treasury. `rejected` with the
     /// game's reasons when the player cannot now, as `religion.options`
     /// says beforehand; `not_found` for a key that names no golden bull.
-    game PickGoldenBull "pick_golden_bull" {
+    country PickGoldenBull "pick_golden_bull" {
         /// The golden bull's content key, such as `apostolicae_servitutis`.
         bull: String,
     } -> (), "null once the game enacts it";
@@ -241,7 +241,7 @@ group! {
     /// with the game's reasons when no country can send one now, as
     /// `religion.options` says beforehand; `not_found` for a key that names
     /// no school of the group.
-    game InviteScholar "invite_scholar" {
+    country InviteScholar "invite_scholar" {
         /// The school's content key, such as `hanafi_school`.
         school: String,
     } -> (), "null once the scholar is invited";
@@ -252,7 +252,7 @@ group! {
     /// the order's own conditions, the state's (a province of the state not
     /// the player's, …), an order established there already, too few
     /// points; `not_found` for a key that names no holy order.
-    game EstablishHolyOrder "establish_holy_order" {
+    country EstablishHolyOrder "establish_holy_order" {
         /// The order's content key, such as `jesuit_order`.
         order: String,
         /// A province of the state.
@@ -263,7 +263,7 @@ group! {
     /// faith), as the religion view's convert button does, in place of the
     /// one it has. `not_found` for a key that names no religion the view
     /// offers now (those `religion.options` lists to choose).
-    game ChooseSecondaryReligion "choose_secondary_religion" {
+    country ChooseSecondaryReligion "choose_secondary_religion" {
         /// The religion's content key, such as `sunni`.
         religion: String,
     } -> (), "null once the game takes it";
@@ -272,7 +272,7 @@ group! {
     /// cost in monarch points. `rejected` when the player has too few
     /// points, the only thing the game's check asks; `not_found` for a key
     /// that names no teaching of the player's religion's gurus.
-    game SelectTeaching "select_teaching" {
+    country SelectTeaching "select_teaching" {
         /// The teaching's content key, such as `share_and_consume`.
         teaching: String,
     } -> (), "null once the teaching is taken";

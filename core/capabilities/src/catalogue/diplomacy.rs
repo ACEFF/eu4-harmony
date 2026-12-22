@@ -28,7 +28,7 @@ layer! {
     fn panel_action(request: DiplomacyRequest) -> (Ticket, Act) = session layer::panel_action;
     fn scripted_action(asked: args::ScriptedAction) -> Ticket = session layer::scripted;
     fn call_to_arms(asked: args::CallToArms) -> Ticket = session layer::call_to_arms;
-    fn answer(ticket: Ticket) -> Answer = world layer::answer;
+    fn answer(ticket: Ticket) -> Answer = acting layer::answer;
     fn add_rival(asked: args::AddRival) -> () = session layer::add_rival;
     fn remove_rival(asked: args::RemoveRival) -> () = session layer::remove_rival;
 }

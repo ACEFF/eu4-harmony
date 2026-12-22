@@ -13,7 +13,7 @@ group! {
     /// it, each with whether the player can, why not, and the cost; and in
     /// its area, each trade company investment, whether the player made it,
     /// whether the player can make it, why not, and the cost.
-    game Options "options" {
+    country Options "options" {
         /// The province.
         province: ProvinceId,
     } -> TradeCompanyOptions, "province; in_trade_company; add and remove, each can, reasons, cost; investments: investment (its content key), name, made, can, reasons, cost";
@@ -21,13 +21,13 @@ group! {
     /// as the province view's button does, confirming the game's question.
     /// Refused with the game's reasons when the game would not let the
     /// player now.
-    game Add "add" {
+    country Add "add" {
         /// The province.
         province: ProvinceId,
     } -> (), "null once it is in the trade company";
     /// Removes a province of the player's from its trade company, as the
     /// province view's button does, confirming the game's question.
-    game Remove "remove" {
+    country Remove "remove" {
         /// The province.
         province: ProvinceId,
     } -> (), "null once it is out of the trade company";
@@ -35,7 +35,7 @@ group! {
     /// player's, as the province view's investment button does, confirming
     /// the game's question, at the game's cost. Refused with the game's
     /// reasons when the game would not let the player now.
-    game Invest "invest" {
+    country Invest "invest" {
         /// The province.
         province: ProvinceId,
         /// The investment's content key, such as `local_quarter`.

@@ -13,19 +13,19 @@ group! {
     /// the game's words as its tooltip gives them: the conditions that do not
     /// hold, that the player has it already, that every slot of its kind is
     /// taken.
-    game List "list" {} -> Vec<Policy>, "the policies: policy (its content key), name, category, enabled, can, reasons, cost";
+    country List "list" {} -> Vec<Policy>, "the policies: policy (its content key), name, category, enabled, can, reasons, cost";
 
     /// Enables a policy, as the policies view's button does. `rejected` with
     /// the game's reasons when the game would not let the player enable it
     /// now; `not_found` for a key that names no policy.
-    game Enable "enable" {
+    country Enable "enable" {
         /// The policy's content key, such as `the_spy_discovery_act`.
         policy: String,
     } -> (), "null once the game has enabled it";
 
     /// Disables a policy the player has enabled, as the policies view's
     /// button does. `rejected` when the player has not enabled it.
-    game Disable "disable" {
+    country Disable "disable" {
         /// The policy's content key.
         policy: String,
     } -> (), "null once the game has disabled it";

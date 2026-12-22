@@ -12,20 +12,20 @@ group! {
     /// player is in one, and what the view's button to enact one offers,
     /// with whether the player can and why not in the game's words (in a
     /// golden era, had one already, too few of the age's abilities taken).
-    game Get "get" {} -> Age, "age (its content key), name, splendor, golden_era (until, can, reasons, cost)";
+    country Get "get" {} -> Age, "age (its content key), name, splendor, golden_era (until, can, reasons, cost)";
 
     /// The abilities of the age the world is in, in the order the game
     /// keeps them: whether the player has taken each, and what taking it
     /// offers now, with whether the player can, the game's reasons why not
     /// and its cost in splendor. One taken already offers nothing more.
-    game Abilities "abilities" {} -> Vec<AgeAbilityOption>, "the abilities: ability (its content key), name, taken, can, reasons, cost";
+    country Abilities "abilities" {} -> Vec<AgeAbilityOption>, "the abilities: ability (its content key), name, taken, can, reasons, cost";
 
     /// Takes an ability of the age, as the ages view's button does, paying
     /// its cost in splendor. `rejected` with the game's reasons when the
     /// game would not let the player take it now, as `age.abilities` says
     /// beforehand, or when it is not an ability of the age the world is in;
     /// `not_found` for a key that names no ability.
-    game TakeAbility "take_ability" {
+    country TakeAbility "take_ability" {
         /// The ability's content key, such as `ab_justified_wars`.
         ability: String,
     } -> (), "null once the game has taken it";
@@ -33,7 +33,7 @@ group! {
     /// Enacts the player's golden era, as the ages view's button does;
     /// a country has one golden era a game. `rejected` with the game's
     /// reasons when the player cannot now, as `age.get` says beforehand.
-    game EnactGoldenEra "enact_golden_era" {} -> (), "null once the golden era has begun";
+    country EnactGoldenEra "enact_golden_era" {} -> (), "null once the golden era has begun";
 }
 
 /// The age the world is in.

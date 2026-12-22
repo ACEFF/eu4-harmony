@@ -29,7 +29,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 pub use eu4_harmony_core_native::objects::{campaign::Tag, Country, CountryTable, Province, World as NativeWorld};
-pub use status::{fail, view, As, Caller, Fail, GResult, Status, View};
+pub use status::{fail, view, Acting, As, Caller, Fail, GResult, Status, View};
 
 /// A fixed-point number of the game's, kept in thousandths (a treasury, a
 /// development), as the number it stands for: 9500 is 9.5. Extensions and
@@ -198,6 +198,23 @@ impl InWorld for World {
 /// The session going on, refusing while the daily update is running.
 pub fn context(m: &Memory) -> GResult<Ctx> {
     context_impl(m, true)
+}
+
+/// The session going on, acting as the country `tag`, refusing while the
+/// daily update is running (ADR acting-country-and-subject-scope).
+pub fn context_for(m: &Memory, tag: eu4_harmony_remote::CountryTag) -> GResult<Ctx> {
+    let w = world_impl(m, true)?;
+    let acting = country_named(m, &w, tag)?;
+    if !acting.normal() || special_countries(m)?.contains(&i32::from(acting.index())) {
+        return fail(Status::NotFound, format!("{tag} is not a playable country"));
+    }
+    let Some(country) = w.countries.get(m, acting.index() as usize)? else {
+        return fail(Status::NotFound, "country is missing");
+    };
+    if country.tag(m)? != acting {
+        return fail(Status::NotFound, "country does not match its tag");
+    }
+    Ok(Ctx { world: w.world, date: w.date, player: acting, country, countries: w.countries })
 }
 
 /// Also during the daily update; only for boundary observers.
@@ -422,18 +439,43 @@ pub fn owned_provinces(m: &Memory, world: NativeWorld, owner: Tag) -> GResult<us
     Ok(owned)
 }
 
-/// The provinces `owner` owns in `world`, in array order.
-pub fn provinces_owned_by(m: &Memory, world: NativeWorld, owner: Tag) -> GResult<Vec<Province>> {
-    let provinces = province_array(m, world)?;
-    let mut owned = Vec::new();
-    for index in 0..provinces.count {
-        if let Some(prov) = provinces.get(index) {
-            if prov.owner(m)? == owner {
-                owned.push(prov);
+/// Tags of `c`'s direct subjects (`Country::SUBJECTS`).
+pub fn direct_subjects(m: &Memory, c: Country) -> GResult<Vec<Tag>> {
+    const MOST_SUBJECTS: usize = 512;
+    Ok(c.subjects().read(m, MOST_SUBJECTS)?.into_iter().filter(|t| t.valid()).collect())
+}
+
+/// `tag`, and its direct subjects when `include_subjects` is true (deduplicated).
+pub fn country_and_subjects(m: &Memory, tag: Tag, c: Country, include_subjects: bool) -> GResult<Vec<Tag>> {
+    let mut tags = vec![tag];
+    if include_subjects {
+        for sub in direct_subjects(m, c)? {
+            if !tags.iter().any(|t| t.index() == sub.index()) {
+                tags.push(sub);
             }
         }
     }
-    Ok(owned)
+    Ok(tags)
+}
+
+/// The provinces `owner` owns in `world`, in array order.
+pub fn provinces_owned_by(m: &Memory, world: NativeWorld, owner: Tag) -> GResult<Vec<Province>> {
+    provinces_owned_by_any(m, world, &[owner])
+}
+
+/// Every province in `world` owned by one of `owners`, in array order.
+pub fn provinces_owned_by_any(m: &Memory, world: NativeWorld, owners: &[Tag]) -> GResult<Vec<Province>> {
+    let provinces = province_array(m, world)?;
+    let mut matched = Vec::new();
+    for index in 0..provinces.count {
+        if let Some(prov) = provinces.get(index) {
+            let owner = prov.owner(m)?;
+            if owner.valid() && owners.iter().any(|t| t.index() == owner.index()) {
+                matched.push(prov);
+            }
+        }
+    }
+    Ok(matched)
 }
 
 pub const MAX_PROVINCES: usize = 50_000;

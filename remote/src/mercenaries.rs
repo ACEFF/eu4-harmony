@@ -10,14 +10,14 @@ group! {
     /// The companies the mercenary view lists for the player now, each with
     /// whether the player can hire it, why not as its tooltip says, and
     /// what it costs to hire and each month.
-    game List "list" {} -> Vec<Company>, "the companies: company (its content key), name, regiments, upkeep (ducats a month), can, reasons, cost";
+    country List "list" {} -> Vec<Company>, "the companies: company (its content key), name, regiments, upkeep (ducats a month), can, reasons, cost";
     /// Hires a company the mercenary view lists, raised in a province the
     /// player picks, as the player does by choosing it in the view and then
     /// a province on the map, at its cost. Refused with the game's reasons
     /// when the player cannot hire it there. The company is raised over
     /// days, as the game raises it, and then shows among the player's
     /// armies.
-    game Hire "hire" {
+    country Hire "hire" {
         /// The company, by its content key.
         company: String,
         /// Where to raise it: a province the player controls, within the

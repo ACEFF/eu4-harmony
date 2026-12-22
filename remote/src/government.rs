@@ -16,7 +16,7 @@ group! {
     /// the reform progress, whether the player can raise the rank now, and
     /// whether it can strengthen the government and at what cost in
     /// military points, with the game's reasons when not.
-    game Options "options" {} -> Government, "government (the type's content key), rank, reform_progress, reforms_adopted, raise_rank: can, reasons, cost; strengthen: can, reasons, cost";
+    country Options "options" {} -> Government, "government (the type's content key), rank, reform_progress, reforms_adopted, raise_rank: can, reasons, cost; strengthen: can, reasons, cost";
 
     /// The government reforms the government view offers, tier by tier: in
     /// each tier the reforms whose conditions for being offered hold and the
@@ -24,7 +24,7 @@ group! {
     /// each now, why not, and its cost in reform progress. Adopting one in a
     /// tier the player has reached changes the reform there; the first tier
     /// not reached is the one the player can enact next.
-    game Reforms "reforms" {} -> Vec<ReformTier>, "the tiers: tier (its content key), reached, reforms: reform (its content key), name, adopted, can, reasons, cost";
+    country Reforms "reforms" {} -> Vec<ReformTier>, "the tiers: tier (its content key), reached, reforms: reform (its content key), name, adopted, can, reasons, cost";
 
     /// Adopts a government reform, as its button in the government view
     /// does: enacting it in the next tier, or changing the reform of a tier
@@ -32,7 +32,7 @@ group! {
     /// the game's reasons when the game would not let the player adopt it
     /// now; `not_found` for a key that names no reform of the player's
     /// government.
-    game AdoptReform "adopt_reform" {
+    country AdoptReform "adopt_reform" {
         /// The reform's content key, such as `centralize_reform`.
         reform: String,
     } -> (), "null once the game has adopted it";
@@ -41,14 +41,14 @@ group! {
     /// does (to a kingdom, to an empire), with the prestige the game gives
     /// for it. `rejected` with the game's reasons when the game would not
     /// let the player raise it now.
-    game RaiseRank "raise_rank" {} -> (), "null once the game has raised it";
+    country RaiseRank "raise_rank" {} -> (), "null once the game has raised it";
 
     /// Strengthens the government, as the government view's button does,
     /// paying its cost in military points: it raises the government's
     /// legitimacy of its kind (or, for a revolutionary republic, its
     /// zeal). `rejected` with the game's reasons when the player cannot now,
     /// as `government.options` says beforehand.
-    game Strengthen "strengthen" {} -> (), "null once the government is strengthened";
+    country Strengthen "strengthen" {} -> (), "null once the government is strengthened";
 
     /// The government mechanics the player's government has, as the
     /// government view shows them: each mechanic's powers, their values and
@@ -56,7 +56,7 @@ group! {
     /// player is offered, with whether the player can use each now, why
     /// not, what it costs, and the day a cooldown ends. What an interaction
     /// does is the mechanic's script's, and is not given.
-    game Mechanics "mechanics" {} -> Vec<Mechanic>, "each mechanic: mechanic (its content key), name, powers (power, name, value, min, max, effects: modifier, value), interactions (interaction, name, can, reasons, cost, cost_power, ready_on)";
+    country Mechanics "mechanics" {} -> Vec<Mechanic>, "each mechanic: mechanic (its content key), name, powers (power, name, value, min, max, effects: modifier, value), interactions (interaction, name, can, reasons, cost, cost_power, ready_on)";
 
     /// Uses an interaction of one of the player's government mechanics, as
     /// its button in the government view does, paying its cost. `rejected`
@@ -64,7 +64,7 @@ group! {
     /// now, as `government.mechanics` says beforehand; `not_found` for a
     /// mechanic the player's government does not have, or an interaction it
     /// does not offer.
-    game Interact "interact" {
+    country Interact "interact" {
         /// The mechanic's content key, such as `mamluk_mechanic`.
         mechanic: String,
         /// The interaction's content key, such as `recruit_from_culture_lands`.
@@ -76,14 +76,14 @@ group! {
     /// republic's, a pirate republic's): each faction's influence, and
     /// whether the player can boost it now, why not, and its cost in the
     /// monarch points of its kind. None for a government without factions.
-    game Factions "factions" {} -> Vec<Faction>, "the factions: faction (its content key), name, influence, can, reasons, cost";
+    country Factions "factions" {} -> Vec<Faction>, "the factions: faction (its content key), name, influence, can, reasons, cost";
 
     /// Boosts a faction's influence, as its button in the factions panel
     /// does, paying its cost in the monarch points of its kind. `rejected`
     /// when the player cannot now, as `government.factions` says
     /// beforehand; `not_found` for a key that names no faction of the
     /// player's government.
-    game BoostFaction "boost_faction" {
+    country BoostFaction "boost_faction" {
         /// The faction's content key, such as `mr_traders`.
         faction: String,
     } -> (), "null once the game has boosted it";

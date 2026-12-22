@@ -12,9 +12,7 @@
 //! as a command of its own, carried out at the game's next frame. Each action
 //! sent is a [`Ticket`]; [`answer`] says what came of it, from the commands the
 //! game carried out, which an observer of the game's own function sees.
-#[cfg(test)]
-use super::Caller;
-use super::{commands::Commands, context_any, countries, country, fail, Ctx, Fail, GResult, Session, Status, Tag, WorldSession};
+use super::{commands::Commands, context_any, countries, country, fail, Caller, Ctx, Fail, GResult, Session, Status, Tag, WorldSession};
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::hooks::Call;
@@ -386,10 +384,20 @@ pub(super) fn acceptance(m: &Memory, action: DiplomaticAction) -> GResult<choice
 /// out without the war beginning, and once another country is acted as than
 /// the one that sent it: in observe mode, another country in view, or none
 /// (ADR observe-mode-acts-as-the-country-in-view).
-pub fn answer(world: WorldSession, ticket: Ticket) -> GResult<Answer> {
+pub fn answer(caller: Caller, acting_country: Option<CountryTag>, ticket: Ticket) -> GResult<Answer> {
     let (sent, seen) = kept(ticket)?;
-    still_acting(sent.from, world.world.player.acting())?;
-    let session = Session::open(world.caller)?;
+    let session = match acting_country {
+        Some(tag) => {
+            let session = Session::open_as(caller, tag)?;
+            still_acting(sent.from, Some(session.ctx.player))?;
+            session
+        }
+        None => {
+            let world = WorldSession::open(caller)?;
+            still_acting(sent.from, world.world.player.acting())?;
+            Session::open(caller)?
+        }
+    };
     Ok(match seen {
         Seen::Answered(true) => Answer::Accepted,
         Seen::Answered(false) => Answer::Declined,
@@ -506,15 +514,26 @@ pub(super) fn send(commands: Commands, m: &Memory, ctx: &Ctx, action: Diplomatic
     // reads from the text.
     let text = super::commands::text(m, command.addr());
     COMMAND_DESTROY.call(m, [command.addr(), FREE])?;
-    let after = ledger(|l| l.carried_count);
-    super::action::post(commands, &text?, "send the diplomatic action")?;
-    // As the window, so that the panel lets no second one go the same day.
-    if kind.offer && RECORDED_AS_ALLIANCE.contains(&kind.token) {
-        ctx.world.set_alliance_offer_from(m, ctx.player)?;
-        ctx.world.set_alliance_offer_date(m, ctx.date)?;
-    } else if kind.token == PEACE_KIND {
-        ctx.world.set_peace_offer_from(m, ctx.player)?;
-        ctx.world.set_peace_offer_date(m, ctx.date)?;
+    let after = ledger(|l| {
+        l.sending = Some(ctx.player);
+        l.carried_count
+    });
+    let posted = super::action::post(commands, &text?, "send the diplomatic action");
+    ledger(|l| l.sending = None);
+    posted?;
+    // As the window, so that the human panel lets no second one go the same day.
+    let human_player = eu4_harmony_core_world::player::read(m, ctx.world)
+        .ok()
+        .and_then(|p| p.acting())
+        .is_some_and(|tag| tag.index() == ctx.player.index());
+    if human_player {
+        if kind.offer && RECORDED_AS_ALLIANCE.contains(&kind.token) {
+            ctx.world.set_alliance_offer_from(m, ctx.player)?;
+            ctx.world.set_alliance_offer_date(m, ctx.date)?;
+        } else if kind.token == PEACE_KIND {
+            ctx.world.set_peace_offer_from(m, ctx.player)?;
+            ctx.world.set_peace_offer_date(m, ctx.date)?;
+        }
     }
     Ok(ledger(|l| l.send(kind, answers, ctx.player, to, after, eu4_harmony_core_session::sessions::number(), called)))
 }
@@ -1027,12 +1046,13 @@ struct Sent {
     called: Vec<Tag>,
 }
 
-/// One of the player's actions the game carried out: a proposal or a
+/// One of a tracked country's actions the game carried out: a proposal or a
 /// declaration ([`DiplomaticAction::UNANSWERED`]), or an answer to one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Carried {
     number: u64,
     kind: Kind,
+    from: Tag,
     to: Tag,
     state: i32,
 }
@@ -1052,6 +1072,8 @@ struct Ledger {
     tickets: u64,
     carried: VecDeque<Carried>,
     carried_count: u64,
+    /// Acting country whose command is currently running synchronously inside [`send`].
+    sending: Option<Tag>,
 }
 
 impl Ledger {
@@ -1066,23 +1088,31 @@ impl Ledger {
         ticket
     }
 
-    fn carried_out(&mut self, kind: Kind, to: Tag, state: i32) {
+    fn tracks_sender(&self, from: Tag) -> bool {
+        self.sending.is_some_and(|s| s.index() == from.index()) || self.sent.iter().any(|s| s.from.index() == from.index())
+    }
+
+    fn carried_out(&mut self, kind: Kind, from: Tag, to: Tag, state: i32) {
         self.carried_count += 1;
         if self.carried.len() == KEPT {
             self.carried.pop_front();
         }
-        self.carried.push_back(Carried { number: self.carried_count, kind, to, state });
+        self.carried.push_back(Carried { number: self.carried_count, kind, from, to, state });
     }
 
     /// The action sent with `ticket`, and what the game did with it, from
-    /// what it carried out of the same kind to the same country since: the
-    /// first proposal or declaration, then, for a proposal, the first answer
-    /// after it. An answer before that is an earlier proposal's, carried out
-    /// before this one was sent.
+    /// what it carried out of the same kind from the same country to the same
+    /// target since: the first proposal or declaration, then, for a proposal,
+    /// the first answer after it. An answer before that is an earlier
+    /// proposal's, carried out before this one was sent.
     fn seen(&self, ticket: Ticket) -> Option<(Sent, Seen)> {
         let sent = self.sent.iter().find(|s| s.ticket == ticket)?.clone();
         let mut seen = Seen::Nothing;
-        for c in self.carried.iter().filter(|c| c.number > sent.after && c.kind == sent.kind && c.to.index() == sent.to.index()) {
+        for c in self
+            .carried
+            .iter()
+            .filter(|c| c.number > sent.after && c.kind == sent.kind && c.from.index() == sent.from.index() && c.to.index() == sent.to.index())
+        {
             match (seen, c.state) {
                 (Seen::Nothing, DiplomaticAction::UNANSWERED) => seen = Seen::CarriedOut,
                 (Seen::CarriedOut, DiplomaticAction::ACCEPTED | DiplomaticAction::DECLINED) if sent.answers => {
@@ -1102,29 +1132,33 @@ fn ledger<T>(f: impl FnOnce(&mut Ledger) -> T) -> T {
     f(guard.get_or_insert_with(Ledger::default))
 }
 
-/// Before the game carries out a diplomatic action's command: keeps the
-/// player's actions.
+/// Before the game carries out a diplomatic action's command: keeps actions
+/// from the human player or from any acting country with a tracked ticket.
 fn carry_out_before(call: &mut Call) {
     let m = &call.memory();
     if eu4_harmony_core_session::sessions::loading() {
         return;
     }
     let command = call.arg(0);
-    let found = (|| -> GResult<Option<(Kind, Tag, i32)>> {
+    let found = (|| -> GResult<Option<(Kind, Tag, Tag, i32)>> {
         let Some(cmd) = DiplomaticCommand::from_addr(command) else {
             return Ok(None);
         };
         let Some(a) = cmd.action(m)? else {
             return Ok(None);
         };
-        let Ok(ctx) = context_any(m) else { return Ok(None) };
-        if a.from(m)?.index() != ctx.player.index() {
+        let from = a.from(m)?;
+        if !from.valid() {
             return Ok(None);
         }
-        Ok(Some((Kind::of(m, a)?, a.to(m)?, a.state(m)?)))
+        let is_human = context_any(m).ok().is_some_and(|ctx| ctx.player.index() == from.index());
+        if !is_human && !ledger(|l| l.tracks_sender(from)) {
+            return Ok(None);
+        }
+        Ok(Some((Kind::of(m, a)?, from, a.to(m)?, a.state(m)?)))
     })();
     match found {
-        Ok(Some((kind, to, state))) => ledger(|l| l.carried_out(kind, to, state)),
+        Ok(Some((kind, from, to, state))) => ledger(|l| l.carried_out(kind, from, to, state)),
         Ok(None) => {}
         Err(e) => log!("diplomacy: reading a command carried out: {}", e.message),
     }
@@ -1427,23 +1461,34 @@ mod tests {
 
     #[test]
     fn an_action_is_answered_by_what_the_game_carries_out_after_it() {
-        let (byz, ven) = (game_tag(b"BYZ", 33), game_tag(b"VEN", 40));
+        let (tur, fra, byz, ven) = (game_tag(b"TUR", 154), game_tag(b"FRA", 55), game_tag(b"BYZ", 33), game_tag(b"VEN", 40));
         let mut l = Ledger::default();
+        assert!(!l.tracks_sender(fra));
+        l.sending = Some(fra);
+        assert!(l.tracks_sender(fra));
+        l.sending = None;
         // Carried out before it was sent: not its.
-        l.carried_out(ALLIANCE, byz, DiplomaticAction::DECLINED);
-        let alliance = l.send(ALLIANCE, true, game_tag(b"TUR", 154), byz, l.carried_count, 1, Vec::new());
-        let war = l.send(WAR, false, game_tag(b"TUR", 154), ven, l.carried_count, 1, Vec::new());
+        l.carried_out(ALLIANCE, tur, byz, DiplomaticAction::DECLINED);
+        let alliance = l.send(ALLIANCE, true, tur, byz, l.carried_count, 1, Vec::new());
+        let war = l.send(WAR, false, tur, ven, l.carried_count, 1, Vec::new());
+        let fra_alliance = l.send(ALLIANCE, true, fra, byz, l.carried_count, 1, Vec::new());
+        assert!(l.tracks_sender(tur) && l.tracks_sender(fra) && !l.tracks_sender(ven));
         assert_eq!(l.seen(alliance).unwrap().1, Seen::Nothing);
-        l.carried_out(ALLIANCE, byz, DiplomaticAction::UNANSWERED);
-        l.carried_out(ALLIANCE, ven, DiplomaticAction::ACCEPTED);
+        l.carried_out(ALLIANCE, tur, byz, DiplomaticAction::UNANSWERED);
+        l.carried_out(ALLIANCE, tur, ven, DiplomaticAction::ACCEPTED);
         assert_eq!(l.seen(alliance).unwrap().1, Seen::CarriedOut);
+        assert_eq!(l.seen(fra_alliance).unwrap().1, Seen::Nothing);
         assert_eq!(l.seen(war).unwrap().1, Seen::Nothing);
-        l.carried_out(WAR, ven, DiplomaticAction::UNANSWERED);
-        l.carried_out(ALLIANCE, byz, DiplomaticAction::ACCEPTED);
+        l.carried_out(WAR, tur, ven, DiplomaticAction::UNANSWERED);
+        l.carried_out(ALLIANCE, tur, byz, DiplomaticAction::ACCEPTED);
         assert_eq!(l.seen(alliance).unwrap(), (l.sent[0].clone(), Seen::Answered(true)));
+        assert_eq!(l.seen(fra_alliance).unwrap().1, Seen::Nothing);
+        l.carried_out(ALLIANCE, fra, byz, DiplomaticAction::UNANSWERED);
+        l.carried_out(ALLIANCE, fra, byz, DiplomaticAction::DECLINED);
+        assert_eq!(l.seen(fra_alliance).unwrap().1, Seen::Answered(false));
         assert_eq!(l.seen(war).unwrap().1, Seen::CarriedOut);
         // A declaration has no answer.
-        l.carried_out(WAR, ven, DiplomaticAction::DECLINED);
+        l.carried_out(WAR, tur, ven, DiplomaticAction::DECLINED);
         assert_eq!(l.seen(war).unwrap().1, Seen::CarriedOut);
         assert_eq!(l.seen(Ticket(99)), None);
     }
@@ -1459,26 +1504,27 @@ mod tests {
 
     #[test]
     fn an_earlier_proposal_s_answer_is_not_a_later_one_s() {
-        let byz = game_tag(b"BYZ", 33);
+        let (tur, byz) = (game_tag(b"TUR", 154), game_tag(b"BYZ", 33));
         let mut l = Ledger::default();
         // A proposal carried out before this one was sent, its answer after.
-        l.carried_out(PEACE, byz, DiplomaticAction::UNANSWERED);
-        let peace = l.send(PEACE, true, game_tag(b"TUR", 154), byz, l.carried_count, 1, Vec::new());
-        l.carried_out(PEACE, byz, DiplomaticAction::ACCEPTED);
+        l.carried_out(PEACE, tur, byz, DiplomaticAction::UNANSWERED);
+        let peace = l.send(PEACE, true, tur, byz, l.carried_count, 1, Vec::new());
+        l.carried_out(PEACE, tur, byz, DiplomaticAction::ACCEPTED);
         assert_eq!(l.seen(peace).unwrap().1, Seen::Nothing);
-        l.carried_out(PEACE, byz, DiplomaticAction::UNANSWERED);
+        l.carried_out(PEACE, tur, byz, DiplomaticAction::UNANSWERED);
         assert_eq!(l.seen(peace).unwrap().1, Seen::CarriedOut);
-        l.carried_out(PEACE, byz, DiplomaticAction::DECLINED);
+        l.carried_out(PEACE, tur, byz, DiplomaticAction::DECLINED);
         assert_eq!(l.seen(peace).unwrap().1, Seen::Answered(false));
     }
 
     #[test]
     fn only_the_latest_actions_are_kept() {
         let mut l = Ledger::default();
-        let first = l.send(PEACE, true, game_tag(b"TUR", 154), game_tag(b"BYZ", 33), 0, 1, Vec::new());
+        let (tur, byz) = (game_tag(b"TUR", 154), game_tag(b"BYZ", 33));
+        let first = l.send(PEACE, true, tur, byz, 0, 1, Vec::new());
         for _ in 0..KEPT {
-            l.send(PEACE, true, game_tag(b"TUR", 154), game_tag(b"BYZ", 33), 0, 1, Vec::new());
-            l.carried_out(PEACE, game_tag(b"BYZ", 33), DiplomaticAction::UNANSWERED);
+            l.send(PEACE, true, tur, byz, 0, 1, Vec::new());
+            l.carried_out(PEACE, tur, byz, DiplomaticAction::UNANSWERED);
         }
         assert_eq!(l.seen(first), None);
         assert_eq!((l.sent.len(), l.carried.len()), (KEPT, KEPT));

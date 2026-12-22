@@ -220,7 +220,7 @@ pub fn move_to(session: Session, args::Move { army: ArmyId(id), province: Provin
     }
     let army = army::own(m, &ctx, id)?;
     let ordered = with_state(|s| s.orders.move_army(&session, &mut s.geography, army, id, goal))?;
-    if let Some(ordered) = ordered {
+    if let Some(ordered) = ordered.filter(|_| session.acts_as_human_player()) {
         signals::raise(signals::Change::Ordered(ordered));
     }
     Ok(())
@@ -231,7 +231,7 @@ pub fn stop(session: Session, args::Stop { army: ArmyId(id) }: args::Stop) -> GR
     let Session { m, ctx, .. } = session;
     let army = army::own_land(m, &ctx, id)?;
     let ordered = with_state(|s| s.orders.stop_army(&session, army, id))?;
-    if let Some(ordered) = ordered {
+    if let Some(ordered) = ordered.filter(|_| session.acts_as_human_player()) {
         signals::raise(signals::Change::Ordered(ordered));
     }
     Ok(())

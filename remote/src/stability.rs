@@ -15,25 +15,25 @@ group! {
     /// against the player; whether the player can, and at what cost in
     /// administrative, diplomatic or military points; the reasons are the
     /// button's tooltip when it cannot.
-    game Options "options" {} -> Vec<StabilityOption>, "raise, reduce_war_exhaustion, then harsh_treatment for each rebel faction: action, faction (the faction's number), rebels (its rebel type's key) and name, null but for harsh_treatment; can, reasons, cost";
+    country Options "options" {} -> Vec<StabilityOption>, "raise, reduce_war_exhaustion, then harsh_treatment for each rebel faction: action, faction (the faction's number), rebels (its rebel type's key) and name, null but for harsh_treatment; can, reasons, cost";
 
     /// Raises stability by one, as the view's button does, paying its cost
     /// in administrative points. Refused with the game's reasons when the
     /// player cannot now, as `stability.options` says beforehand.
-    game Raise "raise" {} -> (), "null once stability is raised";
+    country Raise "raise" {} -> (), "null once stability is raised";
 
     /// Reduces war exhaustion, as the view's button does, paying its cost in
     /// diplomatic points. Refused with the game's reasons when the player
     /// cannot now, as `stability.options` says beforehand: with no war
     /// exhaustion, or too few points.
-    game ReduceWarExhaustion "reduce_war_exhaustion" {} -> (), "null once war exhaustion is reduced";
+    country ReduceWarExhaustion "reduce_war_exhaustion" {} -> (), "null once war exhaustion is reduced";
 
     /// Treats a rebel faction against the player harshly, as the view's
     /// rebels button does once the player confirms, paying its cost in
     /// military points: the faction loses progress. Refused with the game's
     /// reasons when the player cannot now, as `stability.options` says
     /// beforehand.
-    game HarshTreatment "harsh_treatment" {
+    country HarshTreatment "harsh_treatment" {
         /// The faction's number, as stability.options gives it.
         faction: u32,
     } -> (), "null once done";
@@ -43,7 +43,7 @@ group! {
     /// the player cannot change it now, as `stability.options` says
     /// beforehand, and for the policy already set; `invalid_argument` for a
     /// policy the game has not.
-    game SetNativePolicy "set_native_policy" {
+    country SetNativePolicy "set_native_policy" {
         /// The policy: `native_policy_coexist`, `native_policy_trade` or
         /// `native_policy_hostile`.
         policy: String,

@@ -13,13 +13,13 @@ group! {
     /// content key, each with whether the player can bring it to debate now
     /// and why not: its conditions that do not hold, a debate going on.
     /// Without a parliament, `parliament` is false and nothing is offered.
-    game Options "options" {} -> Parliament, "parliament, debating, enacted, issues: issue (its content key), name, can, reasons, cost";
+    country Options "options" {} -> Parliament, "parliament, debating, enacted, issues: issue (its content key), name, can, reasons, cost";
 
     /// Brings an issue on offer to debate, as its button in the parliament
     /// view does. `rejected` with the game's reasons when the game would not
     /// let the player now; `not_found` for a key that names no issue on
     /// offer.
-    game Debate "debate" {
+    country Debate "debate" {
         /// The issue's content key, such as `administrative_reform`.
         issue: String,
     } -> (), "null once the debate began";
@@ -27,7 +27,7 @@ group! {
     /// Gives a province of the player's a seat in parliament, as the
     /// province view's button does. `rejected` when the game would not let
     /// the player now, with no reason the game gives.
-    game AddSeat "add_seat" {
+    country AddSeat "add_seat" {
         /// The province.
         province: ProvinceId,
     } -> (), "null once the province has its seat";
@@ -35,7 +35,7 @@ group! {
     /// Takes a province's seat in parliament away, as the province view's
     /// button does. `rejected` when the game would not let the player now,
     /// with no reason the game gives.
-    game RemoveSeat "remove_seat" {
+    country RemoveSeat "remove_seat" {
         /// The province.
         province: ProvinceId,
     } -> (), "null once the seat is gone";
@@ -50,7 +50,7 @@ group! {
     /// or the bribe's conditions do not hold. What a bribe costs is what its
     /// script does, which is not given. Without a parliament, `parliament`
     /// is false and there are no seats.
-    game Seats "seats" {} -> Seats, "parliament, debating, backing, needed, seats: province, backs, bribe, bribe_name, can, reasons, cost";
+    country Seats "seats" {} -> Seats, "parliament, debating, backing, needed, seats: province, backs, bribe, bribe_name, can, reasons, cost";
 
     /// Pays the bribe a seat asks for its backing in the debate, as its
     /// button in the parliament view does: the game carries out what the
@@ -58,7 +58,7 @@ group! {
     /// once two thirds of the seats back it. `rejected` with the reasons
     /// `parliament.seats` gives; `not_found` for a province with no seat in
     /// the player's parliament.
-    game Bribe "bribe" {
+    country Bribe "bribe" {
         /// The seat's province.
         province: ProvinceId,
     } -> (), "null once the seat backs the issue";

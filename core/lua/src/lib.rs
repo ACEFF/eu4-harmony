@@ -120,7 +120,7 @@ impl Surface for CoreSurface {
     }
 
     fn with_catalogue(&self, caller: Caller, f: &mut dyn FnMut(&mut dyn Catalogue)) {
-        f(&mut catalogue::Live(caller));
+        f(&mut catalogue::Live::new(caller));
     }
 
     fn session(&self) -> (u64, bool) {
@@ -565,6 +565,7 @@ impl<S: Surface> LuaHost<S> {
 struct Later<S: Surface> {
     surface: Arc<S>,
     caller: Caller,
+    acting: game::Acting,
     wait: Box<dyn Wait>,
 }
 
@@ -572,7 +573,12 @@ impl<S: Surface> Pending<Answered> for Later<S> {
     fn poll(&mut self) -> Option<Answered> {
         let mut answer = None;
         let now = self.surface.now();
-        self.surface.with_catalogue(self.caller, &mut |c| c.at(None, now, &Place::Game, &mut |at| answer = self.wait.poll(at)));
+        let acting = self.acting;
+        self.surface.with_catalogue(self.caller, &mut |c| {
+            c.at(None, now, &Place::Game, &mut |at| {
+                answer = at.with_acting(acting, |at| self.wait.poll(at));
+            })
+        });
         answer.map(direct_output)
     }
 }
@@ -584,16 +590,17 @@ fn direct_output(response: Response) -> Answered {
 }
 
 impl<S: Surface> Host for LuaHost<S> {
-    fn run(&self, extension: usize, request: Request) -> Called {
+    fn run(&self, extension: usize, request: Request, as_country: Option<eu4_harmony_remote::CountryTag>) -> Called {
         let caller = Caller::Extension(extension);
+        let acting = game::Acting { role: game::As::Game, country: as_country };
         let now = self.surface.now();
         let (mut request, mut called) = (Some(request), None);
         self.surface.with_catalogue(caller, &mut |c| {
             let Some(request) = request.take() else { return };
             // Extensions give no input, which only remote clients have.
-            called = Some(match c.run(request, game::As::Game, None, now) {
+            called = Some(match c.run(request, acting, None, now) {
                 catalogue::Outcome::Done(response) | catalogue::Outcome::Held(response, _) => Called::Done(direct_output(response)),
-                catalogue::Outcome::Later(wait) => Called::Later(Box::new(Later { surface: self.surface.clone(), caller, wait })),
+                catalogue::Outcome::Later(wait) => Called::Later(Box::new(Later { surface: self.surface.clone(), caller, acting, wait })),
             });
         });
         called.unwrap_or_else(|| Called::Done(Err(Error::new(Code::Internal, "the capability catalogue was not reached"))))
@@ -921,7 +928,7 @@ mod tests {
     }
 
     impl Catalogue for ScriptedCatalogue {
-        fn run(&mut self, request: Request, _: game::As, _: Option<&catalogue::signals::Buffer>, _: Instant) -> catalogue::Outcome {
+        fn run(&mut self, request: Request, _: game::Acting, _: Option<&catalogue::signals::Buffer>, _: Instant) -> catalogue::Outcome {
             use eu4_harmony_remote::{
                 armies::{Army, ArmyAnswer, ArmyKind, ArmyRequest, Units},
                 session::{Session, SessionAnswer, SessionRequest},

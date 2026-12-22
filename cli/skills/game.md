@@ -6,6 +6,8 @@ JSON (eu4-harmony wiki remote has how a game goes and the exit codes). A
 request acts as the player, reading only what the player sees; add
 --as-game to read everything the game keeps, as your extension does, or to
 use a capability that does what no player could (its wiki page says so).
+Pair --as-game with --as-country <TAG> to run a country capability as any
+country (in Lua extensions, use game.as("TAG")).
 
 steps:
 

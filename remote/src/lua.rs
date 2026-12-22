@@ -378,6 +378,14 @@ pub const FUNCTIONS: &[Function] = &[
         permission: Some("clock"),
     },
     Function {
+        name: "game.as",
+        args: &[value("country", "string", "a 3-character country tag, such as \"FRA\"")],
+        returns: &[value("country_game", "eu4.CountryGame", "a scoped game table whose country capabilities act as that country")],
+        about: "Returns a scoped game table whose supported country capabilities act as the given country instead of the player's country.",
+        waits: false,
+        permission: None,
+    },
+    Function {
         name: "game.map.paint",
         args: &[value("colors", "table<integer, integer|eu4.Color>", "{ [province] = 0xRRGGBB or { r, g, b, a } }")],
         returns: &[optional("ok", "true", "painted"), ERR],

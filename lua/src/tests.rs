@@ -17,6 +17,8 @@ struct TestHost {
     told: Mutex<Vec<String>>,
     /// For each capability run, whether it ran inside an extension's call.
     inside: Mutex<Vec<bool>>,
+    /// Recorded `(capability_name, as_country)` for each capability call.
+    called: Mutex<Vec<(String, Option<eu4_harmony_remote::CountryTag>)>>,
     /// The mod's texts by key.
     texts: Vec<(&'static str, &'static str)>,
     windows: Mutex<Vec<WindowChange>>,
@@ -36,8 +38,9 @@ impl Pending<fetch::Answer> for Slot {
 }
 
 impl Host for TestHost {
-    fn run(&self, _: usize, _: Request) -> Called {
+    fn run(&self, _: usize, request: Request, as_country: Option<eu4_harmony_remote::CountryTag>) -> Called {
         self.inside.lock().unwrap().push(calling());
+        self.called.lock().unwrap().push((request.name(), as_country));
         Called::Done(Err(Error::new(Code::NotInGame, "no game in a test")))
     }
     fn set_element(&self, _: usize, element: &str, value: Element) -> Result<(), String> {
@@ -1811,4 +1814,61 @@ fn nested_spawn_timeout_counting_task_immutability_and_save_data_pcall() {
     .unwrap();
     let res = save_pcall.save_data();
     assert!(res.as_ref().is_some_and(|r| r.is_err()), "{res:?}");
+}
+
+#[test]
+fn game_as_scopes_supported_country_capabilities_and_validates_tags() {
+    let (ext, host) = load_with(
+        "game-as",
+        r#"
+        return {
+          on_frame = function(game)
+            -- Existing calls stay backward compatible with nil as_country.
+            game.monument.list()
+            game.monument.all()
+            -- Scoped calls pass normalized country tag across audited country groups.
+            local fra = game.as("fra")
+            -- Repeated calls reuse the cached proxy and group subtables, and stay read-only.
+            assert(game.as("FRA") == fra, "game.as must cache proxy per normalized tag")
+            assert(fra.monument == fra.monument, "group subtable must be cached")
+            local ok_mut_root = pcall(function() fra.extra = 1 end)
+            assert(not ok_mut_root, "game.as root proxy must be read-only")
+            local ok_mut_group = pcall(function() fra.monument.list = nil end)
+            assert(not ok_mut_group, "game.as group proxy must be read-only")
+            fra.monument.list({ include_subjects = true })
+            fra.institution.list()
+            fra.army.list()
+            -- World and player-UI-only capabilities are not exposed on the scoped proxy.
+            assert(fra.monument.all == nil, "world capabilities must not be on game.as proxy")
+            assert(fra.army.selected == nil, "player-UI army.selected must not be on game.as proxy")
+            assert(fra.building.panel == nil, "player-UI building.panel must not be on game.as proxy")
+            assert(fra.siege.bombard == nil, "player-fog siege.bombard must not be on game.as proxy")
+            assert(fra.offer == nil, "player-only groups must not be on game.as proxy")
+            assert(fra.question == nil, "player-only groups must not be on game.as proxy")
+            assert(fra.session == nil, "world groups must not be on game.as proxy")
+            -- Invalid tags raise immediately.
+            local ok_bad = pcall(function() game.as("FRANCE") end)
+            assert(not ok_bad, "invalid tag must raise")
+            local ok_type = pcall(function() game.as(123) end)
+            assert(not ok_type, "non-string tag must raise")
+          end,
+        }
+        "#,
+        &[],
+    )
+    .unwrap();
+    ext.handle("on_frame", &[]);
+    assert!(errors(&ext).is_empty(), "{:?}", errors(&ext));
+    let called = host.called.lock().unwrap().clone();
+    let fra = Some(eu4_harmony_remote::CountryTag(*b"FRA"));
+    assert_eq!(
+        called,
+        vec![
+            ("monument.list".to_string(), None),
+            ("monument.all".to_string(), None),
+            ("monument.list".to_string(), fra),
+            ("institution.list".to_string(), fra),
+            ("army.list".to_string(), fra),
+        ]
+    );
 }

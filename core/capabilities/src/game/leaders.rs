@@ -4,7 +4,7 @@
 //! (docs/game/military/leaders.md).
 use super::commands::{write, Block};
 use super::units::checks;
-use super::{action, army, modifiers, Caller, Ctx, GResult, Session};
+use super::{action, army, modifiers, Ctx, GResult, Session};
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::game_text;
 use eu4_harmony_core_native::memory::Memory;
@@ -234,9 +234,8 @@ fn find(m: &Memory, ctx: &Ctx, id: u32) -> GResult<NativeLeader> {
 
 /// Recruits a leader of a kind, as the military view's button does, with the
 /// name the game picks.
-pub fn recruit(caller: Caller, args::Recruit { kind: word }: args::Recruit) -> GResult<Leader> {
+pub fn recruit(Session { m, ctx, commands, .. }: Session, args::Recruit { kind: word }: args::Recruit) -> GResult<Leader> {
     let kind = kind(&word)?;
-    let Session { m, ctx, commands, .. } = Session::open(caller)?;
     let o = option(m, &ctx, kind)?;
     if !o.choice.can {
         return Err(action::not_allowed(&format!("recruit a leader of the kind {word}"), &o.choice.reasons));
@@ -311,7 +310,7 @@ pub fn dismiss(Session { m, ctx, commands, .. }: Session, args::Dismiss { leader
 crate::catalogue::bind! {
     eu4_harmony_remote::leaders: LeaderRequest => LeaderAnswer;
     Options => options;
-    Recruit => caller recruit;
+    Recruit => recruit;
     List => list;
     Assign => assign;
     Remove => remove;

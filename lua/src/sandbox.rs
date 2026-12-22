@@ -196,12 +196,25 @@ pub fn open(at: &Opening) -> mlua::Result<Opened> {
     // game, built by the prelude around the host's functions.
     let call_caps: Box<[Capability]> = extension_capabilities().collect();
     let names = lua.create_sequence_from(call_caps.iter().map(|c| c.name()))?;
+    let as_country_flags = lua.create_sequence_from(call_caps.iter().map(|c| c.as_country))?;
+    let check_country = lua.create_function(|_, tag: String| {
+        eu4_harmony_remote::CountryTag::parse(&tag)
+            .map(|parsed| parsed.to_string())
+            .ok_or_else(|| mlua::Error::runtime(format!("game.as: {tag:?} is not a country tag (three letters or digits, such as FRA)")))
+    })?;
     let at_call = calling.clone();
-    let call = lua.create_function(move |lua, (index, args): (usize, MultiValue)| {
+    let call = lua.create_function(move |lua, (index, country, args): (usize, Option<String>, MultiValue)| {
         let Some(capability) = index.checked_sub(1).and_then(|i| call_caps.get(i)) else {
             return Err(mlua::Error::runtime("no such capability for extensions"));
         };
-        super::call(lua, &at_call, capability, args)
+        let as_country = match country {
+            None => None,
+            Some(tag) => Some(
+                eu4_harmony_remote::CountryTag::parse(&tag)
+                    .ok_or_else(|| mlua::Error::runtime(format!("game.as: {tag:?} is not a country tag (three letters or digits, such as FRA)")))?,
+            ),
+        };
+        super::call(lua, &at_call, capability, as_country, args)
     })?;
     let task = lua.create_function(|_, ()| Ok(super::current_task()))?;
     let at_element = calling.clone();
@@ -283,11 +296,15 @@ pub fn open(at: &Opening) -> mlua::Result<Opened> {
         let text = at_tooltip.host.tooltip(at_tooltip.index, window.as_deref(), &widget).map_err(mlua::Error::runtime)?;
         text.to_lua(lua)
     })?;
+    let caps = lua.create_table()?;
+    caps.set("names", names)?;
+    caps.set("as_country", as_country_flags)?;
+    caps.set("check_country", check_country)?;
     let (game, press, dropped, task_ended): (Table, Function, Function, Function) = lua.load(include_str!("prelude.lua")).set_name("@prelude").call((
         call,
         wait.clone(),
         task,
-        names,
+        caps,
         set_element,
         fetch,
         resume_watched,

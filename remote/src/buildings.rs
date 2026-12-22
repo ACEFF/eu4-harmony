@@ -11,7 +11,7 @@ group! {
     /// order: key, localized name for the player's country, base cost in
     /// integer thousandths, the lower-tier building it upgrades from (if any),
     /// and whether it participates in generic manufactory matching.
-    game Catalog "catalog" {} -> Vec<BuildingDefinition>, "the buildings: building (key), name, base_cost (integer thousandths), obsoletes (key or null), is_manufactory";
+    country Catalog "catalog" {} -> Vec<BuildingDefinition>, "the buildings: building (key), name, base_cost (integer thousandths), obsoletes (key or null), is_manufactory";
     /// Effective building construction panel layout parsed from the active
     /// game and mods' `.gui` files through PhysFS (`provinceview.gui` /
     /// `macrobuildinterface.gui`): bounding size, decorative icons (category
@@ -25,7 +25,7 @@ group! {
     /// building, ordered by benefit_per_cost descending, development
     /// descending, then province ID ascending. All numeric values are integer
     /// thousandths.
-    game Candidates "candidates" {
+    country Candidates "candidates" {
         /// The building's content key (such as `workshop`) or `"manufactory"`.
         building: String,
         /// Include provinces owned by the player's direct subjects (false when omitted).
@@ -37,14 +37,14 @@ group! {
     /// the cost; cancelling what is being built; and what is being built.
     /// In the player's view what is being built in another country's
     /// province is left out, as the province view does.
-    game Options "options" {
+    country Options "options" {
         /// The province.
         province: ProvinceId,
     } -> BuildingOptions, "province; constructing (building, progress from 0 to 1, finished, builder; null when nothing is being built); options: action (build, cancel or destroy), building, can, reasons, cost";
     /// Starts building a building in the province, for ducats, as the
     /// building panel's button does. Refused with the game's reasons, one a
     /// line, as building.options gives them.
-    game Build "build" {
+    country Build "build" {
         /// The province.
         province: ProvinceId,
         /// The building's content key, such as `marketplace`.
@@ -52,13 +52,13 @@ group! {
     } -> (), "null once the building is being built";
     /// Cancels the building the player is building in the province, as the
     /// building panel's button does; the game gives back what it gives back.
-    game Cancel "cancel" {
+    country Cancel "cancel" {
         /// The province.
         province: ProvinceId,
     } -> (), "null once done";
     /// Destroys a building that stands in one of the player's provinces, as
     /// the building panel's button does once the player confirms.
-    game Destroy "destroy" {
+    country Destroy "destroy" {
         /// The province.
         province: ProvinceId,
         /// The building's content key.

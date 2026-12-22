@@ -19,14 +19,14 @@ group! {
     /// promote for one not accepted, demote for an accepted one; each with
     /// whether the player can, why not as the button's tooltip says, and
     /// what it costs in diplomatic points.
-    game Options "options" {} -> Cultures, "primary, accepted, slots (used, max), cultures (culture, name, development, primary, accepted, actions: action, can, reasons, cost)";
+    country Options "options" {} -> Cultures, "primary, accepted, slots (used, max), cultures (culture, name, development, primary, accepted, actions: action, can, reasons, cost)";
 
     /// Makes a culture the player's primary culture, as the window's select
     /// button does once the player confirms, paying its cost in diplomatic
     /// points. Refused with the game's reasons when the player cannot, as
     /// `culture.options` says beforehand; `not_found` for a key no culture
     /// has.
-    game SetPrimary "set_primary" {
+    country SetPrimary "set_primary" {
         /// The culture's content key, such as `castilian`.
         culture: String,
     } -> (), "null once the game has made it the primary culture";
@@ -35,7 +35,7 @@ group! {
     /// does once the player confirms, taking one of the player's accepted
     /// culture slots and paying its cost in diplomatic points. Refused with
     /// the game's reasons when the player cannot.
-    game Promote "promote" {
+    country Promote "promote" {
         /// The culture's content key.
         culture: String,
     } -> (), "null once the game has accepted it";
@@ -44,7 +44,7 @@ group! {
     /// the player confirms, paying its cost in diplomatic points. Refused
     /// with the game's reasons when the player cannot, and when the culture
     /// is the primary one or not accepted.
-    game Demote "demote" {
+    country Demote "demote" {
         /// The culture's content key.
         culture: String,
     } -> (), "null once the game no longer accepts it";

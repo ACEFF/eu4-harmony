@@ -29,7 +29,7 @@
 //! The transport only reads and writes: it hands the engine typed requests and
 //! never touches game state.
 use crate::Reply;
-use eu4_harmony_remote::{response_json, sent_from_json_with_dev, As, Code, Error, Request, Response};
+use eu4_harmony_remote::{response_json, sent_from_json_with_dev, Acting, Code, Error, Request, Response};
 use std::{
     fs::File,
     io::{self, BufRead, BufReader, Read as _, Write as _},
@@ -120,7 +120,7 @@ fn choose() -> String {
 /// Serves the pipe `name`, handing its requests to `submit` and writing what
 /// happens to `log`: a thread waits for clients, and each client gets a
 /// thread of its own.
-pub fn serve(name: &str, submit: fn(Request, As) -> Reply, log: fn(&str)) -> io::Result<()> {
+pub fn serve(name: &str, submit: fn(Request, Acting) -> Reply, log: fn(&str)) -> io::Result<()> {
     let pipe = Arc::new(Pipe::new(name, submit, log)?);
     std::thread::Builder::new().name("remote pipe".into()).spawn(move || guarded("remote control's pipe", || listen(&pipe)))?;
     Ok(())
@@ -144,14 +144,14 @@ struct Pipe {
     /// The name as Windows takes it, NUL-terminated.
     wide: Vec<u16>,
     security: Security,
-    submit: fn(Request, As) -> Reply,
+    submit: fn(Request, Acting) -> Reply,
     log: fn(&str),
     /// How many clients came so far.
     clients: AtomicU64,
 }
 
 impl Pipe {
-    fn new(name: &str, submit: fn(Request, As) -> Reply, log: fn(&str)) -> io::Result<Self> {
+    fn new(name: &str, submit: fn(Request, Acting) -> Reply, log: fn(&str)) -> io::Result<Self> {
         let wide = name.encode_utf16().chain([0]).collect();
         Ok(Self { name: name.into(), wide, security: Security::current_user()?, submit, log, clients: AtomicU64::new(0) })
     }

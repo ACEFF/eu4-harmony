@@ -13,7 +13,7 @@ group! {
     /// and to which, as the province view's transfer occupation button and
     /// window tell the player: when not, the button's reasons (not the
     /// controller, under siege, no ally to take it).
-    game Options "options" {
+    country Options "options" {
         /// The province.
         province: ProvinceId,
     } -> Transfers, "can, reasons, cost, and allies: the countries the window lists to take it";
@@ -21,7 +21,7 @@ group! {
     /// occupation window lists, as picking it there does: the ally then
     /// occupies it. `rejected` when the player cannot hand it over, with
     /// the button's reasons, or when the window does not list that ally.
-    game Transfer "transfer" {
+    country Transfer "transfer" {
         /// The province.
         province: ProvinceId,
         /// The ally to take it.

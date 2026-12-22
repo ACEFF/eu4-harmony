@@ -11,24 +11,24 @@ group! {
     /// the court view shows them, each with whether the player can fire it
     /// and promote it now, why not as the court view's tooltips say, and
     /// what promoting it costs.
-    game List "list" {} -> Vec<HiredAdvisor>, "the advisors: id, name, kind, power, skill, culture, religion, salary, fire (can, reasons, cost), promote (can, reasons, cost)";
+    country List "list" {} -> Vec<HiredAdvisor>, "the advisors: id, name, kind, power, skill, culture, religion, salary, fire (can, reasons, cost), promote (can, reasons, cost)";
     /// The advisors the court view offers the player to hire now, each with
     /// whether the player can hire it, why not, and what hiring it costs in
     /// ducats; hiring one takes the place of the player's advisor of its
     /// kind of monarch power.
-    game Options "options" {} -> Vec<AdvisorOption>, "the advisors to hire: id, name, kind, power, skill, culture, religion, salary, can, reasons, cost";
+    country Options "options" {} -> Vec<AdvisorOption>, "the advisors to hire: id, name, kind, power, skill, culture, religion, salary, can, reasons, cost";
     /// Hires an advisor the court view offers, as its button does, paying
     /// its cost and firing the player's advisor of its kind of monarch power.
     /// Refused with the reasons `advisor.options` gives when the player
     /// cannot; `not_found` for an advisor the court view does not offer.
-    game Hire "hire" {
+    country Hire "hire" {
         /// The advisor, by its id in advisor.options.
         advisor: u32,
     } -> (), "null once the game has hired it";
     /// Fires one of the player's advisors, as the court view's button does
     /// once the player confirms. Refused with the game's reasons when the
     /// player cannot fire it yet.
-    game Fire "fire" {
+    country Fire "fire" {
         /// The advisor, by its id in advisor.list.
         advisor: u32,
     } -> (), "null once the game has fired it";
@@ -36,7 +36,7 @@ group! {
     /// court view's button does once the player confirms, paying its cost in
     /// ducats; its salary grows with its skill. Refused with the game's
     /// reasons when the player cannot.
-    game Promote "promote" {
+    country Promote "promote" {
         /// The advisor, by its id in advisor.list.
         advisor: u32,
     } -> (), "null once the game has promoted it";

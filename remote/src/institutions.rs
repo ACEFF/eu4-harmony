@@ -12,14 +12,14 @@ group! {
     /// the player's development has it, and what embracing it offers now,
     /// with whether the player can, the game's reasons why not and its cost
     /// in ducats. One embraced already offers nothing more.
-    game List "list" {} -> Vec<InstitutionOption>, "the institutions: institution (its content key), name, embraced, share, can, reasons, cost";
+    country List "list" {} -> Vec<InstitutionOption>, "the institutions: institution (its content key), name, embraced, share, can, reasons, cost";
 
     /// Embraces an institution, as the institutions view's button does,
     /// paying its cost in ducats. `rejected` with the game's reasons when
     /// the game would not let the player embrace it now, as
     /// `institution.list` says beforehand, or when the player has embraced
     /// it already; `not_found` for a key that names no institution.
-    game Embrace "embrace" {
+    country Embrace "embrace" {
         /// The institution's content key, such as `renaissance`.
         institution: String,
     } -> (), "null once the game has embraced it";

@@ -1,6 +1,7 @@
 -- Run once in every extension's Lua state, before its main.lua, with what
 -- the Lua host gives it. It finishes the sandbox and builds `game`.
-local call, WAIT, task, names, set_element, fetch, resume_watched, close_watched, set_window, show_popup, close_popup, start, cancel_task, awaiting, get_tooltip = ...
+local call, WAIT, task, caps, set_element, fetch, resume_watched, close_watched, set_window, show_popup, close_popup, start, cancel_task, awaiting, get_tooltip = ...
+local names, as_country_flags, check_country = caps.names, caps.as_country, caps.check_country
 
 -- The sandbox (ADR extensions-are-lua-in-a-sandbox): code from text only,
 -- nothing that reads files.
@@ -304,12 +305,68 @@ http = {
 }
 
 local game = {}
+local country_caps = {}
 for index, name in ipairs(names) do
   local group, action = name:match("^([^.]+)%.(.+)$")
   game[group] = game[group] or {}
   game[group][action] = function(...)
-    return finish(name, call(index, ...))
+    return finish(name, call(index, nil, ...))
   end
+  if as_country_flags[index] then
+    local g = country_caps[group]
+    if g == nil then
+      g = {}
+      country_caps[group] = g
+    end
+    g[action] = { index = index, name = name }
+  end
+end
+
+-- game.as(tag) returns a cached, read-only, lazily populated country-scoped
+-- game proxy whose supported country capabilities act as that country
+-- (ADR acting-country-and-subject-scope).
+local country_proxies = setmetatable({}, { __mode = "v" })
+local function readonly_country_proxy()
+  raw_error("game.as(...) proxy tables are read-only", 2)
+end
+
+game.as = function(tag)
+  if raw_type(tag) ~= "string" then
+    raw_error("game.as takes a country tag string, not a " .. raw_type(tag), 2)
+  end
+  local normalized = check_country(tag)
+  local cached = country_proxies[normalized]
+  if cached ~= nil then
+    return cached
+  end
+  local groups = {}
+  local scoped = setmetatable({}, {
+    __index = function(_, group)
+      local existing = groups[group]
+      if existing ~= nil then
+        return existing
+      end
+      local spec = country_caps[group]
+      if spec == nil then
+        return nil
+      end
+      local actions = {}
+      for action, cap in pairs(spec) do
+        actions[action] = function(...)
+          return finish(cap.name, call(cap.index, normalized, ...))
+        end
+      end
+      local group_proxy = setmetatable({}, {
+        __index = actions,
+        __newindex = readonly_country_proxy,
+      })
+      groups[group] = group_proxy
+      return group_proxy
+    end,
+    __newindex = readonly_country_proxy,
+  })
+  country_proxies[normalized] = scoped
+  return scoped
 end
 
 -- game.ui.<element>.visible = true: an element is set, never read.

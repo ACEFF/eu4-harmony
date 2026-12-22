@@ -11,7 +11,7 @@
 //! The game's reader takes almost any text and says nothing of what it could
 //! not read, so [`Commands::post`] writes the command it read out again and refuses it
 //! unless every key given came back with the value given.
-use super::{command_session, context, game, world_context, Fail, GResult};
+use super::{command_session, game, world_context, Fail, GResult};
 use eu4_harmony_core_native::{
     game_string, game_text,
     hooks::Call,
@@ -377,7 +377,7 @@ pub fn with_command<T>(written: &str, look: impl FnOnce(&Memory, usize) -> GResu
 pub fn passes(text: &str) -> Result<bool, Refused> {
     let given = Written::parse(text).map_err(Refused::Unread)?;
     let m = game()?;
-    context(m)?;
+    world_context(m)?;
     let Some(command) = read(m, &game_text::from_str(text))? else {
         return Err(Refused::Unread(format!("the game has no command {:?}", given.kind)));
     };

@@ -15,18 +15,18 @@ group! {
     /// granted), each with whether the player can grant it now, or revoke it
     /// when granted, and why not, in the game's words as its tooltip gives
     /// them.
-    game List "list" {} -> Vec<Estate>, "the estates: estate (its content key), name, loyalty, influence, land_share, privileges: privilege (its content key), name, granted, can, reasons, cost";
+    country List "list" {} -> Vec<Estate>, "the estates: estate (its content key), name, loyalty, influence, land_share, privileges: privilege (its content key), name, granted, can, reasons, cost";
 
     /// The estates view's interactions over crown land, by content key, such
     /// as `seize_land` and `sale_of_titles`, each with whether the player can
     /// use it now and why not: its conditions that do not hold, its cooldown.
-    game Interactions "interactions" {} -> Vec<EstateInteraction>, "the interactions: interaction (its content key), name, can, reasons, cost";
+    country Interactions "interactions" {} -> Vec<EstateInteraction>, "the interactions: interaction (its content key), name, can, reasons, cost";
 
     /// Grants an estate a privilege, as the privilege's button in the
     /// estates view does. `rejected` with the game's reasons when the game
     /// would not let the player grant it now; `not_found` for an estate the
     /// player does not have or a privilege that is not that estate's.
-    game GrantPrivilege "grant_privilege" {
+    country GrantPrivilege "grant_privilege" {
         /// The estate's content key, such as `estate_nobles`.
         estate: String,
         /// The privilege's content key, such as `estate_nobles_land_rights`.
@@ -38,7 +38,7 @@ group! {
     /// revoking costs, as the game takes it. `rejected` with the game's
     /// reasons when the game would not let the player revoke it now, or
     /// when it is not granted.
-    game RevokePrivilege "revoke_privilege" {
+    country RevokePrivilege "revoke_privilege" {
         /// The estate's content key.
         estate: String,
         /// The privilege's content key.
@@ -49,7 +49,7 @@ group! {
     /// button does. `rejected` with the game's reasons when the game would
     /// not let the player use it now; `not_found` for a key that names
     /// none.
-    game Interact "interact" {
+    country Interact "interact" {
         /// The interaction's content key, such as `seize_land`.
         interaction: String,
     } -> (), "null once the game has carried it out";
@@ -64,7 +64,7 @@ group! {
     /// estate takes one up when the player answers the game's event offering
     /// the estates' agendas (`question.answer`); no button asks for one, or
     /// completes or dismisses it.
-    game Agenda "agenda" {} -> AgendaInProgress, "agenda: null, or estate, agenda, name, expires, met, unmet";
+    country Agenda "agenda" {} -> AgendaInProgress, "agenda: null, or estate, agenda, name, expires, met, unmet";
 }
 
 /// The agenda an estate of the player's pursues, if any.

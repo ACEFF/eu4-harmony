@@ -12,13 +12,13 @@ group! {
     /// whether the player can complete it now, and why not: its conditions
     /// that do not hold, as its tooltip lists them, and the missions before
     /// it not completed.
-    game List "list" {} -> Vec<Mission>, "the missions: mission (its content key), name, column, completed, can, reasons, cost";
+    country List "list" {} -> Vec<Mission>, "the missions: mission (its content key), name, column, completed, can, reasons, cost";
 
     /// Completes a mission, as its button in the missions view does, which
     /// has the game carry out its effects. `rejected` with the game's
     /// reasons when the game would not let the player complete it now;
     /// `not_found` for a key that names none of the player's missions.
-    game Complete "complete" {
+    country Complete "complete" {
         /// The mission's content key.
         mission: String,
     } -> (), "null once the game has completed it";

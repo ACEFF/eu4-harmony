@@ -31,7 +31,7 @@ fn wrong(text: &str) -> String {
 
 /// An ask for the session, printing as `out` and `compact` say.
 fn session(out: Option<PathBuf>, compact: bool) -> Ask {
-    Ask { request: Request::Session(SessionRequest::Get {}), acting: As::Player, timeout: None, out, compact, test_game: None }
+    Ask { request: Request::Session(SessionRequest::Get {}), acting: Acting::PLAYER, timeout: None, out, compact, test_game: None }
 }
 
 fn temp(name: &str) -> PathBuf {
@@ -68,10 +68,12 @@ fn the_command_lines_own_options_go_anywhere() {
     assert_eq!((a.timeout, a.compact, a.out), (None, false, Some(PathBuf::from("shot.png"))));
     assert_eq!(a.request, Request::Army(ArmyRequest::Get { army: ArmyId(4294967377) }));
     // As the player unless told otherwise, wherever it is said.
-    assert_eq!(a.acting, As::Player);
-    assert_eq!(ask("--as-game army get 4294967377").acting, As::Game);
-    assert_eq!(ask("army get 4294967377 --as_game --as-game").acting, As::Game);
-    assert_eq!(ask("army get --as-player 4294967377").acting, As::Player);
+    assert_eq!(a.acting, Acting::PLAYER);
+    assert_eq!(ask("--as-game army get 4294967377").acting, Acting::GAME);
+    assert_eq!(ask("army get 4294967377 --as_game --as-game").acting, Acting::GAME);
+    assert_eq!(ask("army get --as-player 4294967377").acting, Acting::PLAYER);
+    assert_eq!(ask("--as-game --as-country fra monument list").acting, Acting::as_country(As::Game, CountryTag(*b"FRA")));
+    assert_eq!(ask("monument list --as-country TUR --include-subjects").acting, Acting::as_country(As::Player, CountryTag(*b"TUR")));
 }
 
 #[test]
@@ -110,6 +112,8 @@ fn a_wrong_command_line_says_why() {
         ("session.get --timeout", "--timeout needs a value"),
         ("session.get --out", "--out needs a value"),
         ("session.get --as-game --as-player", "--as-player and --as-game are one or the other"),
+        ("monument.list --as-country FRANCE", "--as-country takes a 3-character country tag"),
+        ("monument.list --as-country FRA --as-country TUR", "--as-country is given twice"),
     ] {
         let error = wrong(text);
         assert!(error.contains(says), "{text}: {error}");
@@ -123,6 +127,7 @@ const FLAGS: Capability = Capability {
     about: " Flags.",
     in_game: false,
     country: false,
+    as_country: false,
     extensions: true,
     as_game: false,
     args: &[
@@ -152,6 +157,7 @@ const SAY: Capability = Capability {
     about: " Says a text.",
     in_game: false,
     country: false,
+    as_country: false,
     extensions: true,
     as_game: false,
     args: &[
@@ -319,10 +325,27 @@ fn asks_the_game_down_its_pipe() {
     let name = pipe_name("game-asks-as-the-game");
     let served = serve_one(&name, |pipe, line| {
         assert_eq!(line, "{\"capability\":\"session.get\",\"as\":\"game\"}\n");
-        assert_eq!(eu4_harmony_remote::sent_from_json(line.trim()).unwrap(), (Request::Session(SessionRequest::Get {}), As::Game));
+        assert_eq!(eu4_harmony_remote::sent_from_json(line.trim()).unwrap(), (Request::Session(SessionRequest::Get {}), Acting::GAME));
         answer(pipe, "{\"ok\":true,\"result\":null}\n");
     });
     let outcome = ask("session get --as-game --compact").run(&name, &this_program());
+    assert_eq!(outcome.code, EXIT_OK);
+    served.join().unwrap();
+
+    // As the game acting as a specific country.
+    let name = pipe_name("game-asks-as-country");
+    let served = serve_one(&name, |pipe, line| {
+        assert_eq!(line, "{\"capability\":\"monument.list\",\"as\":\"game\",\"as_country\":\"FRA\"}\n");
+        assert_eq!(
+            eu4_harmony_remote::sent_from_json(line.trim()).unwrap(),
+            (
+                Request::Monument(eu4_harmony_remote::monuments::MonumentRequest::List { include_subjects: None }),
+                Acting::as_country(As::Game, CountryTag(*b"FRA"))
+            )
+        );
+        answer(pipe, "{\"ok\":true,\"result\":[]}\n");
+    });
+    let outcome = ask("monument list --as-game --as-country fra --compact").run(&name, &this_program());
     assert_eq!(outcome.code, EXIT_OK);
     served.join().unwrap();
 }
