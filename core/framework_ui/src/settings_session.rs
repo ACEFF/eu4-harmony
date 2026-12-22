@@ -621,7 +621,13 @@ pub(crate) fn advanced_page(
             status: None,
             control: Box::new(Widget::Dropdown { id: ADV_PEER_LOADER_SELECT, options, selected }),
         };
-        let button = Widget::Button { id: ADV_PEER_LOADER_SWITCH, label: words("EU4HARMONY_PEER_LOADER_SWITCH"), style: ButtonStyle::Normal };
+        let button = Widget::ButtonRow(vec![RowButton {
+            id: ADV_PEER_LOADER_SWITCH,
+            label: words("EU4HARMONY_PEER_LOADER_SWITCH"),
+            style: ButtonStyle::Normal,
+            enabled: !in_game,
+            align_right: true,
+        }]);
         if in_game {
             page.push(disable_widget(selector));
             page.push(disable_widget(button));
