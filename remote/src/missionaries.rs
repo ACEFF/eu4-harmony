@@ -15,7 +15,7 @@ group! {
     /// cost: a missionary, and the monthly upkeep in ducats while it works.
     /// In the player's view another's missionary's progress in another
     /// country's province is left out, as province.get leaves it out.
-    game Options "options" {
+    country Options "options" {
         /// The province.
         province: ProvinceId,
     } -> MissionaryOptions, "province; working: the player's missionary works there; progress: the conversion's progress in percent; send and recall, each can, reasons, cost";
@@ -23,28 +23,28 @@ group! {
     /// the player's religion, as the province view's button does. Refused
     /// with the game's reasons when the game would not let the player send
     /// one there now (`missionary.options` says so beforehand).
-    game Send "send" {
+    country Send "send" {
         /// The province.
         province: ProvinceId,
     } -> (), "null once the missionary is on its way";
     /// Recalls the player's missionary from a province, as the province
     /// view's button does once one works there, confirming the game's
     /// question: the progress made is lost.
-    game Recall "recall" {
+    country Recall "recall" {
         /// The province.
         province: ProvinceId,
     } -> (), "null once the missionary is recalled";
     /// The player's missionaries, and how many of them the game sends by
     /// itself, as the religion view shows them, with whether the player can
     /// raise or lower that number.
-    game Automatic "automatic" {} -> AutomaticMissionaries, "missionaries: the player's; automatic: how many the game sends by itself; raise and lower, each can, reasons, cost";
+    country Automatic "automatic" {} -> AutomaticMissionaries, "missionaries: the player's; automatic: how many the game sends by itself; raise and lower, each can, reasons, cost";
     /// Has the game send one more of the player's missionaries by itself, as
     /// the religion view's button does. Refused when it already sends them
     /// all.
-    game RaiseAutomatic "raise_automatic" {} -> (), "null once the number is raised";
+    country RaiseAutomatic "raise_automatic" {} -> (), "null once the number is raised";
     /// Has the game send one fewer of the player's missionaries by itself.
     /// Refused when it sends none.
-    game LowerAutomatic "lower_automatic" {} -> (), "null once the number is lowered";
+    country LowerAutomatic "lower_automatic" {} -> (), "null once the number is lowered";
 }
 
 /// What the province view's missionary button offers in a province.

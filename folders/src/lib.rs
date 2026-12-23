@@ -9,6 +9,7 @@ use std::{
 };
 
 mod item_id;
+pub mod peer_loaders;
 pub mod windows_crash_callback;
 
 pub use item_id::{parse_beta_published_file_id, parse_published_file_id, parse_workspace_codename};

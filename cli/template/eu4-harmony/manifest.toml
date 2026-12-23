@@ -2,7 +2,7 @@
 # (ADR manifest-in-toml-layout-by-convention): its extension is lua/main.lua,
 # its interface fragments are in ui/.
 id = "template-mod"
-api_version = "0.3"
+api_version = "0.4"
 description = "TEMPLATE_MOD_DESCRIPTION"
 # What the extension may do beyond the game, which the mods window shows the
 # player: the real time (clock), its own data folder (files), and HTTP and

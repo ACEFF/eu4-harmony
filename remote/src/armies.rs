@@ -9,30 +9,31 @@ group! {
     "army": ArmyRequest, ArmyAnswer;
 
     /// One of the player's armies or fleets.
-    game Get "get" {
+    country Get "get" {
         /// The army.
         army: ArmyId,
-    } -> Army, "the army: id, owner, kind (army or navy; of a navy id, owner, kind, province, regiments (its ships) and route are read), province, regiments, blocked (what stops it taking orders now: in_battle, sieging, retreating, exiled, movement_locked, attached, busy), route (the provinces still to go, in order), route_by (who set the route: this_mod, other_mod or player_or_game; null without one), aboard (the navy an army is aboard; null on land), carrying (a navy's regiments aboard), units (its regiments, or a navy's ships, by kind), strength and max_strength (its regiments' or ships' summed, 1 for one at full: an army's men are 1000 times it), morale and max_morale (as its panel shows them), leader (the leader's id; null without one) and maintenance (ducats a month at full maintenance, before the sliders; null in the player's view for another country's)";
+    } -> Army, "the army: id, owner, kind (army or navy), province, regiments (or a navy's ships), in_battle, sieging, assaulting, retreating, exiled, movement_locked, attached_to (the army or navy it follows; null when unattached), mission (its active native mission, or null when idle), mothballed (a navy's mothball state; false for an army), blocked (deprecated in api 0.4; kept for 0.3 compatibility), route (the provinces still to go, in order), route_by (who set the route: this_mod, other_mod or player_or_game; null without one), aboard (the navy an army is aboard; null on land), carrying (a navy's regiments aboard), units (its regiments, or a navy's ships, by kind), strength and max_strength (its regiments' or ships' summed, 1 for one at full: an army's men are 1000 times it), morale and max_morale (as its panel shows them), leader (the leader's id; null without one) and maintenance (ducats a month at full maintenance, before the sliders; null in the player's view for another country's)";
     /// The player's armies and fleets.
-    game List "list" {} -> Vec<Army>, "the armies and fleets, each as army.get answers it";
+    country List "list" {} -> Vec<Army>, "the armies and fleets, each as army.get answers it";
     /// The regiments of an army of the player's, or a fleet's ships, in the
     /// game's order (the panel sorts them by kind).
-    game Regiments "regiments" {
+    country Regiments "regiments" {
         /// The player's army or fleet.
         army: ArmyId,
     } -> Vec<Regiment>, "each regiment or ship: id, name, kind, unit_type (its key), strength (1 at full) and morale";
     /// The land armies in a province: every one for an extension and in the
     /// full view; in the player's view only those the player sees, none
     /// under fog of war, and not ready while visibility has not caught up
-    /// with the date; of another country's army only whether it is in
-    /// battle, sieging or retreating among what blocks it.
+    /// with the date; of another country's army only map-visible states
+    /// (in_battle, sieging, assaulting, retreating, exiled) are read.
     game At "at" {
         /// The province.
         province: ProvinceId,
     } -> Vec<Army>, "the armies there, each as army.get answers it, the route read for the player's own only";
     /// The route the game itself would choose for an army or a fleet of the
-    /// player's; not_found, with the reason, when there is none.
-    game RouteTo "route_to" {
+    /// player's (when movement-locked, keeping the locked first step and
+    /// continuing from there); not_found, with the reason, when there is none.
+    country RouteTo "route_to" {
         /// The player's army or fleet.
         army: ArmyId,
         /// Where it should go.
@@ -41,7 +42,7 @@ group! {
     /// Whether an army of the player's may go from a province to a
     /// neighboring one now: military access and terrain, and the strait
     /// between them, if any, open to it; forts are not considered.
-    game CanStep "can_step" {
+    country CanStep "can_step" {
         /// The player's land army.
         army: ArmyId,
         /// The province it would go from.
@@ -64,7 +65,7 @@ group! {
     /// fleet move with it, and an army aboard ordered to a coastal province
     /// lands there. With transports, an army is carried across the sea by
     /// the player's fleets as the player's automatic transport carries it.
-    game Move "move" {
+    country Move "move" {
         /// The player's army or fleet.
         army: ArmyId,
         /// Where it should go.
@@ -76,7 +77,7 @@ group! {
     } -> (), "nothing";
     /// Stops an army of the player's where it is, as the player would, also
     /// while the game is paused.
-    game Stop "stop" {
+    country Stop "stop" {
         /// The player's land army.
         army: ArmyId,
     } -> (), "nothing";
@@ -92,43 +93,43 @@ group! {
     /// attack_natives for an army; patrol, evade, and auto_transport or
     /// stop_auto_transport for a fleet; each with whether the player can, why
     /// not as the button's tooltip says, and what it costs.
-    game Options "options" {
+    country Options "options" {
         /// The player's army or fleet.
         army: ArmyId,
     } -> Vec<ArmyAction>, "the buttons: action (the capability that presses it), can, reasons, cost, kind (detach_kind's; null for the others) and targets (attach's; null for the others)";
     /// Splits an army or a fleet in half, as the panel's button does: the
     /// new one takes the smaller half.
-    game Split "split" {
+    country Split "split" {
         /// The player's army or fleet.
         army: ArmyId,
     } -> ArmyId, "the new army or fleet";
     /// Merges armies, or fleets, of the player's in one province into the
     /// first, as the panel's button does with them selected.
-    game Merge "merge" {
+    country Merge "merge" {
         /// The player's armies, or fleets, the first the one the others
         /// merge into.
         armies: ArmyList,
     } -> (), "nothing";
     /// Disbands an army or a fleet of the player's, as the panel's button
     /// does once the player confirms.
-    game Disband "disband" {
+    country Disband "disband" {
         /// The player's army or fleet.
         army: ArmyId,
     } -> (), "nothing";
     /// Consolidates an army's regiments, as the panel's button does: the
     /// men of weak regiments fill up the others of their kind, and the
     /// emptied ones are removed.
-    game Consolidate "consolidate" {
+    country Consolidate "consolidate" {
         /// The player's land army.
         army: ArmyId,
     } -> (), "nothing";
     /// Has an army drill, as the panel's button does: it stays where it is.
-    game Drill "drill" {
+    country Drill "drill" {
         /// The player's land army.
         army: ArmyId,
     } -> (), "nothing";
     /// Stops an army drilling, as the panel's button does.
-    game StopDrill "stop_drill" {
+    country StopDrill "stop_drill" {
         /// The player's land army.
         army: ArmyId,
     } -> (), "nothing";
@@ -136,7 +137,7 @@ group! {
     /// the player's into a new one, as a click on the kind's icon on its
     /// card does. Refused with the game's reasons, which `army.options`
     /// gives beforehand.
-    game DetachKind "detach_kind" {
+    country DetachKind "detach_kind" {
         /// The player's army or fleet.
         army: ArmyId,
         /// The kind to detach: infantry, cavalry or artillery from an army,
@@ -147,7 +148,7 @@ group! {
     /// province, as the panel's Attach button and its window do: it then
     /// follows that one. Refused when the game would not let it attach
     /// there; `army.options` lists those it may attach to.
-    game Attach "attach" {
+    country Attach "attach" {
         /// The player's army or fleet.
         army: ArmyId,
         /// The army or fleet to attach to.
@@ -155,40 +156,40 @@ group! {
     } -> (), "nothing";
     /// Detaches an army or a fleet of the player's from the one it is
     /// attached to, as the panel's Detach button does.
-    game Detach "detach" {
+    country Detach "detach" {
         /// The player's attached army or fleet.
         army: ArmyId,
     } -> (), "nothing";
     /// Attaches an army of the player's in a port to the transports there,
     /// as the panel's Attach to Transport button does: it embarks when they
     /// leave. Refused with the game's reasons.
-    game AttachToTransport "attach_to_transport" {
+    country AttachToTransport "attach_to_transport" {
         /// The player's land army.
         army: ArmyId,
     } -> (), "nothing";
     /// Detaches an army of the player's from the transports it waits for,
     /// as the panel's Detach from Transport button does.
-    game DetachFromTransport "detach_from_transport" {
+    country DetachFromTransport "detach_from_transport" {
         /// The player's land army.
         army: ArmyId,
     } -> (), "nothing";
     /// Detaches an army's special units (those a government, an estate or
     /// an idea gives, such as banners) into a new army, as the panel's
     /// Detach Special Units button does. Refused with the game's reasons.
-    game DetachSpecialUnits "detach_special_units" {
+    country DetachSpecialUnits "detach_special_units" {
         /// The player's land army.
         army: ArmyId,
     } -> ArmyId, "the new army";
     /// Has a fleet of the player's carry the player's armies on its own, as
     /// the fleet panel's Enable Automatic Transportation button does.
     /// Refused while it is mothballed or has no ship that carries troops.
-    game AutoTransport "auto_transport" {
+    country AutoTransport "auto_transport" {
         /// The player's fleet.
         army: ArmyId,
     } -> (), "nothing";
     /// Stops a fleet of the player's carrying armies on its own, as the
     /// fleet panel's Disable Automatic Transportation button does.
-    game StopAutoTransport "stop_auto_transport" {
+    country StopAutoTransport "stop_auto_transport" {
         /// The player's fleet.
         army: ArmyId,
     } -> (), "nothing";
@@ -198,7 +199,7 @@ group! {
     /// a sea region; patrol or evade towards where the fleet was last moved
     /// (army.move it first). Refused when the game's command refuses it,
     /// with no reason.
-    game Mission "mission" {
+    country Mission "mission" {
         /// The player's fleet.
         army: ArmyId,
         /// The mission: protect_trade, privateer, hunt_pirates,
@@ -210,32 +211,32 @@ group! {
         target: Option<u32>,
     } -> (), "nothing";
     /// Stops a fleet's mission, as the fleet panel's button does.
-    game StopMission "stop_mission" {
+    country StopMission "stop_mission" {
         /// The player's fleet.
         army: ArmyId,
     } -> (), "nothing";
     /// Scorches the earth of the province the army is in, a province of
     /// the player's, for military points, as the army panel's button does:
     /// enemy armies there lose supply.
-    game ScorchEarth "scorch_earth" {
+    country ScorchEarth "scorch_earth" {
         /// The player's land army.
         army: ArmyId,
     } -> (), "nothing";
     /// Takes over the colony the army is in, an enemy's, for military
     /// points, as the army panel's button does.
-    game SeizeColony "seize_colony" {
+    country SeizeColony "seize_colony" {
         /// The player's land army.
         army: ArmyId,
     } -> (), "nothing";
     /// Burns the colony the army is in, an enemy's, for military points, as
     /// the army panel's button does.
-    game BurnColony "burn_colony" {
+    country BurnColony "burn_colony" {
         /// The player's land army.
         army: ArmyId,
     } -> (), "nothing";
     /// Attacks the natives of the uncolonized province the army is in, for
     /// military points, as the army panel's button does.
-    game AttackNatives "attack_natives" {
+    country AttackNatives "attack_natives" {
         /// The player's land army.
         army: ArmyId,
     } -> (), "nothing";
@@ -273,13 +274,45 @@ pub enum ArmyKind {
     Navy,
 }
 
-/// What stops an army taking orders now.
+/// The native mission an army or fleet is running (`CUnitMission` type).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, crate::shape::Shaped)]
+#[serde(rename_all = "snake_case")]
+pub enum UnitMission {
+    ProtectTrade,
+    Privateer,
+    HuntPirates,
+    Patrol,
+    Explore,
+    Evade,
+    HuntFleets,
+    Blockade,
+    Intercept,
+    Repair,
+    Circumnavigate,
+    ExploreLand,
+    HuntRebels,
+    CarpetSiege,
+    Drill,
+    /// Any other non-idle mission kind returned by the game.
+    Other,
+}
+
+/// Deprecated in api 0.4 (kept for api 0.3 compatibility): hard states that
+/// prevent `army.stop` on a land army. Prefer the dedicated state fields on
+/// [`Army`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, crate::shape::Shaped)]
 #[serde(rename_all = "snake_case")]
 pub enum Blocked {
     InBattle,
+    /// Legacy variant kept for api 0.3 compatibility; besieging armies may
+    /// take routes and orders unless assaulting a fort, and this variant is no
+    /// longer emitted.
     Sieging,
+    /// It is assaulting a besieged fort (`CSiege::assault` is set).
+    Assaulting,
     Retreating,
+    /// Legacy variant kept for api 0.3 compatibility; exiled armies may take
+    /// routes and orders and this variant is no longer emitted.
     Exiled,
     MovementLocked,
     /// It is attached to another army.
@@ -287,8 +320,9 @@ pub enum Blocked {
     /// Legacy variant kept for api 0.3 compatibility; having followers attached
     /// no longer blocks orders and is no longer emitted.
     HasFollowers,
-    /// It runs a task of the game's own (such as hunting rebels) or is
-    /// otherwise not idle.
+    /// Legacy variant kept for api 0.3 compatibility; native missions no
+    /// longer block routes or orders (read `army.mission` instead) and this
+    /// variant is no longer emitted.
     Busy,
 }
 
@@ -305,8 +339,7 @@ pub enum RouteBy {
     PlayerOrGame,
 }
 
-/// An army, or a navy, of which the ID, owner, kind, province, ships (as
-/// regiments) and route are read.
+/// An army, or a navy, with its factual state, composition, and route.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, crate::shape::Shaped)]
 pub struct Army {
     pub id: ArmyId,
@@ -316,7 +349,39 @@ pub struct Army {
     pub province: Option<ProvinceId>,
     /// Its regiments; a navy's ships.
     pub regiments: u32,
-    /// What stops it taking orders now; empty when it can take them.
+    /// Whether it is in a battle.
+    #[serde(default)]
+    pub in_battle: bool,
+    /// Whether a land army is besieging a province; false for a navy.
+    #[serde(default)]
+    pub sieging: bool,
+    /// Whether a land army is assaulting a besieged fort; false for a navy.
+    #[serde(default)]
+    pub assaulting: bool,
+    /// Whether a land army is retreating; false for a navy.
+    #[serde(default)]
+    pub retreating: bool,
+    /// Whether a land army is exiled (black-flagged); false for a navy.
+    #[serde(default)]
+    pub exiled: bool,
+    /// Whether movement into the next province is locked (for a navy, also
+    /// true while an army aboard it is movement-locked).
+    #[serde(default)]
+    pub movement_locked: bool,
+    /// The army or navy this unit is attached to; null when unattached.
+    #[serde(default)]
+    pub attached_to: Option<ArmyId>,
+    /// The native mission this unit is running; null when idle.
+    #[serde(default)]
+    pub mission: Option<UnitMission>,
+    /// Whether a navy is mothballed; false for an army.
+    #[serde(default)]
+    pub mothballed: bool,
+    /// Deprecated in api 0.4: kept for api 0.3 compatibility, listing the hard
+    /// states that prevent stopping an army (`in_battle`, `assaulting`,
+    /// `retreating`, `movement_locked`, `attached`). Prefer the dedicated
+    /// state fields above.
+    #[serde(default)]
     pub blocked: Vec<Blocked>,
     /// The provinces still to go, in order; read for the player's own
     /// armies only.

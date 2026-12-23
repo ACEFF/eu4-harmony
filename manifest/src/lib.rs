@@ -68,10 +68,23 @@ impl Manifest {
         Ok(manifest)
     }
 
-    /// Whether the mod was written for the catalogue version `provided`: in
-    /// 0.x only that version itself (ADR one-capability-catalogue).
+    /// Whether a framework providing capability catalogue `provided` supports
+    /// this mod: same major version and `provided.minor >= required.minor`
+    /// (with `0.x` backward compatibility starting at `0.3`, since `0.1`/`0.2`
+    /// predated breaking changes such as `on_save` -> `save_data`;
+    /// ADR minor-api-versions-stay-backward-compatible).
     pub fn built_for(&self, provided: &str) -> bool {
-        self.api_version == provided
+        match (parse_api_version(&self.api_version), parse_api_version(provided)) {
+            (Some((0, req_minor)), Some((0, prov_minor))) => {
+                if prov_minor >= 3 {
+                    req_minor >= 3 && prov_minor >= req_minor
+                } else {
+                    req_minor == prov_minor
+                }
+            }
+            (Some((req_major, req_minor)), Some((prov_major, prov_minor))) => req_major == prov_major && prov_minor >= req_minor,
+            _ => false,
+        }
     }
 
     /// Why a framework that provides the catalogue version `provided` cannot
@@ -79,6 +92,16 @@ impl Manifest {
     pub fn unsupported(&self, provided: &str) -> Option<String> {
         (!self.built_for(provided)).then(|| format!("written for api_version {}, this Harmony provides {provided}", self.api_version))
     }
+}
+
+/// Parses a canonical `<major>.<minor>` API version string (no leading zeros).
+fn parse_api_version(version: &str) -> Option<(u32, u32)> {
+    let (major, minor) = version.split_once('.')?;
+    let valid_part = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) && !(s.len() > 1 && s.starts_with('0'));
+    if !valid_part(major) || !valid_part(minor) {
+        return None;
+    }
+    Some((major.parse().ok()?, minor.parse().ok()?))
 }
 
 /// A host as `network` lists it and a URL names it: a name or an address
@@ -554,19 +577,33 @@ permissions = { network = [\"https://x.com\"] }"
         assert!(is_harmony(&root));
         let refused = HarmonyMod::read(&root).unwrap_err();
         assert!(refused.starts_with("eu4-harmony/manifest.toml: ") && refused.contains("api_version"), "{refused}");
-        write(FILE, "id = \"m\"\napi_version = \"0.1\"");
+        write(FILE, "id = \"m\"\napi_version = \"0.5\"");
         write("lua/main.lua", "return {}");
         write("ui/stray.gui", "");
         let read = HarmonyMod::read(&root).unwrap();
         assert_eq!(read.layout.extension.as_deref(), Some(EXTENSION));
         assert_eq!(
-            read.problems("0.2"),
+            read.problems("0.4"),
             [
-                "eu4-harmony/manifest.toml: written for api_version 0.1, this Harmony provides 0.2",
+                "eu4-harmony/manifest.toml: written for api_version 0.5, this Harmony provides 0.4",
                 "eu4-harmony/ui/stray.gui: not where the layout puts anything, so the game never reads it",
             ]
         );
-        assert_eq!(read.manifest.unsupported("0.1"), None);
+        assert_eq!(read.manifest.unsupported("0.5"), None);
+        assert_eq!(read.manifest.unsupported("0.6"), None);
+        assert!(read.manifest.unsupported("1.5").is_some());
+        let older = Manifest::parse("id = \"m\"\napi_version = \"0.3\"").unwrap();
+        assert_eq!(older.unsupported("0.4"), None);
+        assert_eq!(older.unsupported("0.3"), None);
+        assert!(older.unsupported("0.2").is_some());
+        assert!(older.unsupported("1.0").is_some());
+        let pre_compat = Manifest::parse("id = \"m\"\napi_version = \"0.2\"").unwrap();
+        assert!(pre_compat.unsupported("0.4").is_some());
+        assert_eq!(pre_compat.unsupported("0.2"), None);
+        let leading_zero = Manifest::parse("id = \"m\"\napi_version = \"0.03\"").unwrap();
+        assert!(leading_zero.unsupported("0.4").is_some());
+        let invalid = Manifest::parse("id = \"m\"\napi_version = \"0.3.1\"").unwrap();
+        assert!(invalid.unsupported("0.3.1").is_some());
         let _ = std::fs::remove_dir_all(root);
     }
 

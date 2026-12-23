@@ -953,6 +953,10 @@ fn every_function_the_game_calls_is_guarded() {
             let code = code.strip_prefix("unsafe ").unwrap_or(code);
             if !(code.starts_with("extern \"C\" fn ") || code.starts_with("extern \"C-unwind\" fn ") || code.starts_with("extern \"system\" fn "))
                 || code.contains("eu4_harmony_bootstrap")
+                // `bootstrap_entry` runs under its own `catch_unwind` + `fail_startup`
+                // and uses non-unwinding `"system"` ABI so `eu4_harmony_bootstrap` in
+                // `.text$zzz` compiles to a tail jump without a trailing EH funclet.
+                || (src.path.ends_with("app/src/lib.rs") && code.starts_with("extern \"system\" fn bootstrap_entry("))
             {
                 continue;
             }

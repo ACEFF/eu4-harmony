@@ -14,14 +14,14 @@ group! {
     /// doctrine the player has already, its conditions, the treasury) and
     /// its cost in ducats, which grows with the sailors of the player's
     /// navy.
-    game Options "options" {} -> Vec<NavalDoctrineOption>, "the doctrines: doctrine (its content key), name, current, can, reasons, cost";
+    country Options "options" {} -> Vec<NavalDoctrineOption>, "the doctrines: doctrine (its content key), name, current, can, reasons, cost";
 
     /// Chooses a naval doctrine, as its button in the military view's list
     /// does, paying its cost in ducats; the doctrine the player had is
     /// lost. `rejected` with the game's reasons when the player cannot now,
     /// as `naval_doctrine.options` says beforehand; `not_found` for a key
     /// that names no doctrine.
-    game Choose "choose" {
+    country Choose "choose" {
         /// The doctrine's content key, such as `merchant_navy`.
         doctrine: String,
     } -> (), "null once the game has set the doctrine";

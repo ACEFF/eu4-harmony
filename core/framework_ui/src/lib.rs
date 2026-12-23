@@ -15,6 +15,7 @@ mod d3d9;
 pub mod fonts_page;
 mod modal_stack;
 pub mod mods_window;
+pub mod peer_loaders;
 mod settings_session;
 pub mod software;
 pub mod text;
@@ -30,8 +31,8 @@ use eu4_harmony_loc::Language;
 use fonts_page::{FontSystem, FontsPage};
 use modal_stack::{Modal, ModalKind, ModalStack};
 use settings_session::{
-    DumpAction, DumpStatus, OpenSettings, SettingsSession, SettingsSnapshot, SettingsWords, CANCEL, DISABLE_DUMPS, ENABLE_DUMPS, ISSUES, OPEN_ISSUES,
-    OPEN_LOGS, RESET_PAGE, SAVE, TROUBLESHOOTING, VIEW_UPDATE_NOTES,
+    DumpAction, DumpStatus, OpenSettings, SettingsSession, SettingsSnapshot, SettingsWords, ADV_PEER_LOADER_SWITCH, CANCEL, DISABLE_DUMPS, ENABLE_DUMPS,
+    ISSUES, OPEN_ISSUES, OPEN_LOGS, RESET_PAGE, SAVE, TROUBLESHOOTING, VIEW_UPDATE_NOTES,
 };
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -41,6 +42,7 @@ use widgets::{Action, ButtonStyle, Command, Measure, Rect, RowButton, Widget, Wi
 /// Callbacks wired once by `app` so `framework_ui` never depends on `session`.
 pub struct FrameworkUiHooks {
     pub request_restart: fn() -> Result<(), String>,
+    pub switch_peer_loader: fn(&eu4_harmony_folders::peer_loaders::PeerLoader) -> Result<(), String>,
 }
 
 static HOOKS: OnceLock<FrameworkUiHooks> = OnceLock::new();
@@ -96,6 +98,10 @@ trait UiHost {
     fn update_notes_auto_show(&self) -> bool;
     fn set_update_notes_auto_show(&mut self, enabled: bool) -> Result<(), String>;
     fn take_pending_update_notes(&mut self) -> Option<crate::update_notes::PendingUpdateNotes>;
+    fn peer_loaders(&self) -> Vec<eu4_harmony_folders::peer_loaders::PeerLoader>;
+    fn take_pending_peer_loader_prompt(&mut self) -> Option<crate::peer_loaders::PendingPrompt>;
+    fn dismiss_peer_loaders(&mut self, ids: &[String]) -> Result<(), String>;
+    fn switch_peer_loader(&mut self, peer: &eu4_harmony_folders::peer_loaders::PeerLoader) -> Result<(), String>;
 }
 
 struct LiveHost {
@@ -277,6 +283,22 @@ impl UiHost for LiveHost {
     fn take_pending_update_notes(&mut self) -> Option<crate::update_notes::PendingUpdateNotes> {
         crate::update_notes::take_pending_auto_show()
     }
+
+    fn peer_loaders(&self) -> Vec<eu4_harmony_folders::peer_loaders::PeerLoader> {
+        crate::peer_loaders::discovered()
+    }
+
+    fn take_pending_peer_loader_prompt(&mut self) -> Option<crate::peer_loaders::PendingPrompt> {
+        crate::peer_loaders::take_pending_prompt()
+    }
+
+    fn dismiss_peer_loaders(&mut self, ids: &[String]) -> Result<(), String> {
+        crate::peer_loaders::dismiss(ids)
+    }
+
+    fn switch_peer_loader(&mut self, peer: &eu4_harmony_folders::peer_loaders::PeerLoader) -> Result<(), String> {
+        HOOKS.get().map_or_else(|| Err("loader switching is unavailable".into()), |h| (h.switch_peer_loader)(peer))
+    }
 }
 
 /// Self-contained framework UI shell: owns screen/scale/mouse, menu
@@ -312,6 +334,37 @@ static FAILED: AtomicBool = AtomicBool::new(false);
 static FRAME: AtomicU64 = AtomicU64::new(0);
 static MAIN_MENU_FRAME: AtomicU64 = AtomicU64::new(u64::MAX);
 static MODAL: AtomicBool = AtomicBool::new(false);
+/// Lock-free mirror of whether `Event::Move` must run interactively under `UI`
+/// (a modal window or draggable notice is currently open). When false, bare
+/// `WM_MOUSEMOVE` messages record their latest client coordinates atomically
+/// without locking `UI` or cloning `Settings`.
+static INTERACTIVE_MOVE: AtomicBool = AtomicBool::new(false);
+static PENDING_MOUSE_DIRTY: AtomicBool = AtomicBool::new(false);
+static PENDING_MOUSE_XY: AtomicU64 = AtomicU64::new(0);
+
+#[inline]
+fn pack_f32_pair(x: f32, y: f32) -> u64 {
+    u64::from(x.to_bits()) | (u64::from(y.to_bits()) << 32)
+}
+
+#[inline]
+fn unpack_f32_pair(packed: u64) -> (f32, f32) {
+    (f32::from_bits(packed as u32), f32::from_bits((packed >> 32) as u32))
+}
+
+#[inline]
+fn record_pending_mouse(x: f32, y: f32) {
+    PENDING_MOUSE_XY.store(pack_f32_pair(x, y), Ordering::Relaxed);
+    PENDING_MOUSE_DIRTY.store(true, Ordering::Release);
+}
+
+#[inline]
+fn flush_pending_mouse<H: UiHost>(shell: &mut Shell<H>) {
+    if PENDING_MOUSE_DIRTY.swap(false, Ordering::AcqRel) {
+        let (x, y) = unpack_f32_pair(PENDING_MOUSE_XY.load(Ordering::Relaxed));
+        shell.set_client_mouse(x, y);
+    }
+}
 
 /// The main menu drew this frame; its corner card shows while it does.
 pub fn main_menu_frame() {
@@ -661,6 +714,14 @@ impl<H: UiHost> Shell<H> {
         !self.modals.is_empty()
     }
 
+    fn interactive_move(&self) -> bool {
+        self.modal() || self.notice.is_some()
+    }
+
+    fn set_client_mouse(&mut self, x: f32, y: f32) {
+        self.mouse = (x / self.scale, y / self.scale);
+    }
+
     /// Single source of truth for the topmost modal window, shared by drawing,
     /// event dispatch, tooltip hit-testing, and debug inspection.
     fn active_modal(&self) -> Option<&Window> {
@@ -730,9 +791,15 @@ impl<H: UiHost> Shell<H> {
         let has_update_notes = self.host.has_update_notes();
         let channel = self.host.install_channel();
         let build_commit = self.host.build_commit();
+        let peer_loaders = self.host.peer_loaders();
         let snapshot = SettingsSnapshot { current: &current, troubleshooting: &troubleshooting, has_update_notes, channel, build_commit };
         let session = with_settings_words(&self.host, |words| {
-            SettingsSession::open(OpenSettings { next, fonts, display_hz, dumps, in_game, initial_page, screen: self.screen }, &snapshot, words, measure)
+            SettingsSession::open(
+                OpenSettings { next, fonts, display_hz, dumps, peer_loaders, in_game, initial_page, screen: self.screen },
+                &snapshot,
+                words,
+                measure,
+            )
         });
         self.modals.push(Modal::Settings(Box::new(session)));
     }
@@ -864,6 +931,42 @@ impl<H: UiHost> Shell<H> {
         self.modals.remove(ModalKind::UpdateNotes);
     }
 
+    fn open_peer_loader_prompt(&mut self, measure: &dyn Measure, pending: crate::peer_loaders::PendingPrompt) {
+        if pending.peers.is_empty() {
+            return;
+        }
+        let selected = pending.selected.min(pending.peers.len() - 1);
+        let ww = |key: &str, args: &[(&str, &str)]| self.host.words(key, args);
+        let mut window = crate::peer_loaders::prompt_window(&pending.peers, selected, &ww);
+        window.center(measure, self.screen.0, self.screen.1);
+        self.modals.push(Modal::PeerLoaderPrompt { window, peers: pending.peers, selected });
+    }
+
+    fn open_switch_loader_confirm(
+        &mut self,
+        measure: &dyn Measure,
+        peer: eu4_harmony_folders::peer_loaders::PeerLoader,
+        from_prompt: bool,
+        error: Option<&str>,
+    ) {
+        self.cancel_interactions();
+        let preview = (!from_prompt).then(|| self.modals.settings().and_then(SettingsSession::preview_language)).flatten();
+        let ww = |key: &str, args: &[(&str, &str)]| host_words(&self.host, preview, key, args);
+        let mut window = crate::peer_loaders::confirm_window(&peer, error, &ww);
+        window.center(measure, self.screen.0, self.screen.1);
+        self.modals.push(Modal::SwitchLoaderConfirm { window, peer, from_prompt });
+    }
+
+    fn dismiss_peer_loader_prompt(&mut self) {
+        let ids: Vec<String> = self.modals.peer_loader_prompt_mut().map(|(peers, _)| peers.iter().map(|p| p.id.clone()).collect()).unwrap_or_default();
+        self.modals.remove(ModalKind::PeerLoaderPrompt);
+        if !ids.is_empty() {
+            if let Err(e) = self.host.dismiss_peer_loaders(&ids) {
+                log!("framework UI: failed to save dismissed peer loaders: {e}");
+            }
+        }
+    }
+
     fn cancel_interactions(&mut self) {
         if let Some((_, window)) = self.notice.as_mut() {
             window.cancel_interaction();
@@ -898,6 +1001,8 @@ impl<H: UiHost> Shell<H> {
         if self.in_main_menu() && !self.modal() && self.notice.is_none() {
             if let Some(pending) = self.host.take_pending_update_notes() {
                 self.open_update_notes(measure, pending.previous_seen.as_deref());
+            } else if let Some(pending) = self.host.take_pending_peer_loader_prompt() {
+                self.open_peer_loader_prompt(measure, pending);
             }
         }
         if let Some((action, result)) = self.host.poll_dump_op() {
@@ -967,6 +1072,48 @@ impl<H: UiHost> Shell<H> {
                     Some(Action::Pressed(UPDATE_NOTES_CLOSE)) | Some(Action::Closed) => self.close_update_notes(),
                     _ => {}
                 },
+                ModalKind::PeerLoaderPrompt => match action {
+                    Some(Action::Chose(crate::peer_loaders::PROMPT_SELECT, index)) => {
+                        if let Some((peers, selected)) = self.modals.peer_loader_prompt_mut() {
+                            if index < peers.len() {
+                                *selected = index;
+                            }
+                        }
+                    }
+                    Some(Action::Pressed(crate::peer_loaders::PROMPT_SWITCH)) => {
+                        let chosen = self.modals.peer_loader_prompt_mut().and_then(|(peers, selected)| peers.get(*selected).cloned());
+                        if let Some(peer) = chosen {
+                            self.open_switch_loader_confirm(measure, peer, true, None);
+                        }
+                    }
+                    Some(Action::Pressed(crate::peer_loaders::PROMPT_STAY)) | Some(Action::Closed) => self.dismiss_peer_loader_prompt(),
+                    _ => {}
+                },
+                ModalKind::SwitchLoaderConfirm => match action {
+                    Some(Action::Pressed(crate::peer_loaders::CONFIRM_SWITCH)) => {
+                        let pending = self.modals.switch_loader_confirm().map(|(peer, from_prompt)| (peer.clone(), from_prompt));
+                        if let Some((peer, from_prompt)) = pending {
+                            match self.host.switch_peer_loader(&peer) {
+                                Ok(()) => {
+                                    self.modals.remove(ModalKind::SwitchLoaderConfirm);
+                                    if from_prompt {
+                                        self.modals.remove(ModalKind::PeerLoaderPrompt);
+                                    } else {
+                                        self.close_settings();
+                                    }
+                                }
+                                Err(e) => {
+                                    log!("framework UI: failed to switch to peer loader {}: {e}", peer.product_name);
+                                    self.open_switch_loader_confirm(measure, peer, from_prompt, Some(&e));
+                                }
+                            }
+                        }
+                    }
+                    Some(Action::Pressed(crate::peer_loaders::CONFIRM_CANCEL)) | Some(Action::Closed) => {
+                        self.modals.remove(ModalKind::SwitchLoaderConfirm);
+                    }
+                    _ => {}
+                },
                 ModalKind::Mods => match action {
                     Some(Action::Chose("mods", index)) => self.mod_chosen(index),
                     Some(Action::Closed) => self.close_mods(),
@@ -1012,6 +1159,12 @@ impl<H: UiHost> Shell<H> {
                         let state = self.host.troubleshooting_state();
                         if let Some(settings) = self.modals.settings_mut() {
                             with_settings_words(&self.host, |words| settings.set_troubleshooting(&state, words));
+                        }
+                    }
+                    Some(Action::Pressed(ADV_PEER_LOADER_SWITCH)) => {
+                        let chosen = self.modals.settings().filter(|s| !s.in_game()).and_then(|s| s.selected_peer_loader().cloned());
+                        if let Some(peer) = chosen {
+                            self.open_switch_loader_confirm(measure, peer, false, None);
                         }
                     }
                     Some(Action::Pressed(CANCEL)) | Some(Action::Pressed(_)) | Some(Action::Closed) => self.request_close_settings(measure),
@@ -1281,7 +1434,11 @@ impl FrameworkUi {
     }
 
     fn sync_font_language(&self) {
-        self.font.set_language(self.shell.display_language(), settings::current().body_font.as_ref());
+        let wanted = self.shell.display_language();
+        if self.font.language() == wanted {
+            return;
+        }
+        self.font.set_language(wanted, settings::current().body_font.as_ref());
     }
 }
 
@@ -1292,18 +1449,31 @@ pub fn pointer_over_ui() -> bool {
     if FAILED.load(Ordering::Relaxed) || eu4_harmony_core_render::present::holding() {
         return false;
     }
-    let Ok(guard) = UI.try_lock() else { return false };
-    let Some(ui) = guard.as_ref() else { return false };
+    let Ok(mut guard) = UI.try_lock() else { return false };
+    let Some(ui) = guard.as_mut() else { return false };
+    flush_pending_mouse(&mut ui.shell);
     ui.shell.tooltip_content(&ui.font).is_some()
 }
 
 pub fn handle_input(event: input::Event) -> bool {
+    if let input::Event::Move(x, y) = event {
+        if !INTERACTIVE_MOVE.load(Ordering::Acquire) {
+            record_pending_mouse(x, y);
+            return false;
+        }
+    }
     let mut guard = UI.lock().unwrap_or_else(|e| e.into_inner());
     let Some(ui) = guard.as_mut() else { return false };
+    if matches!(event, input::Event::Move(..)) {
+        PENDING_MOUSE_DIRTY.store(false, Ordering::Relaxed);
+    } else {
+        flush_pending_mouse(&mut ui.shell);
+    }
     ui.sync_font_language();
     let taken = ui.shell.event(&ui.font, event);
     ui.sync_font_language();
     MODAL.store(ui.shell.modal(), Ordering::Relaxed);
+    INTERACTIVE_MOVE.store(ui.shell.interactive_move(), Ordering::Release);
     taken
 }
 
@@ -1343,9 +1513,11 @@ pub unsafe fn frame(device: *mut c_void, scale: f32, in_game_menu: bool, frame: 
     if ui.shell.sync_frame(frame_number, (menu != u64::MAX).then_some(menu), in_game_menu, pixels, scale) {
         ui.shell.clamp_open_windows(&ui.font);
     }
+    flush_pending_mouse(&mut ui.shell);
     ui.shell.tick(&ui.font);
     ui.sync_font_language();
     MODAL.store(ui.shell.modal(), Ordering::Relaxed);
+    INTERACTIVE_MOVE.store(ui.shell.interactive_move(), Ordering::Release);
     let commands = ui.shell.commands(&ui.font);
     if let Err(e) = unsafe { ui.backend.draw(device, &ui.font, &commands, scale) } {
         log!("framework UI draw failed: {e}");
@@ -1372,8 +1544,9 @@ pub fn answer_debug(
     };
 
     let FrameworkUiRequest::State {} = request;
-    let guard = UI.lock().unwrap_or_else(|e| e.into_inner());
-    let ui = guard.as_ref().ok_or_else(|| Error::new(Code::NotReady, "framework UI has not rendered a frame yet"))?;
+    let mut guard = UI.lock().unwrap_or_else(|e| e.into_inner());
+    let ui = guard.as_mut().ok_or_else(|| Error::new(Code::NotReady, "framework UI has not rendered a frame yet"))?;
+    flush_pending_mouse(&mut ui.shell);
     Ok(FrameworkUiAnswer::State(ui.shell.debug_state(&ui.font)))
 }
 
@@ -1401,7 +1574,16 @@ mod tests {
         let ww = |_: Option<Language>, key: &str, args: &[(&str, &str)]| words_with(key, args);
         let words = SettingsWords { words_with: &ww, words_in: &keys_in };
         SettingsSession::open(
-            OpenSettings { next: next.clone(), fonts, display_hz, dumps: DumpStatus::NotConfigured, in_game, initial_page: None, screen: (1200.0, 900.0) },
+            OpenSettings {
+                next: next.clone(),
+                fonts,
+                display_hz,
+                dumps: DumpStatus::NotConfigured,
+                peer_loaders: Vec::new(),
+                in_game,
+                initial_page: None,
+                screen: (1200.0, 900.0),
+            },
             &snapshot,
             &words,
             &FixedMeasure,
@@ -1627,6 +1809,7 @@ mod tests {
                 fonts: FontsPage::new(Some(fonts_page::tests::installed()), &current),
                 display_hz: 180,
                 dumps: DumpStatus::NotConfigured,
+                peer_loaders: Vec::new(),
                 in_game: false,
                 initial_page: None,
                 screen: (1200.0, 900.0),
@@ -1757,7 +1940,7 @@ mod tests {
             (DumpStatus::from_op(DumpAction::Enable, Err(std::io::Error::other("denied"))), true, false, Some("EU4HARMONY_DUMPS_FAILED ERROR=denied")),
             (DumpStatus::from_op(DumpAction::Disable, Err(std::io::Error::other("locked"))), false, true, Some("EU4HARMONY_DUMPS_DISABLE_FAILED ERROR=locked")),
         ] {
-            let page = advanced_page(&settings, 60, &state, false, &keys, &keys_with);
+            let page = advanced_page(&settings, 60, &state, &[], 0, false, &keys, &keys_with);
             assert!(has_action_button(&page, OPEN_LOGS));
             assert_eq!(has_action_button(&page, ENABLE_DUMPS), has_enable);
             assert_eq!(has_action_button(&page, DISABLE_DUMPS), has_disable);
@@ -1900,6 +2083,11 @@ mod tests {
         update_notes: std::collections::BTreeMap<Language, Vec<crate::update_notes::VersionNotes>>,
         update_notes_auto_show: bool,
         pending_update_notes: Option<crate::update_notes::PendingUpdateNotes>,
+        peer_loaders: Vec<eu4_harmony_folders::peer_loaders::PeerLoader>,
+        pending_peer_loader_prompt: Option<crate::peer_loaders::PendingPrompt>,
+        dismissed_peer_loaders: Vec<Vec<String>>,
+        switched_peer_loaders: Vec<String>,
+        switch_peer_error: Option<String>,
     }
 
     impl Default for FakeHost {
@@ -1929,6 +2117,11 @@ mod tests {
                 update_notes: std::collections::BTreeMap::new(),
                 update_notes_auto_show: true,
                 pending_update_notes: None,
+                peer_loaders: Vec::new(),
+                pending_peer_loader_prompt: None,
+                dismissed_peer_loaders: Vec::new(),
+                switched_peer_loaders: Vec::new(),
+                switch_peer_error: None,
             }
         }
     }
@@ -2065,6 +2258,23 @@ mod tests {
         }
         fn take_pending_update_notes(&mut self) -> Option<crate::update_notes::PendingUpdateNotes> {
             self.pending_update_notes.take()
+        }
+        fn peer_loaders(&self) -> Vec<eu4_harmony_folders::peer_loaders::PeerLoader> {
+            self.peer_loaders.clone()
+        }
+        fn take_pending_peer_loader_prompt(&mut self) -> Option<crate::peer_loaders::PendingPrompt> {
+            self.pending_peer_loader_prompt.take()
+        }
+        fn dismiss_peer_loaders(&mut self, ids: &[String]) -> Result<(), String> {
+            self.dismissed_peer_loaders.push(ids.to_vec());
+            Ok(())
+        }
+        fn switch_peer_loader(&mut self, peer: &eu4_harmony_folders::peer_loaders::PeerLoader) -> Result<(), String> {
+            if let Some(err) = &self.switch_peer_error {
+                return Err(err.clone());
+            }
+            self.switched_peer_loaders.push(peer.product_name.clone());
+            Ok(())
         }
     }
 
@@ -2663,6 +2873,63 @@ mod tests {
         assert_eq!(shell.display_language(), Language::SimpChinese);
     }
 
+    #[test]
+    fn pending_mouse_fast_path_packs_coords_flushes_with_current_scale_and_tracks_interactive_move() {
+        for (x, y) in [(0.0f32, 0.0), (123.5, 456.25), (-42.75, -0.5), (3840.0, 2160.0)] {
+            assert_eq!(unpack_f32_pair(pack_f32_pair(x, y)), (x, y));
+        }
+
+        let mut shell = Shell::new(FakeHost::default());
+        shell.sync_frame(1, Some(1), false, (1920.0, 1080.0), 1.0);
+        assert!(!shell.interactive_move());
+
+        // Fast-path move records raw client pixels; flushing after a GUI scale
+        // change converts using the live scale and clears the dirty flag.
+        record_pending_mouse(300.0, 150.0);
+        assert!(PENDING_MOUSE_DIRTY.load(Ordering::Acquire));
+        shell.sync_frame(2, Some(2), false, (1920.0, 1080.0), 1.5);
+        flush_pending_mouse(&mut shell);
+        assert!(!PENDING_MOUSE_DIRTY.load(Ordering::Acquire));
+        assert_eq!(shell.mouse, (200.0, 100.0));
+
+        // A second flush when clean must not overwrite a direct move.
+        shell.set_client_mouse(90.0, 45.0);
+        flush_pending_mouse(&mut shell);
+        assert_eq!(shell.mouse, (60.0, 30.0));
+
+        // Moving onto the main-menu corner card through the pending fast path
+        // makes `tooltip_content` suppress native tooltips once flushed, and a
+        // subsequent click opens Settings and enables `interactive_move`.
+        let w = |key: &str, args: &[(&str, &str)]| shell.host.words(key, args);
+        let settings_item = corner(CornerContext::MainMenu, shell.screen, shell.host.install_channel(), &FixedMeasure, &w)
+            .into_iter()
+            .find(|item| item.opens == Opens::Settings)
+            .expect("settings corner item");
+        let cx = (settings_item.rect.x + settings_item.rect.w * 0.5) * shell.scale;
+        let cy = (settings_item.rect.y + settings_item.rect.h * 0.5) * shell.scale;
+        record_pending_mouse(cx, cy);
+        flush_pending_mouse(&mut shell);
+        assert!(shell.tooltip_content(&FixedMeasure).is_some());
+        assert!(shell.event(&FixedMeasure, input::Event::Down(cx, cy)));
+        assert!(shell.modal());
+        assert!(shell.interactive_move());
+
+        // Closing the modal returns `interactive_move` to false; a visible
+        // notice sets it back to true until dismissed.
+        assert!(shell.event(&FixedMeasure, input::Event::Escape));
+        assert!(!shell.modal());
+        assert!(!shell.interactive_move());
+
+        shell.host.notice = Some(eu4_harmony_core_base::notice::Showing { number: 1, title: "Notice".into(), text: "Body".into() });
+        shell.tick(&FixedMeasure);
+        assert!(!shell.modal());
+        assert!(shell.interactive_move());
+
+        shell.host.notice = None;
+        shell.tick(&FixedMeasure);
+        assert!(!shell.interactive_move());
+    }
+
     #[cfg(feature = "dev")]
     #[test]
     fn shell_debug_state_mirrors_modal_stack_precedence_and_notice_fallback() {
@@ -2727,5 +2994,194 @@ mod tests {
         let s4 = shell.debug_state(&FixedMeasure);
         assert_eq!(s4.active_modal, "restart_prompt");
         assert_eq!(s4.settings_page, None);
+    }
+
+    #[test]
+    fn peer_loader_prompt_queues_after_update_notes_dismisses_and_switches_with_confirmation() {
+        let alpha = eu4_harmony_folders::peer_loaders::PeerLoader {
+            product_name: "Alpha".into(),
+            id: "alpha".into(),
+            file_name: "version.dll.alpha".into(),
+            path: std::path::PathBuf::from("version.dll.alpha"),
+        };
+        let beta = eu4_harmony_folders::peer_loaders::PeerLoader {
+            product_name: "Beta".into(),
+            id: "beta".into(),
+            file_name: "version.dll.beta".into(),
+            path: std::path::PathBuf::from("version.dll.beta"),
+        };
+        let mut host = FakeHost {
+            peer_loaders: vec![alpha.clone(), beta.clone()],
+            pending_peer_loader_prompt: Some(crate::peer_loaders::PendingPrompt { peers: vec![alpha.clone(), beta.clone()], selected: 1 }),
+            pending_update_notes: Some(crate::update_notes::PendingUpdateNotes { previous_seen: None }),
+            ..Default::default()
+        };
+        host.update_notes.insert(
+            Language::English,
+            vec![crate::update_notes::VersionNotes {
+                version: env!("CARGO_PKG_VERSION").into(),
+                notes: crate::update_notes::LocalizedNotes {
+                    summary: "Summary".into(),
+                    highlights: vec![crate::update_notes::Highlight { title: "T".into(), detail: "D".into() }],
+                },
+            }],
+        );
+        let mut shell = Shell::new(host);
+        shell.sync_frame(1, Some(1), false, (1280.0, 720.0), 1.0);
+        shell.tick(&FixedMeasure);
+        // Update notes takes precedence so two startup modals never overlap.
+        assert_eq!(shell.modals.top_kind(), Some(ModalKind::UpdateNotes));
+
+        // Closing update notes reveals the one-time peer loader prompt on the
+        // next tick, pre-selecting index 1 ("Beta").
+        assert!(shell.event(&FixedMeasure, input::Event::Escape));
+        shell.tick(&FixedMeasure);
+        assert_eq!(shell.modals.top_kind(), Some(ModalKind::PeerLoaderPrompt));
+
+        // Clicking Switch opens the confirmation window for Beta without dismissing the prompt.
+        let (sx, sy) = text_pos(modal_window(&shell, ModalKind::PeerLoaderPrompt).unwrap(), "EU4HARMONY_PEER_LOADER_SWITCH");
+        assert!(shell.event(&FixedMeasure, input::Event::Down(sx, sy)));
+        assert_eq!(shell.modals.top_kind(), Some(ModalKind::SwitchLoaderConfirm));
+        assert!(shell.host.dismissed_peer_loaders.is_empty());
+        let _ = text_pos(modal_window(&shell, ModalKind::SwitchLoaderConfirm).unwrap(), "EU4HARMONY_PEER_LOADER_CONFIRM_ACTION LOADER=Beta");
+
+        // Cancelling confirmation returns to the prompt.
+        let (cx, cy) = text_pos(modal_window(&shell, ModalKind::SwitchLoaderConfirm).unwrap(), "EU4HARMONY_PEER_LOADER_CONFIRM_CANCEL");
+        assert!(shell.event(&FixedMeasure, input::Event::Down(cx, cy)));
+        assert_eq!(shell.modals.top_kind(), Some(ModalKind::PeerLoaderPrompt));
+
+        // Choosing Alpha in the prompt dropdown switches the target to Alpha.
+        let (dx, dy) = text_pos(modal_window(&shell, ModalKind::PeerLoaderPrompt).unwrap(), "Beta");
+        assert!(shell.event(&FixedMeasure, input::Event::Down(dx, dy)));
+        let (ox, oy) = text_pos(modal_window(&shell, ModalKind::PeerLoaderPrompt).unwrap(), "Alpha");
+        assert!(shell.event(&FixedMeasure, input::Event::Down(ox, oy)));
+        let (sx, sy) = text_pos(modal_window(&shell, ModalKind::PeerLoaderPrompt).unwrap(), "EU4HARMONY_PEER_LOADER_SWITCH");
+        assert!(shell.event(&FixedMeasure, input::Event::Down(sx, sy)));
+        let _ = text_pos(modal_window(&shell, ModalKind::SwitchLoaderConfirm).unwrap(), "EU4HARMONY_PEER_LOADER_CONFIRM_ACTION LOADER=Alpha");
+        assert!(shell.event(&FixedMeasure, input::Event::Escape));
+        assert_eq!(shell.modals.top_kind(), Some(ModalKind::PeerLoaderPrompt));
+
+        // Clicking Stay persists dismissal for all detected peer loaders and closes.
+        let (stx, sty) = text_pos(modal_window(&shell, ModalKind::PeerLoaderPrompt).unwrap(), "EU4HARMONY_PEER_LOADER_STAY");
+        assert!(shell.event(&FixedMeasure, input::Event::Down(stx, sty)));
+        assert!(shell.modals.is_empty());
+        assert_eq!(shell.host.dismissed_peer_loaders, vec![vec!["alpha".to_string(), "beta".to_string()]]);
+
+        // Opening Settings -> Advanced shows the switcher; choosing Beta does not
+        // dirty Settings, and selection survives language preview and Reset page.
+        shell.open_settings_at(&FixedMeasure, Some(Page::Advanced));
+        let (dx, dy) = text_pos(settings_window_of(&shell), "Alpha");
+        assert!(shell.event(&FixedMeasure, input::Event::Down(dx, dy)));
+        let (ox, oy) = text_pos(settings_window_of(&shell), "Beta");
+        assert!(shell.event(&FixedMeasure, input::Event::Down(ox, oy)));
+        assert!(!shell.modals.settings().unwrap().is_dirty());
+        assert_eq!(shell.modals.settings().unwrap().selected_peer_loader().map(|p| p.id.as_str()), Some("beta"));
+
+        // Resetting Advanced page keeps the peer-loader selection intact.
+        let (rx, ry) = text_pos(settings_window_of(&shell), "EU4HARMONY_SETTINGS_RESET_PAGE");
+        assert!(shell.event(&FixedMeasure, input::Event::Down(rx, ry)));
+        assert_eq!(shell.modals.settings().unwrap().selected_peer_loader().map(|p| p.id.as_str()), Some("beta"));
+
+        // Switching language preview on LanguageFonts and returning preserves selection and dirty state.
+        let (lx, ly) = side_pos(settings_window_of(&shell), Page::LanguageFonts);
+        assert!(shell.event(&FixedMeasure, input::Event::Down(lx, ly)));
+        let korean = Language::ALL.iter().position(|&l| l == Language::Korean).unwrap();
+        shell.settings_chose(&FixedMeasure, "language", korean);
+        assert!(shell.modals.settings().unwrap().is_dirty());
+        let (adv_x, adv_y) = side_pos(settings_window_of(&shell), Page::Advanced);
+        assert!(shell.event(&FixedMeasure, input::Event::Down(adv_x, adv_y)));
+        assert_eq!(shell.modals.settings().unwrap().selected_peer_loader().map(|p| p.id.as_str()), Some("beta"));
+
+        // Clicking Switch opens confirmation for Beta; cancelling keeps dirty Settings intact.
+        let (asx, asy) = text_pos(settings_window_of(&shell), "korean:EU4HARMONY_PEER_LOADER_SWITCH");
+        assert!(shell.event(&FixedMeasure, input::Event::Down(asx, asy)));
+        assert_eq!(shell.modals.top_kind(), Some(ModalKind::SwitchLoaderConfirm));
+        let (cx, cy) = text_pos(modal_window(&shell, ModalKind::SwitchLoaderConfirm).unwrap(), "korean:EU4HARMONY_PEER_LOADER_CONFIRM_CANCEL");
+        assert!(shell.event(&FixedMeasure, input::Event::Down(cx, cy)));
+        assert_eq!(shell.modals.top_kind(), Some(ModalKind::Settings));
+        assert!(shell.modals.settings().unwrap().is_dirty());
+
+        // Retrying Switch handles failure inline and closes Settings cleanly on success.
+        let (asx, asy) = text_pos(settings_window_of(&shell), "korean:EU4HARMONY_PEER_LOADER_SWITCH");
+        assert!(shell.event(&FixedMeasure, input::Event::Down(asx, asy)));
+        shell.host.switch_peer_error = Some("folder read-only".into());
+        let (ax, ay) = text_pos(modal_window(&shell, ModalKind::SwitchLoaderConfirm).unwrap(), "korean:EU4HARMONY_PEER_LOADER_CONFIRM_ACTION LOADER=Beta");
+        assert!(shell.event(&FixedMeasure, input::Event::Down(ax, ay)));
+        assert_eq!(shell.modals.top_kind(), Some(ModalKind::SwitchLoaderConfirm));
+        assert!(modal_window(&shell, ModalKind::SwitchLoaderConfirm)
+            .unwrap()
+            .body
+            .iter()
+            .any(|w| matches!(w, Widget::Label(s) if s.contains("folder read-only"))));
+
+        shell.host.switch_peer_error = None;
+        let (ax, ay) = text_pos(modal_window(&shell, ModalKind::SwitchLoaderConfirm).unwrap(), "korean:EU4HARMONY_PEER_LOADER_CONFIRM_ACTION LOADER=Beta");
+        assert!(shell.event(&FixedMeasure, input::Event::Down(ax, ay)));
+        assert!(shell.modals.is_empty());
+        assert_eq!(shell.host.switched_peer_loaders, vec!["Beta".to_string()]);
+    }
+
+    #[test]
+    fn peer_loader_prompt_escape_dismisses_and_leaving_main_menu_evicts_without_dismissing() {
+        let alpha = eu4_harmony_folders::peer_loaders::PeerLoader {
+            product_name: "Alpha".into(),
+            id: "alpha".into(),
+            file_name: "version.dll.alpha".into(),
+            path: std::path::PathBuf::from("version.dll.alpha"),
+        };
+
+        // Pressing Escape on the one-time prompt dismisses it persistently.
+        let mut escaped = Shell::new(FakeHost {
+            peer_loaders: vec![alpha.clone()],
+            pending_peer_loader_prompt: Some(crate::peer_loaders::PendingPrompt { peers: vec![alpha.clone()], selected: 0 }),
+            ..Default::default()
+        });
+        escaped.sync_frame(1, Some(1), false, (1280.0, 720.0), 1.0);
+        escaped.tick(&FixedMeasure);
+        assert_eq!(escaped.modals.top_kind(), Some(ModalKind::PeerLoaderPrompt));
+        assert!(escaped.event(&FixedMeasure, input::Event::Escape));
+        assert!(escaped.modals.is_empty());
+        assert_eq!(escaped.host.dismissed_peer_loaders, vec![vec!["alpha".to_string()]]);
+
+        // Leaving the main menu evicts both prompt and confirmation without persisting dismissal.
+        let mut leaving = Shell::new(FakeHost {
+            peer_loaders: vec![alpha.clone()],
+            pending_peer_loader_prompt: Some(crate::peer_loaders::PendingPrompt { peers: vec![alpha], selected: 0 }),
+            ..Default::default()
+        });
+        leaving.sync_frame(1, Some(1), false, (1280.0, 720.0), 1.0);
+        leaving.tick(&FixedMeasure);
+        let (sx, sy) = text_pos(modal_window(&leaving, ModalKind::PeerLoaderPrompt).unwrap(), "EU4HARMONY_PEER_LOADER_SWITCH");
+        assert!(leaving.event(&FixedMeasure, input::Event::Down(sx, sy)));
+        assert_eq!(leaving.modals.top_kind(), Some(ModalKind::SwitchLoaderConfirm));
+        leaving.sync_frame(10, Some(1), false, (1280.0, 720.0), 1.0);
+        leaving.tick(&FixedMeasure);
+        assert!(leaving.modals.is_empty());
+        assert!(leaving.host.dismissed_peer_loaders.is_empty());
+    }
+
+    #[test]
+    fn advanced_peer_loader_controls_are_hidden_without_peers_and_disabled_in_game() {
+        // Without peer loaders, Settings -> Advanced shows no peer-loader widgets.
+        let mut no_peers = Shell::new(FakeHost::default());
+        no_peers.sync_frame(1, Some(1), false, (1280.0, 720.0), 1.0);
+        no_peers.open_settings_at(&FixedMeasure, Some(Page::Advanced));
+        let adv_body = &settings_window_of(&no_peers).body;
+        assert!(has_action_button(adv_body, OPEN_LOGS));
+        assert!(!has_action_button(adv_body, ADV_PEER_LOADER_SWITCH));
+
+        // In-game with peer loaders present, the controls render disabled and clicks do nothing.
+        let alpha = eu4_harmony_folders::peer_loaders::PeerLoader {
+            product_name: "Alpha".into(),
+            id: "alpha".into(),
+            file_name: "version.dll.alpha".into(),
+            path: std::path::PathBuf::from("version.dll.alpha"),
+        };
+        let mut in_game = Shell::new(FakeHost { peer_loaders: vec![alpha], ..Default::default() });
+        in_game.sync_frame(1, None, true, (1280.0, 720.0), 1.0);
+        in_game.open_settings_at(&FixedMeasure, Some(Page::Advanced));
+        let (asx, asy) = text_pos(settings_window_of(&in_game), "EU4HARMONY_PEER_LOADER_SWITCH");
+        assert!(in_game.event(&FixedMeasure, input::Event::Down(asx, asy)));
+        assert_eq!(in_game.modals.top_kind(), Some(ModalKind::Settings));
     }
 }

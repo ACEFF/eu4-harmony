@@ -8,7 +8,7 @@
 //! how its value is written in JSON. A capability added to the crate so
 //! appears here with no change to this file.
 use crate::pipe::{self, Failure};
-use eu4_harmony_remote::{capabilities, prose, As, Binary, Capability, Kind, Parameter, Request, Sent};
+use eu4_harmony_remote::{capabilities, prose, Acting, As, Binary, Capability, CountryTag, Kind, Parameter, Request, Sent};
 use serde_json::{Map, Value};
 use std::{
     fs,
@@ -33,7 +33,7 @@ const PIPE_WAIT: Duration = Duration::from_secs(10);
 
 /// The command line's own options, which no capability's argument may be
 /// named.
-const OPTIONS: [&str; 7] = ["timeout", "out", "compact", "help", "test_game", "as_player", "as_game"];
+const OPTIONS: [&str; 8] = ["timeout", "out", "compact", "help", "test_game", "as_player", "as_game", "as_country"];
 
 /// Runs `eu4-harmony game` with the arguments after `game`; returns the exit
 /// code.
@@ -79,9 +79,10 @@ enum Command {
 #[derive(Debug)]
 struct Ask {
     request: Request,
-    /// As the player, or as the game (ADR
-    /// requests-act-as-the-player-or-as-the-game).
-    acting: As,
+    /// As the player or as the game, and optionally as a specific country
+    /// (ADR requests-act-as-the-player-or-as-the-game, ADR
+    /// acting-country-and-subject-scope).
+    acting: Acting,
     /// The longest the whole call may take.
     timeout: Option<Duration>,
     /// Where bytes in the answer go.
@@ -114,7 +115,8 @@ impl Outcome {
 /// options: every word after it is a value, even one that starts with `--`.
 fn parse(raw: &[String]) -> Result<Command, String> {
     let (mut timeout, mut out, mut compact, mut help, mut test_game) = (None, None, false, false, None);
-    let mut acting = None;
+    let mut role = None;
+    let mut as_country = None;
     let mut words = Vec::new();
     let mut values: &[String] = &[];
     let mut i = 0;
@@ -129,12 +131,20 @@ fn parse(raw: &[String]) -> Result<Command, String> {
             Some("out") => out = Some(PathBuf::from(option_value(raw, &mut i)?)),
             Some("compact") => compact = true,
             Some("test_game") => test_game = Some(option_value(raw, &mut i)?.to_string()),
+            Some("as_country") => {
+                if as_country.is_some() {
+                    return Err("--as-country is given twice".into());
+                }
+                let raw_tag = option_value(raw, &mut i)?;
+                let parsed = CountryTag::parse(raw_tag).ok_or_else(|| format!("--as-country takes a 3-character country tag, not {raw_tag:?}"))?;
+                as_country = Some(parsed);
+            }
             Some(word @ ("as_player" | "as_game")) => {
                 let asked = if word == "as_game" { As::Game } else { As::Player };
-                if acting.is_some_and(|before| before != asked) {
+                if role.is_some_and(|before| before != asked) {
                     return Err("--as-player and --as-game are one or the other".into());
                 }
-                acting = Some(asked);
+                role = Some(asked);
             }
             Some(_) => help = true,
             None if raw[i] == "-h" => help = true,
@@ -152,7 +162,8 @@ fn parse(raw: &[String]) -> Result<Command, String> {
                 return Ok(Command::Help(Some(capability)));
             }
             let request = request(&capability, &words[used..], values)?;
-            Ok(Command::Ask(Ask { request, acting: acting.unwrap_or_default(), timeout, out, compact, test_game }))
+            let acting = Acting { role: role.unwrap_or_default(), country: as_country };
+            Ok(Command::Ask(Ask { request, acting, timeout, out, compact, test_game }))
         }
     }
 }
@@ -313,7 +324,7 @@ fn usage() -> String {
         "eu4-harmony game: use the running game through remote control
 
 usage:
-  eu4-harmony game <capability> [--<argument> <value>]... [--as-game] [--timeout <seconds>] [--out <file>] [--compact] [--test-game <name>] [-- <value>...]
+  eu4-harmony game <capability> [--<argument> <value>]... [--as-game] [--as-country <tag>] [--timeout <seconds>] [--out <file>] [--compact] [--test-game <name>] [-- <value>...]
       Sends the game one request and prints the result as JSON. Values may
       also come without their names, in the order of the arguments, and a
       name's dot may be a space: eu4-harmony game army move <army> 151. The
@@ -329,6 +340,9 @@ options:
   --as-game            Acts as the game: it reads everything the game keeps,
                        and may do what the game's and the mods' scripts do,
                        which no player could (eu4-harmony wiki remote).
+  --as-country <tag>   Acts as the given country (3-character tag, such as FRA)
+                       for capabilities that support acting-country overrides;
+                       requires --as-game.
   --timeout <seconds>  Gives up after this long in all, waiting for the game to
                        open its pipe included; a request given up before it ran
                        never runs. Without it the pipe is waited for {} s, and

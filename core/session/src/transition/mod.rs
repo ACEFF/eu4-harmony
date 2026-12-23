@@ -112,12 +112,29 @@ static COURSE: Course = Course::new();
 /// the main menu; consumed on the main thread's next main-menu frame.
 static RESTART_REQUESTED: AtomicBool = AtomicBool::new(false);
 
+/// Optional override notice posted when a queued main-menu restart fails
+/// (for example after swapping `version.dll` to a peer loader).
+static RESTART_FAILURE_NOTICE: std::sync::Mutex<Option<(&'static str, eu4_harmony_core_base::notice::Message)>> = std::sync::Mutex::new(None);
+
 /// Schedules a graceful restart of `eu4.exe -skiplauncher` on the next
 /// main-menu frame. Refuses when not in the main menu.
 pub fn request_restart() -> std::result::Result<(), String> {
     if !matches!(sessions::at(), At::MainMenu(_)) {
         return Err("restart is only available from the main menu".into());
     }
+    *RESTART_FAILURE_NOTICE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    RESTART_REQUESTED.store(true, Ordering::Release);
+    Ok(())
+}
+
+/// Schedules a graceful restart of `eu4.exe -skiplauncher` on the next
+/// main-menu frame, posting `(notice_key, message)` instead of the default
+/// restart-failed notice if the main-menu restart fails asynchronously.
+pub fn request_restart_with_failure_notice(notice_key: &'static str, message: eu4_harmony_core_base::notice::Message) -> std::result::Result<(), String> {
+    if !matches!(sessions::at(), At::MainMenu(_)) {
+        return Err("restart is only available from the main menu".into());
+    }
+    *RESTART_FAILURE_NOTICE.lock().unwrap_or_else(|e| e.into_inner()) = Some((notice_key, message));
     RESTART_REQUESTED.store(true, Ordering::Release);
     Ok(())
 }
@@ -192,14 +209,12 @@ pub fn main_menu_frame(m: &Memory, frontend: usize) {
     let frontend = MainMenu::from_addr(frontend);
     leave::main_menu_frame(frontend);
     if RESTART_REQUESTED.swap(false, Ordering::AcqRel) {
+        let failure_notice = RESTART_FAILURE_NOTICE.lock().unwrap_or_else(|e| e.into_inner()).take();
         let res = frontend.ok_or_else(|| "unexpected main menu object".to_string()).and_then(|f| leave::request_restart_from_main_menu(m, f));
         if let Err(e) = res {
             log!("leave: graceful restart from main menu failed: {e}");
-            eu4_harmony_core_base::notice::post(
-                "restart failed",
-                eu4_harmony_core_base::notice::Repeat::Always,
-                eu4_harmony_core_base::notice::Message::new("EU4HARMONY_RESTART_FAILED"),
-            );
+            let (key, message) = failure_notice.unwrap_or_else(|| ("restart failed", eu4_harmony_core_base::notice::Message::new("EU4HARMONY_RESTART_FAILED")));
+            eu4_harmony_core_base::notice::post(key, eu4_harmony_core_base::notice::Repeat::Always, message);
         }
         return;
     }

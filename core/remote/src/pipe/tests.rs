@@ -46,7 +46,14 @@ macro_rules! test_pipe {
 }
 
 impl Test {
-    fn start(test: &str, engine: &'static Engine, log: &'static Mutex<Vec<String>>, submit: fn(Request, As) -> Reply, write: fn(&str), place: Place) -> Self {
+    fn start(
+        test: &str,
+        engine: &'static Engine,
+        log: &'static Mutex<Vec<String>>,
+        submit: fn(Request, Acting) -> Reply,
+        write: fn(&str),
+        place: Place,
+    ) -> Self {
         let name = pipe_name(test);
         serve(&name, submit, write).unwrap();
         let place = Arc::new(Mutex::new(place));

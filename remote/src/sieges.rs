@@ -15,7 +15,7 @@ group! {
     /// besieged, each with whether the player can, why not as the button's
     /// tooltip says, and what it costs. In the player's view a province fog
     /// of war hides has no siege.
-    game Options "options" {
+    country Options "options" {
         /// The besieged province.
         province: ProvinceId,
     } -> Vec<SiegeAction>, "one for each, in the order bombard, naval_bombard, assault, sorties: action, can, reasons, cost";

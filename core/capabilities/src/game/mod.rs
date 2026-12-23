@@ -18,9 +18,10 @@ pub mod wars;
 #[cfg(any(test, feature = "testing"))]
 pub use crate::fake_game::buffers;
 pub use eu4_harmony_core_world::{
-    action, commands, conditions, content, context, context_any, country, envoys, fail, game, map_manager, modifiers, named, paused, player, power, reasons,
-    special_countries, thousandths, unbulleted, view, world_context, world_context_any, As, Caller, Country, CountryTable, Ctx, Fail, GResult, InWorld,
-    NativeWorld, Province as NativeProvince, Status, Tag, View, World, MAX_PROVINCES, MAX_UNITS,
+    action, commands, conditions, content, context, context_any, context_for, country, country_and_subjects, country_named, direct_subjects, envoys, fail,
+    game, map_manager, modifiers, named, paused, player, power, provinces_owned_by_any, reasons, special_countries, thousandths, unbulleted, view,
+    world_context, world_context_any, Acting, As, Caller, Country, CountryTable, Ctx, Fail, GResult, InWorld, NativeWorld, Province as NativeProvince, Status,
+    Tag, View, World, MAX_PROVINCES, MAX_UNITS,
 };
 
 /// Declares each capability group's module of the layer, and collects the
@@ -76,6 +77,25 @@ impl Session {
         let m = game()?;
         let ctx = context(m)?;
         Ok(Self { m, ctx, view: view(caller), caller, commands: commands::Commands::Game })
+    }
+
+    pub fn open_as(caller: Caller, country: eu4_harmony_remote::CountryTag) -> GResult<Self> {
+        let m = game()?;
+        let ctx = context_for(m, country)?;
+        Ok(Self { m, ctx, view: view(caller), caller, commands: commands::Commands::Game })
+    }
+
+    pub fn open_for(caller: Caller, country: Option<eu4_harmony_remote::CountryTag>) -> GResult<Self> {
+        match country {
+            Some(tag) => Self::open_as(caller, tag),
+            None => Self::open(caller),
+        }
+    }
+
+    /// Whether `self.ctx.player` is currently the human player's acting country
+    /// (the country the player plays, or in observe mode the country in view).
+    pub fn acts_as_human_player(self) -> bool {
+        eu4_harmony_core_world::player::read(self.m, self.ctx.world).ok().and_then(|p| p.acting()).is_some_and(|tag| tag.index() == self.ctx.player.index())
     }
 
     pub fn with_view(self, view: View) -> Self {

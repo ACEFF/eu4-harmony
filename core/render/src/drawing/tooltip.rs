@@ -69,6 +69,11 @@ pub(super) fn points() -> Vec<Point> {
         Point::observe(INVALIDATE, "48 89 5c 24 08 57 48 83 ec 20 48 8b 79 08", "native tooltip holder invalidation", 1, Some(observe_owner_invalidated), None),
         Point::observe(DELETE_OWNER, "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 20", "native tooltip owner deletion", 2, Some(observe_owner_invalidated), None),
         Point::observe(DELETE_HOLDER, "48 89 5c 24 08 57 48 83 ec 20 8b da 48 8b f9", "native tooltip holder deletion", 2, Some(observe_holder_deleted), None),
+        // `0x15a16d0` attaches the tooltip's scene node to the second GUI scene
+        // root (`graphics + 0x2b0`), which `0x14dd540` always walks fresh even
+        // when `GUI_WALK_GATE_HOOK` reuses the first scene's draw list.
+        Point::keep(0x15a16f7, "48 8d 93 b0 02 00 00", "the tooltip node attached to the second GUI scene").uses(&[SECOND_SCENE_ROOT]),
+        Point::keep(0x156246a, "48 89 bb 10 01 00 00", "a GUI scene node's parent link").uses(&[NODE_PARENT]),
     ]
 }
 
@@ -138,6 +143,10 @@ const ORIENTED: usize = 0x152dce0;
 /// The tooltips' GUI manager and its slot that gives the [`GuiScene`] object.
 const TOOLTIPS_MANAGER: usize = 0x20;
 const MANAGER_GRAPHICS: usize = 0x78;
+/// Second GUI scene root embedded in `graphics` (`0x14dd540`, walked every frame).
+const SECOND_SCENE_ROOT: usize = 0x2b0;
+/// Parent scene-node pointer (`CSceneNode + 0x110`, written by `0x1562420`).
+const NODE_PARENT: usize = 0x110;
 
 /// Width and height of a tooltip or screen in GUI logical units.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -227,10 +236,12 @@ fn observe_holder_deleted(_: &mut Call) {
     owner_invalidated(0);
 }
 
-/// Before the drawing thread draws a frame, under the lock: the tooltip
-/// moved by what the cursor moved since the main thread placed it, kept on
-/// the screen as the game keeps it, and set as the game sets it. Returns
-/// whether the tooltip changed position.
+/// Before an L1 frame draws, under the presentation lock: moves the tooltip by
+/// what the cursor moved since the main thread placed it, kept on the screen as
+/// the game keeps it, and set as the game sets it. Returns whether the first
+/// GUI scene's cached draw list (`0x14dd010`) must be rebuilt — `false` when
+/// the tooltip node lives in the second GUI scene (`graphics + 0x2b0`), which
+/// `0x14dd540` always walks fresh on every frame.
 pub(super) fn follow_cursor(m: &Memory, idler: InGameIdler) -> eu4_harmony_core_base::Result<bool> {
     let mut placing = PLACING.lock().unwrap_or_else(|e| e.into_inner());
     let Some((placed, set)) = placing.as_mut() else {
@@ -297,7 +308,8 @@ pub(super) fn follow_cursor(m: &Memory, idler: InGameIdler) -> eu4_harmony_core_
     let pair = [window_place as u32 as i32, (window_place >> 32) as u32 as i32];
     let set_place: unsafe extern "C" fn(usize, *const [i32; 2]) -> usize = unsafe { std::mem::transmute(m.ptr(m.ptr(gui)? + GUI_SET_PLACE)?) };
     unsafe { set_place(gui, &pair) };
-    Ok(true)
+    let in_second_scene = m.ptr(gui + NODE_PARENT)? == graphics.addr() + SECOND_SCENE_ROOT;
+    Ok(!in_second_scene)
 }
 
 /// Where a tooltip placed at `place` for the cursor at `was` goes for the

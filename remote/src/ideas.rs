@@ -16,13 +16,13 @@ group! {
     /// The reasons are the game's: the conditions that do not hold, as the
     /// view's tooltip lists them, and its own lines. The national ideas are
     /// not listed: the player has them without choosing.
-    game List "list" {} -> Vec<IdeaGroupOption>, "the idea groups: group (its content key), name, category, taken, ideas, of, button, next, can, reasons, cost";
+    country List "list" {} -> Vec<IdeaGroupOption>, "the idea groups: group (its content key), name, category, taken, ideas, of, button, next, can, reasons, cost";
 
     /// Takes an idea group, as the player does with its button in the ideas
     /// view: it fills one of the player's idea group slots. `rejected` with
     /// the game's reasons when the game would not let the player take it
     /// now; `not_found` for a key that names no idea group.
-    game TakeGroup "take_group" {
+    country TakeGroup "take_group" {
         /// The idea group's content key, such as `defensive_ideas`.
         group: String,
     } -> (), "null once the game has taken it";
@@ -31,7 +31,7 @@ group! {
     /// button in the ideas view does, paying its cost in monarch points.
     /// `rejected` with the game's reasons when the game would not let the
     /// player buy it now, or when the group is not taken or has no idea left.
-    game Buy "buy" {
+    country Buy "buy" {
         /// The idea group's content key.
         group: String,
     } -> (), "null once the game has bought it";
@@ -40,7 +40,7 @@ group! {
     /// button for it does, losing the ideas bought in it. `rejected` when
     /// the player has not taken it, or the game would not let them abandon
     /// it now.
-    game AbandonGroup "abandon_group" {
+    country AbandonGroup "abandon_group" {
         /// The idea group's content key.
         group: String,
     } -> (), "null once the game has abandoned it";

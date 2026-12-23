@@ -638,7 +638,7 @@ static FAIL_BEFORE_ENABLE: std::sync::atomic::AtomicBool = std::sync::atomic::At
 /// MinHook x64 trampoline slot size (`MEMORY_SLOT_SIZE` in `vendor/minhook/src/buffer.h`).
 const TRAMPOLINE_LEN: usize = 64;
 
-/// Maximum span assumed for a legacy naked jump stub (`jump_stub_index` uses the same bound).
+/// Maximum span assumed for a legacy naked jump stub (`eu4h_resolve_stub` uses the same bound).
 const JUMP_STUB_LEN: usize = 0x400;
 
 /// Tight upper bound for a generated `mid_hook!` stub (1 to 4 exits fit well under 128 bytes).
@@ -863,7 +863,7 @@ pub struct JumpStubs {
 pub static JUMP_STUBS: JumpStubs = JumpStubs { count: AtomicUsize::new(0), stubs: [const { [const { AtomicUsize::new(0) }; 2] }; JUMP_STUBS_KEPT] };
 
 /// Names the jump stubs of `points`, installed at `addresses`, in
-/// [`JUMP_STUBS`], sorted by stub address so [`jump_stub_index`] and the
+/// [`JUMP_STUBS`], sorted by stub address so `eu4h_resolve_stub` and the
 /// sampler can binary-search them.
 fn name_jump_stubs(points: &[Point], addresses: &[usize]) {
     let mut pairs: Vec<(usize, usize)> = points
@@ -890,17 +890,6 @@ fn name_jump_stubs(points: &[Point], addresses: &[usize]) {
     }
     JUMP_STUBS.count.store(pairs.len(), Ordering::Release);
     super::stub::clear_unwind_cache();
-}
-
-/// Returns the 1-based entry index in [`JUMP_STUBS`] whose stub contains
-/// `return_address`, for `eu4h_call_rust`'s machine-frame unwind lookup.
-pub fn jump_stub_index(return_address: usize) -> Option<u32> {
-    const STUB_SIZE: usize = 0x400;
-    let count = JUMP_STUBS.count.load(Ordering::Acquire).min(JUMP_STUBS_KEPT);
-    let i = (0..count).collect::<Vec<_>>();
-    let pos = i.partition_point(|&idx| JUMP_STUBS.stubs[idx][0].load(Ordering::Relaxed) <= return_address).checked_sub(1)?;
-    let stub = JUMP_STUBS.stubs[pos][0].load(Ordering::Relaxed);
-    (return_address.saturating_sub(stub) < STUB_SIZE).then_some((pos + 1) as u32)
 }
 
 /// Checks every point, then hooks and writes all of them and enables the
@@ -1813,6 +1802,61 @@ mod tests {
 
         let err = wrapped.call(m.base, &[1]).unwrap_err();
         assert!(err.contains("c0000005"), "{err}");
+    }
+
+    #[test]
+    fn resolve_stub_binary_searches_jump_stubs_and_bounds() {
+        unsafe extern "C" {
+            fn eu4h_resolve_stub(return_address: usize) -> u32;
+        }
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let set_stubs = |entries: &[(usize, usize)]| {
+            JUMP_STUBS.count.store(0, Ordering::Release);
+            for (i, &(stub, site)) in entries.iter().enumerate() {
+                JUMP_STUBS.stubs[i][0].store(stub, Ordering::Relaxed);
+                JUMP_STUBS.stubs[i][1].store(site, Ordering::Relaxed);
+            }
+            JUMP_STUBS.count.store(entries.len(), Ordering::Release);
+        };
+
+        // Empty table returns u32::MAX for any address.
+        set_stubs(&[]);
+        assert_eq!(unsafe { eu4h_resolve_stub(0) }, u32::MAX);
+        assert_eq!(unsafe { eu4h_resolve_stub(0x1000) }, u32::MAX);
+
+        // Multiple sorted stubs: check before-first, start, interior, last valid byte,
+        // exact end boundary (+JUMP_STUB_LEN), gap between stubs, and past-last.
+        let s1 = 0x1000_0000usize;
+        let s2 = 0x1000_1000usize;
+        let s3 = 0x2000_0000usize;
+        set_stubs(&[(s1, 0x1111), (s2, 0x2222), (s3, 0x3333)]);
+        assert_eq!(unsafe { eu4h_resolve_stub(0) }, u32::MAX);
+        assert_eq!(unsafe { eu4h_resolve_stub(s1 - 1) }, u32::MAX);
+        assert_eq!(unsafe { eu4h_resolve_stub(s1) }, 1);
+        assert_eq!(unsafe { eu4h_resolve_stub(s1 + 0x123) }, 1);
+        assert_eq!(unsafe { eu4h_resolve_stub(s1 + JUMP_STUB_LEN - 1) }, 1);
+        assert_eq!(unsafe { eu4h_resolve_stub(s1 + JUMP_STUB_LEN) }, u32::MAX);
+        assert_eq!(unsafe { eu4h_resolve_stub(s2 - 1) }, u32::MAX);
+        assert_eq!(unsafe { eu4h_resolve_stub(s2) }, 2);
+        assert_eq!(unsafe { eu4h_resolve_stub(s2 + JUMP_STUB_LEN - 1) }, 2);
+        assert_eq!(unsafe { eu4h_resolve_stub(s2 + JUMP_STUB_LEN) }, u32::MAX);
+        assert_eq!(unsafe { eu4h_resolve_stub(s3) }, 3);
+        assert_eq!(unsafe { eu4h_resolve_stub(s3 + JUMP_STUB_LEN - 1) }, 3);
+        assert_eq!(unsafe { eu4h_resolve_stub(s3 + JUMP_STUB_LEN) }, u32::MAX);
+        assert_eq!(unsafe { eu4h_resolve_stub(usize::MAX) }, u32::MAX);
+
+        // Count clamped to JUMP_STUBS_KEPT even if over-reported.
+        JUMP_STUBS.count.store(0, Ordering::Release);
+        for i in 0..JUMP_STUBS_KEPT {
+            JUMP_STUBS.stubs[i][0].store(0x3000_0000 + i * 0x1000, Ordering::Relaxed);
+            JUMP_STUBS.stubs[i][1].store(0x4000_0000 + i, Ordering::Relaxed);
+        }
+        JUMP_STUBS.count.store(JUMP_STUBS_KEPT + 10, Ordering::Release);
+        assert_eq!(unsafe { eu4h_resolve_stub(0x3000_0000) }, 1);
+        assert_eq!(unsafe { eu4h_resolve_stub(0x3000_0000 + (JUMP_STUBS_KEPT - 1) * 0x1000 + 8) }, JUMP_STUBS_KEPT as u32);
+        assert_eq!(unsafe { eu4h_resolve_stub(0x3000_0000 + JUMP_STUBS_KEPT * 0x1000) }, u32::MAX);
+
+        set_stubs(&[]);
     }
 
     #[test]

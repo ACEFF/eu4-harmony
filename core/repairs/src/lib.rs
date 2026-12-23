@@ -48,6 +48,7 @@ mod text_boxes;
 mod threat_balance;
 mod timeline;
 mod trade_nodes;
+mod unit_spline;
 mod waiting;
 mod war_overview;
 
@@ -255,6 +256,7 @@ repair_table! {
     coalitions::REPAIR,
     threat_balance::REPAIR,
     ruler_personalities::REPAIR,
+    unit_spline::REPAIR,
     ai_draws::REPAIR,
     names::REPAIR,
     supporters::REPAIR,

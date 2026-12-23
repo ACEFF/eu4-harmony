@@ -12,6 +12,7 @@ use eu4_harmony_core_base::notice;
 use eu4_harmony_core_base::report;
 use eu4_harmony_core_base::settings;
 use eu4_harmony_core_framework_ui::mods_window::Card;
+use eu4_harmony_core_framework_ui::peer_loaders;
 use eu4_harmony_core_framework_ui::update_notes;
 use eu4_harmony_core_interface::ui;
 use eu4_harmony_core_lua as lua;
@@ -141,6 +142,7 @@ pub(crate) fn run(game_dir: PathBuf, installed: &str) {
     let had_prior_install = user_dir.join("eu4-harmony").join("settings.txt").is_file();
     let chosen = settings::load(&user_dir);
     update_notes::load(&user_dir, had_prior_install);
+    peer_loaders::load(&game_dir, &user_dir);
     let language = lang::decide(&user_dir, chosen.language);
     log!("settings: {chosen:?}");
     speed::configure_folders(&game_dir, &user_dir);

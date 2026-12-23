@@ -16,7 +16,7 @@ group! {
     /// imperial authority: all of it, which must be at least the least a
     /// reform is passed at; and whether the player can revoke the last
     /// reform passed.
-    game Reforms "reforms" {} -> EmpireReforms, "emperor, authority, reforms: reform (its content key), name, branch, passed, can, reasons, cost; revoke: can, reasons, cost";
+    country Reforms "reforms" {} -> EmpireReforms, "emperor, authority, reforms: reform (its content key), name, branch, passed, can, reasons, cost; revoke: can, reasons, cost";
 
     /// Passes one of the Empire's reforms, as its button in the Empire's
     /// view does, which takes all the imperial authority. Only the emperor
@@ -24,7 +24,7 @@ group! {
     /// `rejected` with the game's reasons when the game would not let the
     /// player pass it now; `not_found` for a key that names no reform the
     /// view lists.
-    game PassReform "pass_reform" {
+    country PassReform "pass_reform" {
         /// The reform's content key, such as `emperor_reichsreform`.
         reform: String,
     } -> (), "null once the reform is passed";
@@ -32,7 +32,7 @@ group! {
     /// Revokes the last reform the Empire passed, as the view's button
     /// does, paying imperial authority; an emperor may revoke once in his
     /// life. `rejected` with the game's reasons when the player cannot now.
-    game RevokeReform "revoke_reform" {} -> (), "null once the reform is revoked";
+    country RevokeReform "revoke_reform" {} -> (), "null once the reform is revoked";
 
     /// The imperial incident in progress, as the Empire's view shows it:
     /// the incident, the day the emperor's choice comes into effect, how many
@@ -42,7 +42,7 @@ group! {
     /// reasons when not. None but the emperor and the Empire's members can
     /// pick. With no incident in progress, `incident` is null and there are
     /// no options.
-    game Incident "incident" {} -> ImperialIncident, "incident (its content key), name, event, ends, princes, options: option, name, votes, favored, picked, can, reasons, cost";
+    country Incident "incident" {} -> ImperialIncident, "incident (its content key), name, event, ends, princes, options: option, name, votes, favored, picked, can, reasons, cost";
 
     /// Picks an option of the imperial incident in progress, as its button
     /// in the Empire's view does: a member supports it, the emperor favors
@@ -50,7 +50,7 @@ group! {
     /// `rejected` with the game's reasons when the player cannot pick it now;
     /// `not_found` for an option the incident does not have, or with no
     /// incident in progress.
-    game PickIncidentOption "pick_incident_option" {
+    country PickIncidentOption "pick_incident_option" {
         /// The option's number, from empire.incident.
         option: u32,
     } -> (), "null once the option is picked";

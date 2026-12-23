@@ -25,23 +25,45 @@ fn every_code_is_named_and_explained() {
 #[test]
 fn a_request_acts_as_the_player_unless_it_says_as_the_game() {
     let get = Request::Session(session::SessionRequest::Get {});
-    assert_eq!(sent_from_json(r#"{"capability": "session.get"}"#).unwrap(), (get.clone(), As::Player));
-    assert_eq!(sent_from_json(r#"{"capability": "session.get", "as": "player"}"#).unwrap(), (get.clone(), As::Player));
-    assert_eq!(sent_from_json(r#"{"as": "game", "capability": "session.get"}"#).unwrap(), (get.clone(), As::Game));
+    assert_eq!(sent_from_json(r#"{"capability": "session.get"}"#).unwrap(), (get.clone(), Acting::PLAYER));
+    assert_eq!(sent_from_json(r#"{"capability": "session.get", "as": "player"}"#).unwrap(), (get.clone(), Acting::PLAYER));
+    assert_eq!(sent_from_json(r#"{"as": "game", "capability": "session.get"}"#).unwrap(), (get.clone(), Acting::GAME));
     let wrong = sent_from_json(r#"{"capability": "session.get", "as": "god"}"#).unwrap_err();
     assert_eq!((wrong.code, wrong.message.as_str()), (Code::BadRequest, r#""as" is "player" or "game""#));
-    // "as" is not an argument of the request itself.
+    // "as" and "as_country" are not arguments of the request itself.
     assert_eq!(request(json!({"capability": "session.get", "as": "game"})).unwrap_err().code, Code::BadRequest);
+    assert_eq!(request(json!({"capability": "monument.list", "as_country": "FRA"})).unwrap_err().code, Code::BadRequest);
+    // "as_country" round-trips beside "as".
+    let fra = CountryTag(*b"FRA");
+    let mon = Request::Monument(monuments::MonumentRequest::List { include_subjects: None });
+    let as_fra = Acting::as_country(As::Game, fra);
+    let mon_line = serde_json::to_string(&Sent { request: &mon, acting: as_fra }).unwrap();
+    assert_eq!(mon_line, r#"{"capability":"monument.list","as":"game","as_country":"FRA"}"#);
+    assert_eq!(sent_from_json(&mon_line).unwrap(), (mon.clone(), as_fra));
+    assert_eq!(sent_from_json(r#"{"capability":"monument.list","as_country":"fra"}"#).unwrap(), (mon, Acting::as_country(As::Player, fra)));
+    assert_eq!(sent_from_json(r#"{"capability":"monument.list","as_country":"FRANCE"}"#).unwrap_err().code, Code::BadRequest);
+
     let moved = request(json!({"capability": "army.move", "army": "7", "province": 151})).unwrap();
-    let line = serde_json::to_string(&Sent { request: &moved, acting: As::Game }).unwrap();
+    let line = serde_json::to_string(&Sent { request: &moved, acting: Acting::GAME }).unwrap();
     assert_eq!(line, r#"{"capability":"army.move","as":"game","army":"7","province":151}"#);
-    assert_eq!(serde_json::to_string(&Sent { request: &moved, acting: As::Player }).unwrap(), serde_json::to_string(&moved).unwrap());
-    assert_eq!(sent_from_json(&line).unwrap(), (moved, As::Game));
+    assert_eq!(serde_json::to_string(&Sent { request: &moved, acting: Acting::PLAYER }).unwrap(), serde_json::to_string(&moved).unwrap());
+    assert_eq!(sent_from_json(&line).unwrap(), (moved, Acting::GAME));
     // Every capability a request asks for only as the game is the
     // extensions' too, and needs a game but no country.
     for c in capabilities().iter().filter(|c| c.as_game) {
         assert!(c.extensions && c.in_game && !c.country, "{}", c.name());
     }
+    // Every capability that supports as_country is an in-game country capability for extensions.
+    for c in capabilities().iter().filter(|c| c.as_country) {
+        assert!(c.extensions && c.in_game && c.country && !c.as_game, "{}", c.name());
+    }
+    assert!(capabilities().iter().any(|c| c.name() == "monument.list" && c.as_country));
+    assert!(capabilities().iter().any(|c| c.name() == "monument.all" && !c.country && !c.as_country));
+    assert!(capabilities().iter().any(|c| c.name() == "institution.list" && c.as_country));
+    assert!(capabilities().iter().any(|c| c.name() == "army.list" && c.as_country));
+    assert!(capabilities().iter().any(|c| c.name() == "army.selected" && !c.as_country));
+    assert!(capabilities().iter().any(|c| c.name() == "offer.list" && !c.as_country));
+    assert!(capabilities().iter().any(|c| c.name() == "question.list" && !c.as_country));
 }
 
 /// The limits the descriptions state are those the game keeps to.
@@ -332,6 +354,7 @@ fn descriptions_in_json() {
             "about": "Whether two countries are at war with each other, or either is a rebel faction.",
             "in_game": true,
             "country": false,
+            "as_country": false,
             "extensions": true,
             "as_game": false,
             "args": [

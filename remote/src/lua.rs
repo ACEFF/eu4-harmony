@@ -378,6 +378,14 @@ pub const FUNCTIONS: &[Function] = &[
         permission: Some("clock"),
     },
     Function {
+        name: "game.as",
+        args: &[value("country", "string", "a 3-character country tag, such as \"FRA\"")],
+        returns: &[value("country_game", "eu4.CountryGame", "a scoped game table whose country capabilities act as that country")],
+        about: "Returns a scoped game table whose supported country capabilities act as the given country instead of the player's country.",
+        waits: false,
+        permission: None,
+    },
+    Function {
         name: "game.map.paint",
         args: &[value("colors", "table<integer, integer|eu4.Color>", "{ [province] = 0xRRGGBB or { r, g, b, a } }")],
         returns: &[optional("ok", "true", "painted"), ERR],
@@ -480,8 +488,8 @@ pub const MANIFEST: &[Field] = &[
     Field {
         name: "api_version",
         required: true,
-        example: "api_version = \"0.3\"",
-        about: "The capability catalogue the mod was written for; in 0.x the framework loads only a mod written for its own.",
+        example: "api_version = \"0.4\"",
+        about: "The capability catalogue the mod was written for; minor versions stay backward compatible within a major version (from 0.3 onward in 0.x).",
     },
     Field {
         name: "description",

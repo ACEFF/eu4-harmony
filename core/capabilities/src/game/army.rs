@@ -9,15 +9,15 @@ use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::layout::NativeObject;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{
-    campaign::{classes, functions, globals, list, tag},
-    Country, Province, Regiment as NativeRegiment, RouteOptions, Unit, UnitType, ValVec,
+    campaign::{classes, functions, list, tag},
+    Country, Province, Regiment as NativeRegiment, RouteOptions, Unit, UnitType,
 };
 use eu4_harmony_core_native::points::{GameFunction, Point};
+use eu4_harmony_remote::armies::UnitMission;
 use eu4_harmony_remote::checks::armies as checks;
 use std::collections::BTreeSet;
 
-/// A land army, or a fleet, of which the ID, owner, `land: false`, its
-/// province and its ships (as `regiments`) are read.
+/// A land army or fleet with its factual state, location, and unit counts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Army {
     /// Full 64-bit army ID; survives save and load.
@@ -27,13 +27,16 @@ pub struct Army {
     pub land: bool,
     pub in_battle: bool,
     pub sieging: bool,
+    pub assaulting: bool,
     pub retreating: bool,
     pub exiled: bool,
     pub movement_locked: bool,
-    /// Attached to another army.
-    pub attached: bool,
-    /// Running a native task (for example hunting rebels) or otherwise not idle.
-    pub busy: bool,
+    /// ID of the army or fleet this unit is attached to.
+    pub attached_to: Option<u64>,
+    /// Active native mission, or `None` when idle.
+    pub mission: Option<UnitMission>,
+    /// Whether a fleet is mothballed; always `false` for a land army.
+    pub mothballed: bool,
     pub regiments: u32,
     /// An army's fleet while it is aboard one.
     pub aboard: Option<u64>,
@@ -42,16 +45,14 @@ pub struct Army {
 }
 
 impl Army {
-    /// What of its state stops an order (`eu4_harmony_remote::checks::armies`).
+    /// What of its state gates routing, moving, or stopping (`eu4_harmony_remote::checks::armies`).
     pub fn condition(&self) -> checks::Condition {
         checks::Condition {
             in_battle: self.in_battle,
-            sieging: self.sieging,
+            assaulting: self.assaulting,
             retreating: self.retreating,
-            exiled: self.exiled,
             movement_locked: self.movement_locked,
-            attached: self.attached,
-            busy: self.busy,
+            attached: self.attached_to.is_some(),
             regiments: self.regiments,
         }
     }
@@ -301,40 +302,58 @@ pub fn in_province(m: &Memory, ctx: &Ctx, prov: Province, view: View) -> GResult
     Ok(out)
 }
 
-/// The record of an army or fleet: what it is and what of its state stops an
-/// order; its route is the caller's to read.
+/// The factual state record of an army or fleet; its route is the caller's to
+/// read.
 pub fn record(m: &Memory, specials: &[i32; 3], unit: Unit) -> GResult<Army> {
     let land = kind(m, unit)? == Kind::Army;
     let id = unit.id(m)?;
     let owner = unit.owner(m)?;
-    // Of a fleet: where it is and its ships; what stops it moving is its
-    // move command's to check.
+    let attached_to = unit.attached_to(m)?.map(|target| target.id(m)).transpose()?;
+    let mission = mission_of(m, unit)?;
+    // Of a fleet: where it is, its ships, and fleet-level factual state.
     if !land {
-        let carrying = aboard(m, unit)?.into_iter().map(|a| regiments(m, a)).sum::<GResult<u32>>()?;
+        let embarked = aboard(m, unit)?;
+        let carrying = embarked.iter().map(|&a| regiments(m, a)).sum::<GResult<u32>>()?;
+        let mut locked = unit.movement_locked(m)?;
+        if !locked {
+            for a in embarked {
+                if a.movement_locked(m)? {
+                    locked = true;
+                    break;
+                }
+            }
+        }
         return Ok(Army {
             id,
             owner,
             regiments: regiments(m, unit)?,
             province: location(m, unit)?,
             in_battle: unit.battle(m)?.is_some(),
+            movement_locked: locked,
+            attached_to,
+            mission,
+            mothballed: unit.mothballed(m)?,
             carrying,
             ..Default::default()
         });
     }
     let [retreating_a, retreating_b] = unit.retreating().read_array(m)?;
-    let [ctx_a, ctx_b] = unit.contexts().read_array(m)?;
-    let (ctx_begin, ctx_end) = ValVec::<usize>::from_addr(unit.context_vector_addr()).ok_or_else(|| "unit context vector overflow".to_string())?.bounds(m)?;
+    let siege = unit.siege(m)?;
     Ok(Army {
         id,
         owner,
         land,
         in_battle: unit.battle(m)?.is_some(),
-        sieging: unit.siege(m)? != 0,
+        sieging: siege.is_some(),
+        assaulting: match siege {
+            Some(s) => s.assault(m)?,
+            None => false,
+        },
         retreating: retreating_a || retreating_b,
-        exiled: owner.kind() != tag::REBELS && !specials.contains(&(owner.index() as i32)) && unit.exiled(m)?,
+        exiled: owner.valid() && owner.kind() != tag::REBELS && !specials.contains(&(owner.index() as i32)) && unit.exiled(m)?,
         movement_locked: unit.movement_locked(m)?,
-        attached: unit.attached_to(m)?.is_some(),
-        busy: ctx_a != 0 || ctx_b != 0 || ctx_begin != ctx_end || busy_mission(m, unit)?,
+        attached_to,
+        mission,
         regiments: regiments(m, unit)?,
         province: location(m, unit)?,
         aboard: unit.fleet(m)?.map(|fleet| fleet.id(m)).transpose()?,
@@ -432,23 +451,38 @@ pub fn aboard(m: &Memory, fleet: Unit) -> GResult<Vec<Unit>> {
     Ok(aboard)
 }
 
-/// Native task attached to the army: false for none or the idle default
-/// task.
-fn busy_mission(m: &Memory, army: Unit) -> GResult<bool> {
-    let mission = army.task(m)?;
+/// Native mission kind (`CUnitMission` vtable `+0x50`), or `0` when absent.
+/// Idle tasks (including the shared `IDLE_TASK` and fleet idle tasks) return
+/// `0` from their `+0x50` slot (`NO_KIND`).
+pub(super) fn mission_kind(m: &Memory, unit: Unit) -> GResult<u32> {
+    let mission = unit.task(m)?;
     if mission == 0 {
-        return Ok(false);
+        return Ok(0);
     }
-    if mission != m.ptr(m.at(globals::IDLE_TASK))? || m.ptr(mission)? != m.at(classes::IDLE_TASK) {
-        return Ok(true);
-    }
-    let vt = m.ptr(mission)?;
-    for (slot, rva) in Unit::IDLE_TASK_METHODS.into_iter().zip(IDLE_ANSWERS) {
-        if m.ptr(vt + slot)? != m.at(rva) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    Ok(m.call(m.vslot(mission, Unit::MISSION_KIND_SLOT)?, &[mission])? as u32)
+}
+
+/// Active native mission of `unit`, or `None` when idle.
+fn mission_of(m: &Memory, unit: Unit) -> GResult<Option<UnitMission>> {
+    Ok(match mission_kind(m, unit)? {
+        0 => None,
+        1 => Some(UnitMission::ProtectTrade),
+        2 => Some(UnitMission::Privateer),
+        3 => Some(UnitMission::HuntPirates),
+        4 => Some(UnitMission::Patrol),
+        5 => Some(UnitMission::Explore),
+        6 => Some(UnitMission::Evade),
+        7 => Some(UnitMission::HuntFleets),
+        8 => Some(UnitMission::Blockade),
+        9 => Some(UnitMission::Intercept),
+        10 => Some(UnitMission::Repair),
+        11 => Some(UnitMission::Circumnavigate),
+        12 => Some(UnitMission::ExploreLand),
+        13 => Some(UnitMission::HuntRebels),
+        14 => Some(UnitMission::CarpetSiege),
+        15 => Some(UnitMission::Drill),
+        _ => Some(UnitMission::Other),
+    })
 }
 
 /// A land army whose methods the framework calls are the game's own.
@@ -512,7 +546,7 @@ mod tests {
     fn units(fog: bool) -> Units {
         let image = Image::new();
         let m = image.memory();
-        for rva in globals::SPECIAL_COUNTRIES {
+        for rva in eu4_harmony_core_native::objects::campaign::globals::SPECIAL_COUNTRIES {
             image.i32(rva, 0);
         }
         let provinces = Provinces::new(&image, 3);
@@ -523,7 +557,7 @@ mod tests {
         let regiment = Object::new(8);
         let unit = |id: u64, owner: Tag, land: bool, province: u32, regiments: usize| {
             let at = if province == 0 { 0 } else { provinces.province(province) as u64 };
-            buffers::unit(m, id, owner, land, 0x240).u64(Unit::LOCATION, at).vector(Unit::REGIMENTS, &vec![regiment.at() as u64; regiments])
+            buffers::unit(m, id, owner, land, 0x290).u64(Unit::LOCATION, at).vector(Unit::REGIMENTS, &vec![regiment.at() as u64; regiments])
         };
         let (fleet, stray) = (unit(12, tur(), false, 1, 1), unit(31, byz(), true, 0, 1));
         let army = unit(11, tur(), true, 1, 2).u64(Unit::FLEET, fleet.at() as u64);
@@ -609,7 +643,7 @@ mod tests {
         let fleet = record(m, &specials, fleet).unwrap();
         assert_eq!((fleet.land, fleet.province, fleet.regiments, fleet.carrying), (false, 1, 1, 2));
         let army = record(m, &specials, army).unwrap();
-        assert_eq!((army.land, army.province, army.regiments, army.aboard, army.busy), (true, 1, 2, Some(12), false));
+        assert_eq!((army.land, army.province, army.regiments, army.aboard, army.mission), (true, 1, 2, Some(12), None));
     }
 
     #[test]
@@ -633,5 +667,64 @@ mod tests {
         let fleet = fleet.i32(Unit::ABOARD + list::COUNT, 1);
         let fleet_handle = Unit::from_addr(fleet.at()).unwrap();
         assert!(aboard(m, fleet_handle).is_err(), "two nodes where the count says one");
+    }
+
+    #[test]
+    fn record_respects_exile_exceptions_and_ignores_siege_on_fleets() {
+        use eu4_harmony_core_native::objects::Siege;
+
+        let image = Image::new();
+        let m = image.memory();
+        let siege = Object::new(0x80).u8(Siege::ASSAULT, 1);
+
+        // Rebel tag (kind == 7) with Unit::EXILED = 1 and active assaulting siege.
+        let rebel_tag = Tag((1u64 << tag::VALID) | (u64::from(tag::REBELS) << tag::KIND) | (1u64 << tag::INDEX) | 0x424552);
+        let rebel = buffers::unit(m, 41, rebel_tag, true, 0x240).u8(Unit::EXILED, 1).u64(Unit::SIEGE, siege.at() as u64);
+        let rebel_rec = record(m, &[99, 0, 0], Unit::from_addr(rebel.at()).unwrap()).unwrap();
+        assert!(!rebel_rec.exiled);
+        assert!(rebel_rec.sieging && rebel_rec.assaulting);
+
+        // Special country index in `specials`: never exiled even with Unit::EXILED = 1.
+        let special = buffers::unit(m, 42, tur(), true, 0x240).u8(Unit::EXILED, 1);
+        let special_rec = record(m, &[tur().index() as i32, 0, 0], Unit::from_addr(special.at()).unwrap()).unwrap();
+        assert!(!special_rec.exiled);
+
+        // Invalid owner tag: never exiled even with Unit::EXILED = 1.
+        let invalid_tag = Tag(tur().0 & !(0xffu64 << tag::VALID));
+        let invalid = buffers::unit(m, 43, invalid_tag, true, 0x240).u8(Unit::EXILED, 1);
+        let invalid_rec = record(m, &[0, 0, 0], Unit::from_addr(invalid.at()).unwrap()).unwrap();
+        assert!(!invalid_rec.exiled);
+
+        // Fleet with non-zero (invalid) Unit::SIEGE and Unit::EXILED = 1: must not dereference siege.
+        let fleet = buffers::unit(m, 44, tur(), false, 0x290).u8(Unit::EXILED, 1).u64(Unit::SIEGE, 0xdead_beef).u8(Unit::MOTHBALLED, 1);
+        let fleet_rec = record(m, &[0, 0, 0], Unit::from_addr(fleet.at()).unwrap()).unwrap();
+        assert!(!fleet_rec.exiled && !fleet_rec.sieging && !fleet_rec.assaulting && fleet_rec.mothballed);
+
+        // Fleet movement_locked propagates from an embarked army (`0x90f210`), and mission kind maps cleanly.
+        extern "C" fn fake_mission_kind(mission: usize) -> usize {
+            unsafe { *(mission as *const u32).add(2) as usize }
+        }
+        let mission_vt = Object::new(Unit::MISSION_KIND_SLOT + 8).u64(Unit::MISSION_KIND_SLOT, fake_mission_kind as *const () as u64);
+        let drill_mission = Object::new(0x10).u64(0, mission_vt.at() as u64).u32(8, 15);
+        let trade_mission = Object::new(0x10).u64(0, mission_vt.at() as u64).u32(8, 1);
+        let unknown_mission = Object::new(0x10).u64(0, mission_vt.at() as u64).u32(8, 99);
+
+        let locked_army = buffers::unit(m, 45, tur(), true, 0x240).u8(Unit::MOVEMENT_LOCKED, 1).u64(Unit::TASK, drill_mission.at() as u64);
+        let carrier = buffers::unit(m, 46, tur(), false, 0x290).u64(Unit::TASK, trade_mission.at() as u64);
+        let locked_army = locked_army.u64(Unit::FLEET, carrier.at() as u64);
+        let node = Object::new(list::NODE_SIZE).u64(list::ITEM, locked_army.at() as u64);
+        let carrier = carrier.u64(Unit::ABOARD + list::HEAD, node.at() as u64).i32(Unit::ABOARD + list::COUNT, 1);
+
+        let locked_army_rec = record(m, &[0, 0, 0], Unit::from_addr(locked_army.at()).unwrap()).unwrap();
+        assert_eq!(locked_army_rec.mission, Some(UnitMission::Drill));
+        assert!(locked_army_rec.movement_locked);
+
+        let carrier_rec = record(m, &[0, 0, 0], Unit::from_addr(carrier.at()).unwrap()).unwrap();
+        assert!(carrier_rec.movement_locked);
+        assert_eq!(carrier_rec.mission, Some(UnitMission::ProtectTrade));
+
+        let other_unit = buffers::unit(m, 47, tur(), true, 0x240).u64(Unit::TASK, unknown_mission.at() as u64);
+        let other_rec = record(m, &[0, 0, 0], Unit::from_addr(other_unit.at()).unwrap()).unwrap();
+        assert_eq!(other_rec.mission, Some(UnitMission::Other));
     }
 }

@@ -46,7 +46,7 @@ Its writer is `0x21b3c0`.
 
 ### A siege
 
-The siege's own fields (writer `0x23c470`, besides the combat's): `morale` `+0x50`, `last_assault` (a date) `+0x4c`, `impact` `+0x5c`, **`breach` `+0x60`** (i32), `last_impact` `+0x64`, `total` `+0x68`, `roll` `+0x6c`, `siege_status` `+0x70`, **`assault` `+0x74`** (u8, an assault going on), `active` `+0x75`. Its attacker side `+0x20` is the besiegers, with their countries at side `+0x100` and their units at side `+0xe8`.
+The siege's own fields (writer `0x23c470`, besides the combat's): `morale` `+0x50`, `last_assault` (a date) `+0x4c`, `impact` `+0x5c`, **`breach` `+0x60`** (i32), `last_impact` `+0x64`, `total` `+0x68`, `roll` `+0x6c`, `siege_status` `+0x70`, **`assault` `+0x74`** (u8, an assault going on; `CSiege` slot `+0x70` `0x2192d0` returns `assault == 0`, used by `0xd446c0` to block leaving only while assaulting, and by `0xd4fcb0`'s follower loop), `active` `+0x75`. Its attacker side `+0x20` is the besiegers, with their countries at side `+0x100` and their units at side `+0xe8`.
 
 - **A province's siege** is a pointer at province `+0x388`, null when there is none: `0x94f4c1` `48 8b 94 0a 88 03 00 00` (in the power spending's check), `0x5db7ec` `4c 8b 82 88 03 00 00`. A unit's siege is unit `+0xc8`.
 - Breach "full": the breach the barrage gives and the barrage refuses at is the define at `0x233e51c` (i32): `0x4031d9` `8b 05 3d b3 f3 01 39 42 60 7c 40` (`cmp [siege+0x60], define`); both barrages' execute store it (`0x951015`, `0x9511f6`).

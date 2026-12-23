@@ -1,10 +1,14 @@
 //! The player's files: installed into the game folder as last built, and
 //! packed for players.
 use crate::{built, built_package, cargo, repo, run, Args, Result};
+use eu4_harmony_analysis::{ExceptionTable, PeImage};
 use std::{
     fs,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
 };
+
+static RETIRE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// The files the release build makes that the game loads: each one's name in
 /// the build output, and its path in the game folder. `install` puts these
@@ -57,17 +61,14 @@ const PLAYER_PACKAGES: [&str; 4] = ["eu4-harmony-proxy", "eu4-harmony-core", "eu
 /// one unit, which the release build is not (Cargo.toml).
 pub const PACKAGE_PROFILE: &str = "player";
 
-/// Whether `path` is our proxy: it names the core's bootstrap export, which
-/// a foreign DLL does not.
+/// Whether `path` is our proxy (matching Harmony's `ProductName` or legacy
+/// bootstrap export).
 fn ours(path: &Path) -> bool {
-    fs::read(path).is_ok_and(|bytes| eu4_harmony_folders::is_harmony_proxy(&bytes))
+    eu4_harmony_folders::peer_loaders::is_harmony_proxy_file(path)
 }
 
 pub fn install(args: &Args) -> Result<()> {
     let root = args.game_dir()?;
-    let harmony = root.join("eu4-harmony");
-    let proxy = root.join("version.dll");
-    let backup = root.join(KEPT_PROXY);
     if !root.join("eu4.exe").is_file() {
         return Err(format!("no eu4.exe in {}", root.display()));
     }
@@ -78,32 +79,51 @@ pub fn install(args: &Args) -> Result<()> {
     remove_old_proxies(&root);
 
     if args.flag("uninstall") {
+        let harmony = root.join("eu4-harmony");
         eu4_harmony_folders::windows_crash_callback::forget(&harmony)?;
-        if ours(&proxy) {
-            retire(&proxy, &root)?;
-            println!("removed {}", proxy.display());
-        } else if proxy.exists() {
-            println!("left {} alone: not ours", proxy.display());
-        }
-        if backup.exists() {
-            if proxy.exists() {
-                return Err(format!("cannot restore {}: {} still exists", backup.display(), proxy.display()));
-            }
-            rename(&backup, &proxy)?;
-            println!("restored the backed-up version.dll to {}", proxy.display());
-        }
-        // Everything else under eu4-harmony\ is ours: the core, dev.toml, a
-        // command line tool installed before, and the logs the proxy, and the core when it
-        // cannot find the user folder, write there.
-        if harmony.exists() {
-            fs::remove_dir_all(&harmony).map_err(|e| format!("cannot remove {}: {e}", harmony.display()))?;
-            println!("removed {}", harmony.display());
-        }
+        uninstall_in(&root)?;
         println!("logs, reports and extension save data stay in the user folder's eu4-harmony\\");
         return Ok(());
     }
 
     install_built(&root)
+}
+
+/// Removes Harmony's installed files from `root` (`version.dll` if ours, any
+/// `version.dll.harmony` backup if ours, and `eu4-harmony\`), leaving any other
+/// loader's active or backed-up files untouched.
+fn uninstall_in(root: &Path) -> Result<()> {
+    let harmony = root.join("eu4-harmony");
+    let proxy = root.join("version.dll");
+    let harmony_backup = root.join(eu4_harmony_folders::peer_loaders::HARMONY_BACKUP_NAME);
+    let legacy_backup = root.join(KEPT_PROXY);
+    if ours(&proxy) {
+        retire(&proxy, root)?;
+        println!("removed {}", proxy.display());
+    } else if proxy.exists() {
+        println!("left {} alone: not ours", proxy.display());
+    }
+    if ours(&harmony_backup) {
+        retire(&harmony_backup, root)?;
+        println!("removed {}", harmony_backup.display());
+    } else if harmony_backup.exists() {
+        println!("left {} alone: not ours", harmony_backup.display());
+    }
+    if legacy_backup.exists() {
+        if proxy.exists() {
+            return Err(format!("cannot restore {}: {} still exists", legacy_backup.display(), proxy.display()));
+        }
+        rename(&legacy_backup, &proxy)?;
+        println!("restored the backed-up version.dll to {}", proxy.display());
+    }
+    // Everything else under eu4-harmony\ is ours: the core, dev.toml, a
+    // command line tool installed before, and the logs the proxy, and the core when it
+    // cannot find the user folder, write there.
+    if harmony.exists() {
+        fs::remove_dir_all(&harmony).map_err(|e| format!("cannot remove {}: {e}", harmony.display()))?;
+        println!("removed {}", harmony.display());
+    }
+    Ok(())
 }
 
 /// Builds the player's packages, with the core's `feature` for a developer
@@ -157,13 +177,39 @@ pub fn install_from(out: &Path, fonts: &Path, options: &Path, root: &Path) -> Re
         }
     }
     create_dir(&root.join("eu4-harmony").join("fonts"))?;
-    if proxy.exists() && !ours(&proxy) {
-        if backup.exists() {
-            return Err(format!("both {} and {} exist and neither is ours", proxy.display(), backup.display()));
+    if fs::symlink_metadata(&proxy).is_ok() && !ours(&proxy) {
+        if let Some((product_name, peer_backup_name)) = eu4_harmony_folders::peer_loaders::backup_target_for_foreign(&proxy) {
+            let peer_backup = root.join(&peer_backup_name);
+            let mut displaced_peer: Option<PathBuf> = None;
+            if fs::symlink_metadata(&peer_backup).is_ok() {
+                let same_loader = eu4_harmony_folders::peer_loaders::read_product_name(&peer_backup)
+                    .and_then(|n| eu4_harmony_folders::peer_loaders::peer_id(&n))
+                    == eu4_harmony_folders::peer_loaders::peer_id(&product_name);
+                if !same_loader {
+                    return Err(format!("{} already exists with a different ProductName; refusing to overwrite it", peer_backup.display()));
+                }
+                let temp = unique_old_proxy_path(root);
+                rename(&peer_backup, &temp)?;
+                displaced_peer = Some(temp);
+            }
+            if let Err(e) = rename(&proxy, &peer_backup) {
+                if let Some(temp) = displaced_peer {
+                    let _ = rename(&temp, &peer_backup);
+                }
+                return Err(e);
+            }
+            if let Some(temp) = displaced_peer {
+                let _ = fs::remove_file(temp);
+            }
+            println!("moved existing {product_name} version.dll to {}", peer_backup.display());
+        } else {
+            if fs::symlink_metadata(&backup).is_ok() {
+                return Err(format!("both {} and {} exist and neither is ours", proxy.display(), backup.display()));
+            }
+            create_dir(backup.parent().expect("a file's folder"))?;
+            rename(&proxy, &backup)?;
+            println!("moved the existing version.dll to {} (kept, never loaded)", backup.display());
         }
-        create_dir(backup.parent().expect("a file's folder"))?;
-        rename(&proxy, &backup)?;
-        println!("moved the existing version.dll to {} (kept, never loaded)", backup.display());
     }
     let mut installed = Vec::new();
     for (name, to) in GAME_FILES {
@@ -185,6 +231,13 @@ pub fn install_from(out: &Path, fonts: &Path, options: &Path, root: &Path) -> Re
         let to = root.join(to);
         copy(&fonts.join(name), &to)?;
         installed.push(to);
+    }
+    // If Harmony was previously moved aside as version.dll.harmony, retire the
+    // stale backup now that the freshly built version.dll is active again.
+    let harmony_backup = root.join(eu4_harmony_folders::peer_loaders::HARMONY_BACKUP_NAME);
+    if ours(&harmony_backup) {
+        retire(&harmony_backup, root)?;
+        println!("removed stale {}", harmony_backup.display());
     }
     let obsolete_writer = root.join("eu4-harmony").join("eu4-harmony-dump-writer.exe");
     if obsolete_writer.exists() {
@@ -214,10 +267,76 @@ pub fn release(args: &Args) -> Result<()> {
     let commit = crate::release::git(&repo(), &["rev-parse", "--short=8", "HEAD"]).ok();
     build_in(PACKAGE_PROFILE, None, commit.as_deref())?;
     let from = built_package();
+    verify_shipped_binaries(&from)?;
     pack_from(&from, &fonts_dir(), &out, env!("CARGO_PKG_VERSION"))?;
     if !args.flag("no-workshop") {
         let channel = crate::workshop::Channel::parse(args.value("channel"))?;
         crate::workshop::pack(&from, channel)?;
+    }
+    Ok(())
+}
+
+/// Checks PE invariants on the built shipped binaries (`cargo xtask verify-binaries`).
+pub fn verify_binaries(args: &Args) -> Result<()> {
+    let dir = args.value("dir").map_or_else(built, PathBuf::from);
+    verify_shipped_binaries(&dir)
+}
+
+/// Verifies PE invariants across all four shipped binaries in `dir`:
+/// - `eu4_harmony_core.dll` exports only `eu4_harmony_bootstrap` (at the end of
+///   `.text`, with no unrelated `.pdata` function after it) and `eu4h_jump_stubs`
+///   (outside `.text`), so crash stacks without a PDB do not misattribute frames
+///   to an exported symbol plus a multi-megabyte offset;
+/// - every shipped binary's CodeView RSDS PDB path (when present) is a bare
+///   filename without build-machine directory separators.
+pub fn verify_shipped_binaries(dir: &Path) -> Result<()> {
+    let shipped = [GAME_FILES[0].0, GAME_FILES[1].0, GAME_FILES[2].0, TOOL.0];
+    for name in shipped {
+        let path = dir.join(name);
+        let bytes = fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        let image = PeImage::from_file(bytes).ok_or_else(|| format!("{} is not a valid PE64 image", path.display()))?;
+        verify_pdb_paths(name, &image)?;
+        if name == "eu4_harmony_core.dll" {
+            verify_core_image(name, &image)?;
+        }
+    }
+    Ok(())
+}
+
+fn verify_pdb_paths(name: &str, image: &PeImage) -> Result<()> {
+    for pdb in image.pdb_paths() {
+        if pdb.contains('\\') || pdb.contains('/') {
+            return Err(format!("{name}: RSDS PDB path {pdb:?} leaks a directory path (expected bare filename from /PDBALTPATH:%_PDB%)"));
+        }
+    }
+    Ok(())
+}
+
+fn verify_core_image(name: &str, image: &PeImage) -> Result<()> {
+    const EXPECTED_EXPORTS: [&str; 2] = ["eu4_harmony_bootstrap", "eu4h_jump_stubs"];
+    let mut exports: Vec<(String, u32)> = image.exports().into_iter().map(|e| (e.name, e.rva)).collect();
+    exports.sort_by(|a, b| a.0.cmp(&b.0));
+    let names: Vec<&str> = exports.iter().map(|(n, _)| n.as_str()).collect();
+    if names != EXPECTED_EXPORTS {
+        return Err(format!("{name}: unexpected exports {names:?}, expected {EXPECTED_EXPORTS:?}"));
+    }
+    let text = image.section_bounds(b".text").ok_or_else(|| format!("{name}: missing .text section"))?;
+    let bootstrap_rva = exports[0].1;
+    let stubs_rva = exports[1].1;
+    if !text.contains(&bootstrap_rva) {
+        return Err(format!("{name}: eu4_harmony_bootstrap ({bootstrap_rva:#x}) is outside .text ({:#x}..{:#x})", text.start, text.end));
+    }
+    if text.contains(&stubs_rva) {
+        return Err(format!("{name}: eu4h_jump_stubs ({stubs_rva:#x}) must not sit inside .text ({:#x}..{:#x})", text.start, text.end));
+    }
+    let pdata = ExceptionTable::from_image(image).ok_or_else(|| format!("{name}: unreadable .pdata exception table"))?;
+    for entry in pdata.entries() {
+        if text.contains(&entry.begin) && entry.end > bootstrap_rva && entry.primary != bootstrap_rva {
+            return Err(format!(
+                "{name}: function {:#x}..{:#x} (primary {:#x}) lies at or after eu4_harmony_bootstrap ({bootstrap_rva:#x})",
+                entry.begin, entry.end, entry.primary
+            ));
+        }
     }
     Ok(())
 }
@@ -303,14 +422,19 @@ fn verify_archive(zip: &Path, files: &[(PathBuf, &str)]) -> Result<()> {
     Ok(())
 }
 
+fn unique_old_proxy_path(root: &Path) -> PathBuf {
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let seq = RETIRE_SEQ.fetch_add(1, Ordering::Relaxed);
+    root.join(format!("{OLD_PROXY}{}-{stamp}-{seq}", std::process::id()))
+}
+
 /// Removes our `version.dll` at `proxy` from the game folder `root`, or,
 /// while a test game has it loaded, moves it aside for a later install.
 fn retire(proxy: &Path, root: &Path) -> Result<()> {
     if fs::remove_file(proxy).is_ok() {
         return Ok(());
     }
-    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    let aside = root.join(format!("{OLD_PROXY}{stamp}"));
+    let aside = unique_old_proxy_path(root);
     rename(proxy, &aside)?;
     println!("moved {} to {}: a test game has it loaded; a later install removes it", proxy.display(), aside.display());
     Ok(())
@@ -469,5 +593,161 @@ mod tests {
         assert!(!root.join(KEPT_PROXY).exists(), "our own proxy is not kept as a foreign one");
         assert!(!root.join(TOOL.1).exists(), "the command line tool is not installed");
         let _ = fs::remove_dir_all(dir);
+    }
+
+    /// Patches the UTF-16LE `ProductName` inside a copy of System32's
+    /// `version.dll` for testing peer-loader coexistence during install/uninstall.
+    fn peer_dll(product_name: &str, tag: &[u8]) -> Vec<u8> {
+        let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32").join("version.dll");
+        let mut bytes = fs::read(&system).unwrap();
+        let original = eu4_harmony_folders::peer_loaders::read_product_name(&system).unwrap();
+        let orig_u16: Vec<u16> = original.encode_utf16().collect();
+        let orig_bytes: Vec<u8> = orig_u16.iter().flat_map(|u| u.to_le_bytes()).collect();
+        let new_u16: Vec<u16> = product_name.encode_utf16().collect();
+        let pos = bytes.windows(orig_bytes.len()).position(|w| w == orig_bytes.as_slice()).unwrap();
+        for i in 0..orig_u16.len() {
+            let unit = new_u16.get(i).copied().unwrap_or(0);
+            bytes[pos + i * 2..pos + i * 2 + 2].copy_from_slice(&unit.to_le_bytes());
+        }
+        bytes.extend_from_slice(tag);
+        bytes
+    }
+
+    #[test]
+    fn install_renames_peer_loader_by_product_name_and_uninstall_cleans_only_harmony() {
+        let dir = scratch("peer-coexist");
+        let (out, fonts, root) = (dir.join("out"), dir.join("fonts"), dir.join("game"));
+        build_output(&out, b"harmony");
+        bundled_fonts(&fonts, b"ttf:");
+        fs::create_dir_all(&root).unwrap();
+        let options = dir.join("no-dev.toml");
+
+        // Pre-existing peer loader with ProductName "Alpha" is renamed to version.dll.alpha.
+        let alpha_v1 = peer_dll("Alpha", b"v1");
+        fs::write(root.join("version.dll"), &alpha_v1).unwrap();
+        install_from(&out, &fonts, &options, &root).unwrap();
+        assert_eq!(fs::read(root.join("version.dll.alpha")).unwrap(), alpha_v1);
+        assert!(ours(&root.join("version.dll")));
+        assert!(!root.join(KEPT_PROXY).exists());
+
+        // Switching back to Alpha v2 and re-installing replaces the older version.dll.alpha.
+        let alpha_v2 = peer_dll("Alpha", b"v2");
+        fs::write(root.join("version.dll"), &alpha_v2).unwrap();
+        install_from(&out, &fonts, &options, &root).unwrap();
+        assert_eq!(fs::read(root.join("version.dll.alpha")).unwrap(), alpha_v2);
+
+        // When Alpha is active and Harmony is renamed to version.dll.harmony,
+        // uninstall removes Harmony's backup and folder while leaving Alpha intact.
+        let peer = eu4_harmony_folders::peer_loaders::discover(&root).pop().unwrap();
+        eu4_harmony_folders::peer_loaders::swap_to_peer(&root, &peer).unwrap();
+        assert!(root.join("version.dll.harmony").is_file());
+        uninstall_in(&root).unwrap();
+        assert!(!root.join("version.dll.harmony").exists());
+        assert!(!root.join("eu4-harmony").exists());
+        assert_eq!(fs::read(root.join("version.dll")).unwrap(), alpha_v2);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    fn synthetic_core_pe(exports: &[(&str, u32)], pdata: &[(u32, u32)], pdb_path: Option<&str>) -> PeImage {
+        let write_u16 = |buf: &mut [u8], at: usize, v: u16| buf[at..at + 2].copy_from_slice(&v.to_le_bytes());
+        let write_u32 = |buf: &mut [u8], at: usize, v: u32| buf[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        let mut file = vec![0u8; 0x1400];
+        file[0..2].copy_from_slice(b"MZ");
+        let pe = 0x80usize;
+        write_u32(&mut file, 0x3c, pe as u32);
+        file[pe..pe + 4].copy_from_slice(b"PE\0\0");
+        write_u16(&mut file, pe + 4, 0x8664);
+        write_u16(&mut file, pe + 6, 5);
+        write_u16(&mut file, pe + 20, 0xf0);
+        let opt = pe + 24;
+        write_u16(&mut file, opt, 0x20b);
+        write_u32(&mut file, opt + 56, 0x6000);
+        write_u32(&mut file, opt + 60, 0x400);
+        write_u32(&mut file, opt + 108, 16);
+        write_u32(&mut file, opt + 112, 0x4000);
+        write_u32(&mut file, opt + 116, 0x200);
+        write_u32(&mut file, opt + 112 + 3 * 8, 0x3000);
+        write_u32(&mut file, opt + 116 + 3 * 8, (pdata.len() * 12) as u32);
+        if pdb_path.is_some() {
+            write_u32(&mut file, opt + 112 + 6 * 8, 0x2080);
+            write_u32(&mut file, opt + 116 + 6 * 8, 28);
+        }
+        let sections: [([u8; 8], u32, u32, u32, u32); 5] = [
+            (*b".text\0\0\0", 0x400, 0x1000, 0x200, 0x400),
+            (*b".rdata\0\0", 0x200, 0x2000, 0x200, 0x600),
+            (*b".pdata\0\0", 0x100, 0x3000, 0x200, 0x800),
+            (*b".edata\0\0", 0x200, 0x4000, 0x200, 0xa00),
+            (*b".data\0\0\0", 0x200, 0x5000, 0x200, 0xc00),
+        ];
+        for (i, (name, vsize, rva, rsize, raw)) in sections.into_iter().enumerate() {
+            let s = opt + 0xf0 + 40 * i;
+            file[s..s + 8].copy_from_slice(&name);
+            write_u32(&mut file, s + 8, vsize);
+            write_u32(&mut file, s + 12, rva);
+            write_u32(&mut file, s + 16, rsize);
+            write_u32(&mut file, s + 20, raw);
+        }
+        // Minimal non-chained UNWIND_INFO at .rdata RVA 0x2000 (file 0x600).
+        file[0x600..0x604].copy_from_slice(&[1, 0, 0, 0]);
+        for (i, &(begin, end)) in pdata.iter().enumerate() {
+            let o = 0x800 + 12 * i;
+            write_u32(&mut file, o, begin);
+            write_u32(&mut file, o + 4, end);
+            write_u32(&mut file, o + 8, 0x2000);
+        }
+        let n = exports.len() as u32;
+        write_u32(&mut file, 0xa00 + 16, 1);
+        write_u32(&mut file, 0xa00 + 20, n);
+        write_u32(&mut file, 0xa00 + 24, n);
+        write_u32(&mut file, 0xa00 + 28, 0x4040);
+        write_u32(&mut file, 0xa00 + 32, 0x4080);
+        write_u32(&mut file, 0xa00 + 36, 0x40c0);
+        let mut str_off = 0x100usize;
+        for (i, &(name, rva)) in exports.iter().enumerate() {
+            write_u32(&mut file, 0xa40 + 4 * i, rva);
+            write_u32(&mut file, 0xa80 + 4 * i, 0x4000 + str_off as u32);
+            write_u16(&mut file, 0xac0 + 2 * i, i as u16);
+            file[0xa00 + str_off..0xa00 + str_off + name.len()].copy_from_slice(name.as_bytes());
+            str_off += name.len() + 1;
+        }
+        if let Some(pdb) = pdb_path {
+            let bytes = pdb.as_bytes();
+            write_u32(&mut file, 0x680 + 12, 2);
+            write_u32(&mut file, 0x680 + 16, (24 + bytes.len() + 1) as u32);
+            write_u32(&mut file, 0x680 + 20, 0x20b0);
+            write_u32(&mut file, 0x680 + 24, 0x6b0);
+            file[0x6b0..0x6b4].copy_from_slice(b"RSDS");
+            file[0x6b0 + 24..0x6b0 + 24 + bytes.len()].copy_from_slice(bytes);
+        }
+        PeImage::from_file(file).unwrap()
+    }
+
+    #[test]
+    fn verify_core_image_and_pdb_paths_enforce_export_tail_and_rsds_invariants() {
+        let valid = synthetic_core_pe(
+            &[("eu4_harmony_bootstrap", 0x1300), ("eu4h_jump_stubs", 0x5010)],
+            &[(0x1000, 0x1200), (0x1300, 0x1320)],
+            Some("eu4_harmony_core.pdb"),
+        );
+        verify_core_image("eu4_harmony_core.dll", &valid).unwrap();
+        verify_pdb_paths("eu4_harmony_core.dll", &valid).unwrap();
+
+        let extra_export = synthetic_core_pe(
+            &[("eu4_harmony_bootstrap", 0x1300), ("eu4h_jump_stubs", 0x5010), ("eu4h_resolve_stub", 0x1100)],
+            &[(0x1000, 0x1200), (0x1300, 0x1320)],
+            None,
+        );
+        assert!(verify_core_image("eu4_harmony_core.dll", &extra_export).unwrap_err().contains("unexpected exports"));
+
+        let code_after_bootstrap =
+            synthetic_core_pe(&[("eu4_harmony_bootstrap", 0x1200), ("eu4h_jump_stubs", 0x5010)], &[(0x1000, 0x1100), (0x1200, 0x1220), (0x1280, 0x1300)], None);
+        assert!(verify_core_image("eu4_harmony_core.dll", &code_after_bootstrap).unwrap_err().contains("lies at or after eu4_harmony_bootstrap"));
+
+        let leaked_pdb = synthetic_core_pe(
+            &[("eu4_harmony_bootstrap", 0x1300), ("eu4h_jump_stubs", 0x5010)],
+            &[(0x1000, 0x1200)],
+            Some(r"C:\Users\dev\target\eu4_harmony_core.pdb"),
+        );
+        assert!(verify_pdb_paths("eu4_harmony_core.dll", &leaked_pdb).unwrap_err().contains("leaks a directory path"));
     }
 }

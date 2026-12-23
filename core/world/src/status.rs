@@ -1,6 +1,6 @@
 //! Capability call identity, view, status, and error primitives shared across
 //! `render`, `world`, `capabilities`, `lua`, and `remote`.
-pub use eu4_harmony_remote::As;
+pub use eu4_harmony_remote::{Acting, As};
 
 /// How much of the game a read gives (GLOSSARY: Player's view, Full view;
 /// ADR requests-act-as-the-player-or-as-the-game).

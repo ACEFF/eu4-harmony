@@ -200,7 +200,7 @@ unsafe fn check_unit_eligible(m: &eu4_harmony_core_native::memory::Memory, unit:
     if matches!(kind, 5 | 11 | 12) {
         return Ok(None);
     }
-    if check_siege && unsafe { unit.siege_raw() } != 0 && unsafe { *((u + UNIT_SIEGE_ALLOW_FLAG) as *const u8) } == 0 {
+    if check_siege && unsafe { unit.siege_raw() }.is_some() && unsafe { *((u + UNIT_SIEGE_ALLOW_FLAG) as *const u8) } == 0 {
         return Ok(None);
     }
 

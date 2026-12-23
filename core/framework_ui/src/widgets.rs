@@ -2067,6 +2067,9 @@ impl Window {
                                 return Some(inner_tip);
                             }
                         }
+                        Widget::ButtonRow(buttons) if !Self::row_button_rects(measure, rect, buttons).iter().any(|br| br.contains(x, y)) => {
+                            return Some(Default::default());
+                        }
                         _ => {}
                     }
                     return Some(self.raw_widget(i).tooltip());

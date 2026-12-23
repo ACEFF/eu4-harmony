@@ -40,10 +40,15 @@ and variables, kept as the mod sets them (a flag on the world's date):
 - Neighbors count both ways; a route is the shortest over land, across
   straits. An order sets or clears the army's route as this mod's; armies
   do not move as days pass.
-- The world refuses as the game does, in its words: an ID of no army of the
-  player's, a navy where an army is asked for, an order to an army with no
-  regiments or with anything in its blocked list, a target in a province
-  that is not visible. Give the armies you order regiments.
+- The world refuses as the game does, in its words: an ID of no army of
+  the acting country's, a navy where an army is asked for, an order to an
+  army with no regiments or in a state that prevents moving/stopping
+  (`in_battle`, `assaulting`, `retreating`, `attached_to`, plus
+  `movement_locked` for `army.stop`; `army.route_to` is read-only and only
+  requires regiments), a target in a province that is not visible. Give the
+  armies you order regiments. Calls through game.as("TAG") act as that
+  country in the world (and fail with not_found if the world does not know
+  that tag).
 - A pair of countries left out of opinions thinks nothing of each other,
   with the game's trust of 50.
 - game.time.wait(days) is answered once a mod:day the test raises reaches
@@ -60,8 +65,10 @@ test's state, not the mod's sandbox: log, json and game are not there.
 answering one by one, which goes before the world:
   mod:answer(capability, value)          the answer, whatever the request
   mod:answer(capability, function(request) ... end)
-                                         an answer from the request's arguments;
-                                         return nil, code, message to refuse
+                                         an answer from the request's arguments
+                                         (with as_country when called via
+                                         game.as("TAG")); return nil, code,
+                                         message to refuse
   mod:refuse(capability, code, message)  nil, { code, message }
   mod:later(capability)                  the answer comes when the test replies
   mod:reply(capability, value)           gives the oldest such answer
@@ -117,7 +124,8 @@ session_ended's reason is return, load, new_game or country.
 
 what the mod did:
   mod:log()            its log lines; mod:errors() those of errors
-  mod:calls(capability)    the requests it made, every one without a capability
+  mod:calls(capability)    the requests it made (with as_country when called
+                           via game.as("TAG")), every one without a capability
   mod:element(name)    { visible, enabled, text, tooltip } in the current
                        player language
   mod:window(name)     { open, [widget] = { visible, text, ... } resolved from
