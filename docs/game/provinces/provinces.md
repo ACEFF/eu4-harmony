@@ -115,6 +115,8 @@ The game adds local autonomy at `0xa1a630`. Direct assignment uses `0xa1a460` in
 
 ### State or territory, area and state edict
 
+Registration (`0x3f0810`) and removal (`0x3f0b70`) take the country and map area. For edict effects, `0xac2780` walks the map area's province numbers at +0x88 in order until the first matching owner. Removing the state also removes its active edict without calling the edict setter.
+
 On transfer, `0xa00270` clears the province's state through `0xa27cf0` at `0xa00b70` before calling `0x301f00` to remove the province. Losing the final province can then remove the state at `0x302155`. At entry to `0x3f0b70`, the old owner still has the state in its pointer vector at +0x24b0 (bounds at `0x3f0c77`). The state points at the runtime area at +0x10. The old owner still holds the last province until the owner write at `0xa00ba4`.
 
 For a direct replacement, `0xabd570` calls the old edict's removal handler `0xaba3a0` before applying the new edict through `0xab9f00`.
@@ -125,6 +127,8 @@ For a direct replacement, `0xabd570` calls the old edict's removal handler `0xab
 - **The area**: the map data's `+0x40` is what the make-state command hands the game (`0x5dc3c0`–`0x5dc3ca`, below; _inferred_: the province's area). An area's states are written by `0xac2c10`: the area's key, a `std::string` at `+0x48` of the object at its `+0x10`, then each country state, a vector of pointers at `+0x20` with its count at `+0x2c`. The map data's `+0x40` points to the definition, the runtime area's `+0x10`, as established later in [area-governing-cost.md](area-governing-cost.md#area-and-country-state).
 
 ### Cores and claims
+
+The removal routine `0xa062d0` takes the province. Compare the tags in its core list before and after the call to identify which country actually lost a core. At `0xa0a27d` the game loads the discovery vector. The following instruction at `0xa0a284` sets the country bit.
 
 - **Cores**: a vector of 8-byte tags, begin `+0x490`, end `+0x498` (`0x9d754e` `49 8d 97 90 04 00 00`, written by `0x420fc0` under token `0x36d9` cores, each tag as its text).
 - **Territorial cores**: a vector of 8-byte tags, begin `+0x4a8`, end `+0x4b0` (`0x9d7042` `49 8b 87 a8 04 00 00`, token `0x341d` territorial_core, each written separately). _Inferred_: a tag here is also in the cores, a territorial core being a core of a territory.
@@ -176,7 +180,7 @@ Read 2026-11-11 from `eu4.exe` with `cargo xtask disasm` and capstone scripts in
   - The map's tooltip (`0x9e6908`) lists only the institutions that have appeared, saying for each whether the province has it (`HAS_EMBRACED_INSTITUTION`) or how far it is (`EMBRACING_INSTITUTION`, with two decimals).
 - **Tried** ([the run](../../research/mechanics-evidence.md)): the manpower, supply limit, devastation and prosperity read as the province view and its state tab showed them, for the player's and another country's provinces.
 
-Monthly spread at `0x9f4acd` and the `institution` command at `0xe5ff81` both call `0xa28670`, which tail-jumps to `0xa286c0` after clamping. The latter can also run for already complete institutions. Development adds progress separately in `0x3e8d70`, called at `0x950f30`.
+Monthly spread at `0x9f4acd` and the `institution` command at `0xe5ff81` both call `0xa28670`, which tail-jumps to `0xa286c0` after clamping. The latter can also run for already complete institutions. Development adds progress separately in `0x3e8d70`, called at `0x950f30`. The addition at `0x3e8e23` counts only when progress crosses 100%. The world appearance flag is written at `0x75ecf2` or `0x774733`. The console path writes the world flag at `0x75e1c6` and reaches the province vector at `0x75e1de`. Updating the province need not change the world flag.
 
 ## Region and superregion name tables
 
@@ -194,3 +198,23 @@ Before the framework existed, the same reading was done over a whole map for an 
 The controller setters `0xa015c0` and `0xa24110` both write the province tag at `+0x470`. A change of ownership can assign control within the same operation. In particular, `0xa00270` writes the owner before calling the controller setter. Controller changes alone do not establish an occupation. The fort setter `0xa0fcc0` and its three states are described in [Sieges](../military/sieges.md).
 
 The loot operation `0x9fce10` writes the last loot date at `+0x8cc`. The recovery update also touches this field. Multiple raids on the same date cannot be distinguished by a date advance.
+
+Each raid debits the remaining fraction at +0x8c8, even if the last loot date already matches today. Writing only the date on an empty province does not establish a successful raid.
+
+## Province modifier removal
+
+The script effect skips insertion at `0x68644c` if the definition is already present. Insertion uses `0x9f9de0`. Explicit removal through `0x9f9cc0` matches the definition, regardless of its remaining duration.
+
+The expiry loop (`0x9f76af`) and ownership transfer (`0xa009e6`) each erase entries directly. R14 holds the province and R15 still holds the removed modifier after the vector shrinks and before the destructor runs. The transfer loop tests the keep flag at +0x4a. It can remove an entry on its last day before the expiry check sees it. A removal followed by reinsertion can preserve the same end date.
+
+## Project membership
+
+A province gains a project at `0xa1a010`. Explicit cancellations can unlink a project at `0xa21920`. Ignore the destructor fallback at `0x24f6df` and relocation at `0x304b1d`. Province transfer at `0xa020f0` can call `0xa1b680`, which invokes the cancellation method, removes the node itself and destroys the project. Missionary recall at `0xa1a1f0` removes its own node. Check the exact item's membership across each call without reading the object after destruction. The completion branch at `0x9f6787` removes its node separately.
+
+## Building additions
+
+The `add_building` effect constructs a temporary project in `0x6224c0`, directly calls the same finish routine (`0x253810`) as a queued project at `0x62284d`, then disposes of it. The caller distinguishes the two. The routine follows the chain of obsolete buildings, skipping empty slots at `0x2538d5` and clearing occupied slots at `0x2538f0`. It then calls the province's building setter at `0x2539c9`.
+
+The setter (`0xa047b0`) returns early for an empty definition or an already occupied index. It writes the building and builder into the province's slot at `0xa048c1`. Both history branches converge at `0xa04939` with the province in RDI and building in RSI, before the building's effects. This is the addition point. Only a matching active finish can also report a replacement or construction completion. Multiple obsolete tiers cleared by one installation count once. An explicit removal followed by a separate addition does not establish a replacement.
+
+The building removal routine at `0xa049a0` clears the indexed slot through `0x1ef360` at `0xa04a01`. The [obsolescence loop](#building-additions) uses the same slot routine. Counting every slot clear would also report demolished buildings on upgrades.

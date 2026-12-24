@@ -133,3 +133,9 @@ So the framework can call `0x4032f0`, `0x4038c0` and `0x381070` with the country
 - **The cost**: the framework asks `0x9526d0` with a spending of its own, laid out as the siege view's buttons lay theirs out inside the command (`0x13af964` to `0x13af9b8`): the vtable `0x1c55480`, `+0x08` 0x165, `+0x10` the category, `+0x14` 2, `+0x18` the province, `+0x1c` -1, the rest zero. It answered 50 for both barrages and 5 for the assault, what the payments took.
 - **The answers** `0x4032f0`, `0x4038c0` and `0x381070` gave the tooltip's reasons as written above, among them the cannons' line with the naval barrage's; with no fort, each its own `…_NO_FORT`. `spend_power_command` with categories 40 and 9 made a breach and started the assault, which took the fort.
 - **Forts**: `mothball_fort` toggled Northumberland's fort both ways; `0x5db5a0` answered yes for each of England's forts at peace. Its reasons (under siege, not the controller, locked) were not seen.
+
+## Breaches and assaults
+
+A siege roll commits breach progress at `0x23ffc6`. The artillery and naval spending paths write the breach count at `0x95101b` and `0x9511fc`. Only the transition from zero to a positive count opens the first breach. At `0x951021` the comparison with category 50 replaces the flags left by the preceding register clear.
+
+The assault setter `0x23c960` resets the phase duration and writes the requested flag at `0x23c9c8` (siege +0x74). The first country of side zero leads the siege. An assault starts only if the flag actually changes from clear to set. A failed assault calls the state setter at `0x23e3f7` with the garrison still alive. Teardown at `0x23a690` also occurs on victory. Check settlement and the controller saved at siege creation before counting abandonment.

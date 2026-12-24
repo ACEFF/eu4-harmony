@@ -44,4 +44,8 @@ Baseline 1.37.5. All addresses are RVAs. Read from `eu4.exe` on 2026-11-11 with 
 
 ## Named modifier mutations
 
-Country insertion goes through `0x3283c0`, which updates the list at `+0x1f0`. The extension path at `0x328b40` updates an existing end date at `0x328c21` only when the new date is later. Explicit removal and expiration both reach `0x3286e0`. The province paths append through `0x9f9de0` and remove matching entries through `0x9f9cc0`. Two other paths erase province entries directly. The expiry loop at `0x9f76af` and ownership transfer at `0xa009e6` have already shortened the vector. R14 holds the province and R15 still holds the removed modifier just before its destructor.
+Country insertion goes through `0x3283c0`, which updates the list at `+0x1f0`. The extension path at `0x328b40` updates an existing end date at `0x328c21` only when the new date is later. The country remains in RBP from `0x328b57`.
+
+Country removal by predicate goes through `0x3288b0`. The filters built at `0x2ed290` and `0x2ee551` and passed at `0x2ed2b5` and `0x2ee574` use the expiry predicate (`0x2ed2c0` via `0x42f330`). It compares the date to the end at +0x44 and skips permanent dates. The filter unlinks matching entries at `0x328a3b` through `0x3286e0`. The latter also handles removals outside the expiry check. An end date alone cannot identify why a modifier disappeared.
+
+For provinces see [province modifier removal](../provinces/provinces.md#province-modifier-removal).
