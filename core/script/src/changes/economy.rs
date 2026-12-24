@@ -86,6 +86,33 @@ fn progress(base: usize, index: usize, address: usize, amount: i32) {
     }
 }
 
+// Monthly spread and the institution command both tail-call the first-
+// province helper. Only a transition across full progress counts.
+fn spread(call: &mut Call) {
+    if !monitor::watches(Source::Institutions) {
+        return;
+    }
+    let m = call.memory();
+    let Some(p) = Province::from_addr(call.arg(0)) else { return };
+    let Some(i) = Institution::from_addr(call.arg(1)) else { return };
+    let Ok(index) = i.index(&m) else { return };
+    if let Ok(Some(old)) = p.institutions().get(&m, index as usize, 1024) {
+        if old < FULL {
+            call.set_state(index as usize + 1);
+        }
+    }
+}
+
+fn spread_done(call: &mut Call) {
+    if call.state() == 0 || call.faulted() {
+        return;
+    }
+    let Some(p) = Province::from_addr(call.arg(0)) else { return };
+    if let Ok(Some(FULL)) = p.institutions().get(&call.memory(), call.state() - 1, 1024) {
+        present(p.addr());
+    }
+}
+
 fn script(call: &mut Call) {
     if !monitor::watches(Source::Institutions) {
         return;
@@ -184,6 +211,15 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x75ecebusize, "49 8b 85 a0 22 00 00", "world institution flags").uses(&[World::INSTITUTIONS]),
         Point::keep(0x77472cusize, "48 8b 80 a0 22 00 00", "alternate world institution flags").uses(&[World::INSTITUTIONS]),
         Point::keep(0x3e8e2ausize, "01 3c 8a", "add progress by institution index"),
+        Point::observe(
+            0xa28670usize,
+            "48 8b 81 d0 00 00 00 44 8b 52 10 4e 8d 1c 90",
+            "add monthly or console institution progress",
+            4,
+            Some(spread),
+            Some(spread_done),
+        )
+        .uses(&[Province::INSTITUTIONS, Institution::INDEX]),
         Point::keep(0x6a2a08usize, "e8 b3 5c 38 00", "script adds institution progress"),
         Point::keep(0x6a3104usize, "e8 b7 55 38 00", "script adds calculated institution progress"),
         Point::observe(
