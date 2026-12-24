@@ -4,6 +4,13 @@
 use crate::{choices::Choice, recruiting::UnitKind, ArmyId, ArmyList, CountryTag, ProvinceId};
 use serde::{Deserialize, Serialize};
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, crate::shape::Shaped)]
+pub struct MarchEstimate {
+    pub days: u32,
+    pub arrival_date: crate::Date,
+    pub route: Vec<ProvinceId>,
+}
+
 group! {
     /// The player's armies and the armies they can see.
     "army": ArmyRequest, ArmyAnswer;
@@ -39,6 +46,13 @@ group! {
         /// Where it should go.
         province: ProvinceId,
     } -> Vec<ProvinceId>, "the provinces on the route, in order; empty when the army is there already";
+    #[doc = "Estimates a march for a land army along the route the game would choose, keeping a locked first step and counting progress toward an unchanged first step. Future changes in speed or access can change the arrival date."]
+    country TravelTime "travel_time" {
+        #[doc = "The player's land army, not aboard a fleet."]
+        army: ArmyId,
+        #[doc = "Where the army would march."]
+        province: ProvinceId,
+    } -> MarchEstimate, "estimated days and arrival_date for an overland march starting now, and the route in order, without giving an order";
     /// Whether an army of the player's may go from a province to a
     /// neighboring one now: military access and terrain, and the strait
     /// between them, if any, open to it; forts are not considered.

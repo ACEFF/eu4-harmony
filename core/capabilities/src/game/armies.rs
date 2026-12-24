@@ -222,6 +222,19 @@ pub fn find_route(Session { m, ctx, caller, .. }: Session, args::RouteTo { army:
     with_state(|s| s.orders.find_route(m, &ctx, &mut s.geography, army, goal, caller))
 }
 
+pub fn travel_time(Session { m, ctx, caller, .. }: Session, args::TravelTime { army: ArmyId(id), province: ProvinceId(goal) }: args::TravelTime) -> GResult<remote::MarchEstimate> {
+    let unit = army::own_land(m, &ctx, id)?;
+    if unit.fleet(m)?.is_some() {
+        return super::fail(super::Status::Unavailable, "travel time requires an army on land");
+    }
+    with_state(|state| {
+        let route = state.orders.find_route(m, &ctx, &mut state.geography, unit, goal, caller)?;
+        let days = orders::march_days(m, &ctx, &mut state.geography, unit, &route)?;
+        let arrival_date = eu4_harmony_remote::Date(ctx.date).days_later(days).ok_or_else(|| "arrival date out of range".to_string())?;
+        Ok(remote::MarchEstimate { days, arrival_date, route: route.into_iter().map(ProvinceId).collect() })
+    })
+}
+
 /// Orders an own army or fleet along the game's route to `goal`. Done means
 /// the route is installed, not that the army has arrived. An extension's
 /// order is [`Status::NotReady`] while the game is paused; remote control's
@@ -278,6 +291,7 @@ crate::catalogue::bind! {
     Regiments => regiments;
     At => in_province;
     RouteTo => find_route;
+    TravelTime => travel_time;
     CanStep => can_step;
     CanAttack => can_attack_seen;
     Move => move_to;
@@ -670,6 +684,19 @@ mod tests {
     }
 
     #[test]
+    fn travel_time_is_zero_at_home_and_only_for_own_land_armies() {
+        extern "C" fn same_province(_: usize, _: usize, origin: usize, goal: usize, _: usize, _: usize, _: usize, _: usize) -> usize {
+            usize::from(origin == goal)
+        }
+        let some = units(2, false);
+        some._image.function(orders::ROUTE_QUERY.rva(), same_province as *const ());
+        let estimate = |id| travel_time(some.session, args::TravelTime { army: ArmyId(id), province: ProvinceId(1) });
+        assert_eq!(estimate(11).unwrap(), remote::MarchEstimate { days: 0, arrival_date: eu4_harmony_remote::Date(some.session.ctx.date), route: vec![] });
+        assert!(estimate(12).is_err());
+        assert!(estimate(21).is_err());
+    }
+
+    #[test]
     fn movement_locked_army_refuses_stop_and_routes_after_locked_first_step() {
         let some = units(2, false);
         let m = some.session.m;
@@ -732,6 +759,23 @@ mod tests {
         assert_eq!(route, [2, 1]);
         assert_eq!(LAST_QUERY.with(Cell::get), (some._provinces.province(2), some._provinces.province(1), 1));
         assert_ne!(FREED_NODE.with(Cell::get), 0);
+
+        extern "C" fn remaining(_: usize, output: *mut i32, _: usize) -> usize {
+            unsafe { *output = 1250 };
+            output as usize
+        }
+        extern "C" fn full(_: usize, output: *mut i32, destination: usize, origin: usize) -> usize {
+            LAST_QUERY.with(|query| query.set((origin, destination, 0)));
+            unsafe { *output = 2500 };
+            output as usize
+        }
+        some._image.function(orders::FIRST_LEG.rva(), remaining as *const ());
+        some._image.function(orders::NEXT_LEG.rva(), full as *const ());
+        let estimate = travel_time(some.session, args::TravelTime { army: ArmyId(11), province: ProvinceId(1) }).unwrap();
+        assert_eq!(estimate.route, [ProvinceId(2), ProvinceId(1)]);
+        assert_eq!(estimate.days, 4);
+        assert_eq!(estimate.arrival_date, eu4_harmony_remote::Date(some.session.ctx.date).days_later(4).unwrap());
+        assert_eq!(LAST_QUERY.with(Cell::get), (some._provinces.province(2), some._provinces.province(1), 0));
 
         // Stationary fleet carrying a locked army is not treated as movement-locked for fleet route continuation.
         let fleet_addr = UNITS.with(|u| u.borrow().iter().find(|(id, _)| *id == 12).unwrap().1);
