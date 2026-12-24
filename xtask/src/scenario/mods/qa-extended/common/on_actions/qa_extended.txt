@@ -528,6 +528,7 @@ on_regiment_disbanded = {
 }
 
 on_assault_started = {
+    FROM = { change_variable = { which = qa_from_assault_started value = 1 } }
     change_variable = { which = qa_assault_started value = 1 }
 }
 

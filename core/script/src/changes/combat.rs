@@ -78,6 +78,11 @@ fn membership(address: usize, next: usize) -> Option<()> {
     Some(())
 }
 
+fn attacker(m: &Memory, battle: &Battle) -> Option<Tag> {
+    let side = battle.sides().get(m, 0).ok()??;
+    side.countries().get(m, 0, 4096).ok()??.tag(m).ok().filter(|t| t.valid())
+}
+
 fn combat(address: usize, action: Action) -> Option<()> {
     if !monitor::watches(Source::Combat) {
         return None;
@@ -91,14 +96,13 @@ fn combat(address: usize, action: Action) -> Option<()> {
         _ => return None,
     };
     let battle = Battle::from_addr(address)?;
-    let side = battle.sides().get(&m, 0).ok()??;
-    let tag = side.countries().get(&m, 0, 4096).ok()??.tag(&m).ok()?;
+    let tag = attacker(&m, &battle)?;
     let province = battle.province(&m).ok()??;
     let id = province.id(&m).ok()?;
     if a == SiegeAbandoned && (battle.settled(&m).ok()? || province.controller(&m).ok()?.0 != m.u64(address + ORIGINAL_CONTROLLER).ok()?) {
         return None;
     }
-    if id > 0 && tag.valid() {
+    if id > 0 {
         monitor::observe(Event::province(a, id as u32).from(tag));
     }
     Some(())
@@ -118,8 +122,12 @@ fn assault(call: &mut Call) {
     let addr = call.arg(0);
     if monitor::watches(Source::ArmyResults) && call.arg(1) as u8 != 0 && m.u8(addr + ASSAULTING).ok() == Some(0) {
         super::outcomes::verify(call, move |m, _| {
-            let id = Battle::from_addr(addr)?.province(m).ok()??.id(m).ok()?;
-            (id > 0 && m.u8(addr + ASSAULTING).ok()? != 0).then(|| Event::province(AssaultStarted, id as u32))
+            if m.u8(addr + ASSAULTING).ok()? == 0 {
+                return None;
+            }
+            let battle = Battle::from_addr(addr)?;
+            let id = province_id(battle.province(m).ok()??.id(m).ok()?)?;
+            Some(Event::province(AssaultStarted, id).from(attacker(m, &battle)?))
         });
     }
     // Only the branch where the garrison survives. The success branch
@@ -473,6 +481,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x22ca28usize, "33 c0 41 39 46 40 0f 94 c0 41 89 46 40", "toggle the phase after its duration expires"),
         Point::mid_hook(0x23ffc6usize, "89 45 60 44 89 5d 64", "breach on siege roll", &ROLL).uses(&[BREACH, BREACH_PROGRESS]),
         Point::mid_hook(0x95101busize, "41 89 46 60 33 ff", "breach on bombardment", &BARRAGE).uses(&[BREACH]),
+        Point::keep(0x951021usize, "83 7e 20 32", "comparison replaces barrage flags before the branch"),
         Point::mid_hook(0x9511fcusize, "89 41 60 48 8d 95 70 02 00 00", "breach on alternate bombardment", &BARRAGE_OTHER).uses(&[BREACH]),
     ]
 }
