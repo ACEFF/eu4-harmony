@@ -93,6 +93,8 @@ Read from `eu4.exe` on 2026-11-05 with `core/examples/disasm.rs` and scripts ove
 
 ### Local autonomy
 
+The game adds local autonomy at `0xa1a630`. Direct assignment uses `0xa1a460` instead, from the script effect at `0x68aa59` or the assimilation command at `0xe9b056`. Both write the stored value. A repeated assignment or a change clamped back to the original value leaves it unchanged.
+
 - **The stored value is fixed point at `+0x428`** (`0x9d7ffc` `41 8b 9f 28 04 00 00`, token `0x3014` local_autonomy). **What the game shows is it clamped** between a minimum at `+0x2df0` and a maximum at `+0x2df4`, both fixed point: the scope value "local_autonomy" `0x6de950`(unused, out, province) does exactly that (`6de950` `41 8b 80 28 04 00 00`, `6de959` `41 8b 88 f0 2d 00 00`, `6de967` `41 8b 80 f4 2d 00 00`), and so do the province view's lists (`0x1219c24`–`0x1219c42`) and the lower-autonomy check (`0xaaa5de`–`0xaaa5fc`). Who keeps `+0x2df0`/`+0x2df4` up to date was not followed. Devastation is fixed point at `+0x42c` (token `devastation`).
 
 ### Unrest
@@ -112,6 +114,10 @@ Read from `eu4.exe` on 2026-11-05 with `core/examples/disasm.rs` and scripts ove
 - Other bits of `+0x958`: `0x10` is_city (`0x9d7914`), `0x20` hre (`0x9d7c99`); `+0x959` bit 1 center_of_religion.
 
 ### State or territory, area and state edict
+
+On transfer, `0xa00270` clears the province's state through `0xa27cf0` at `0xa00b70` before calling `0x301f00` to remove the province. Losing the final province can then remove the state at `0x302155`. At entry to `0x3f0b70`, the old owner still has the state in its pointer vector at +0x24b0 (bounds at `0x3f0c77`). The state points at the runtime area at +0x10. The old owner still holds the last province until the owner write at `0xa00ba4`.
+
+For a direct replacement, `0xabd570` calls the old edict's removal handler `0xaba3a0` before applying the new edict through `0xab9f00`.
 
 - **A province is in a state when the pointer at `+0x2e0` is not null**: is_state (vtable `0x1cf1b00`, evaluate `0xce2ba0`) and is_territory (vtable `0x1cf1880`, evaluate `0xce2fd0`) test exactly that (`0xce2eb2` `48 83 bc 0a e0 02 00 00 00`, `0xce32e2`). The pointer is the owner's **country state** in the province's area.
 - **A country state** (written by `0xabbad0`, token `0x3821` country_state): prosperity fixed point at `+0x18`, the country's tag at `+0x1c` (written as text), **the active edict a pointer at `+0x28`** (null for none; token `0x355e` active_edict, written through the edict's own `+0x08`), has_state_patriach byte `+0x30`, has_state_pasha byte `+0x31`, a holy order pointer `+0x38`.
@@ -169,6 +175,8 @@ Read 2026-11-11 from `eu4.exe` with `cargo xtask disasm` and capstone scripts in
   - A province's progress: the i32 at the index in its vector at `+0xd0`, fixed point, 100 (`0x186a0`) when it has it (`0xa28630` compares with that, `0xa28650` reads it, `0xa28670` adds to it, clamped to 0..100). The province writer writes the whole vector under `institutions` (`0x9d7504`, token `0x3447`).
   - The map's tooltip (`0x9e6908`) lists only the institutions that have appeared, saying for each whether the province has it (`HAS_EMBRACED_INSTITUTION`) or how far it is (`EMBRACING_INSTITUTION`, with two decimals).
 - **Tried** ([the run](../../research/mechanics-evidence.md)): the manpower, supply limit, devastation and prosperity read as the province view and its state tab showed them, for the player's and another country's provinces.
+
+Monthly spread at `0x9f4acd` and the `institution` command at `0xe5ff81` both call `0xa28670`, which tail-jumps to `0xa286c0` after clamping. The latter can also run for already complete institutions. Development adds progress separately in `0x3e8d70`, called at `0x950f30`.
 
 ## Region and superregion name tables
 

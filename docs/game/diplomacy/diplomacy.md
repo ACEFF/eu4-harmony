@@ -176,6 +176,8 @@ Read from `eu4.exe` on 2026-11-11, and tried in the game the same day ([the run]
 
 ## Executing a declaration of war and joining participants
 
+In `0x501290`, the calls at `0x501862` and `0x50189d` add the first attacker and defender to the newly constructed war. Either can fail. On success RBX holds this war at `0x502dea`, after initial calls to arms. The scripted diplomatic effect at `0x502df1` can add participants to this or another war before the declaration returns.
+
 Read from `eu4.exe` and profiled on 2026-12-10 (`war-declare-batch`).
 
 - **Execution (`0x501290`, `CDeclareWarAction::Execute`)**: creates the war, calls `0x502e80` twice (only callers in the binary: `0x502caa` for attackers, `0x502ccb` for defenders) to add each side's subjects and allies, and finishes with `0xd8f790(war)` (country-knowledge refresh) and `0x38dfe0` (exiles armies without military access).
