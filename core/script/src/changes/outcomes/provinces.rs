@@ -264,7 +264,8 @@ pub(super) fn points() -> Vec<Point> {
             Some(finish),
         ),
         Point::keep(0xa1a66ausize, "44 89 91 28 04 00 00", "write stored autonomy").uses(&[AUTONOMY]),
-        setter::<Autonomy>(0xa1a630usize, "40 56 41 57 48 83 ec 28 44 8b 12 45 0f b6 f8 48", "set local autonomy", 5),
+        setter::<Autonomy>(0xa1a460usize, "48 89 5c 24 08 48 89 6c 24 10 56 57 41 54 41 56", "set local autonomy", 3),
+        setter::<Autonomy>(0xa1a630usize, "40 56 41 57 48 83 ec 28 44 8b 12 45 0f b6 f8 48", "add local autonomy", 5),
         Point::keep(0x3052bfusize, "89 91 d0 14 00 00", "write trade port").uses(&[TRADE_PORT]),
         setter::<Port>(0x305290usize, "48 89 5c 24 18 89 54 24 10 55 56 57 41 54 41 55", "change trade port", 4),
     ]
