@@ -183,6 +183,17 @@ eu4_harmony_core_native::mid_hook! {
     }
 }
 
+fn extended(address: usize, modifier: usize) -> Option<()> {
+    if !monitor::watches(Source::CountryModifiers) {
+        return None;
+    }
+    let m = hooked_memory();
+    let owner = Owner::Country(Country::from_addr(address)?.tag(&m).ok()?);
+    let item = Item::read(&m, NamedModifier::from_addr(modifier)?)?;
+    monitor::modifier(Change { owner, item, kind: Kind::Refreshed });
+    Some(())
+}
+
 eu4_harmony_core_native::mid_hook! {
     EXTEND(ctx) -> Done = 0x328c28 => {
         // The new end date is strictly later. The absent-key branch calls
@@ -192,17 +203,14 @@ eu4_harmony_core_native::mid_hook! {
             *((ctx.rdx + NamedModifier::EXPIRES) as *mut i32)=ctx.rax as i32;
             *((ctx.rdx + EXPIRY_FLAG) as *mut u8)=0;
         }
-        if let Some(country)=Country::from_addr(ctx.frame_addr(0)) {
-            if let Ok(t)=country.tag(&hooked_memory()){
-                monitor::observe(Event::country(CountryModifierRefreshed,t));
-            }
-        }
+        let _ = extended(ctx.frame_addr(0), ctx.rdx);
         Exit::Done
     }
 }
 
 pub(super) fn points() -> Vec<Point> {
     vec![
+        Point::keep(0x328b57usize, "48 8b e9", "country in RBP while extending a modifier"),
         Point::mid_hook(0x328c21usize, "89 42 44 c6 42 48 00", "extend a country modifier", &EXTEND).uses(&[NamedModifier::EXPIRES, EXPIRY_FLAG]),
         setter::<Named<false>>(0x3283c0, "40 56 41 56 48 83 ec 28", "insert a named country modifier", 3),
         setter::<Named<false>>(0x3286e0, "48 89 5c 24 08 57 48 83 ec 20", "unlink a named country modifier", 2),
@@ -219,6 +227,17 @@ mod tests {
 
     fn transition(owner: Owner, kind: Kind, end: Option<i32>) -> Change {
         Change { owner, item: Item { set: 1, end }, kind }
+    }
+
+    #[test]
+    fn extension_keeps_the_order_of_the_original_addition() {
+        let owner = Owner::Country(Tag(1));
+        let mut changes = Changes::default();
+        changes.push(transition(owner, Kind::Added, Some(7)));
+        changes.push(transition(owner, Kind::Refreshed, Some(11)));
+        let mut events = Vec::new();
+        changes.drain(&mut events);
+        assert_eq!(events.iter().map(|e| e.action).collect::<Vec<_>>(), [CountryModifierAdded, CountryModifierRefreshed]);
     }
 
     #[test]
