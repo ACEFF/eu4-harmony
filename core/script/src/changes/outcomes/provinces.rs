@@ -1,5 +1,6 @@
 //! Follow project membership and the country's share of a map area.
 use super::*;
+use eu4_harmony_core_native::objects::ProvinceState;
 
 const BUILDING: u32 = 0x28c7;
 const MISSIONARY: u32 = 0x28c9;
@@ -114,8 +115,18 @@ struct Area {
     edict: Option<usize>,
 }
 impl Area {
-    fn read(m: &Memory, p: Province) -> Option<Self> {
-        let Some(s) = p.state(m).ok()? else { return Some(Self::default()) };
+    // SetOwner already cleared the last province's state when RemoveState
+    // starts. The country's vector still owns the entry until it is unlinked.
+    fn read(m: &Memory, country: Country, area: usize) -> Option<Self> {
+        for addr in containers::pointers(m, country.addr() + STATES, containers::MOST).ok()? {
+            let runtime = m.ptr(addr + STATE_AREA).ok()?;
+            if m.ptr(runtime + MAP_AREA).ok()? == area {
+                return Self::current(m, ProvinceState::from_addr(addr)?);
+            }
+        }
+        Some(Self::default())
+    }
+    fn current(m: &Memory, s: ProvinceState) -> Option<Self> {
         let edict = match s.edict(m).ok()? {
             Some(e) => Some(e.definition(m).ok()??.addr()),
             None => None,
@@ -123,7 +134,7 @@ impl Area {
         Some(Self { state: true, edict })
     }
     fn report(&self, new: &Self, mut emit: impl FnMut(Action)) {
-        if self.edict.is_some() && new.edict.is_none() {
+        if self.edict.is_some() && self.edict != new.edict {
             emit(EdictRemoved);
         }
         if self.state != new.state {
@@ -135,6 +146,7 @@ impl Area {
     }
 }
 
+const STATES: usize = 0x24b0;
 const STATE_AREA: usize = 0x10;
 const STATE_OWNER: usize = 0x1c;
 const MAP_AREA: usize = 0x10;
@@ -172,9 +184,13 @@ fn area(call: &mut Call, edict: bool) {
         (call.arg(1), owner)
     };
     let Some(p) = representative(&m, area, owner) else { return };
-    let (Ok(id), Some(old)) = (p.id(&m), Area::read(&m, p)) else { return };
+    let Some(c) = country(&m, owner) else { return };
+    let (Ok(id), Some(old)) = (p.id(&m), Area::read(&m, c, area)) else { return };
+    if id <= 0 {
+        return;
+    }
     verify(call, move |m, _| {
-        let now = Area::read(m, p)?;
+        let now = Area::read(m, c, area)?;
         old.report(&now, |a| monitor::observe(Event::province(a, id as u32)));
         None
     });
@@ -250,6 +266,7 @@ pub(super) fn points() -> Vec<Point> {
                 finish(call);
             }),
         ),
+        Point::keep(0x3f0c77usize, "49 8b 96 b0 24 00 00 4d 8b 86 b8 24 00 00", "country state vector").uses(&[STATES, STATES + 8]),
         Point::keep(0xabd5c1usize, "48 8b 53 1c 48 8b 4b 10", "state country and runtime area").uses(&[STATE_OWNER, STATE_AREA]),
         Point::keep(0xac2785usize, "48 8b 41 10", "runtime area definition").uses(&[MAP_AREA]),
         Point::keep(0xac278cusize, "4c 8b 98 88 00 00 00 4c 8b 90 90 00 00 00", "map area province numbers").uses(&[MEMBERS, MEMBERS + 8]),
@@ -281,7 +298,7 @@ mod tests {
         a.report(&a, |e| events.push(e));
         a.report(&Area { state: true, edict: Some(2) }, |e| events.push(e));
         a.report(&Area::default(), |e| events.push(e));
-        assert_eq!(events, [EdictEnacted, EdictRemoved, StateRemoved]);
+        assert_eq!(events, [EdictRemoved, EdictEnacted, EdictRemoved, StateRemoved]);
     }
     #[test]
     fn finishing_or_reinserting_a_project_is_not_a_start() {

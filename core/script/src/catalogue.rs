@@ -114,7 +114,7 @@ impl Source {
             Self::Wars => "Records participant changes during a native join or removal. Initial participants are excluded. Separate peace checks the two signatories of the agreement applied to this war.",
             Self::Politics => "Requires removal through a death path. Dismissal, administrative cleanup and removal by the remove_advisor effect do not count.",
             Self::Projects => "Reports actual additions to the construction list. Cancellation includes project removal by the game. Demolition requires clearing the building slot. Completion does not count as cancellation.",
-            Self::Administration => "Reports the changed province on the next playable frame. State and edict changes use the first province owned by that country in map area order. Losing a state also ends its active edict.",
+            Self::Administration => "Reports the changed province on the next playable frame. State and edict changes use the first province owned by that country in map area order, including the last province on transfer. Removing a state or replacing an edict fires on_edict_removed for the old edict first.",
             Self::ArmyResults => "Requires a change to army membership, the regiment list or the siege assault flag. Fleet orders do not count.",
             Self::Court => "Records the native result and runs on the next playable frame. Other ways to produce similar effects may bypass this operation.",
             Self::Commerce => "Records merchant assignment, recall or an explicit change to the active trade policy. Setting a default on arrival does not count.",
