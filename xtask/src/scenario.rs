@@ -28,6 +28,7 @@ mod late;
 mod leak;
 mod logs;
 mod mod_compat;
+mod on_actions;
 mod perf;
 mod quarantine;
 mod repairs;
@@ -295,6 +296,7 @@ fn all() -> Vec<&'static dyn Scenario> {
         &sweep::Sweep,
         &sessions::Sessions,
         &campaign::Campaign,
+        &on_actions::OnActions,
         &features::Features,
         &text::Text,
         &mod_compat::ModCompat,
@@ -348,6 +350,7 @@ const SETS: &[Set] = &[
             "sweep",
             "sessions",
             "campaign",
+            "on-actions",
             "features",
             "text",
             "mod-compat",
