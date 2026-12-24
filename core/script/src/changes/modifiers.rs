@@ -1,7 +1,7 @@
 //! Capture only the changed object's named modifiers at the native operation.
 //! A same-frame remove and reapply can replace the duration. Keep unmatched
 //! insertions and removals even if a modifier lives for less than a frame.
-use super::{setter, Watch};
+use super::{province_id, setter, Call, Watch};
 use crate::{
     catalogue::{Action::*, Source},
     monitor::{self, Event},
@@ -9,11 +9,11 @@ use crate::{
 use eu4_harmony_core_native::{
     containers,
     memory::{hooked_memory, Memory},
-    objects::{NamedModifier, World},
+    objects::NamedModifier,
     points::Point,
 };
 use eu4_harmony_core_world::{Country, Province, Tag};
-use std::collections::BTreeMap;
+use std::{cell::Cell, collections::BTreeMap};
 const EXPIRY_FLAG: usize = 0x48;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -118,25 +118,26 @@ impl Changes {
 struct Named<const PROVINCE: bool> {
     owner: Owner,
     items: BTreeMap<usize, Item>,
-    date: i32,
+    expiring: bool,
 }
 impl<const PROVINCE: bool> Watch for Named<PROVINCE> {
     const SOURCE: Source = if PROVINCE { Source::ProvinceModifiers } else { Source::CountryModifiers };
     fn read(m: &Memory, address: usize) -> Option<Self> {
         let (owner, modifiers) = if PROVINCE {
             let p = Province::from_addr(address)?;
-            (Owner::Province(p.id(m).ok()? as u32), p.named_modifiers().read(m, containers::MOST).ok()?)
+            (Owner::Province(province_id(p.id(m).ok()?)?), p.named_modifiers().read(m, containers::MOST).ok()?)
         } else {
             let c = Country::from_addr(address)?;
             (Owner::Country(c.tag(m).ok()?), c.named_modifiers().read(m, containers::MOST).ok()?)
         };
         let items = modifiers.into_iter().filter_map(|v| Some((v.addr(), Item::read(m, v)?))).collect();
-        Some(Self { owner, items, date: World::current(m).ok()??.date(m).ok()? })
+        Some(Self { owner, items, expiring: !PROVINCE && EXPIRING.get() == address })
     }
     fn report(self, now: Self, _emit: impl FnMut(Event)) {
         for (id, &item) in &self.items {
             if now.items.get(id) != Some(&item) {
-                removed(self.owner, item, now.date);
+                let kind = if self.expiring { Kind::Expired } else { Kind::Removed };
+                monitor::modifier(Change { owner: self.owner, item, kind });
             }
         }
         for (id, &item) in &now.items {
@@ -147,19 +148,35 @@ impl<const PROVINCE: bool> Watch for Named<PROVINCE> {
     }
 }
 
-fn removed(owner: Owner, item: Item, date: i32) {
-    let kind = if item.end.is_some_and(|d| d <= date) { Kind::Expired } else { Kind::Removed };
-    monitor::modifier(Change { owner, item, kind });
+// The country cleanup and an explicit removal can unlink the same
+// modifier on its last day. Carry the predicate of the enclosing filter
+// through the unlink without scanning the country's list on every tick.
+thread_local! {
+    static EXPIRING: Cell<usize> = const { Cell::new(0) };
 }
 
-fn detached(address: usize, modifier: usize) -> Option<()> {
+fn filter(call: &mut Call) {
+    if monitor::watches(Source::CountryModifiers) {
+        let expiry = [0x2ed2bausize, 0x2ee579].into_iter().any(|rva| call.caller() == call.memory().at(rva));
+        let previous = EXPIRING.replace(if expiry { call.arg(0) } else { 0 });
+        call.set_state(previous.wrapping_add(1));
+    }
+}
+
+fn filtered(call: &mut Call) {
+    if call.state() != 0 {
+        EXPIRING.set(call.state() - 1);
+    }
+}
+
+fn detached(address: usize, modifier: usize, kind: Kind) -> Option<()> {
     if !monitor::watches(Source::ProvinceModifiers) {
         return None;
     }
     let m = &hooked_memory();
     let p = Province::from_addr(address)?;
     let item = Item::read(m, NamedModifier::from_addr(modifier)?)?;
-    removed(Owner::Province(p.id(m).ok()? as u32), item, World::current(m).ok()??.date(m).ok()?);
+    monitor::modifier(Change { owner: Owner::Province(province_id(p.id(m).ok()?)?), item, kind });
     Some(())
 }
 
@@ -169,7 +186,7 @@ eu4_harmony_core_native::mid_hook! {
         // deleting destructor argument before the game frees it.
         ctx.rax=unsafe{*(ctx.r15 as *const usize)};
         ctx.rdx=1;
-        let _=detached(ctx.r14,ctx.r15);
+        let _ = detached(ctx.r14, ctx.r15, Kind::Expired);
         Exit::Done
     }
 }
@@ -178,7 +195,7 @@ eu4_harmony_core_native::mid_hook! {
         // SAFETY: same destructor sequence on ownership change.
         ctx.rax=unsafe{*(ctx.r15 as *const usize)};
         ctx.rdx=1;
-        let _=detached(ctx.r14,ctx.r15);
+        let _ = detached(ctx.r14, ctx.r15, Kind::Removed);
         Exit::Done
     }
 }
@@ -213,6 +230,11 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x328b57usize, "48 8b e9", "country in RBP while extending a modifier"),
         Point::mid_hook(0x328c21usize, "89 42 44 c6 42 48 00", "extend a country modifier", &EXTEND).uses(&[NamedModifier::EXPIRES, EXPIRY_FLAG]),
         setter::<Named<false>>(0x3283c0, "40 56 41 56 48 83 ec 28", "insert a named country modifier", 3),
+        Point::keep(0x2ed290usize, "48 8d 05 11 99 96 01", "select the country modifier expiry predicate"),
+        Point::keep(0x2ee551usize, "48 8d 05 50 86 96 01", "select the expiry predicate during the country update"),
+        Point::keep(0x2ed2b5usize, "e8 f6 b5 03 00", "filter expired country modifiers"),
+        Point::keep(0x2ee574usize, "e8 37 a3 03 00", "filter expired country modifiers during the country update"),
+        Point::observe(0x3288b0usize, "48 89 5c 24 18 48 89 54 24 10 55 56 57 41 54 41", "filter named country modifiers", 2, Some(filter), Some(filtered)),
         setter::<Named<false>>(0x3286e0, "48 89 5c 24 08 57 48 83 ec 20", "unlink a named country modifier", 2),
         setter::<Named<true>>(0x9f9de0, "48 89 5c 24 08 48 89 6c 24 18 56 57 41 54 41 56", "insert a named province modifier", 5),
         setter::<Named<true>>(0x9f9cc0, "48 89 5c 24 10 48 89 6c 24 18 56 57 41 54 41 56", "remove named province modifiers", 2),
