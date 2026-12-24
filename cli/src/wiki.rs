@@ -35,6 +35,14 @@ pub fn page(topics: &[String]) -> Result<String, String> {
     }
 }
 
+fn group_description(group: &Group) -> String {
+    if group.name == "script" {
+        "On actions, flags, variables and events.".to_owned()
+    } else {
+        prose(group.about)
+    }
+}
+
 fn index() -> String {
     let mut text = format!(
         "\
@@ -54,8 +62,7 @@ capability groups (eu4-harmony wiki <group>, then <group> <capability>):
     );
     let width = groups().iter().map(|g| g.name.len()).max().unwrap_or(0) + 2;
     for g in groups() {
-        let about = if g.name == "script" { "Paradox script extensions, flags, variables and events" } else { g.about };
-        let _ = writeln!(text, "  {:<width$}{}", g.name, prose(about));
+        let _ = writeln!(text, "  {:<width$}{}", g.name, group_description(&g));
     }
     text
 }
@@ -67,7 +74,7 @@ fn group_page(group: &Group) -> String {
     let mut text = match unnamed.first() {
         Some(c) if named.is_empty() => return capability_page(c),
         Some(c) => format!("{}\n", capability_page(c)),
-        None => format!("{}: {}\n\n", group.name, prose(group.about)),
+        None => format!("{}: {}\n\n", group.name, group_description(group)),
     };
     for c in named {
         let side = match (c.extensions, c.as_game) {
@@ -79,7 +86,7 @@ fn group_page(group: &Group) -> String {
         let _ = writeln!(text, "      {}", first_sentence(c.about));
     }
     if group.name == "script" {
-        text.push_str("\nParadox script extensions require Harmony. No Lua or manifest is needed.\n");
+        text.push_str("\nHarmony adds these on actions to Paradox script. No Lua or manifest is needed.\n");
         for category in CATALOGUE {
             let _ = writeln!(text, "  eu4-harmony wiki script {}    {} in {}", category.topic, category.title, category.files);
         }
@@ -91,8 +98,9 @@ fn script_page(category: &Category, rest: &[&str]) -> Result<String, String> {
     let command = format!("eu4-harmony wiki script {}", category.topic);
     if rest.is_empty() {
         let mut text = format!("{} in {}\n\n", category.title, category.files);
+        let width = category.entries.iter().map(|e| e.name.len()).max().unwrap_or(0) + 2;
         for entry in category.entries {
-            let _ = writeln!(text, "  {}    {}", entry.name, entry.summary);
+            let _ = writeln!(text, "  {:<width$}{}", entry.name, entry.summary);
         }
         let _ = writeln!(text, "\nFor scopes and an example, run {command} <name>.");
         return Ok(text);
@@ -357,6 +365,8 @@ mod tests {
     #[test]
     fn script_reference_lists_each_entry_and_its_scopes_without_shadowing_capabilities() {
         let overview = page(&words("script")).unwrap();
+        let description = overview.lines().next().unwrap().strip_prefix("script: ").unwrap();
+        assert!(description.contains("On actions") && index().contains(description));
         let mut topics = std::collections::HashSet::new();
         for category in CATALOGUE {
             assert!(topics.insert(category.topic));
@@ -364,7 +374,10 @@ mod tests {
             let list = page(&words(&format!("script {}", category.topic))).unwrap();
             assert!(list.contains(category.files));
             let mut names = std::collections::HashSet::new();
+            let mut columns = std::collections::HashSet::new();
             for entry in category.entries {
+                let row = list.lines().find(|s| s.split_whitespace().next() == Some(entry.name)).unwrap();
+                columns.insert(row.strip_suffix(entry.summary).unwrap().len());
                 assert!(names.insert(entry.name));
                 assert!(list.contains(entry.name) && list.contains(entry.summary));
                 let path = format!("script {} {}", category.topic, entry.name);
@@ -377,6 +390,7 @@ mod tests {
                     assert!(detail.contains(scope.role));
                 }
             }
+            assert_eq!(columns.len(), 1);
         }
         assert!(page(&words("script fire_event")).unwrap().contains("game.script.fire_event"));
     }
@@ -386,6 +400,8 @@ mod tests {
         let detail = page(&words("script on_actions on_war_declared")).unwrap();
         assert!(detail.contains("ROOT (country)") && detail.contains("FROM (country)"));
         assert!(detail.contains("change_variable"));
+        let assault = page(&words("script on_actions on_assault_started")).unwrap();
+        assert!(assault.contains("ROOT (province)") && assault.contains("FROM (country)") && assault.contains("leading besieger"));
         for path in ["script on_actions unknown", "script on_actions on_war_declared extra"] {
             assert!(page(&words(path)).unwrap_err().contains("wiki script on_actions"));
         }
