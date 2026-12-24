@@ -88,6 +88,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0xa67695usize, "48 8b 46 08 48 c1 e8 20", "truce owner tag").uses(&[OWNER]),
         Point::keep(0xa0a284usize, "44 09 04 90 4c 8b 2d e9 5b 93 01 48 8b 95 b8 03 00 00", "mark discovery and restore the country tag"),
         Point::mid_hook(0xa67681usize, "44 88 46 45 41 80 e0 01", "refresh the truce flag", &TRUCE).uses(&[FLAGS]),
+        Point::keep(0xa67689usize, "48 8b 15 40 62 8d 01 45 3a f0", "load the world and compare truce flags before branching"),
         Point::keep(0xa67600usize, "39 01 0f 84 4c 0f 00 00", "war entry bypasses truce expiry"),
         Point::keep(0xa67635usize, "3b 83 d4 1d 00 00 7e 40", "skip expiry calculation beyond maximum truce age"),
         Point::keep(0xa6766cusize, "c6 46 44 02 41 80 e0 fe", "truce end date reached"),
