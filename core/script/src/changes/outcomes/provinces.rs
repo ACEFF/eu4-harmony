@@ -27,7 +27,7 @@ impl Watch for Projects {
     const SOURCE: Source = Source::Projects;
     fn read(m: &Memory, address: usize) -> Option<Self> {
         let p = Province::from_addr(address)?;
-        let id = p.id(m).ok()?.try_into().ok()?;
+        let id = province_id(p.id(m).ok()?)?;
         let mut entries = BTreeMap::new();
         for item in p.constructions().read(m, containers::MOST).ok()? {
             entries.insert(item.addr(), item.kind(m).ok()?);
@@ -203,7 +203,7 @@ struct Autonomy {
 impl Watch for Autonomy {
     const SOURCE: Source = Source::Administration;
     fn read(m: &Memory, address: usize) -> Option<Self> {
-        Some(Self { id: Province::from_addr(address)?.id(m).ok()?.try_into().ok()?, value: m.i32(address + AUTONOMY).ok()? })
+        Some(Self { id: province_id(Province::from_addr(address)?.id(m).ok()?)?, value: m.i32(address + AUTONOMY).ok()? })
     }
     fn report(self, now: Self, mut emit: impl FnMut(Event)) {
         if self.value != now.value {
@@ -218,7 +218,7 @@ impl Watch for Port {
         Some(Self(m.i32(address + TRADE_PORT).ok()?))
     }
     fn report(self, now: Self, mut emit: impl FnMut(Event)) {
-        if now.0 > 0 && now.0 != self.0 {
+        if self.0 > 0 && now.0 > 0 && now.0 != self.0 {
             emit(Event::province(MainTradePortChanged, now.0 as u32));
         }
     }
@@ -291,6 +291,15 @@ pub(super) fn points() -> Vec<Point> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_a_move_between_existing_ports_counts() {
+        let mut events = Vec::new();
+        for (old, new) in [(0, 1), (-1, 1), (1, 1), (1, 0), (1, 2)] {
+            Port(old).report(Port(new), |e| events.push(e));
+        }
+        assert_eq!(events, [Event::province(MainTradePortChanged, 2)]);
+    }
+
     #[test]
     fn losing_a_state_also_ends_its_edict() {
         let a = Area { state: true, edict: Some(1) };

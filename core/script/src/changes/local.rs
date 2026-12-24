@@ -12,7 +12,7 @@ impl Watch for Cores {
     const SOURCE: Source = Source::Cores;
     fn read(m: &Memory, address: usize) -> Option<Self> {
         let p = Province::from_addr(address)?;
-        Some(Self { id: p.id(m).ok()?.try_into().ok()?, tags: p.cores().read(m, containers::MOST).ok()? })
+        Some(Self { id: province_id(p.id(m).ok()?)?, tags: p.cores().read(m, containers::MOST).ok()? })
     }
     fn report(self, now: Self, mut emit: impl FnMut(Event)) {
         for tag in self.tags {

@@ -30,6 +30,10 @@ fn is_rebel(tag: Tag) -> bool {
     tag.valid() && tag.letters() == *b"REB"
 }
 
+fn province_id(id: i32) -> Option<u32> {
+    u32::try_from(id).ok().filter(|&id| id != 0)
+}
+
 trait Watch: Sized {
     const SOURCE: Source;
     fn read(m: &Memory, address: usize) -> Option<Self>;
@@ -340,7 +344,7 @@ const REMAINING_LOOT: usize = 0x8c8;
 impl Watch for Loot {
     const SOURCE: Source = Source::Loot;
     fn read(m: &Memory, address: usize) -> Option<Self> {
-        Some(Self { id: Province::from_addr(address)?.id(m).ok()?.try_into().ok()?, remaining: m.i32(address + REMAINING_LOOT).ok()? })
+        Some(Self { id: province_id(Province::from_addr(address)?.id(m).ok()?)?, remaining: m.i32(address + REMAINING_LOOT).ok()? })
     }
     fn report(self, now: Self, mut emit: impl FnMut(Event)) {
         if now.remaining < self.remaining {
@@ -399,7 +403,7 @@ impl Watch for Fort {
         if !mothballed && p.fort_level(m).ok()? <= 0 {
             return None;
         }
-        Some(Self { id: p.id(m).ok()? as u32, mothballed })
+        Some(Self { id: province_id(p.id(m).ok()?)?, mothballed })
     }
     fn report(self, now: Self, mut emit: impl FnMut(Event)) {
         if self.mothballed != now.mothballed {
@@ -417,7 +421,7 @@ impl Watch for Control {
     const SOURCE: Source = Source::Control;
     fn read(m: &Memory, address: usize) -> Option<Self> {
         let p = Province::from_addr(address)?;
-        Some(Self { id: p.id(m).ok()? as u32, owner: p.owner(m).ok()?, controller: p.controller(m).ok()? })
+        Some(Self { id: province_id(p.id(m).ok()?)?, owner: p.owner(m).ok()?, controller: p.controller(m).ok()? })
     }
     fn report(self, n: Self, mut emit: impl FnMut(Event)) {
         if self.controller == n.controller {
@@ -516,6 +520,13 @@ pub(super) fn points() -> Vec<Point> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_positive_ids_form_province_scopes() {
+        assert_eq!(province_id(-1), None);
+        assert_eq!(province_id(0), None);
+        assert_eq!(province_id(1), Some(1));
+    }
 
     #[test]
     fn removing_or_replacing_an_agenda_does_not_decide_its_outcome() {

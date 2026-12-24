@@ -285,7 +285,7 @@ actions! {
     CultureConversionCancelled => ("on_culture_conversion_cancelled", Projects, Province, "Culture conversion is canceled."),
     ConversionStarted => ("on_conversion_started", Projects, Province, "A missionary is sent."),
     ConversionCancelled => ("on_conversion_cancelled", Projects, Province, "A missionary is recalled or its project is canceled."),
-    MainTradePortChanged => ("on_main_trade_port_changed", Administration, Province, "The trade capital moves here."),
+    MainTradePortChanged => ("on_main_trade_port_changed", Administration, Province, "The trade capital moves here from another province. Initial assignment does not count."),
     BuildingAdded => ("on_building_added", Addition, Province, "A building is added to this province."),
     BuildingReplaced => ("on_building_replaced", Addition, Province, "A new building replaces one or more obsolete buildings in the same installation."),
     ManufactoryAdded => ("on_manufactory_added", Addition, Province, "A goods manufactory is added to this province."),
