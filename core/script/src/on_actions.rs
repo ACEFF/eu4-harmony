@@ -44,7 +44,12 @@ eu4_harmony_core_native::mid_hook! {
 fn war_declared(m: &Memory, slot: usize) -> GResult<()> {
     let Some(binding) = find(m, ON_WAR_DECLARED.name)? else { return Ok(()) };
     let Some(declaration) = DiplomaticAction::from_addr(m.ptr(slot)?) else { return Ok(()) };
-    let (_from, mut scope) = conditions::Scope::with_country_from(m, declaration.from(m)?, declaration.to(m)?)?;
+    let (from, to) = (declaration.from(m)?, declaration.to(m)?);
+    let special = eu4_harmony_core_world::special_countries(m)?;
+    if !super::monitor::ordinary(from, &special) || !super::monitor::ordinary(to, &special) {
+        return Ok(());
+    }
+    let (_from, mut scope) = conditions::Scope::with_country_from(m, from, to)?;
     binding.run(m, &mut scope)
 }
 

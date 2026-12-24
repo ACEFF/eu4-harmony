@@ -53,6 +53,13 @@ pub(crate) enum Root {
     Country(Tag),
     Province(u32),
 }
+
+// A rebel faction has a distinct tag kind, but REB, NAT and PIR occupy
+// ordinary country slots. Use the indices of this world for both scopes.
+pub(super) fn ordinary(tag: Tag, special: &[i32; 3]) -> bool {
+    tag.normal() && !special.contains(&i32::from(tag.index()))
+}
+
 #[derive(Debug, PartialEq)]
 pub(crate) struct Event {
     pub action: Action,
@@ -62,6 +69,15 @@ pub(crate) struct Event {
     surviving_army: Option<u64>,
 }
 impl Event {
+    fn permitted(&self, special: &[i32; 3]) -> bool {
+        if let Root::Country(tag) = self.root {
+            if !ordinary(tag, special) {
+                return false;
+            }
+        }
+        self.from.is_none_or(|tag| ordinary(tag, special) || (self.action.source() == Source::Control && tag.letters() == *b"REB"))
+    }
+
     pub fn country(action: Action, c: Tag) -> Self {
         Self { action, root: Root::Country(c), from: None, expected_owner: None, surviving_army: None }
     }
@@ -115,6 +131,7 @@ impl Event {
 #[derive(Default)]
 struct Campaign {
     awaiting_load: bool,
+    special: [i32; 3],
     skip_first_day: bool,
     enabled: Option<Enabled>,
     day: Option<i32>,
@@ -244,6 +261,7 @@ impl Campaign {
     fn collect(&mut self, m: &Memory, w: &World) -> GResult<Vec<Event>> {
         if self.enabled.is_none() {
             let enabled = Enabled::read(m)?;
+            self.special = world::special_countries(m)?;
             let mask = enabled.sources.iter().fold(0u64, |bits, &s| bits | (1 << s as u32));
             self.enabled = Some(enabled);
             WATCHED.store(mask, Ordering::Release);
@@ -256,13 +274,13 @@ impl Campaign {
         self.new_armies.clear();
         self.splits.clear();
         self.modifiers.drain(&mut events);
-        events.retain(|e| e.applies(m, w));
+        events.retain(|e| enabled.has(e.action) && e.permitted(&self.special) && e.applies(m, w));
         if enabled.actions.is_empty() {
             return Ok(events);
         }
         let player = w.player.own();
         if let Some(old) = self.player.replace(player) {
-            if old.normal() && player.normal() && old != player && enabled.has(PlayerCountryChanged) {
+            if old != player && enabled.has(PlayerCountryChanged) && ordinary(old, &self.special) && ordinary(player, &self.special) {
                 events.push(Event::country(PlayerCountryChanged, player).from(old));
             }
         }
@@ -271,7 +289,7 @@ impl Campaign {
             let old_day = self.day.replace(day);
             let mut living = Vec::new();
             for tag in world::countries(m, w)? {
-                if tag.normal() && world::country(m, w, tag)?.owned_count(m)? > 0 {
+                if ordinary(tag, &self.special) && world::country(m, w, tag)?.owned_count(m)? > 0 {
                     living.push(tag);
                 }
             }
@@ -374,6 +392,19 @@ mod tests {
         c.day = Some(20);
         c.begin(true); // A country switch cannot replay the last read.
         assert_eq!(c.day, Some(20));
+    }
+
+    #[test]
+    fn special_slots_are_excluded_except_the_previous_rebel_controller() {
+        let special = [5, 6, 7];
+        for (index, letters) in [(5u64, b"REB"), (6, b"NAT"), (7, b"PIR")] {
+            let tag = Tag((1 << 56) | (index << 32) | u32::from_le_bytes([letters[0], letters[1], letters[2], 0]) as u64);
+            assert!(tag.normal());
+            assert!(!Event::country(ArmyCreated, tag).permitted(&special));
+            assert!(!Event::province(ArmyArrived, 1).from(tag).permitted(&special));
+            assert_eq!(Event::province(ProvinceLiberated, 1).from(tag).permitted(&special), index == 5);
+        }
+        assert!(Event::province(RebelsSpawned, 1).permitted(&special));
     }
 
     #[test]
