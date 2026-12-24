@@ -49,13 +49,21 @@ pub fn march_days(m: &Memory, ctx: &Ctx, geography: &mut geography::Geography, u
         } else {
             NEXT_LEG.call(m, [unit.addr(), output, destination.addr(), origin.addr()])?;
         }
+        if index == 0 && duration == 0 {
+            NEXT_LEG.call(m, [unit.addr(), output, destination.addr(), origin.addr()])?;
+            if duration > 0 {
+                origin = destination;
+                continue;
+            }
+        }
         if duration <= 0 {
             return fail(Status::Unavailable, "march duration unavailable");
         }
         total += duration as u64;
         origin = destination;
     }
-    Ok(u32::try_from(total.div_ceil(1000)).map_err(|_| "march duration out of range".to_string())?)
+    let days = total.div_ceil(1000).max(u64::from(!route.is_empty()));
+    Ok(u32::try_from(days).map_err(|_| "march duration out of range".to_string())?)
 }
 
 /// `MOVE` and `STOP` are declared by `signals`, which observes them.

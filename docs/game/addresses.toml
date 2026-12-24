@@ -4033,7 +4033,7 @@
 "0xd4cd10" = { kind = "function", name = "unit max morale", notes = ["game/military/units.md"] }
 "0xd4f0c0" = { kind = "leaf", notes = ["game/military/units.md"] }
 "0xd4f2a0" = { kind = "leaf", notes = ["game/military/armies.md", "game/military/routes.md"] }
-"0xd4f4a0" = { kind = "function", notes = ["game/day/country-daily-update.md", "game/military/army-checks-in-searches.md"] }
+"0xd4f4a0" = { kind = "function", name = "full march step duration", notes = ["game/day/country-daily-update.md", "game/military/army-checks-in-searches.md"] }
 "0xd4f570" = { kind = "function", notes = ["game/military/army-checks-in-searches.md"] }
 "0xd4fcb0" = { kind = "function", name = "army stop", notes = ["game/countries/defeat.md", "game/military/army-checks-in-searches.md", "game/military/army-orders.md", "game/military/routes.md", "game/military/sieges.md"] }
 "0xd4fcef" = { kind = "code", notes = ["game/military/routes.md"] }
@@ -4062,7 +4062,7 @@
 "0xd51170" = { kind = "leaf", notes = ["game/military/units.md"] }
 "0xd511a0" = { kind = "leaf", name = "unit's destination", notes = ["game/military/units.md"] }
 "0xd511f0" = { kind = "function", notes = ["game/military/army-checks-in-searches.md"] }
-"0xd51320" = { kind = "function", notes = ["game/military/army-checks-in-searches.md"] }
+"0xd51320" = { kind = "function", name = "remaining first march step duration", notes = ["game/military/army-checks-in-searches.md"] }
 "0xd51520" = { kind = "function", notes = ["game/day/country-daily-update.md"] }
 "0xd54572" = { kind = "code", notes = ["game/interface/font-textures.md"] }
 "0xd54600" = { kind = "function", notes = ["game/countries/modifiers.md", "game/day/monthly-update.md", "game/military/sieges.md"] }
