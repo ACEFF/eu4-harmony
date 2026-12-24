@@ -1,10 +1,14 @@
 //! Successful changes to country institutions and personnel.
 use super::*;
+use eu4_harmony_core_native::objects::campaign::{globals, scope_fields};
 use eu4_harmony_core_native::{memory::hooked_memory, objects::EstateEntry};
 
 const LEAGUE: usize = 0x628;
-const COMPLETED: usize = 0x9998;
-const SET_SIZE: usize = 0x10;
+const INSERTED: usize = 8;
+const REWARD_RESULT: isize = 0x10;
+const REWARD_OWNER: isize = 0x68;
+const SCRIPT_RESULT: isize = 0x60;
+const SCRIPT_FRAME: isize = 0x1a0;
 const POLICIES: usize = 0x140;
 const LISTS: usize = 0x10;
 // At 0x958b02 the game triples the index, doubles it, then scales by eight.
@@ -28,20 +32,42 @@ fn league(call: &mut Call) {
     }
 }
 
-fn mission(call: &mut Call) {
-    if !monitor::watches(Source::Court) {
+// Use the same effective country as the effect and demand handlers.
+fn scope_country(m: &Memory, scope: usize) -> Option<Tag> {
+    let field = if m.u8(scope + scope_fields::OVERRIDE_VALID).ok()? != 0 { scope_fields::OVERRIDE_TAG } else { scope_fields::TAG };
+    m.u64(scope + field).ok().map(Tag)
+}
+
+// The two mission callers receive an iterator and a byte indicating a new
+// insertion. The invalid-scope path shares the script epilogue, so verify
+// the returned result pointer before reading the byte.
+fn mission(result: usize, expected: usize, owner: impl FnOnce(&Memory) -> Option<Tag>) {
+    if result != expected || !monitor::watches(Source::Court) {
         return;
     }
-    let m = call.memory();
-    // The same set implementation serves unrelated databases. Restrict
-    // observation to the mission reward and scripted completion paths.
-    if ![0x8d7cd6usize, 0x6b9476].into_iter().any(|rva| call.caller() == m.at(rva)) {
-        return;
+    let m = hooked_memory();
+    if matches!(m.u8(result + INSERTED), Ok(1)) {
+        if let Some(tag) = owner(&m) {
+            monitor::observe(Event::country(MissionCompleted, tag));
+        }
     }
-    let set = call.arg(0);
-    let Some(c) = set.checked_sub(COMPLETED).and_then(Country::from_addr) else { return };
-    let (Ok(owner), Ok(n)) = (c.tag(&m), m.ptr(set + SET_SIZE)) else { return };
-    verify(call, move |m, _| (m.ptr(set + SET_SIZE).ok()? > n).then(|| Event::country(MissionCompleted, owner)));
+}
+
+eu4_harmony_core_native::mid_hook! {
+    REWARDED(ctx) -> Done = 0x8d7cdd => {
+        // SAFETY: replay the load of the game's world pointer.
+        ctx.rcx = unsafe { *(hooked_memory().at(globals::WORLD) as *const usize) };
+        mission(ctx.rax, ctx.frame_addr(REWARD_RESULT), |m| m.u64(ctx.frame_addr(REWARD_OWNER)).ok().map(Tag));
+        Exit::Done
+    }
+}
+
+eu4_harmony_core_native::mid_hook! {
+    COMPLETED_BY_SCRIPT(ctx) -> Done = 0x6b947e => {
+        ctx.r11 = ctx.stack_addr(SCRIPT_FRAME);
+        mission(ctx.rax, ctx.stack_addr(SCRIPT_RESULT), |m| scope_country(m, ctx.rbx));
+        Exit::Done
+    }
 }
 
 fn privilege(call: &mut Call) {
@@ -189,12 +215,20 @@ pub(super) fn points() -> Vec<Point> {
     vec![
         Point::keep(0xa7f34dusize, "48 81 c1 28 06 00 00", "league member vector").uses(&[LEAGUE]),
         Point::observe(0xa7f340usize, "48 89 54 24 10 53 48 83 ec 20 48 8b d9 48 81 c1", "add country to religious league", 2, Some(league), Some(finish)),
-        Point::keep(0x8d7cc2usize, "48 81 c1 98 99 00 00", "completed mission set").uses(&[COMPLETED]),
-        Point::keep(0x8d7cd1usize, "e8 fa 1d b5 ff", "register a mission after its reward"),
-        Point::keep(0x6b945eusize, "48 81 c1 98 99 00 00", "script completion set").uses(&[COMPLETED]),
-        Point::keep(0x6b9471usize, "e8 5a 06 d7 ff", "script marks a mission complete"),
-        Point::keep(0x429d5cusize, "48 89 45 10", "store new set size").uses(&[SET_SIZE]),
-        Point::observe(0x429ad0usize, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 48", "insert completed mission", 3, Some(mission), Some(finish)),
+        Point::keep(0x429af1usize, "4c 8b f2", "save the insertion result pointer"),
+        Point::keep(0x429ba9usize, "41 c6 46 08 00 49 8b c6", "return an existing entry").uses(&[INSERTED]),
+        Point::keep(0x429db3usize, "41 c6 46 08 01 e9 f1 fd ff ff", "return a newly inserted entry").uses(&[INSERTED]),
+        Point::keep(0x8d7aacusize, "48 8b 59 70 48 89 5d 68", "preserve the mission owner's tag").uses(&[REWARD_OWNER as usize]),
+        Point::keep(0x8d7ccdusize, "48 8d 55 10 e8 fa 1d b5 ff", "insert after the mission reward").uses(&[REWARD_RESULT as usize]),
+        Point::mid_hook(0x8d7cd6usize, "48 8b 0d 9b 81 a6 01", "mission reward registered", &REWARDED).uses(&[globals::WORLD]),
+        Point::keep(
+            0x6b912fusize,
+            "48 8b da 48 8b f9 b8 44 00 00 00 b9 2c 00 00 00 80 7a 4b 00 0f 44 c1 48 8b 14 10",
+            "effective country of the mission scope",
+        )
+        .uses(&[scope_fields::OVERRIDE_TAG, scope_fields::TAG, scope_fields::OVERRIDE_VALID]),
+        Point::keep(0x6b946cusize, "48 8d 54 24 60 e8 5a 06 d7 ff", "insert scripted mission").uses(&[SCRIPT_RESULT as usize]),
+        Point::mid_hook(0x6b9476usize, "4c 8d 9c 24 a0 01 00 00", "scripted mission result", &COMPLETED_BY_SCRIPT).uses(&[SCRIPT_FRAME as usize]),
         Point::keep(0x48a211usize, "ff 50 78", "apply a decision effect"),
         Point::mid_hook(0x48a21busize, "48 8b 91 48 1d 00 00", "decision effect returned", &DECIDED).uses(&[DECISIONS]),
         Point::keep(0xaa9aa9usize, "e8 62 97 ff ff", "accept faction demands"),

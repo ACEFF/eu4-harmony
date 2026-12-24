@@ -69,3 +69,20 @@ country_event = {
     }
     option = { name = OK }
 }
+
+# Mark a rewarded mission again, and complete another mission twice.
+country_event = {
+    id = qa_extended.11
+    title = "qa_extended.11.t"
+    desc = "qa_extended.11.d"
+    picture = GREAT_BUILDING_eventPicture
+    hidden = yes
+    is_triggered_only = yes
+    immediate = {
+        complete_mission = qa_reward
+        complete_mission = qa_script
+        complete_mission = qa_script
+        FRA = { complete_mission = qa_script }
+    }
+    option = { name = OK }
+}

@@ -7,6 +7,25 @@
 /// Return from results calculation when one unit leaves combat.
 pub const UNIT_TAKEN_OUT: usize = 0x23b304;
 
+/// `CEventScope` field offsets verified against `0x6f7360` (`CEventScope::Write`)
+/// and `0x6f4f40` (`CEventManager::TriggerEvent`).
+pub mod scope_fields {
+    /// `ROOT` scope pointer (`usize`); equals the scope's own address when unset.
+    pub const ROOT: usize = 0x10;
+    /// `FROM` scope pointer (`usize`); equals the scope's own address when unset.
+    pub const FROM: usize = 0x18;
+    /// `PREV` scope pointer (`usize`); equals the scope's own address when unset.
+    pub const PREV: usize = 0x20;
+    /// Province ID (`i32`, `0` when unset).
+    pub const PROVINCE: usize = 0x28;
+    /// Primary country tag (`u64`: 3 ASCII bytes in low bits, valid flag in byte 7).
+    pub const TAG: usize = 0x2c;
+    /// Override country tag (`u64`), used when [`OVERRIDE_VALID`] is nonzero.
+    pub const OVERRIDE_TAG: usize = 0x44;
+    /// Nonzero (`u8`) when [`OVERRIDE_TAG`] overrides [`TAG`].
+    pub const OVERRIDE_VALID: usize = 0x4b;
+}
+
 /// Globals, by RVA.
 pub mod globals {
     /// The world, the campaign's state. It is not null in the main menu

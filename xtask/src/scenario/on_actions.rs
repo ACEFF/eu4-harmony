@@ -2,6 +2,7 @@
 use super::{Build, Game, Parameter, Parameters, Played, TypedScenario};
 use eu4_harmony_remote::{
     menu::MenuRequest,
+    missions::{Mission, MissionRequest},
     provinces::ProvinceRequest,
     script::{Scope, ScriptRequest, VariableState},
     session::Session,
@@ -13,6 +14,7 @@ use std::path::PathBuf;
 pub struct OnActions;
 const OTTOMANS: CountryTag = CountryTag(*b"TUR");
 const TUR: Scope = Scope::Country(OTTOMANS);
+const FRANCE: Scope = Scope::Country(CountryTag(*b"FRA"));
 const PARIS: Scope = Scope::Province(ProvinceId(183));
 
 #[derive(Default, Serialize, Deserialize)]
@@ -60,12 +62,41 @@ impl Record {
         Ok(())
     }
 
+    fn missions(&mut self, game: &mut Game) -> Played<()> {
+        let reward = MissionRequest::Complete { mission: "qa_reward".into() };
+        let blocked = MissionRequest::Complete { mission: "qa_script".into() };
+        let refused = |game: &mut Game, request: &MissionRequest| -> Played<()> {
+            let result = game.try_ask::<()>(request, std::time::Duration::from_secs(10))?;
+            game.check(result.is_err(), "Unexpectedly completed an unavailable mission")
+        };
+        refused(game, &blocked)?;
+        self.count(game, TUR, "mission_completed", 0)?;
+        let () = game.ask(&reward)?;
+        self.once(game, TUR, &["mission_completed", "reward_runs"])?;
+        refused(game, &reward)?;
+        self.count(game, TUR, "mission_completed", 1)?;
+        self.count(game, FRANCE, "mission_completed", 0)?;
+        for _ in 0..2 {
+            let () = game.ask_as_game(&ScriptRequest::FireEvent { scope: TUR, id: "qa_extended.11".into() })?;
+            self.count(game, TUR, "mission_completed", 2)?;
+            self.count(game, TUR, "reward_runs", 1)?;
+            self.count(game, FRANCE, "mission_completed", 1)?;
+        }
+        let missions: Vec<Mission> = game.ask(&MissionRequest::List {})?;
+        for key in ["qa_reward", "qa_script"] {
+            game.check(missions.iter().any(|m| m.mission == key && m.completed), format!("{key} was not registered"))?;
+        }
+        self.count(game, TUR, "decision_taken", 0)?;
+        self.count(game, TUR, "rebel_demands_accepted", 0)
+    }
+
     fn nested_and_repeated_effects(&mut self, game: &mut Game) -> Played<()> {
         let _: Session = game.ask(&MenuRequest::Start { country: Some(OTTOMANS) })?;
         self.count(game, TUR, "new_game", 1)?;
         self.count(game, TUR, "save_loaded", 0)?;
         self.count(game, TUR, "first_day", 0)?;
         let fire = |game: &mut Game, id: u32| -> Played<()> { game.ask_as_game(&ScriptRequest::FireEvent { scope: TUR, id: format!("qa_extended.{id}") }) };
+        self.missions(game)?;
         fire(game, 9)?;
         let byz = Scope::Country(CountryTag(*b"BYZ"));
         self.once(game, TUR, &["wars_declared", "war_created"])?;
