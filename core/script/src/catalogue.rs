@@ -101,9 +101,9 @@ impl Source {
             Self::Leadership | Self::Exile | Self::Movement | Self::Centers | Self::Ideas | Self::Disasters | Self::Relations | Self::Cores | Self::Opinions | Self::Trade | Self::Stability | Self::School | Self::Coalition | Self::Fort => "Records the change when the game setter returns. Repeating the same value does not fire it. Script runs on the next playable frame.",
             Self::Agenda => "The game selects the completion or failure effect. Early failure and timeout both count as failure. Invalidation and replacement alone report neither outcome.",
             Self::Loot => "Each reduction during a looting operation counts, even on the same date. An empty province gives no further events.",
-            Self::Session => "Runs at a playable frame. World events use the first living country in game order as ROOT. The player change action uses the actual player countries.",
+            Self::Session => "Runs at a playable frame. Global on actions use the first living country in game order as ROOT. The player change action uses the actual player countries.",
             Self::Pulse => "Runs once per landowning country on the first observed frame of the period. Weeks follow the absolute game day divided by seven. Skipped periods are not replayed.",
-            Self::Institutions => "Records the first appearance flag and province progress reaching 100%. A world event uses the first living country in game order as ROOT.",
+            Self::Institutions => "Records the first appearance flag and province progress reaching 100%. The global on action uses the first living country in game order as ROOT.",
             Self::Ships => "Records completed naval construction or a ship lost in combat, including ships still assigned to a destroyed fleet. Captures do not count. Script runs on the next playable frame.",
             Self::Registration => "Records the first country registration of a newly constructed army or placement of a rebel army. Transferring an existing army does not create another.",
             Self::Loans => "Records individual loan insertions or maturity extensions, including multiple operations on the same day.",
@@ -143,9 +143,9 @@ macro_rules! actions {
     }
 }
 actions! {
-    NewGame => ("on_new_game", Session, Country, "The first playable frame of a new campaign."),
+    NewGame => ("on_new_game", Session, Country, "The first playable frame of a new game."),
     SaveLoaded => ("on_save_loaded", Session, Country, "The first playable frame after reading a save."),
-    FirstDay => ("on_first_day", Session, Country, "The first date advance of a new campaign."),
+    FirstDay => ("on_first_day", Session, Country, "The first date advance of a new game."),
     GlobalDailyPulse => ("on_global_daily_pulse", Session, Country, "Once when the date advances."),
     GlobalMonthlyPulse => ("on_global_monthly_pulse", Session, Country, "Once when the month changes."),
     GlobalYearlyPulse => ("on_global_yearly_pulse", Session, Country, "Once when the year changes."),

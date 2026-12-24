@@ -12,7 +12,7 @@ mod observations;
 #[cfg(feature = "runtime")]
 mod on_actions;
 
-/// Collect the dependency points of the script extensions in this build.
+/// Collect the dependency points of the on actions in this build.
 #[cfg(feature = "runtime")]
 pub fn points() -> Vec<eu4_harmony_core_native::points::Point> {
     let mut points = on_actions::points();
