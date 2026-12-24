@@ -9,4 +9,8 @@ on_war_declared = {
         limit = { is_at_war = yes FROM = { is_at_war = yes } }
         set_country_flag = qa_war_already_started
     }
+    if = {
+        limit = { has_country_flag = qa_nested_join }
+        WAL = { join_all_offensive_wars_of = ROOT }
+    }
 }

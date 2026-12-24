@@ -1,0 +1,71 @@
+namespace = qa_extended
+
+# More distinct requests than available slots, then repeat them unchanged.
+country_event = {
+    id = qa_extended.8
+    title = "qa_extended.8.t"
+    desc = "qa_extended.8.d"
+    picture = GREAT_BUILDING_eventPicture
+    hidden = yes
+    is_triggered_only = yes
+    immediate = {
+        add_ruler_personality = just_personality
+        add_ruler_personality = calm_personality
+        add_ruler_personality = righteous_personality
+        add_ruler_personality = kind_hearted_personality
+        add_heir_personality = just_personality
+        add_heir_personality = calm_personality
+        add_heir_personality = righteous_personality
+        add_heir_personality = kind_hearted_personality
+    }
+    option = { name = OK }
+}
+
+country_event = {
+    id = qa_extended.9
+    title = "qa_extended.9.t"
+    desc = "qa_extended.9.d"
+    picture = GREAT_BUILDING_eventPicture
+    hidden = yes
+    is_triggered_only = yes
+    immediate = {
+        set_country_flag = qa_nested_join
+        146 = { add_claim = TUR }
+        declare_war_with_cb = { who = ATH casus_belli = cb_conquest war_goal_province = 146 }
+        clr_country_flag = qa_nested_join
+    }
+    option = { name = OK }
+}
+
+# Start just below full and let monthly spread finish it.
+country_event = {
+    id = qa_extended.10
+    title = "qa_extended.10.t"
+    desc = "qa_extended.10.d"
+    picture = GREAT_BUILDING_eventPicture
+    hidden = yes
+    is_triggered_only = yes
+    immediate = {
+        149 = { add_institution_embracement = { which = renaissance value = 99 } }
+    }
+    option = { name = OK }
+}
+
+country_event = {
+    id = qa_extended.3
+    title = "qa_extended.3.t"
+    desc = "qa_extended.3.d"
+    picture = GREAT_BUILDING_eventPicture
+    hidden = yes
+    is_triggered_only = yes
+    immediate = {
+        183 = {
+            add_local_autonomy = 25
+            add_local_autonomy = -15
+            set_local_autonomy = 45
+            set_local_autonomy = 45
+            set_local_autonomy = 10
+        }
+    }
+    option = { name = OK }
+}
