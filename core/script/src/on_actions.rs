@@ -42,11 +42,10 @@ eu4_harmony_core_native::mid_hook! {
 }
 
 fn war_declared(m: &Memory, slot: usize) -> GResult<()> {
-    let Some(Binding { manager, action }) = find(m, ON_WAR_DECLARED.name)? else { return Ok(()) };
+    let Some(binding) = find(m, ON_WAR_DECLARED.name)? else { return Ok(()) };
     let Some(declaration) = DiplomaticAction::from_addr(m.ptr(slot)?) else { return Ok(()) };
     let (_from, mut scope) = conditions::Scope::with_country_from(m, declaration.from(m)?, declaration.to(m)?)?;
-    PERFORM_ACTION.call(m, [manager, action, scope.address()])?;
-    Ok(())
+    binding.run(m, &mut scope)
 }
 
 /// Both addresses belong to the current manager and are valid only for
@@ -54,6 +53,14 @@ fn war_declared(m: &Memory, slot: usize) -> GResult<()> {
 pub(super) struct Binding {
     manager: usize,
     action: usize,
+}
+
+impl Binding {
+    fn run(self, m: &Memory, scope: &mut conditions::Scope<'_>) -> GResult<()> {
+        PERFORM_ACTION.call(m, [self.manager, self.action, scope.address()])?;
+        eu4_harmony_core_native::speed_up::note_world_state_changed();
+        Ok(())
+    }
 }
 
 pub(super) fn find(m: &Memory, key: &str) -> GResult<Option<Binding>> {
@@ -67,8 +74,8 @@ pub(super) fn find(m: &Memory, key: &str) -> GResult<Option<Binding>> {
 }
 
 pub(super) fn perform(m: &Memory, key: &str, scope: &mut conditions::Scope<'_>) -> GResult<()> {
-    if let Some(Binding { manager, action }) = find(m, key)? {
-        PERFORM_ACTION.call(m, [manager, action, scope.address()])?;
+    if let Some(binding) = find(m, key)? {
+        binding.run(m, scope)?;
     }
     Ok(())
 }
