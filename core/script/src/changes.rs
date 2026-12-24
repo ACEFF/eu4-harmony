@@ -471,7 +471,6 @@ pub(super) fn points() -> Vec<Point> {
         setter::<IdeaBook>(0x32e6a0, "48 89 5c 24 10 48 89 74 24 18 55 57 41 54 41 56", "select idea group", 4),
         setter::<IdeaBook>(0x32f060, "48 89 5c 24 10 48 89 74 24 18 48 89 7c 24 20 55", "abandon idea group", 2),
         setter::<IdeaBook>(0x331b90, "48 89 5c 24 08 48 89 74 24 18 48 89 7c 24 20 55", "take an idea", 4),
-        setter::<IdeaBook>(0x332370, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 18 55", "remove an idea", 2),
         Point::keep(0x2dfc73usize, "49 8d 8f 98 0c 00 00 e8 91 a3 db ff", "country active disasters").uses(&[ACTIVE_DISASTERS]),
         setter::<Disasters>(0x3e0ab0, "48 89 5c 24 18 48 89 6c 24 20 48 89 54 24 10 56", "start a disaster", 3),
         setter::<Disasters>(0x3e1510, "4c 8b dc 49 89 5b 10 49 89 73 18 57 48 83 ec 60", "end a disaster", 2),
