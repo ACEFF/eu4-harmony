@@ -19,10 +19,13 @@ use eu4_harmony_core_native::{
     objects::{GameSession, MemoryStream},
     points::{GameFunction, Point},
 };
+#[cfg(feature = "dev")]
 use std::cell::OnceCell;
 use std::fmt::Display;
+#[cfg(feature = "dev")]
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(feature = "dev")]
 use std::sync::Mutex;
 
 /// `(lambda)`: the session's call of a command's execute, for every command
@@ -460,6 +463,7 @@ fn refused(m: &Memory, command: usize, given: &Written) -> GResult<Option<Refuse
 }
 
 /// A command the game executes, heard just before it runs.
+#[cfg(feature = "dev")]
 pub struct Heard {
     m: Memory,
     command: usize,
@@ -467,11 +471,11 @@ pub struct Heard {
     /// Its type, by the game's name.
     pub kind: String,
     /// Its ID, which the game numbers its commands by.
-    #[cfg(feature = "dev")]
     pub id: u32,
     text: OnceCell<Option<String>>,
 }
 
+#[cfg(feature = "dev")]
 impl Heard {
     /// Its written form, on one line; written the first time it is asked for,
     /// so that a listener that wants only some types costs the others
@@ -486,7 +490,7 @@ impl Heard {
                     Ok(text) => Some(one_line(&game_text::to_utf8(&text))),
                     Err(e) => {
                         WRITING_BROKEN.store(true, Ordering::Relaxed);
-                        log!("commands: {} could not be written ({e}). Further command text is unavailable.", self.kind);
+                        log!("commands: {} #{} could not be written ({e}); no more are", self.kind, self.id);
                         None
                     }
                 }
@@ -495,16 +499,20 @@ impl Heard {
     }
 }
 
+#[cfg(feature = "dev")]
 static LISTENERS: Mutex<Vec<fn(&Heard)>> = Mutex::new(Vec::new());
+#[cfg(feature = "dev")]
 static LISTENING: AtomicBool = AtomicBool::new(false);
 /// How many commands the game executed, for [`post_with`] to tell that its
 /// command ran.
 static EXECUTED: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "dev")]
 static WRITING_BROKEN: AtomicBool = AtomicBool::new(false);
 
 /// Calls `heard` with every command the game executes, the player's, the
 /// AI's and the game's own, on the main thread just before it runs. A
 /// command's sender does not tell the player's commands from the AI's.
+#[cfg(feature = "dev")]
 pub fn listen(heard: fn(&Heard)) {
     LISTENERS.lock().unwrap_or_else(|e| e.into_inner()).push(heard);
     LISTENING.store(true, Ordering::Relaxed);
@@ -517,27 +525,24 @@ fn executed(_call: &mut Call) {
 fn executing(call: &mut Call) {
     EXECUTED.fetch_add(1, Ordering::Relaxed);
     eu4_harmony_core_native::speed_up::note_world_state_changed();
-    if !LISTENING.load(Ordering::Relaxed) {
-        return;
+    #[cfg(feature = "dev")]
+    {
+        if !LISTENING.load(Ordering::Relaxed) {
+            return;
+        }
+        let m = call.memory();
+        let Ok(command) = m.ptr(call.arg(0) + LAMBDA_COMMAND) else { return };
+        let Ok(token) = m.vslot(command, TYPE).and_then(|f| m.call(f, &[command])) else { return };
+        let token = token as u32;
+        let kind = type_name(&m, token).unwrap_or_else(|| format!("token {token}"));
+        let heard = Heard { m, command, token, kind, id: m.u32(command + ID).unwrap_or(0), text: OnceCell::new() };
+        let listeners = LISTENERS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        for listener in listeners {
+            listener(&heard);
+        }
     }
-    let m = call.memory();
-    let Ok(command) = m.ptr(call.arg(0) + LAMBDA_COMMAND) else { return };
-    let Ok(token) = m.vslot(command, TYPE).and_then(|f| m.call(f, &[command])) else { return };
-    let token = token as u32;
-    let kind = type_name(&m, token).unwrap_or_else(|| format!("token {token}"));
-    let heard = Heard {
-        m,
-        command,
-        token,
-        kind,
-        #[cfg(feature = "dev")]
-        id: m.u32(command + ID).unwrap_or(0),
-        text: OnceCell::new(),
-    };
-    let listeners = LISTENERS.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    for listener in listeners {
-        listener(&heard);
-    }
+    #[cfg(not(feature = "dev"))]
+    let _ = call;
 }
 
 /// The name of token `token`: a command's type, or the key of an object
