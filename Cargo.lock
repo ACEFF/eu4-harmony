@@ -158,6 +158,7 @@ name = "eu4-harmony-cli"
 version = "1.4.2"
 dependencies = [
  "eu4-harmony-client",
+ "eu4-harmony-core-script",
  "eu4-harmony-folders",
  "eu4-harmony-loc",
  "eu4-harmony-lua",
@@ -200,6 +201,7 @@ dependencies = [
  "eu4-harmony-core-remote",
  "eu4-harmony-core-render",
  "eu4-harmony-core-repairs",
+ "eu4-harmony-core-script",
  "eu4-harmony-core-session",
  "eu4-harmony-core-speed",
  "eu4-harmony-core-text",
@@ -381,6 +383,16 @@ dependencies = [
  "eu4-harmony-core-base",
  "eu4-harmony-core-native",
  "windows-sys",
+]
+
+[[package]]
+name = "eu4-harmony-core-script"
+version = "1.4.2"
+dependencies = [
+ "eu4-harmony-core-base",
+ "eu4-harmony-core-native",
+ "eu4-harmony-core-world",
+ "eu4-harmony-remote",
 ]
 
 [[package]]
@@ -1878,6 +1890,7 @@ dependencies = [
  "eu4-harmony-core-base",
  "eu4-harmony-core-render",
  "eu4-harmony-core-repairs",
+ "eu4-harmony-core-script",
  "eu4-harmony-core-speed",
  "eu4-harmony-folders",
  "eu4-harmony-logging",

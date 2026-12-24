@@ -280,6 +280,16 @@ pub fn destroy_checked(m: &Memory, string: usize) -> Result<()> {
     DESTROY_AT.call(m, [string]).map(|_| ())
 }
 
+/// Calls `call` with the address of a `std::string` of the framework's
+/// holding `text`, and destroys it as the game destroys its own.
+pub fn with_string<T>(m: &Memory, text: &[u8], call: impl FnOnce(usize) -> Result<T>) -> Result<T> {
+    let mut string = empty();
+    let at = string.as_mut_ptr() as usize;
+    let result = append_checked(m, at, text).and_then(|()| call(at));
+    destroy_checked(m, at)?;
+    result
+}
+
 /// Has the game write text into a `std::string` of the framework's: `write`
 /// is given the address of an empty one. Answers what `write` answered and
 /// the text it left there; the string is destroyed as the game destroys its
