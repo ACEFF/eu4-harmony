@@ -1,11 +1,14 @@
 //! Check script-visible results across changes within one frame and across loads.
 use super::{Build, Game, Parameter, Parameters, Played, TypedScenario};
 use eu4_harmony_remote::{
+    armies::{Army, ArmyKind, ArmyRequest},
+    forts::FortRequest,
     menu::MenuRequest,
     missions::{Mission, MissionRequest},
-    provinces::ProvinceRequest,
+    provinces::{Province, ProvinceRequest, ProvinceSnapshot},
     script::{Scope, ScriptRequest, VariableState},
     session::Session,
+    sieges::SiegeRequest,
     CountryTag, ProvinceId,
 };
 use serde::{Deserialize, Serialize};
@@ -36,6 +39,85 @@ impl Record {
             self.count(game, scope, name, 1)?;
         }
         Ok(())
+    }
+
+    fn province_changes(&mut self, game: &mut Game) -> Played<()> {
+        let fort = ProvinceId(316);
+        let () = game.ask(&FortRequest::Mothball { province: fort })?;
+        self.count(game, Scope::Province(fort), "fort_mothballed", 1)?;
+        let () = game.ask(&FortRequest::Reopen { province: fort })?;
+        self.count(game, Scope::Province(fort), "fort_activated", 1)?;
+        game.console("powerpoints")?;
+        let port = ProvinceId(148);
+        self.count(game, Scope::Province(port), "main_trade_port_changed", 0)?;
+        let () = game.ask(&ProvinceRequest::MoveTradePort { province: port })?;
+        self.count(game, Scope::Province(port), "main_trade_port_changed", 1)?;
+        game.console("control 183 ENG")?;
+        game.console("control 183 ENG")?;
+        game.console("control 183 FRA")?;
+        self.count(game, PARIS, "province_controller_changed", 2)
+    }
+
+    fn modifiers(&mut self, game: &mut Game) -> Played<()> {
+        game.run(6)?;
+        let edirne = Scope::Province(ProvinceId(149));
+        self.once(game, edirne, &["province_modifier_removed", "province_modifier_refreshed", "province_modifier_expired"])?;
+        self.count(game, TUR, "country_modifier_expired", 1)?;
+        self.count(game, TUR, "country_modifier_removed", 1)?;
+
+        // Jump to the end date while paused, before the expiry checks.
+        game.console("date 1445.01.10")?;
+        let () = game.ask_as_game(&ScriptRequest::FireEvent { scope: TUR, id: "qa_extended.12".into() })?;
+        let transferred = Scope::Province(ProvinceId(185));
+        let refreshed = Scope::Province(ProvinceId(184));
+        for province in [PARIS, transferred, refreshed] {
+            self.count(game, province, "province_modifier_added", 1)?;
+        }
+        let inspect = ProvinceRequest::Get { province: ProvinceId(185) };
+        let before: ProvinceSnapshot = game.ask_as_game(&inspect)?;
+        let short = before.named_modifiers.iter().find(|m| m.key == "qa_short");
+        game.check(short.and_then(|m| m.expires).map(|d| d.ymd()) == Some((1445, 1, 12)), format!("Unexpected expiry: {:?}", before.named_modifiers))?;
+        game.console("date 1445.01.12")?;
+        let () = game.ask_as_game(&ScriptRequest::FireEvent { scope: TUR, id: "qa_extended.13".into() })?;
+        game.console("own 185 ENG")?;
+        let after: ProvinceSnapshot = game.ask_as_game(&inspect)?;
+        game.check(
+            after.owner == Some(CountryTag(*b"ENG")) && !after.named_modifiers.iter().any(|m| m.key == "qa_short"),
+            format!("Transfer did not remove the test modifier: {:?}", after.named_modifiers),
+        )?;
+        for province in [PARIS, transferred, refreshed] {
+            self.count(game, province, "province_modifier_expired", 0)?;
+            self.count(game, province, "province_modifier_added", 1)?;
+            self.count(game, province, "province_modifier_removed", u32::from(province != refreshed))?;
+            self.count(game, province, "province_modifier_refreshed", u32::from(province == refreshed))?;
+        }
+        self.count(game, FRANCE, "country_modifier_removed", 1)?;
+        self.count(game, FRANCE, "country_modifier_expired", 0)
+    }
+
+    fn assault(&mut self, game: &mut Game) -> Played<()> {
+        let province = ProvinceId(151);
+        let target = Scope::Province(province);
+        game.console("tech 10")?;
+        game.console("powerpoints")?;
+        let () = game.ask_as_game(&ScriptRequest::FireEvent { scope: TUR, id: "qa_extended.14".into() })?;
+        let armies: Vec<Army> = game.ask(&ArmyRequest::List {})?;
+        for army in armies.iter().filter(|a| a.kind == ArmyKind::Army && a.province == Some(ProvinceId(149)) && a.regiments == 1) {
+            let () = game.ask(&ArmyRequest::Move { army: army.id, province, transports: None })?;
+        }
+        game.run(16)?;
+        self.count(game, target, "siege_started", 1)?;
+        let assault = SiegeRequest::Assault { province };
+        let refused = game.try_ask::<()>(&assault, std::time::Duration::from_secs(10))?;
+        game.check(refused.is_err(), "Assault succeeded without a breach")?;
+        self.count(game, target, "assault_started", 0)?;
+        let () = game.ask(&SiegeRequest::Bombard { province })?;
+        self.count(game, target, "fort_breached", 1)?;
+        self.count(game, target, "assault_started", 0)?;
+        let () = game.ask(&assault)?;
+        self.count(game, target, "assault_started", 1)?;
+        self.count(game, TUR, "from_assault_started", 1)?;
+        self.count(game, Scope::Country(CountryTag(*b"BYZ")), "from_assault_started", 0)
     }
 
     fn transfer_state(&mut self, game: &mut Game) -> Played<()> {
@@ -111,7 +193,8 @@ impl Record {
         fire(game, 10)?;
         let edirne = Scope::Province(ProvinceId(149));
         self.count(game, edirne, "institution_present", 0)?;
-        game.run(52)?;
+        self.assault(game)?;
+        game.run(36)?;
         self.count(game, TUR, "first_day", 1)?;
         self.count(game, edirne, "institution_present", 1)?;
         game.run(31)?;
@@ -189,7 +272,18 @@ impl TypedScenario for OnActions {
         game.run(1)?;
         record.count(game, TUR, "first_day", 1)?;
         record.count(game, TUR, "global_daily_pulse", 2)?;
+        record.modifiers(game)?;
+        record.province_changes(game)?;
         record.transfer_state(game)?;
+        // Bulgaria starts without territory. Its initial trade port is
+        // assigned when released, before it has ever moved its capital.
+        let () = game.ask_as_game(&ScriptRequest::FireEvent { scope: TUR, id: "qa_extended.15".into() })?;
+        let provinces: Vec<Province> = game.ask_as_game(&ProvinceRequest::List { provinces: None })?;
+        let mut released = provinces.iter().filter(|p| p.owner == Some(CountryTag(*b"BUL"))).peekable();
+        game.check(released.peek().is_some(), "Bulgaria did not receive any provinces")?;
+        for province in released {
+            record.count(game, Scope::Province(province.id), "main_trade_port_changed", 0)?;
+        }
         record.nested_and_repeated_effects(game)
     }
 

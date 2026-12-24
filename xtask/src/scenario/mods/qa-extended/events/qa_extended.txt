@@ -86,3 +86,66 @@ country_event = {
     }
     option = { name = OK }
 }
+
+country_event = {
+    id = qa_extended.12
+    title = "qa_extended.12.t"
+    desc = "qa_extended.12.d"
+    picture = GREAT_BUILDING_eventPicture
+    hidden = yes
+    is_triggered_only = yes
+    immediate = {
+        FRA = { add_country_modifier = { name = qa_short duration = 2 } }
+        183 = { add_province_modifier = { name = qa_short duration = 2 } }
+        184 = { add_province_modifier = { name = qa_short duration = 2 } }
+        185 = { add_province_modifier = { name = qa_short duration = 2 } }
+    }
+    option = { name = OK }
+}
+
+country_event = {
+    id = qa_extended.13
+    title = "qa_extended.13.t"
+    desc = "qa_extended.13.d"
+    picture = GREAT_BUILDING_eventPicture
+    hidden = yes
+    is_triggered_only = yes
+    immediate = {
+        FRA = { remove_country_modifier = qa_short }
+        183 = { remove_province_modifier = qa_short }
+        184 = {
+            remove_province_modifier = qa_short
+            add_province_modifier = { name = qa_short duration = 7 }
+        }
+    }
+    option = { name = OK }
+}
+
+country_event = {
+    id = qa_extended.14
+    title = "qa_extended.14.t"
+    desc = "qa_extended.14.d"
+    picture = GREAT_BUILDING_eventPicture
+    hidden = yes
+    is_triggered_only = yes
+    immediate = {
+        BYZ = { disband_all_regiments = yes }
+        ATH = { disband_all_regiments = yes }
+        149 = {
+            infantry = TUR infantry = TUR infantry = TUR infantry = TUR
+            artillery = TUR artillery = TUR artillery = TUR artillery = TUR
+        }
+    }
+    option = { name = OK }
+}
+
+country_event = {
+    id = qa_extended.15
+    title = "qa_extended.15.t"
+    desc = "qa_extended.15.d"
+    picture = GREAT_BUILDING_eventPicture
+    hidden = yes
+    is_triggered_only = yes
+    immediate = { release = BUL }
+    option = { name = OK }
+}
