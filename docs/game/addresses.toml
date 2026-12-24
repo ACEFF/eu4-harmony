@@ -635,7 +635,7 @@
 "0x1eebc0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x1ef360" = { kind = "function", notes = ["game/provinces/provinces.md"] }
 "0x1ef660" = { kind = "function", notes = ["game/program/saves.md"] }
-"0x1f0240" = { kind = "function", notes = ["game/program/saves.md"] }
+"0x1f0240" = { kind = "function", name = "string vector emplace reallocate", notes = ["game/interface/text-formatting.md", "game/program/saves.md"] }
 "0x1f6b20" = { kind = "function", notes = ["game/scripts/scripts.md"] }
 "0x1f7860" = { kind = "function", notes = ["game/provinces/provinces.md"] }
 "0x1f9340" = { kind = "function", notes = ["game/program/startup.md"] }
@@ -2835,8 +2835,13 @@
 "0x851580" = { kind = "code", name = "idea group can buy", notes = ["game/countries/government.md"] }
 "0x851cdf" = { kind = "code", name = "idea group category", notes = ["game/countries/government.md"] }
 "0x8525e0" = { kind = "function", notes = ["game/scripts/triggers.md"] }
+"0x852f30" = { kind = "function", name = "gray out unmet institution spread text", notes = ["game/interface/text-formatting.md"] }
 "0x852f9c" = { kind = "code", notes = ["game/interface/text-formatting.md"] }
+"0x853030" = { kind = "function", name = "format legacy institution spread condition line", notes = ["game/interface/text-formatting.md"] }
 "0x853482" = { kind = "code", notes = ["game/interface/text-formatting.md"] }
+"0x853800" = { kind = "function", name = "format icon institution spread condition line", notes = ["game/interface/text-formatting.md"] }
+"0x854270" = { kind = "function", name = "format institution spread condition line", notes = ["game/interface/text-formatting.md"] }
+"0x854740" = { kind = "function", name = "institution spread rate and tooltip", notes = ["game/interface/text-formatting.md"] }
 "0x855ad0" = { kind = "function", name = "institutions database", notes = ["game/provinces/institutions-ages-monuments.md", "game/provinces/provinces.md"] }
 "0x8571f0" = { kind = "leaf", name = "institution by index", notes = ["game/provinces/provinces.md"] }
 "0x85afc0" = { kind = "function", name = "stack string stream construction", notes = ["game/interface/stream-formatting.md"] }
@@ -6996,7 +7001,8 @@
 "0x17043c0" = { kind = "function", notes = ["game/program/user-folder.md", "game/scripts/game-console.md"] }
 "0x17046a0" = { kind = "function", name = "remove color codes from a string", notes = ["game/interface/text-formatting.md", "game/military/mercenary-names.md"] }
 "0x1704704" = { kind = "code", notes = ["game/interface/text-formatting.md"] }
-"0x17047c0" = { kind = "function", notes = ["game/scripts/game-console.md"] }
+"0x17047c0" = { kind = "function", name = "split string by single byte", notes = ["game/interface/text-formatting.md", "game/scripts/game-console.md"] }
+"0x1704940" = { kind = "function", name = "split string by delimiter", notes = ["game/interface/text-formatting.md"] }
 "0x1704d70" = { kind = "leaf", name = "search accent fold", notes = ["game/interface/search.md"] }
 "0x1705180" = { kind = "leaf", name = "save name to ASCII", notes = ["game/interface/text-input.md"] }
 "0x17055d0" = { kind = "leaf", notes = ["game/diplomacy/diplomacy.md", "game/military/units.md"] }
@@ -7004,7 +7010,7 @@
 "0x1705e00" = { kind = "function", notes = ["game/countries/achievements.md", "game/interface/unicode-text.md"] }
 "0x1705ec0" = { kind = "function", notes = ["game/interface/unicode-text.md"] }
 "0x1706010" = { kind = "function", name = "Latin-1 string to UTF-8", notes = ["game/interface/unicode-text.md"] }
-"0x17061a0" = { kind = "function", name = "byte substring find", notes = ["game/interface/search.md"] }
+"0x17061a0" = { kind = "function", name = "byte substring find", notes = ["game/interface/search.md", "game/interface/text-formatting.md"] }
 "0x17068b0" = { kind = "function", notes = ["game/interface/gui-loading.md", "game/program/saves.md", "game/scripts/commands.md", "game/scripts/parameterized-script.md", "game/scripts/runtime.md", "game/scripts/scripts.md"] }
 "0x1707670" = { kind = "function", notes = ["game/scripts/commands.md"] }
 "0x17079f0" = { kind = "function", notes = ["game/countries/countries.md"] }
@@ -7248,7 +7254,7 @@
 "0x1a3528c" = { kind = "leaf", name = "strchr", notes = ["game/program/localisation-loading.md"] }
 "0x1a35750" = { kind = "function", notes = ["game/interface/stream-formatting.md"] }
 "0x1a35e00" = { kind = "function", notes = ["game/interface/map-drawing-reads.md"] }
-"0x1a35fa0" = { kind = "function", notes = ["game/scripts/parameterized-script.md"] }
+"0x1a35fa0" = { kind = "function", name = "memchr", notes = ["game/interface/text-formatting.md", "game/scripts/parameterized-script.md"] }
 "0x1a36038" = { kind = "function", notes = ["game/interface/stream-formatting.md"] }
 "0x1a365ac" = { kind = "function", notes = ["game/interface/stream-formatting.md"] }
 "0x1a42041" = { kind = "code", notes = ["game/program/saves.md"] }

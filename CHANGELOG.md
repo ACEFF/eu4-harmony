@@ -2,6 +2,22 @@
 
 What changed in each version of Harmony that players and mod authors notice. Merging a version PR automatically publishes its section as the GitHub Release notes; a local Steam Workshop upload uses the same section as its change note (`cargo xtask workshop-upload`).
 
+## 1.4.2
+
+**New features & improvements**
+
+- **Smoother response with high-polling-rate mice**: Reduced UI overhead during rapid mouse movement and tooltip hover checks, keeping pointer movement and screen updates smoother.
+
+**Base-game fixes**
+
+- **Crash in monument construction checks with large mods**: Fixed a base-game issue where mods adding many monuments could crash when checking monument construction conditions.
+- **Crash when units move between provinces with overlapping positions**: Fixed a base-game issue where units moving between two adjacent provinces with identical unit or port coordinates could crash the game.
+
+**Harmony fixes**
+
+- **Event options or button labels permanently showing `?`**: Fixed an issue where event options and button text could permanently render as `?` when a font page ran out of room.
+- **Extra overhead on the main menu and during high-speed minimap redraws**: Fixed an issue where the main menu and high-speed minimap updates repeatedly committed and released memory, adding unnecessary frame overhead.
+
 ## 1.4.1
 
 **New features & improvements**

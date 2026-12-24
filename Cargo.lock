@@ -148,14 +148,14 @@ dependencies = [
 
 [[package]]
 name = "eu4-harmony-analysis"
-version = "1.4.1"
+version = "1.4.2"
 dependencies = [
  "iced-x86",
 ]
 
 [[package]]
 name = "eu4-harmony-cli"
-version = "1.4.1"
+version = "1.4.2"
 dependencies = [
  "eu4-harmony-client",
  "eu4-harmony-core-script",
@@ -175,7 +175,7 @@ dependencies = [
 
 [[package]]
 name = "eu4-harmony-client"
-version = "1.4.1"
+version = "1.4.2"
 dependencies = [
  "eu4-harmony-folders",
  "eu4-harmony-logging",
@@ -187,7 +187,7 @@ dependencies = [
 
 [[package]]
 name = "eu4-harmony-core"
-version = "1.4.1"
+version = "1.4.2"
 dependencies = [
  "eu4-harmony-analysis",
  "eu4-harmony-core-base",
@@ -219,7 +219,7 @@ dependencies = [
 
 [[package]]
 name = "eu4-harmony-core-base"
-version = "1.4.1"
+version = "1.4.2"
 dependencies = [
  "eu4-harmony-core-macros",
  "eu4-harmony-folders",
@@ -232,7 +232,7 @@ dependencies = [
 
 [[package]]
 name = "eu4-harmony-core-capabilities"
-version = "1.4.1"
+version = "1.4.2"
 dependencies = [
  "eu4-harmony-core-base",
  "eu4-harmony-core-interface",
@@ -249,7 +249,7 @@ dependencies = [
 
 [[package]]
 name = "eu4-harmony-core-dev"
-version = "1.4.1"
+version = "1.4.2"
 dependencies = [
  "eu4-harmony-analysis",
  "eu4-harmony-core-base",
@@ -265,7 +265,7 @@ dependencies = [
 
 [[package]]
 name = "eu4-harmony-core-fonts"
-version = "1.4.1"
+version = "1.4.2"
 dependencies = [
  "eu4-harmony-core-base",
  "eu4-harmony-loc",
@@ -274,7 +274,7 @@ dependencies = [
 
 [[package]]
 name = "eu4-harmony-core-framework-ui"
-version = "1.4.1"
+version = "1.4.2"
 dependencies = [
  "eu4-harmony-core-base",
  "eu4-harmony-core-fonts",
@@ -292,7 +292,7 @@ dependencies = [
 
 [[package]]
 name = "eu4-harmony-core-interface"
-version = "1.4.1"
+version = "1.4.2"
 dependencies = [
  "eu4-harmony-core-base",
  "eu4-harmony-core-native",
@@ -306,7 +306,7 @@ dependencies = [
 
 [[package]]
 name = "eu4-harmony-core-lua"
-version = "1.4.1"
+version = "1.4.2"
 dependencies = [
  "eu4-harmony-core-base",
  "eu4-harmony-core-capabilities",
@@ -324,7 +324,7 @@ dependencies = [
 
 [[package]]
 name = "eu4-harmony-core-macros"
-version = "1.4.1"
+version = "1.4.2"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -333,7 +333,7 @@ dependencies = [
 
 [[package]]
 name = "eu4-harmony-core-native"
-version = "1.4.1"
+version = "1.4.2"
 dependencies = [
  "eu4-harmony-core-base",
  "eu4-harmony-core-macros",
@@ -345,14 +345,14 @@ dependencies = [
 
 [[package]]
 name = "eu4-harmony-core-native-sys"
-version = "1.4.1"
+version = "1.4.2"
 dependencies = [
  "cc",
 ]
 
 [[package]]
 name = "eu4-harmony-core-remote"
-version = "1.4.1"
+version = "1.4.2"
 dependencies = [
  "eu4-harmony-core-base",
  "eu4-harmony-core-capabilities",
@@ -367,7 +367,7 @@ dependencies = [
 
 [[package]]
 name = "eu4-harmony-core-render"
-version = "1.4.1"
+version = "1.4.2"
 dependencies = [
  "eu4-harmony-core-base",
  "eu4-harmony-core-native",
@@ -378,7 +378,7 @@ dependencies = [
 
 [[package]]
 name = "eu4-harmony-core-repairs"
-version = "1.4.1"
+version = "1.4.2"
 dependencies = [
  "eu4-harmony-core-base",
  "eu4-harmony-core-native",
@@ -387,7 +387,7 @@ dependencies = [
 
 [[package]]
 name = "eu4-harmony-core-script"
-version = "1.4.1"
+version = "1.4.2"
 dependencies = [
  "eu4-harmony-core-base",
  "eu4-harmony-core-native",
@@ -397,7 +397,7 @@ dependencies = [
 
 [[package]]
 name = "eu4-harmony-core-session"
-version = "1.4.1"
+version = "1.4.2"
 dependencies = [
  "eu4-harmony-core-base",
  "eu4-harmony-core-native",
@@ -409,7 +409,7 @@ dependencies = [
 
 [[package]]
 name = "eu4-harmony-core-speed"
-version = "1.4.1"
+version = "1.4.2"
 dependencies = [
  "eu4-harmony-core-base",
  "eu4-harmony-core-native",
@@ -420,7 +420,7 @@ dependencies = [
 
 [[package]]
 name = "eu4-harmony-core-text"
-version = "1.4.1"
+version = "1.4.2"
 dependencies = [
  "eu4-harmony-core-base",
  "eu4-harmony-core-fonts",
@@ -432,7 +432,7 @@ dependencies = [
 
 [[package]]
 name = "eu4-harmony-core-tweaks"
-version = "1.4.1"
+version = "1.4.2"
 dependencies = [
  "eu4-harmony-core-base",
  "eu4-harmony-core-native",
@@ -441,7 +441,7 @@ dependencies = [
 
 [[package]]
 name = "eu4-harmony-core-world"
-version = "1.4.1"
+version = "1.4.2"
 dependencies = [
  "eu4-harmony-core-base",
  "eu4-harmony-core-native",
@@ -450,7 +450,7 @@ dependencies = [
 
 [[package]]
 name = "eu4-harmony-crash-dumps"
-version = "1.4.1"
+version = "1.4.2"
 dependencies = [
  "eu4-harmony-folders",
  "eu4-harmony-winres",
@@ -459,25 +459,25 @@ dependencies = [
 
 [[package]]
 name = "eu4-harmony-folders"
-version = "1.4.1"
+version = "1.4.2"
 dependencies = [
  "windows-sys",
 ]
 
 [[package]]
 name = "eu4-harmony-loc"
-version = "1.4.1"
+version = "1.4.2"
 
 [[package]]
 name = "eu4-harmony-logging"
-version = "1.4.1"
+version = "1.4.2"
 dependencies = [
  "windows-sys",
 ]
 
 [[package]]
 name = "eu4-harmony-lua"
-version = "1.4.1"
+version = "1.4.2"
 dependencies = [
  "eu4-harmony-loc",
  "eu4-harmony-manifest",
@@ -489,7 +489,7 @@ dependencies = [
 
 [[package]]
 name = "eu4-harmony-manifest"
-version = "1.4.1"
+version = "1.4.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -498,7 +498,7 @@ dependencies = [
 
 [[package]]
 name = "eu4-harmony-proxy"
-version = "1.4.1"
+version = "1.4.2"
 dependencies = [
  "eu4-harmony-analysis",
  "eu4-harmony-folders",
@@ -510,7 +510,7 @@ dependencies = [
 
 [[package]]
 name = "eu4-harmony-remote"
-version = "1.4.1"
+version = "1.4.2"
 dependencies = [
  "eu4-harmony-remote-derive",
  "serde",
@@ -519,7 +519,7 @@ dependencies = [
 
 [[package]]
 name = "eu4-harmony-remote-derive"
-version = "1.4.1"
+version = "1.4.2"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -528,14 +528,14 @@ dependencies = [
 
 [[package]]
 name = "eu4-harmony-steam-ugc"
-version = "1.4.1"
+version = "1.4.2"
 dependencies = [
  "windows-sys",
 ]
 
 [[package]]
 name = "eu4-harmony-winres"
-version = "1.4.1"
+version = "1.4.2"
 
 [[package]]
 name = "fastrand"
@@ -1883,7 +1883,7 @@ checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
 name = "xtask"
-version = "1.4.1"
+version = "1.4.2"
 dependencies = [
  "eu4-harmony-analysis",
  "eu4-harmony-client",

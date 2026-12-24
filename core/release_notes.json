@@ -1,6 +1,211 @@
 {
   "releases": [
     {
+      "version": "1.4.2",
+      "languages": {
+        "english": {
+          "summary": "Smoother high-polling-rate mouse handling, two base-game crash fixes for monument checks and unit movement, a fix for event/button text showing ?, and reduced main-menu and minimap frame overhead.",
+          "highlights": [
+            {
+              "title": "Smoother response with high-polling-rate mice",
+              "detail": "Reduced UI overhead during rapid mouse movement and tooltip hover checks, keeping pointer movement and screen updates smoother."
+            },
+            {
+              "title": "Base-game fix: crash in monument construction checks with large mods",
+              "detail": "Fixed a base-game issue where mods adding many monuments could crash when checking monument construction conditions."
+            },
+            {
+              "title": "Base-game fix: crash when units move between provinces with overlapping positions",
+              "detail": "Fixed a base-game issue where units moving between two adjacent provinces with identical unit or port coordinates could crash the game."
+            },
+            {
+              "title": "Harmony fix: event options or button labels permanently showing ?",
+              "detail": "Fixed an issue where event options and button text could permanently render as ? when a font page ran out of room."
+            },
+            {
+              "title": "Harmony fix: extra overhead on the main menu and during high-speed minimap redraws",
+              "detail": "Fixed an issue where the main menu and high-speed minimap updates repeatedly committed and released memory, adding unnecessary frame overhead."
+            }
+          ]
+        },
+        "french": {
+          "summary": "Mouvements plus fluides avec les souris à taux d'interrogation élevé, deux correctifs de plantages du jeu de base (monuments et déplacements d'unités), correction des ? sur les boutons et réduction de la charge du menu principal et de la minicarte.",
+          "highlights": [
+            {
+              "title": "Réponse plus fluide avec les souris à taux d'interrogation élevé",
+              "detail": "Réduction du coût de l'interface lors des déplacements rapides de la souris et du survol d'infobulles, rendant le pointeur et l'affichage plus fluides."
+            },
+            {
+              "title": "Correctif du jeu de base : plantage lors de la vérification de construction de monuments avec de gros mods",
+              "detail": "Correction d'un problème du jeu de base où les mods ajoutant de nombreux monuments pouvaient provoquer un plantage lors de la vérification des conditions de construction de monuments."
+            },
+            {
+              "title": "Correctif du jeu de base : plantage lors du déplacement d'unités entre provinces aux coordonnées superposées",
+              "detail": "Correction d'un problème du jeu de base où le déplacement d'unités entre deux provinces adjacentes partageant les mêmes coordonnées d'unité ou de port pouvait faire planter le jeu."
+            },
+            {
+              "title": "Correctif Harmony : options d'événements ou boutons affichant durablement ?",
+              "detail": "Correction d'un problème où le texte des options d'événements et des boutons pouvait rester affiché sous forme de ? lorsqu'une page de police manquait d'espace."
+            },
+            {
+              "title": "Correctif Harmony : charge inutile dans le menu principal et lors des redessins rapides de la minicarte",
+              "detail": "Correction d'un problème où le menu principal et la minicarte à grande vitesse allouaient et libéraient sans cesse de la mémoire, ajoutant une charge inutile par image."
+            }
+          ]
+        },
+        "german": {
+          "summary": "Flüssigere Reaktion bei Mäusen mit hoher Abfragerate, zwei Absturzbehebungen im Hauptspiel für Monument-Prüfungen und Einheitenbewegungen, Behebung von ? auf Schaltflächen sowie geringere Last im Hauptmenü und auf der Minikarte.",
+          "highlights": [
+            {
+              "title": "Flüssigere Reaktion bei Mäusen mit hoher Abfragerate",
+              "detail": "Der Oberflächenaufwand bei schnellen Mausbewegungen und Tooltip-Prüfungen wurde verringert, sodass Mauszeiger und Bildaufbau flüssiger bleiben."
+            },
+            {
+              "title": "Hauptspiel-Fehlerbehebung: Absturz bei Monument-Bauprüfungen mit großen Mods",
+              "detail": "Ein Problem des Hauptspiels wurde behoben, bei dem Mods mit vielen zusätzlichen Monumenten beim Prüfen von Monument-Baubedingungen abstürzen konnten."
+            },
+            {
+              "title": "Hauptspiel-Fehlerbehebung: Absturz bei Einheitenbewegungen zwischen Provinzen mit überlappenden Positionen",
+              "detail": "Ein Problem des Hauptspiels wurde behoben, bei dem Bewegungen von Einheiten zwischen zwei angrenzenden Provinzen mit identischen Einheiten- oder Hafenkoordinaten zum Absturz führen konnten."
+            },
+            {
+              "title": "Harmony-Fehlerbehebung: Ereignisoptionen oder Schaltflächen zeigen dauerhaft ?",
+              "detail": "Ein Problem wurde behoben, bei dem Texte auf Ereignisoptionen und Schaltflächen dauerhaft als ? dargestellt werden konnten, wenn eine Schriftseite voll war."
+            },
+            {
+              "title": "Harmony-Fehlerbehebung: Zusätzliche Last im Hauptmenü und beim schnellen Neuzeichnen der Minikarte",
+              "detail": "Ein Problem wurde behoben, bei dem das Hauptmenü und schnelle Minikarten-Aktualisierungen wiederholt Speicher anforderten und freigaben, was unnötige Bildlast verursachte."
+            }
+          ]
+        },
+        "spanish": {
+          "summary": "Respuesta más fluida con ratones de alta tasa de sondeo, dos correcciones de cierres del juego base en comprobaciones de monumentos y movimiento de unidades, corrección de ? en botones y menor carga en el menú principal y el minimapa.",
+          "highlights": [
+            {
+              "title": "Respuesta más fluida con ratones de alta tasa de sondeo",
+              "detail": "Se redujo el coste de la interfaz durante movimientos rápidos del ratón y comprobaciones al pasar el cursor, manteniendo el puntero y la pantalla más fluidos."
+            },
+            {
+              "title": "Corrección del juego base: cierre inesperado al comprobar construcciones de monumentos con mods grandes",
+              "detail": "Se corrigió un problema del juego base por el que los mods que añadían muchos monumentos podían cerrar el juego al comprobar condiciones de construcción de monumentos."
+            },
+            {
+              "title": "Corrección del juego base: cierre al mover unidades entre provincias con posiciones superpuestas",
+              "detail": "Se corrigió un problema del juego base por el que mover unidades entre dos provincias adyacentes con coordenadas de unidad o puerto idénticas podía provocar un cierre inesperado."
+            },
+            {
+              "title": "Corrección de Harmony: opciones de eventos o botones mostrando ? de forma permanente",
+              "detail": "Se corrigió un problema por el que el texto de opciones de eventos y botones podía quedar renderizado permanentemente como ? cuando se llenaba una página de fuente."
+            },
+            {
+              "title": "Corrección de Harmony: carga adicional en el menú principal y al redibujar el minimapa a gran velocidad",
+              "detail": "Se corrigió un problema por el que el menú principal y las actualizaciones rápidas del minimapa reservaban y liberaban memoria repetidamente, añadiendo carga innecesaria."
+            }
+          ]
+        },
+        "simp_chinese": {
+          "summary": "优化高回报率鼠标移动跟手度，修复两处游戏本体闪退（多奇观 Mod 建造检查与相邻省份坐标重合部队移动），修复事件按钮文字偶现「?」，并消除主菜单与小地图频繁刷新带来的额外内存开销。",
+          "highlights": [
+            {
+              "title": "高回报率鼠标移动更跟手",
+              "detail": "降低了快速移动鼠标及悬停查看提示时的界面开销，高回报率鼠标操作与画面切换更流畅。"
+            },
+            {
+              "title": "游戏本体修复：多奇观 Mod 中检查建造条件时闪退",
+              "detail": "修复了游戏本体的一个问题，曾导致包含大量奇观的 Mod 在检查奇观建造条件时可能引发闪退。"
+            },
+            {
+              "title": "游戏本体修复：相邻省份坐标重合时部队移动闪退",
+              "detail": "修复了游戏本体的一个问题，曾导致部分 Mod 中相邻省份的部队或港口坐标重合时，部队移动会引发闪退。"
+            },
+            {
+              "title": "和鸣修复：事件选项或按钮文字偶现「?」",
+              "detail": "修复了一个问题，曾导致字库页已满时，事件选项或按钮文字未能及时扩容而永久显示为「?」。"
+            },
+            {
+              "title": "和鸣修复：主菜单与高速推进时小地图刷新的额外开销",
+              "detail": "修复了一个问题，曾导致主菜单界面及高速推进重绘小地图时频繁向系统申请和释放内存，带来额外开销。"
+            }
+          ]
+        },
+        "trad_chinese": {
+          "summary": "最佳化高回報率滑鼠移動跟手度，修復兩處遊戲本體閃退（多奇觀 Mod 建造檢查與相鄰省份座標重合部隊移動），修復事件按鈕文字偶現「?」，並消除主選單與小地圖頻繁重新整理帶來的額外記憶體開銷。",
+          "highlights": [
+            {
+              "title": "高回報率滑鼠移動更跟手",
+              "detail": "降低了快速移動滑鼠及懸停檢視提示時的介面開銷，高回報率滑鼠操作與畫面切換更流暢。"
+            },
+            {
+              "title": "遊戲本體修復：多奇觀 Mod 中檢查建造條件時閃退",
+              "detail": "修復了遊戲本體的一個問題，曾導致包含大量奇觀的 Mod 在檢查奇觀建造條件時可能引發閃退。"
+            },
+            {
+              "title": "遊戲本體修復：相鄰省份座標重合時部隊移動閃退",
+              "detail": "修復了遊戲本體的一個問題，曾導致部分 Mod 中相鄰省份的部隊或港口座標重合時，部隊移動會引發閃退。"
+            },
+            {
+              "title": "和鳴修復：事件選項或按鈕文字偶現「?」",
+              "detail": "修復了一個問題，曾導致字庫頁已滿時，事件選項或按鈕文字未能及時擴容而永久顯示為「?」。"
+            },
+            {
+              "title": "和鳴修復：主選單與高速推進時小地圖重新整理的額外開銷",
+              "detail": "修復了一個問題，曾導致主選單介面及高速推進重繪小地圖時頻繁向系統申請和釋放記憶體，帶來額外開銷。"
+            }
+          ]
+        },
+        "japanese": {
+          "summary": "高ポーリングレートマウスでの操作応答性を改善し、大規模 Mod のモニュメント判定や部隊移動時の本体クラッシュ 2 件、イベントボタンの「?」表示、メインメニューおよびミニマップ描画時の不要な負荷を修正しました。",
+          "highlights": [
+            {
+              "title": "高ポーリングレートマウスでの操作をより滑らかに",
+              "detail": "マウスを素早く動かした際やツールチップ確認時の UI 負荷を軽減し、カーソル操作や画面更新をより滑らかにしました。"
+            },
+            {
+              "title": "ゲーム本体修正：大規模 Mod でのモニュメント建設判定によるクラッシュ",
+              "detail": "多数のモニュメントを追加する Mod で建設条件を判定した際にクラッシュすることがあったゲーム本体の問題を修正しました。"
+            },
+            {
+              "title": "ゲーム本体修正：隣接州の座標重複時に部隊移動でクラッシュ",
+              "detail": "隣接する 2 州の部隊座標または港座標が重なっている場合に部隊が移動するとクラッシュしていたゲーム本体の問題を修正しました。"
+            },
+            {
+              "title": "Harmony 修正：イベント選択肢やボタン文字が「?」のままになる問題",
+              "detail": "フォントページの空き容量が不足した際、イベント選択肢やボタンの文字列が拡張されず「?」のまま描画されてしまう問題を修正しました。"
+            },
+            {
+              "title": "Harmony 修正：メインメニューおよび高速進行時のミニマップ再描画負荷",
+              "detail": "メインメニューや高速進行中のミニマップ再描画でメモリの確保と解放が頻繁に発生し、不要な負荷がかかっていた問題を修正しました。"
+            }
+          ]
+        },
+        "korean": {
+          "summary": "고폴링레이트 마우스 반응성을 개선하고, 대형 모드의 기념물 조건 검사 및 부대 이동 시 발생하던 게임 본체 충돌 2건, 이벤트 버튼의 ? 표시 문제, 메인 메뉴와 미니맵 갱신의 불필요한 부하를 수정했습니다.",
+          "highlights": [
+            {
+              "title": "고폴링레이트 마우스 움직임 반응성 개선",
+              "detail": "빠른 마우스 이동과 툴팁 확인 시의 UI 부하를 줄여 포인터 조작과 화면 갱신이 더욱 부드러워졌습니다."
+            },
+            {
+              "title": "게임 본체 수정: 대형 모드의 기념물 건설 조건 검사 시 충돌",
+              "detail": "기념물을 다수 추가하는 모드에서 기념물 건설 조건을 검사할 때 충돌할 수 있던 게임 본체 문제를 수정했습니다."
+            },
+            {
+              "title": "게임 본체 수정: 인접 지역 좌표 중복 시 부대 이동 중 충돌",
+              "detail": "인접한 두 지역의 부대 또는 항구 좌표가 겹칠 때 부대가 이동하면 게임이 충돌하던 게임 본체 문제를 수정했습니다."
+            },
+            {
+              "title": "Harmony 수정: 이벤트 선택지나 버튼 글자가 영구적으로 ?로 표시됨",
+              "detail": "글꼴 페이지 공간이 부족할 때 이벤트 선택지나 버튼 텍스트가 제때 확장되지 않아 영구적으로 ?로 표시되던 문제를 수정했습니다."
+            },
+            {
+              "title": "Harmony 수정: 메인 메뉴 및 고속 진행 시 미니맵 재그리기 부하",
+              "detail": "메인 메뉴와 고속 진행 중 미니맵을 자주 다시 그릴 때 메모리를 반복 할당·해제해 불필요한 프레임 부하가 생기던 문제를 수정했습니다."
+            }
+          ]
+        }
+      }
+    },
+    {
       "version": "1.4.1",
       "languages": {
         "english": {
