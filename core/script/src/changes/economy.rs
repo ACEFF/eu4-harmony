@@ -1,10 +1,12 @@
 //! Trade node assignments, completed military construction and the
 //! different ways an institution can reach full progress.
 use super::*;
-use eu4_harmony_core_native::{memory::hooked_memory, objects::Institution};
+use eu4_harmony_core_native::{
+    memory::hooked_memory,
+    objects::{Institution, TradeNodeEntry},
+};
 use eu4_harmony_core_world::{self as world, envoys::HAS_MERCHANT};
 
-pub(super) const TRADER: usize = 0x10;
 struct Merchant {
     owner: Tag,
     active: bool,
@@ -13,7 +15,7 @@ struct Merchant {
 impl Watch for Merchant {
     const SOURCE: Source = Source::Trade;
     fn read(m: &Memory, address: usize) -> Option<Self> {
-        Some(Self { owner: Tag(m.u64(address + TRADER).ok()?), active: m.u8(address + HAS_MERCHANT).ok()? != 0 })
+        Some(Self { owner: TradeNodeEntry::from_addr(address)?.country(m).ok()?, active: m.u8(address + HAS_MERCHANT).ok()? != 0 })
     }
     fn report(self, now: Self, mut emit: impl FnMut(Event)) {
         if !self.active && now.active && now.owner.normal() {
@@ -206,7 +208,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::mid_hook(0x75e1deusize, "49 8b 80 d0 00 00 00", "complete province progress by console", &LOCAL).uses(&[Province::INSTITUTIONS]),
         Point::keep(0x222e92usize, "49 8b 5e 50", "owner of a ship in combat").uses(&[SHIP_OWNER]),
         Point::observe(0x222fc0usize, "48 89 5c 24 08 44 88 44 24 18 55 56 57 41 54 41", "record naval casualties", 3, Some(casualties), None),
-        Point::keep(0xb5e2c3usize, "48 8b 47 10", "merchant country tag").uses(&[TRADER]),
+        Point::keep(0xb5e2c3usize, "48 8b 47 10", "merchant country tag").uses(&[TradeNodeEntry::COUNTRY]),
         Point::keep(0xb5e2ffusize, "40 88 af ae 00 00 00", "trade node merchant flag").uses(&[HAS_MERCHANT]),
         setter::<Merchant>(0xb5e290, "48 89 5c 24 18 55 56 57 48 83 ec 30 41 0f b6 f0", "assign or remove a merchant", 3),
         Point::keep(0x2522efusize, "e8 7c d2 ae 00", "add a newly constructed regiment or ship"),

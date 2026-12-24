@@ -219,6 +219,8 @@ native_object! {
         end: i32 @ 0x24,
         /// Completion progress (`i32`, fixed-point thousandths from 0 to 1000).
         progress: i32 @ 0x30,
+        /// Province hosting this construction.
+        province: Option<Province> @ 0x38,
         /// Owning country tag (`Tag`).
         country: Tag @ 0x40,
         /// Pointer to what is being constructed (`CBuilding`, `CUnitType`, or great project definition).
@@ -265,6 +267,15 @@ native_object! {
     pub struct TradeNodeDefinition {
         /// Trade node key (`std::string`).
         sub key: NativeString @ 0x10,
+    }
+}
+
+native_object! {
+    /// A country's entry in the trade node's country array.
+    pub struct TradeNodeEntry {
+        country: Tag @ 0x10,
+        /// Current trading policy pointer, or null before assignment.
+        policy: usize @ 0xb0,
     }
 }
 

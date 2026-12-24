@@ -1,8 +1,7 @@
 //! Merchant assignment and travel are distinct from arrival.
 use super::*;
-use eu4_harmony_core_native::objects::Construction;
+use eu4_harmony_core_native::objects::{Construction, TradeNodeEntry};
 use world::envoys::{HAS_MERCHANT, MISSION};
-const POLICY: usize = 0xb0;
 const TRAVEL: usize = 0x98;
 const RETURNING: i32 = 2;
 
@@ -46,14 +45,14 @@ fn select(call: &mut Call) {
     if call.caller() != m.at(0xc2681usize) {
         return;
     }
-    let entry = call.arg(0);
-    let Ok(owner) = m.u64(entry + super::super::economy::TRADER).map(Tag) else { return };
-    let Ok(old) = m.ptr(entry + POLICY) else { return };
-    if !owner.normal() || m.u8(entry + HAS_MERCHANT).ok() != Some(1) {
+    let Some(entry) = TradeNodeEntry::from_addr(call.arg(0)) else { return };
+    let Ok(owner) = entry.country(&m) else { return };
+    let Ok(old) = entry.policy(&m) else { return };
+    if !owner.normal() || m.u8(entry.addr() + HAS_MERCHANT).ok() != Some(1) {
         return;
     }
     verify(call, move |m, _| {
-        let new = m.ptr(entry + POLICY).ok()?;
+        let new = entry.policy(m).ok()?;
         (new != 0 && new != old).then(|| Event::country(TradePolicyChanged, owner))
     });
 }
@@ -62,7 +61,7 @@ pub(super) fn points() -> Vec<Point> {
     vec![
         Point::keep(0x25c9c4usize, "89 af 98 00 00 00", "store merchant travel phase").uses(&[TRAVEL]),
         Point::keep(0xc267cusize, "e8 ef b4 a9 00", "apply selected trade policy"),
-        Point::keep(0xb5dbd3usize, "48 8b 8b b0 00 00 00", "active merchant policy").uses(&[POLICY]),
+        Point::keep(0xb5dbd3usize, "48 8b 8b b0 00 00 00", "active merchant policy").uses(&[TradeNodeEntry::POLICY]),
         Point::observe(0xb5db70usize, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 57", "replace a node trade policy", 3, Some(select), Some(finish)),
         Point::keep(0x25c7a4usize, "49 8b 40 10", "merchant assignment").uses(&[MISSION]),
         Point::observe(0x25c780usize, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 57", "assign a merchant mission", 4, Some(dispatch), Some(finish)),

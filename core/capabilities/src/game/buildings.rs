@@ -54,9 +54,8 @@ const MOST_SUBJECTS: usize = 4096;
 /// Whether a country may cancel the building being built: (province,
 /// building, tag, reasons).
 const CAN_CANCEL: GameFunction<4> = GameFunction::at(0xa1b540);
-/// A building construction's kind, and its province field beyond [`Construction`].
+/// A building construction's kind.
 const BUILDING_CONSTRUCTION: u32 = 0x28c7;
-const PROVINCE: usize = 0x38;
 const CONSTRUCTION_CLASS: usize = 0x1c4b498;
 /// The most buildings believed.
 const MOST_BUILDINGS: usize = 10_000;
@@ -85,7 +84,7 @@ pub fn points() -> Vec<Point> {
         // Finishing it reads its province and building.
         Point::method(CONSTRUCTION_CLASS, 0x48, FINISH_BUILDING, "building construction finish"),
         Point::observe(FINISH_BUILDING, FINISH_BUILDING_BYTES, "building finished", 1, Some(finished), None),
-        Point::keep(0x25382fusize, "48 8b 41 38", "construction province").uses(&[PROVINCE]),
+        Point::keep(0x25382fusize, "48 8b 41 38", "construction province").uses(&[Construction::PROVINCE]),
         Point::keep(0x253854usize, "48 8b 91 80 00 00 00", "finished building").uses(&[Construction::MAKES]),
         // The command types.
         Point::method(0x1c4e490, 0x40, 0x2694b0, "build command check"),
@@ -109,7 +108,7 @@ fn finished(call: &mut Call) {
         if context_any(m).is_err() || !c.is_class(m, CONSTRUCTION_CLASS)? {
             return Ok(None);
         }
-        let province = Province::from_addr(m.ptr(c.addr() + PROVINCE)?).ok_or_else(|| "null province".to_string())?;
+        let province = c.province(m)?.ok_or_else(|| "null province".to_string())?;
         let building = constructed_building(m, c)?;
         let owner = province.owner(m)?;
         let index = building.index(m)? as u32;

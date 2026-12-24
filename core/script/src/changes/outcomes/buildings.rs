@@ -26,7 +26,6 @@ fn watching() -> bool {
     monitor::watches(Source::Building) || monitor::watches(Source::Addition)
 }
 
-const PROVINCE: usize = 0x38;
 fn begin(call: &mut Call) {
     if let Some(parent) = INSTALLING.take() {
         call.set_state(Box::into_raw(Box::new(parent)) as usize);
@@ -36,8 +35,8 @@ fn begin(call: &mut Call) {
     }
     let m = call.memory();
     let Some(c) = Construction::from_addr(call.arg(0)) else { return };
-    let (Ok(building), Ok(province)) = (c.makes(&m), m.ptr(c.addr() + PROVINCE)) else { return };
-    let current = Installation { building, province, construction: call.caller() != m.at(0x622852usize), replaced: false };
+    let (Ok(building), Ok(Some(province))) = (c.makes(&m), c.province(&m)) else { return };
+    let current = Installation { building, province: province.addr(), construction: call.caller() != m.at(0x622852usize), replaced: false };
     INSTALLING.set(Some(current));
 }
 
@@ -100,7 +99,7 @@ eu4_harmony_core_native::mid_hook! {
 pub(super) fn points() -> Vec<Point> {
     vec![
         Point::keep(0x62284dusize, "e8 be 0f c3 ff", "finish a temporary construction for add_building"),
-        Point::keep(0x2538a2usize, "48 8b 5e 38", "province during building replacement").uses(&[PROVINCE]),
+        Point::keep(0x2538a2usize, "48 8b 5e 38", "province during building replacement").uses(&[Construction::PROVINCE]),
         Point::observe(FINISH_BUILDING, FINISH_BUILDING_BYTES, "identify building construction or instant addition", 1, Some(begin), Some(end)),
         Point::keep(0x2538d5usize, "83 78 14 00 0f 84 cc 00 00 00", "skip an unoccupied obsolete slot"),
         Point::keep(0x2538f0usize, "e8 6b ba f9 ff", "clear an obsolete building"),

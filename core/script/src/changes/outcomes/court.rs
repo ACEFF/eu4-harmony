@@ -11,11 +11,6 @@ const SCRIPT_RESULT: isize = 0x60;
 const SCRIPT_FRAME: isize = 0x1a0;
 const DECISION_OWNER: isize = 0x520;
 const DEMAND_SCOPE: usize = 0x50;
-const POLICIES: usize = 0x140;
-const LISTS: usize = 0x10;
-// At 0x958b02 the game triples the index, doubles it, then scales by eight.
-const STRIDE: usize = 6 * size_of::<usize>();
-const DEFINITION: usize = 0x10;
 const PROMOTING_COUNTRY: isize = 0xf0;
 const CATEGORY: usize = 0x10;
 
@@ -96,13 +91,13 @@ fn policy(call: &mut Call) {
     }
     let lists = call.arg(0);
     let key = call.arg(1);
-    let Some(c) = lists.checked_sub(POLICIES).and_then(Country::from_addr) else { return };
+    let Some(c) = lists.checked_sub(Country::ACTIVE_POLICIES).and_then(Country::from_addr) else { return };
     let Ok(owner) = c.tag(&call.memory()) else { return };
     let has = move |m: &Memory| -> Option<bool> {
         for i in 0..3 {
-            let base = lists + LISTS + i * STRIDE - containers::ARRAY_DATA;
+            let base = lists + Country::POLICY_LISTS + i * Country::POLICY_STRIDE - containers::ARRAY_DATA;
             for item in containers::array(m, base, containers::MOST).ok()? {
-                if m.ptr(item + DEFINITION).ok()? == key {
+                if m.ptr(item + Country::POLICY_DEFINITION).ok()? == key {
                     return Some(true);
                 }
             }
@@ -241,10 +236,10 @@ pub(super) fn points() -> Vec<Point> {
         Point::mid_hook(0xaa9aaeusize, "48 8b 5c 24 50", "faction demands took effect", &ACCEPTED),
         Point::observe(0x71fb10usize, "4c 89 44 24 18 48 89 54 24 10 55 53 56 57 41 54", "grant estate privilege", 3, Some(privilege), Some(finish)),
         Point::observe(0x71ff80usize, "48 89 5c 24 08 48 89 74 24 20 4c 89 44 24 18 55", "remove estate privilege", 3, Some(privilege), Some(finish)),
-        Point::keep(0x48a965usize, "48 81 c1 40 01 00 00", "country policies").uses(&[POLICIES]),
-        Point::keep(0x958b20usize, "4e 8b 5c d9 10", "active policy lists").uses(&[LISTS]),
+        Point::keep(0x48a965usize, "48 81 c1 40 01 00 00", "country policies").uses(&[Country::ACTIVE_POLICIES]),
+        Point::keep(0x958b20usize, "4e 8b 5c d9 10", "active policy lists").uses(&[Country::POLICY_LISTS]),
         Point::keep(0x958b02usize, "4c 8d 1c 40 4d 03 db 45 33 e4 45 8b c4 4e 8d 34 d9 4d 63 56 1c", "index a policy category by six pointer widths"),
-        Point::keep(0x958b38usize, "48 39 73 10", "policy definition in active record").uses(&[DEFINITION]),
+        Point::keep(0x958b38usize, "48 39 73 10", "policy definition in active record").uses(&[Country::POLICY_DEFINITION]),
         Point::observe(0x958780usize, "48 89 5c 24 10 48 89 74 24 18 48 89 7c 24 20 55", "activate policy", 2, Some(policy), Some(finish)),
         Point::observe(0x958ad0usize, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 18 4c", "deactivate policy", 2, Some(policy), Some(finish)),
         Point::keep(0x1c658busize, "4c 89 9d f0 00 00 00", "save the promoting country").uses(&[PROMOTING_COUNTRY as usize]),

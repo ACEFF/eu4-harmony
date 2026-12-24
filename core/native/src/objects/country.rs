@@ -915,6 +915,11 @@ impl Country {
     pub const UNIT_KINDS: usize = UNIT_KINDS;
     pub const ADVISOR_SEATS: usize = 0x14e0;
     pub const ADVISOR_REAL: usize = 0x50;
+    /// Three lists of active policies (administrative, diplomatic and military).
+    pub const ACTIVE_POLICIES: usize = 0x140;
+    pub const POLICY_LISTS: usize = 0x10;
+    pub const POLICY_STRIDE: usize = 6 * size_of::<usize>();
+    pub const POLICY_DEFINITION: usize = 0x10;
     pub const ACTIVE_AGENDA: usize = 0x21c8;
     pub const AGENDA_EXPIRES: usize = 8;
     pub const RIVAL_TAG: usize = 0x10;

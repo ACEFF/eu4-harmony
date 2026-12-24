@@ -48,6 +48,7 @@ pub use gui::{
 pub use province::{
     Adjacency, Building, BuildingSlot, CenterOfTrade, CenterOfTradeData, Construction, Culture, EdictDefinition, GreatProject, GreatProjectDef, HistoryEntry,
     Institution, Map, ModifierSet, Province, ProvinceEdict, ProvinceGeometry, ProvinceState, Terrain, TradeGood, TradeNode, TradeNodeDefinition,
+    TradeNodeEntry,
 };
 pub use session::GameSession;
 pub use setup::GameSetup;
