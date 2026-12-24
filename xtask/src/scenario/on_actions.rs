@@ -197,3 +197,13 @@ impl TypedScenario for OnActions {
         vec![format!("### On actions\n\n{} counter checks passed across {} in-game loads.", record.checks, record.loads)]
     }
 }
+
+#[test]
+fn both_mods_cover_the_on_action_catalogue() {
+    let handlers =
+        [include_str!("mods/qa-extended/common/on_actions/qa_extended.txt"), include_str!("mods/qa-war-declared/common/on_actions/qa_war_declared.txt")];
+    for entry in eu4_harmony_core_script::CATALOGUE[0].entries {
+        let count = handlers.iter().flat_map(|text| text.lines()).filter(|line| line.split_once(" = ").is_some_and(|(name, _)| name == entry.name)).count();
+        assert_eq!(count, 1, "{}", entry.name);
+    }
+}

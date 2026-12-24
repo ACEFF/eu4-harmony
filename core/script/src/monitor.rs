@@ -594,13 +594,11 @@ mod tests {
     }
 
     #[test]
-    fn every_subscription_has_a_unique_reference_and_a_test_handler() {
-        let cases = include_str!("../../../xtask/src/scenario/mods/qa-extended/common/on_actions/qa_extended.txt");
+    fn every_subscription_has_a_unique_reference() {
         let names: BTreeSet<_> = Action::ALL.iter().map(|a| a.name()).collect();
         assert_eq!(names.len(), Action::ALL.len());
         assert_eq!(names.len() + 1, crate::CATALOGUE[0].entries.len());
-        for name in names {
-            assert_eq!(cases.lines().filter(|line| line.split_once(" = ").is_some_and(|(k, _)| k == name)).count(), 1, "{name}");
-        }
+        let catalogue: BTreeSet<_> = crate::CATALOGUE[0].entries.iter().map(|e| e.name).collect();
+        assert_eq!(catalogue, names.into_iter().chain([crate::ON_WAR_DECLARED.name]).collect());
     }
 }

@@ -1890,6 +1890,7 @@ dependencies = [
  "eu4-harmony-core-base",
  "eu4-harmony-core-render",
  "eu4-harmony-core-repairs",
+ "eu4-harmony-core-script",
  "eu4-harmony-core-speed",
  "eu4-harmony-folders",
  "eu4-harmony-logging",
