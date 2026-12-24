@@ -12,6 +12,12 @@ const CENTER: usize = 0x840;
 fn set_center(address: usize, value: usize) {
     // SAFETY: replay the original aligned pointer store on the live province.
     let slot = (address + CENTER) as *mut usize;
+    if !monitor::watches(CenterOfReformationCreated.source()) {
+        // SAFETY: only the original pointer write is needed without subscribers.
+        unsafe { slot.write(value) };
+        return;
+    }
+    // SAFETY: read the old value from the same live slot before replacing it.
     let old = unsafe { slot.replace(value) };
     if old == value {
         return;

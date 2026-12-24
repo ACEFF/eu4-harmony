@@ -20,7 +20,7 @@ fn province_event(m: &Memory, action: Action, p: Province, from: Tag) -> GResult
 }
 
 fn claim(m: &Memory, action: Action, province: usize, value: usize) -> GResult<()> {
-    if value == 0 || (action == ClaimLost && m.u8(value + list::REMOVED)? != 0) {
+    if !monitor::watches(action.source()) || value == 0 || (action == ClaimLost && m.u8(value + list::REMOVED)? != 0) {
         return Ok(());
     }
     let Some(province) = Province::from_addr(province) else { return Ok(()) };
@@ -56,6 +56,9 @@ eu4_harmony_core_native::mid_hook! {
 }
 
 fn siege_roll(m: &Memory, siege: usize) -> GResult<()> {
+    if !monitor::watches(SiegePhase.source()) {
+        return Ok(());
+    }
     // Use the first attacking country, as the barrage check does. A roll
     // belongs to the siege, independent of how many armies participate.
     let Some(siege) = Battle::from_addr(siege) else { return Ok(()) };

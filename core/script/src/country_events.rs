@@ -8,6 +8,9 @@ use eu4_harmony_core_native::{memory::hooked_memory, points::Point};
 use eu4_harmony_core_world::Country;
 
 fn record(action: Action, address: usize) {
+    if !monitor::watches(action.source()) {
+        return;
+    }
     let Some(country) = Country::from_addr(address) else { return };
     if let Ok(tag) = country.tag(&hooked_memory()) {
         if tag.normal() {
@@ -19,7 +22,7 @@ fn record(action: Action, address: usize) {
 // On the monthly paths a positive delta from zero starts progress. The
 // script path supplies the sum instead. At zero these tests are identical.
 fn progress(country: usize, slot: usize, amount: i32) {
-    if amount > 0 && matches!(hooked_memory().i32(slot), Ok(0)) {
+    if amount > 0 && monitor::watches(DisasterProgressStarted.source()) && matches!(hooked_memory().i32(slot), Ok(0)) {
         record(DisasterProgressStarted, country);
     }
 }

@@ -346,6 +346,9 @@ impl Periods {
 }
 
 pub fn diplomacy(m: &Memory, a: eu4_harmony_core_native::objects::DiplomaticAction) {
+    if !watches(Source::Diplomacy) {
+        return;
+    }
     let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
     let Some(c) = state.as_mut() else { return };
     let Some(enabled) = &c.enabled else { return };
