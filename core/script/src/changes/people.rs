@@ -74,19 +74,20 @@ fn advisor(call: &mut Call) {
 
 // Resolve the owner only for a new concrete personality. A person may
 // belong to multiple crowns. Vacant slots and consorts do not count.
-fn gained(m: &Memory, person: usize, trait_ptr: usize) -> Option<()> {
-    if trait_ptr == 0 || !monitor::watches(Source::Traits) {
-        return None;
-    }
-    if containers::pointers(m, person + PERSONALITIES, 1024).ok()?.contains(&trait_ptr) {
-        return None;
-    }
+fn candidate(m: &Memory, person: usize, trait_ptr: usize) -> bool {
+    trait_ptr != 0 && monitor::watches(Source::Traits) && containers::pointers(m, person + PERSONALITIES, 1024).is_ok_and(|v| !v.contains(&trait_ptr))
+}
+
+fn gained(m: &Memory, person: usize) -> Option<()> {
     let w = world::world_context_any(m).ok()?;
     for tag in world::countries(m, &w).ok()? {
         if !tag.normal() {
             continue;
         }
         let Ok(c) = world::country(m, &w, tag) else { continue };
+        if !c.owned_count(m).is_ok_and(|n| n > 0) {
+            continue;
+        }
         if c.ruler(m).ok().flatten().is_some_and(|r| r.addr() == person) {
             monitor::observe(Event::country(RulerTraitGained, tag));
         } else if c.heir(m).ok().flatten().is_some_and(|r| r.addr() == person) {
@@ -97,16 +98,31 @@ fn gained(m: &Memory, person: usize, trait_ptr: usize) -> Option<()> {
 }
 
 fn add(call: &mut Call) {
-    gained(&call.memory(), call.arg(0), call.arg(1));
+    if candidate(&call.memory(), call.arg(0), call.arg(1)) {
+        call.set_state(call.arg(1));
+    }
+}
+
+fn added(call: &mut Call) {
+    // AddPersonality can return normally without appending when full.
+    if call.state() != 0 && !call.faulted() {
+        let m = call.memory();
+        if containers::pointers(&m, call.arg(0) + PERSONALITIES, 1024).is_ok_and(|v| v.contains(&call.state())) {
+            gained(&m, call.arg(0));
+        }
+    }
 }
 
 eu4_harmony_core_native::mid_hook! {
     FILL(ctx) -> Done = 0x2b8c12 => {
-        gained(&hooked_memory(), ctx.rbx, ctx.rsi);
+        let new = candidate(&hooked_memory(), ctx.rbx, ctx.rsi);
         // SAFETY: the command checked the index against the vector length.
         // Replay its store and take the unconditional jump over the append.
         unsafe {
             *((ctx.rcx + ctx.rbp * 8) as *mut usize) = ctx.rsi;
+        }
+        if new {
+            gained(&hooked_memory(), ctx.rbx);
         }
         Exit::Done
     }
@@ -115,7 +131,7 @@ eu4_harmony_core_native::mid_hook! {
 pub(super) fn points() -> Vec<Point> {
     vec![
         Point::keep(0xa4a97cusize, "48 8b 86 88 00 00 00 48 2b 86 80 00 00 00 48 83 f8 08", "personality pointers").uses(&[PERSONALITIES]),
-        Point::observe(0xa4f890usize, "48 89 5c 24 20 48 89 54 24 10 55 56 57 41 56 41", "add a personality", 2, Some(add), None),
+        Point::observe(0xa4f890usize, "48 89 5c 24 20 48 89 54 24 10 55 56 57 41 56 41", "add a personality", 2, Some(add), Some(added)),
         Point::keep(0x2b8c12usize, "48 8b 0d 8f 74 08 02", "resume after filling a personality slot"),
         Point::mid_hook(0x2b8c01usize, "48 89 34 e9 eb 0b", "fill a personality slot", &FILL),
         Point::keep(0x2f0f14usize, "e8 97 62 01 00", "remove leader after death"),
