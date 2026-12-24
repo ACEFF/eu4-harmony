@@ -9,6 +9,8 @@ const REWARD_RESULT: isize = 0x10;
 const REWARD_OWNER: isize = 0x68;
 const SCRIPT_RESULT: isize = 0x60;
 const SCRIPT_FRAME: isize = 0x1a0;
+const DECISION_OWNER: isize = 0x520;
+const DEMAND_SCOPE: usize = 0x50;
 const POLICIES: usize = 0x140;
 const LISTS: usize = 0x10;
 // At 0x958b02 the game triples the index, doubles it, then scales by eight.
@@ -180,24 +182,17 @@ fn spending(call: &mut Call) {
     }
 }
 
-fn effect(address: usize, a: Action) {
-    if !monitor::watches(Source::Court) {
-        return;
-    }
-    let m = hooked_memory();
-    if let Some(owner) = written(&m, address).and_then(|c| tag(&m, &c, &["scope", "country"])) {
-        monitor::observe(Event::country(a, owner));
-    }
-}
-
-// Only reached after running the decision effect. Missing decisions
-// return without ever reaching this continuation.
-const DECISIONS: usize = 0x1d48;
+// The game resolves the decision's root country before applying its
+// effects and keeps the tag in this frame, including for province scopes.
 eu4_harmony_core_native::mid_hook! {
     DECIDED(ctx) -> Done = 0x48a222 => {
-        // SAFETY: replay the load of the world's decision list.
-        ctx.rdx = unsafe { *((ctx.rcx + DECISIONS) as *const usize) };
-        effect(ctx.r15, DecisionTaken);
+        // SAFETY: replay the load of the world's human player flags.
+        ctx.rdx = unsafe { *((ctx.rcx + World::HUMANS) as *const usize) };
+        if monitor::watches(Source::Court) {
+            if let Ok(owner) = hooked_memory().u64(ctx.frame_addr(DECISION_OWNER)) {
+                monitor::observe(Event::country(DecisionTaken, Tag(owner)));
+            }
+        }
         Exit::Done
     }
 }
@@ -206,7 +201,11 @@ eu4_harmony_core_native::mid_hook! {
     ACCEPTED(ctx) -> Done = 0xaa9ab3 => {
         // SAFETY: restore the local list after the faction's effects.
         ctx.rbx = unsafe { *(ctx.stack_addr(0x50) as *const usize) };
-        effect(ctx.r13, RebelDemandsAccepted);
+        if monitor::watches(Source::Court) {
+            if let Some(owner) = scope_country(&hooked_memory(), ctx.r13 + DEMAND_SCOPE) {
+                monitor::observe(Event::country(RebelDemandsAccepted, owner));
+            }
+        }
         Exit::Done
     }
 }
@@ -229,9 +228,16 @@ pub(super) fn points() -> Vec<Point> {
         .uses(&[scope_fields::OVERRIDE_TAG, scope_fields::TAG, scope_fields::OVERRIDE_VALID]),
         Point::keep(0x6b946cusize, "48 8d 54 24 60 e8 5a 06 d7 ff", "insert scripted mission").uses(&[SCRIPT_RESULT as usize]),
         Point::mid_hook(0x6b9476usize, "4c 8d 9c 24 a0 01 00 00", "scripted mission result", &COMPLETED_BY_SCRIPT).uses(&[SCRIPT_FRAME as usize]),
+        Point::keep(0x489ebfusize, "48 8d 95 20 05 00 00 49 8d 4f 70 e8 11 dd 26 00", "resolve the decision's country").uses(&[DECISION_OWNER as usize]),
         Point::keep(0x48a211usize, "ff 50 78", "apply a decision effect"),
-        Point::mid_hook(0x48a21busize, "48 8b 91 48 1d 00 00", "decision effect returned", &DECIDED).uses(&[DECISIONS]),
-        Point::keep(0xaa9aa9usize, "e8 62 97 ff ff", "accept faction demands"),
+        Point::mid_hook(0x48a21busize, "48 8b 91 48 1d 00 00", "decision effect returned", &DECIDED).uses(&[World::HUMANS]),
+        Point::keep(0xaa91dcusize, "4c 8b e9", "retain the demand command"),
+        Point::keep(0xaa9aa2usize, "49 8d 55 50 49 8b cc e8 62 97 ff ff", "accept faction demands in the command scope").uses(&[DEMAND_SCOPE]),
+        Point::keep(0xaa323dusize, "b8 44 00 00 00 b9 2c 00 00 00 44 38 62 4b 0f 44 c1 48 8b 04 10", "effective country accepting demands").uses(&[
+            scope_fields::OVERRIDE_TAG,
+            scope_fields::TAG,
+            scope_fields::OVERRIDE_VALID,
+        ]),
         Point::mid_hook(0xaa9aaeusize, "48 8b 5c 24 50", "faction demands took effect", &ACCEPTED),
         Point::observe(0x71fb10usize, "4c 89 44 24 18 48 89 54 24 10 55 53 56 57 41 54", "grant estate privilege", 3, Some(privilege), Some(finish)),
         Point::observe(0x71ff80usize, "48 89 5c 24 08 48 89 74 24 20 4c 89 44 24 18 55", "remove estate privilege", 3, Some(privilege), Some(finish)),

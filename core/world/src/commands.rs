@@ -764,7 +764,7 @@ impl Display for Entry {
 
 /// A command in its written form: `kind={ … }`.
 #[derive(Debug, PartialEq)]
-pub struct Written {
+struct Written {
     kind: String,
     entries: Vec<Entry>,
 }
@@ -777,25 +777,7 @@ impl Display for Written {
 }
 
 impl Written {
-    /// The object ID in a command that names a single object.
-    pub fn first_id(&self) -> Option<u64> {
-        let key = self.entries.first()?.key.as_deref()?;
-        let id = self.field(&[key, "id"])?.parse::<u32>().ok()?;
-        let kind = self.field(&[key, "type"])?.parse::<u32>().ok()?;
-        Some(u64::from(id) << 32 | u64::from(kind))
-    }
-    /// First scalar at a path in the command, preserving repeated key order.
-    pub fn field(&self, path: &[&str]) -> Option<&str> {
-        let mut entries = &self.entries;
-        let (last, parents) = path.split_last()?;
-        for key in parents {
-            let Value::Block(block) = &entries.iter().find(|e| e.key.as_deref() == Some(*key))?.value else { return None };
-            entries = block;
-        }
-        entries.iter().find(|e| e.key.as_deref() == Some(*last))?.value.word()
-    }
-
-    pub fn parse(text: &str) -> eu4_harmony_core_base::Result<Self> {
+    fn parse(text: &str) -> eu4_harmony_core_base::Result<Self> {
         let tokens = tokens(text);
         let mut at = 0;
         let entries = block(&tokens, &mut at)?;

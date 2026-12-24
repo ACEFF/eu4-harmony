@@ -3,8 +3,7 @@
 //! Store no native object in the campaign queue.
 use super::*;
 use crate::catalogue::Action;
-use eu4_harmony_core_world::{self as world, commands::Written};
-use eu4_harmony_remote::CountryTag;
+use eu4_harmony_core_world as world;
 
 mod buildings;
 mod court;
@@ -34,15 +33,6 @@ pub(super) fn finish(call: &mut Call) {
             monitor::observe(event);
         }
     }
-}
-
-fn written(m: &Memory, address: usize) -> Option<Written> {
-    Written::parse(&world::commands::text(m, address).ok()?).ok()
-}
-
-fn tag(m: &Memory, c: &Written, path: &[&str]) -> Option<Tag> {
-    let name = CountryTag(c.field(path)?.as_bytes().try_into().ok()?);
-    world::country_named(m, &world::world_context_any(m).ok()?, name).ok()
 }
 
 fn country(m: &Memory, t: Tag) -> Option<Country> {
