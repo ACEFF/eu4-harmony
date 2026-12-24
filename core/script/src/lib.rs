@@ -64,4 +64,4 @@ mod catalogue;
 #[cfg(feature = "runtime")]
 mod monitor;
 #[cfg(feature = "runtime")]
-pub use monitor::{diplomacy, frame, reset};
+pub use monitor::{diplomacy, frame, reset, session_began, transition};

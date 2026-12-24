@@ -114,6 +114,7 @@ impl Event {
 
 #[derive(Default)]
 struct Campaign {
+    awaiting_load: bool,
     skip_first_day: bool,
     enabled: Option<Enabled>,
     day: Option<i32>,
@@ -132,10 +133,24 @@ static STATE: Mutex<Option<Campaign>> = Mutex::new(None);
 // taking the campaign lock or allocating a before-image on those paths.
 static WATCHED: AtomicU64 = AtomicU64::new(0);
 
-pub fn reset(loaded: bool) {
+pub fn reset() {
     let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
     WATCHED.store(0, Ordering::Release);
-    *state = Some(Campaign { skip_first_day: loaded, ..Campaign::default() });
+    *state = None;
+}
+
+/// Discard the old world's observations immediately. Keep only calendar
+/// progress in case the loader returns to the same playable game.
+pub fn transition(loading: bool) {
+    let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    WATCHED.store(0, Ordering::Release);
+    state.get_or_insert_default().transition(loading);
+}
+
+pub fn session_began(read_save: bool) {
+    if let Some(c) = STATE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        c.begin(read_save);
+    }
 }
 
 pub(super) fn watches(source: Source) -> bool {
@@ -200,6 +215,17 @@ pub(super) fn observe(event: Event) {
 }
 
 impl Campaign {
+    fn transition(&mut self, loading: bool) {
+        *self = Self { awaiting_load: loading, day: self.day, skip_first_day: self.day.is_some() && self.skip_first_day, ..Self::default() };
+    }
+
+    fn begin(&mut self, read_save: bool) {
+        if std::mem::take(&mut self.awaiting_load) && read_save {
+            self.day = None;
+            self.skip_first_day = true;
+        }
+    }
+
     fn register_army(&mut self, identity: usize, owner: Option<Tag>) {
         if self.new_armies.remove(&identity) {
             if let Some(tag) = owner {
@@ -327,6 +353,28 @@ fn diplomatic_event(kind: &str, offer: bool, state: i32, from: Tag, to: Tag) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_successful_pending_load_starts_a_loaded_game() {
+        let mut c = Campaign::default();
+        c.transition(true);
+        c.transition(false); // Back from a preview to a historical bookmark.
+        c.begin(true);
+        assert!(!c.skip_first_day);
+        c.day = Some(10);
+        c.transition(false); // Reset before an in-game load.
+        c.transition(true);
+        c.begin(false);
+        assert_eq!(c.day, Some(10));
+        assert!(!c.skip_first_day);
+        c.transition(true);
+        c.begin(true);
+        assert_eq!(c.day, None);
+        assert!(c.skip_first_day);
+        c.day = Some(20);
+        c.begin(true); // A country switch cannot replay the last read.
+        assert_eq!(c.day, Some(20));
+    }
 
     #[test]
     fn native_subscriptions_do_not_require_world_scans() {

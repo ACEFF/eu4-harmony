@@ -165,10 +165,13 @@ fn wire_all() {
                 capabilities::game::signals::session_forgotten();
                 capabilities::game::map::reset_session();
             }
-            Happening::Began(_) => render::input::session_began(),
+            Happening::Began(_) => {
+                eu4_harmony_core_script::session_began(session::sessions::last_load_read());
+                render::input::session_began();
+            }
             Happening::Ended(session, end) => {
-                if end != session::sessions::End::Country {
-                    eu4_harmony_core_script::reset(end == session::sessions::End::Load);
+                if matches!(end, session::sessions::End::Return | session::sessions::End::NewGame) {
+                    eu4_harmony_core_script::reset();
                 }
                 log!("session {session} ending ({end:?})");
                 capabilities::game::signal_costs::log_session();
@@ -179,7 +182,7 @@ fn wire_all() {
                 base::log::checkpoint();
             }
             Happening::CampaignChanges => {
-                eu4_harmony_core_script::reset(true);
+                eu4_harmony_core_script::transition(true);
                 render::drawing::quiesce_for_transition();
                 speed::on_world_reset();
                 capabilities::game::signals::load_begin();
@@ -187,6 +190,7 @@ fn wire_all() {
                 remote::campaign_changes();
             }
             Happening::WorldReset(world_ptr) => {
+                eu4_harmony_core_script::transition(session::sessions::loading());
                 capabilities::game::clear_lookup_caches();
                 session::saves::clear_session();
                 render::drawing::quiesce_for_transition();
@@ -199,7 +203,7 @@ fn wire_all() {
                 base::report::write();
             }
             Happening::ResetWithHistory => {
-                eu4_harmony_core_script::reset(false);
+                eu4_harmony_core_script::reset();
                 speed::on_world_reset();
                 capabilities::game::signals::world_reset();
                 capabilities::game::orders::world_replaced();
