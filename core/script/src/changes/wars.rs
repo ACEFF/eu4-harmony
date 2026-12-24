@@ -2,22 +2,46 @@
 //! removes dependents. The outer operation sees the whole side change.
 use super::*;
 use eu4_harmony_core_native::objects::War;
-use std::cell::Cell;
+use std::cell::RefCell;
+
+#[derive(Default)]
+struct Active {
+    initial: Vec<usize>,
+    changing: Vec<usize>,
+}
+
+impl Active {
+    fn enter(&mut self, war: usize) -> bool {
+        if self.changing.contains(&war) {
+            return false;
+        }
+        self.changing.push(war);
+        true
+    }
+}
+
 thread_local! {
-    static CHANGING: Cell<usize> = const { Cell::new(0) };
-    static DECLARING: Cell<u32> = const { Cell::new(0) };
+    static ACTIVE: RefCell<Active> = const { RefCell::new(Active { initial: Vec::new(), changing: Vec::new() }) };
 }
 
-fn declaration(_: &mut Call) {
-    DECLARING.set(DECLARING.get() + 1);
+fn declaration(call: &mut Call) {
+    call.set_state(ACTIVE.with_borrow(|a| a.initial.len()));
 }
 
-fn declared(_: &mut Call) {
-    DECLARING.set(DECLARING.get() - 1);
+fn declared(call: &mut Call) {
+    // Also runs when either initial participant failed to join.
+    ACTIVE.with_borrow_mut(|a| a.initial.truncate(call.state()));
+}
+
+pub(crate) fn participants_ready(war: usize) {
+    ACTIVE.with_borrow_mut(|a| {
+        if a.initial.last() == Some(&war) {
+            a.initial.pop();
+        }
+    });
 }
 
 struct Operation {
-    parent: usize,
     war: usize,
     peace: Option<Settlement>,
     before: Conflict,
@@ -46,7 +70,13 @@ fn rebel_war(call: &mut Call) {
 }
 
 fn join(call: &mut Call) {
-    if DECLARING.get() == 0 {
+    if !monitor::watches(Source::Wars) {
+        return;
+    }
+    let war = call.arg(0);
+    if call.caller() == call.memory().at(0x501867usize) {
+        ACTIVE.with_borrow_mut(|a| a.initial.push(war));
+    } else if !ACTIVE.with_borrow(|a| a.initial.contains(&war)) {
         begin(call);
     }
 }
@@ -79,15 +109,14 @@ fn settlement(call: &mut Call) {
 }
 
 fn capture(call: &mut Call, war: usize, peace: Option<Settlement>) {
-    if !monitor::watches(Source::Wars) || CHANGING.get() == war {
+    if !monitor::watches(Source::Wars) || war == 0 {
         return;
     }
     let Some(before) = Conflict::read(&call.memory(), war) else { return };
-    if !before.ongoing() {
+    if !before.ongoing() || !ACTIVE.with_borrow_mut(|a| a.enter(war)) {
         return;
     }
-    let parent = CHANGING.replace(war);
-    call.set_state(Box::into_raw(Box::new(Operation { parent, war, before, peace })) as usize);
+    call.set_state(Box::into_raw(Box::new(Operation { war, before, peace })) as usize);
 }
 
 fn end(call: &mut Call) {
@@ -98,7 +127,7 @@ fn end(call: &mut Call) {
     call.set_state(0);
     // SAFETY: each successful begin owns one snapshot, including on unwind.
     let op = unsafe { *Box::from_raw(ptr) };
-    CHANGING.set(op.parent);
+    ACTIVE.with_borrow_mut(|a| a.changing.pop());
     if call.result().is_none() {
         return;
     }
@@ -202,6 +231,7 @@ impl Conflict {
 
 pub(super) fn points() -> Vec<Point> {
     vec![
+        Point::keep(0x501862usize, "e8 69 84 88 00", "add the initial attacker to the new war"),
         Point::observe(
             0x501290usize,
             "48 89 4c 24 08 55 53 56 57 41 54 41 55 41 56 41",
@@ -225,6 +255,18 @@ pub(super) fn points() -> Vec<Point> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cascading_changes_share_the_outer_snapshot_of_each_war() {
+        let mut active = Active::default();
+        assert!(active.enter(1));
+        assert!(active.enter(2));
+        assert!(!active.enter(1));
+        assert_eq!(active.changing.pop(), Some(2));
+        assert!(!active.enter(1));
+        assert_eq!(active.changing.pop(), Some(1));
+        assert!(active.enter(1));
+    }
+
     #[test]
     fn creation_requires_two_distinct_leaders_and_ignores_dependents() {
         let attacker = Tag(1 << 56);

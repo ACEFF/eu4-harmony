@@ -17,6 +17,16 @@ const ON_ACTION_MANAGER: usize = 0x242bd68;
 const FIND_ACTION: GameFunction<2> = GameFunction::at(0x47dcc0);
 const DECLARATION_SLOT: usize = 0x6f0;
 
+// The diplomatic effect and on_war_declared can both call add_to_war.
+eu4_harmony_core_native::mid_hook! {
+    PARTICIPANTS_READY(ctx) -> Done = 0x502df1 => {
+        crate::changes::wars::participants_ready(ctx.rbx);
+        // SAFETY: replay the declaration pointer load on the successful path.
+        ctx.rcx = unsafe { *(ctx.frame_addr(DECLARATION_SLOT as isize) as *const usize) };
+        Exit::Done
+    }
+}
+
 // Only the success path reaches this cleanup, after both sides joined and
 // the scripted diplomatic effect ran. No live war pointer crosses dispatch.
 eu4_harmony_core_native::mid_hook! {
@@ -68,7 +78,8 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x9446e4usize, "48 8b 05 7d 76 ae 01", "on action manager").uses(&[ON_ACTION_MANAGER]),
         Point::keep(FIND_ACTION, "48 89 5c 24 18 48 89 7c 24 20 41 56 48 83 ec 20 4c 8b", "look up an on action by name"),
         Point::keep(PERFORM_ACTION, PERFORM_ACTION_BYTES, "run an on action"),
-        Point::keep(0x502deausize, "48 8b 8d f0 06 00 00", "declaration on the stack").uses(&[DECLARATION_SLOT]),
+        Point::mid_hook(0x502deausize, "48 8b 8d f0 06 00 00", "participants ready before diplomatic script", &PARTICIPANTS_READY).uses(&[DECLARATION_SLOT]),
+        Point::keep(0x502df1usize, "e8 da 96 fe ff", "run the scripted diplomatic effect after initialization"),
         Point::keep(0x502df6usize, "48 8b cb e8 52 cb 88 00 90", "new war in RBX after the initial participants join"),
         Point::mid_hook(0x502dffusize, "48 8d 8d 90 03 00 00", "on_war_declared after the declaration", &WAR_DECLARED),
     ]
