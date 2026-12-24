@@ -33,8 +33,7 @@ impl Enabled {
         self.sources.contains(&s)
     }
     fn needs_day(&self) -> bool {
-        use Source::*;
-        self.sources.iter().any(|s| matches!(s, Session | Pulse))
+        self.reads(Source::Session) || self.reads(Source::Pulse)
     }
     fn read(m: &Memory) -> GResult<Self> {
         let mut enabled = Self::default();
@@ -286,45 +285,80 @@ impl Campaign {
         }
         let day = w.date.div_euclid(24);
         if self.day != Some(day) && enabled.needs_day() {
-            let old_day = self.day.replace(day);
-            let mut living = Vec::new();
-            for tag in world::countries(m, w)? {
-                if ordinary(tag, &self.special) && world::country(m, w, tag)?.owned_count(m)? > 0 {
-                    living.push(tag);
+            let due = Calendar::due(enabled, self.day, day, self.skip_first_day);
+            if !due.is_empty() {
+                // Only per-country pulses need the entire list. Global actions
+                // share the first living country, even in observe mode.
+                let mut first = true;
+                for tag in world::country_tags(m, w)? {
+                    let tag = tag?;
+                    if ordinary(tag, &self.special) && world::country(m, w, tag)?.owned_count(m)? > 0 {
+                        if first {
+                            events.extend(due.global.iter().map(|&a| Event::country(a, tag)));
+                            first = false;
+                        }
+                        if due.per_country.is_empty() {
+                            break;
+                        }
+                        events.extend(due.per_country.iter().map(|&a| Event::country(a, tag)));
+                    }
                 }
             }
-            let periods = Periods::between(old_day, day);
-            if let Some(&host) = living.first() {
-                if old_day.is_none() {
-                    events.push(Event::country(if self.skip_first_day { SaveLoaded } else { NewGame }, host));
-                } else {
-                    if !self.skip_first_day {
-                        events.push(Event::country(FirstDay, host));
-                        self.skip_first_day = true;
-                    }
-                    events.push(Event::country(GlobalDailyPulse, host));
-                    if periods.month {
-                        events.push(Event::country(GlobalMonthlyPulse, host));
-                    }
-                    if periods.year {
-                        events.push(Event::country(GlobalYearlyPulse, host));
-                    }
-                    if enabled.reads(Source::Pulse) {
-                        for &c in &living {
-                            events.push(Event::country(DailyPulse, c));
-                            if periods.week {
-                                events.push(Event::country(WeeklyPulse, c));
-                            }
-                            if periods.quarter {
-                                events.push(Event::country(QuarterlyPulse, c));
-                            }
-                        }
-                    }
-                }
+            if self.day.replace(day).is_some() {
+                self.skip_first_day = true;
             }
         }
-        events.retain(|e| enabled.has(e.action));
         Ok(events)
+    }
+}
+
+/// Decide which actions can fire before enumerating countries. A new game
+/// or a save load alone should cost no country lookups on subsequent days.
+#[derive(Default)]
+struct Calendar {
+    global: Vec<Action>,
+    per_country: Vec<Action>,
+}
+impl Calendar {
+    fn is_empty(&self) -> bool {
+        self.global.is_empty() && self.per_country.is_empty()
+    }
+
+    fn due(enabled: &Enabled, old: Option<i32>, day: i32, skip_first: bool) -> Self {
+        let mut due = Self::default();
+        let mut add = |a| {
+            if enabled.has(a) {
+                match a.source() {
+                    Source::Pulse => due.per_country.push(a),
+                    _ => due.global.push(a),
+                }
+            }
+        };
+        if old.is_none() {
+            add(if skip_first { SaveLoaded } else { NewGame });
+            return due;
+        }
+        if !skip_first {
+            add(FirstDay);
+        }
+        add(GlobalDailyPulse);
+        add(DailyPulse);
+        if enabled.has(WeeklyPulse) || enabled.has(QuarterlyPulse) || enabled.has(GlobalMonthlyPulse) || enabled.has(GlobalYearlyPulse) {
+            let periods = Periods::between(old, day);
+            if periods.month {
+                add(GlobalMonthlyPulse);
+            }
+            if periods.year {
+                add(GlobalYearlyPulse);
+            }
+            if periods.week {
+                add(WeeklyPulse);
+            }
+            if periods.quarter {
+                add(QuarterlyPulse);
+            }
+        }
+        due
     }
 }
 
@@ -477,6 +511,25 @@ mod tests {
         enabled.sources.insert(Source::Pulse);
         assert!(enabled.needs_day());
         assert!(Action::ALL.iter().all(|a| (a.source() as u32) < u64::BITS));
+    }
+
+    #[test]
+    fn calendar_only_needs_countries_on_subscribed_dates() {
+        let mut enabled = Enabled { actions: [NewGame, SaveLoaded, FirstDay, PlayerCountryChanged].into(), ..Default::default() };
+        assert_eq!(Calendar::due(&enabled, None, 10, false).global, [NewGame]);
+        assert_eq!(Calendar::due(&enabled, None, 10, true).global, [SaveLoaded]);
+        assert_eq!(Calendar::due(&enabled, Some(10), 11, false).global, [FirstDay]);
+        assert!(Calendar::due(&enabled, Some(10), 11, true).is_empty());
+        enabled.actions = [WeeklyPulse].into();
+        assert!(Calendar::due(&enabled, Some(5), 6, true).is_empty());
+        let week = Calendar::due(&enabled, Some(6), 7, true);
+        assert!(week.global.is_empty());
+        assert_eq!(week.per_country, [WeeklyPulse]);
+        enabled.actions = [GlobalYearlyPulse, GlobalMonthlyPulse, GlobalDailyPulse, QuarterlyPulse, DailyPulse].into();
+        let jan = Date::from_ymd(1445, 1, 1).unwrap().0 / 24;
+        let due = Calendar::due(&enabled, Some(jan - 1), jan, true);
+        assert_eq!(due.global, [GlobalDailyPulse, GlobalMonthlyPulse, GlobalYearlyPulse]);
+        assert_eq!(due.per_country, [DailyPulse, QuarterlyPulse]);
     }
 
     #[test]

@@ -55,7 +55,8 @@ fn appeared(base: usize, index: usize) -> Option<()> {
     if old == 0 {
         let w = world::world_context_any(&m).ok()?;
         let special = world::special_countries(&m).ok()?;
-        for t in world::countries(&m, &w).ok()? {
+        for t in world::country_tags(&m, &w).ok()? {
+            let t = t.ok()?;
             if monitor::ordinary(t, &special) && world::country(&m, &w, t).ok()?.owned_count(&m).ok()? > 0 {
                 monitor::observe(Event::country(InstitutionSpawned, t));
                 break;
